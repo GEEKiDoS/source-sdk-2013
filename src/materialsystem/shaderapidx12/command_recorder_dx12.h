@@ -456,13 +456,14 @@ public:
 		Put( p, mapped ); Put( p, gpu );
 	}
 	// The CPU source is draw-local; never give its pointer to the workers.
-	// The mapped destination is reserved exclusively through the list fence.
-	void UploadConstant( UINT slot, const void *source, UINT bytes, DrawModelRowsDX12 *rows, UINT offset, UINT mask )
+	// The mapped destination is reserved exclusively through the list fence. `bytes` are copied into a slice of
+	// `reserve` bytes; a shorter copy leaves the tail unwritten for a draw that never reads it.
+	void UploadConstant( UINT slot, const void *source, UINT bytes, UINT reserve, DrawModelRowsDX12 *rows, UINT offset, UINT mask )
 	{
-		auto *p = Begin( Op::UploadConstant, 4 * sizeof( UINT ) + sizeof( rows ) + bytes );
+		auto *p = Begin( Op::UploadConstant, 5 * sizeof( UINT ) + sizeof( rows ) + bytes );
 		Put( p, rows ); Put( p, offset ); Put( p, mask );
 		Put( p, slot );
-		Put( p, bytes );
+		Put( p, bytes ); Put( p, reserve );
 		memcpy( p, source, bytes );
 	}
 

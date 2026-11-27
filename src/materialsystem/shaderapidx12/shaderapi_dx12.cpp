@@ -2839,6 +2839,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	}
 	memset( bindingInput.nativeData, 0, sizeof( bindingInput.nativeData ) );
 	memset( bindingInput.nativeSizes, 0, sizeof( bindingInput.nativeSizes ) );
+	memset( bindingInput.nativeCopyBytes, 0, sizeof( bindingInput.nativeCopyBytes ) );
 	memset( bindingInput.nativeVersions, 0, sizeof( bindingInput.nativeVersions ) );
 	if ( nativeVS )
 	{
@@ -2882,6 +2883,9 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		static_assert( VERTEX_SHADER_MODEL + sizeof( dx12native::DX12VSBones ) / 16 <= ARRAYSIZE( m_VsFloat ), "bone rows" );
 		bindingInput.nativeData[1] = m_VsFloat[VERTEX_SHADER_MODEL];
 		bindingInput.nativeSizes[1] = sizeof( dx12native::DX12VSBones );
+		// Without bone weights the vertex shader transforms by cModel[0] alone.
+		if ( m_nBoneCount == 0 )
+			bindingInput.nativeCopyBytes[1] = 12 * sizeof( float );
 		bindingInput.nativeVersions[1] = m_nBoneRowsVersion;
 		for ( unsigned slot = 0; slot < ARRAYSIZE( m_NativeVSBlocks ); ++slot )
 			if ( m_NativeVSBlocks[slot].written )

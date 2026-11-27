@@ -1391,7 +1391,9 @@ struct CLightingDX12::Impl
 		propLookups.fill( PropLookup{} ); ++propLookupRevision;
 		modelMeshes.clear(); propDetails.clear();
 		propModelDraws = propAuthoredModelDraws = propRegisteredDraws = propRegisteredFallbackDraws = propDetailOverflow = 0;
-		propMemoDraws.store( 0, std::memory_order_relaxed ); propMemoAuthoredDraws.store( 0, std::memory_order_relaxed );
+		propMemoAuthoredDraws.store( 0, std::memory_order_relaxed ); propMemoRegisteredDraws.store( 0, std::memory_order_relaxed );
+		propMemoFallbackDraws.store( 0, std::memory_order_relaxed );
+		for ( auto &count : propMemoReasons ) count.store( 0, std::memory_order_relaxed );
 		propReasons.fill(0);
 	}
 	void RecordPropDraw(uint64 meshToken, const SunReceiverDrawDX12 &draw,
@@ -1468,11 +1470,30 @@ struct CLightingDX12::Impl
 		float pose[12]{};
 		PropDraw *proof = nullptr;
 		uint32 directory[2]{};
-		bool authored = false;
+		// A lookup that found no receiver for this mesh at this pose: only the registry revision and the pose decide it.
+		bool negative = false, authored = false, registered = false;
+		uint8 reason = 0, counter = 0; // counter: 1 moved, 2 unmatched, 3 ambiguous
 	};
 	std::array<PropDrawMemo, 8192> propDrawMemos{};
+	// Meshes no static prop registered (characters, weapons, physics props): the answer does not depend on the pose.
+	struct PropMeshMemo
+	{
+		uint64 meshToken = 0, lookupRevision = 0;
+		uint32 map = 0;
+		uint8 reason = 0;
+		bool authored = false;
+	};
+	std::array<PropMeshMemo, 2048> propMeshMemos{};
 	uint64 propDrawsEpoch = 1;
-	std::atomic<uint64> propMemoDraws{ 0 }, propMemoAuthoredDraws{ 0 };
+	std::atomic<uint64> propMemoAuthoredDraws{ 0 }, propMemoRegisteredDraws{ 0 }, propMemoFallbackDraws{ 0 };
+	std::array<std::atomic<uint64>, DX12_PROP_VISIBILITY_REASON_COUNT> propMemoReasons{};
+	static void Bump( std::atomic<uint64> &counter ) { counter.store( counter.load( std::memory_order_relaxed ) + 1, std::memory_order_relaxed ); }
+	void CountMemoDraw( const PropDrawMemo &memo, uint32 reason )
+	{
+		Bump( propMemoReasons[reason] );
+		if ( memo.authored ) Bump( propMemoAuthoredDraws );
+		if ( memo.registered ) { Bump( propMemoRegisteredDraws ); if ( reason != DX12_PROP_VISIBILITY_MAPPED ) Bump( propMemoFallbackDraws ); }
+	}
 	static PropDrawMemo &PropDrawMemoSlot( std::array<PropDrawMemo, 8192> &memos, uint64 meshToken, int firstIndex, const float pose[12] )
 	{
 		uint32 bits[3];
@@ -2597,11 +2618,17 @@ void CLightingDX12::GetStaticPropVisibilityStats( uint32 generation, DX12StaticP
 	stats.mappedDraws = s.propMapped.load(); stats.unmatchedDraws = s.propUnmatched.load();
 	stats.movedDraws = s.propMoved.load(); stats.ambiguousDraws = s.propAmbiguous.load();
 	stats.topologyCacheBuilds = s.propCacheBuilds.load();
-	const uint64 memoDraws = s.propMemoDraws.load( std::memory_order_relaxed ), memoAuthored = s.propMemoAuthoredDraws.load( std::memory_order_relaxed );
-	stats.modelDraws = s.propModelDraws + memoDraws; stats.authoredModelDraws = s.propAuthoredModelDraws + memoAuthored;
-	stats.registeredReceiverDraws = s.propRegisteredDraws + memoDraws; stats.registeredReceiverFallbackDraws = s.propRegisteredFallbackDraws;
+	uint64 memoDraws = 0;
 	memcpy(stats.reasonCounts,s.propReasons.data(),sizeof(stats.reasonCounts));
-	stats.reasonCounts[DX12_PROP_VISIBILITY_MAPPED] += memoDraws;
+	for ( size_t reason = 0; reason < s.propMemoReasons.size(); ++reason )
+	{
+		const uint64 count = s.propMemoReasons[reason].load( std::memory_order_relaxed );
+		stats.reasonCounts[reason] += count; memoDraws += count;
+	}
+	stats.modelDraws = s.propModelDraws + memoDraws;
+	stats.authoredModelDraws = s.propAuthoredModelDraws + s.propMemoAuthoredDraws.load( std::memory_order_relaxed );
+	stats.registeredReceiverDraws = s.propRegisteredDraws + s.propMemoRegisteredDraws.load( std::memory_order_relaxed );
+	stats.registeredReceiverFallbackDraws = s.propRegisteredFallbackDraws + s.propMemoFallbackDraws.load( std::memory_order_relaxed );
 	stats.detailOverflowDraws = s.propDetailOverflow;
 }
 void CLightingDX12::RegisterModelMeshMetadata( const DX12ModelMeshMetadata &metadata )
@@ -3664,24 +3691,43 @@ bool CLightingDX12::PrepareStaticPropDraw( uint64 meshToken, const SunReceiverDr
 		return true; // PrepareReceiverDraw installed disabled constants and a legal SRV.
 	const bool memoize = !s.propScopes.Count() && meshToken && !input.geometryStage && draw.layout && draw.indices && !r_shadowmap_prop_details.GetBool();
 	Impl::PropDrawMemo *memo = memoize ? &Impl::PropDrawMemoSlot( s.propDrawMemos, meshToken, draw.firstIndex, modelToWorld ) : nullptr;
-	if ( memo && memo->proof && memo->meshToken == meshToken && memo->lookupRevision == s.propLookupRevision.load( std::memory_order_relaxed ) &&
-		memo->drawsEpoch == s.propDrawsEpoch && memo->map == s.activeMap.load( std::memory_order_relaxed ) &&
-		memo->firstIndex == uint32(draw.firstIndex) && memo->indexCount == uint32(draw.indexCount) && memo->primitive == uint32(draw.primitive) &&
-		memo->indexOffset == draw.indexOffset && memo->indexIdentity == draw.indices->Identity() && memo->indexVersion == draw.indices->ContentVersion() &&
-		memo->positionInput < draw.layout->inputCount )
+	Impl::PropMeshMemo *meshMemo = memoize ? &s.propMeshMemos[Mix64HashFunctor()( meshToken ) % s.propMeshMemos.size()] : nullptr;
+	if ( meshMemo && meshMemo->reason && meshMemo->meshToken == meshToken && meshMemo->lookupRevision == s.propLookupRevision.load( std::memory_order_relaxed ) &&
+		meshMemo->map == s.activeMap.load( std::memory_order_relaxed ) )
 	{
-		const VertexInputDX12 &element = draw.layout->inputs[memo->positionInput];
-		const auto &stream = draw.streams[memo->positionSlot];
-		if ( element.semantic == memo->positionSemantic && !element.semanticIndex && element.inputSlot == memo->positionSlot &&
-			element.byteOffset == memo->positionOffset && uint32(element.format) == memo->positionFormat && stream.buffer &&
-			stream.buffer->Identity() == memo->vertexIdentity && stream.buffer->ContentVersion() == memo->vertexVersion &&
-			stream.byteOffset == memo->byteOffset && stream.firstVertex == memo->firstVertex && stream.vertexCount == memo->vertexCount &&
-			stream.repetitions == 1 && !memcmp( memo->pose, modelToWorld, sizeof(memo->pose) ) )
+		bool finite = true;
+		for ( int i = 0; i < 12; ++i ) finite = finite && std::isfinite( modelToWorld[i] );
+		++( finite ? s.propUnmatched : s.propMoved );
+		Impl::Bump( s.propMemoReasons[meshMemo->reason] );
+		if ( meshMemo->authored ) Impl::Bump( s.propMemoAuthoredDraws );
+		return true;
+	}
+	if ( memo && memo->meshToken == meshToken && memo->lookupRevision == s.propLookupRevision.load( std::memory_order_relaxed ) &&
+		memo->map == s.activeMap.load( std::memory_order_relaxed ) && !memcmp( memo->pose, modelToWorld, sizeof(memo->pose) ) )
+	{
+		if ( memo->negative )
 		{
-			if ( !s.EmitPropDraw( *memo->proof, memo->directory, modelToWorld, input ) ) return false;
-			s.propMemoDraws.store( s.propMemoDraws.load( std::memory_order_relaxed ) + 1, std::memory_order_relaxed );
-			if ( memo->authored ) s.propMemoAuthoredDraws.store( s.propMemoAuthoredDraws.load( std::memory_order_relaxed ) + 1, std::memory_order_relaxed );
+			++( memo->counter == 1 ? s.propMoved : memo->counter == 2 ? s.propUnmatched : s.propAmbiguous );
+			s.CountMemoDraw( *memo, memo->reason );
 			return true;
+		}
+		if ( memo->proof && memo->drawsEpoch == s.propDrawsEpoch &&
+			memo->firstIndex == uint32(draw.firstIndex) && memo->indexCount == uint32(draw.indexCount) && memo->primitive == uint32(draw.primitive) &&
+			memo->indexOffset == draw.indexOffset && memo->indexIdentity == draw.indices->Identity() && memo->indexVersion == draw.indices->ContentVersion() &&
+			memo->positionInput < draw.layout->inputCount )
+		{
+			const VertexInputDX12 &element = draw.layout->inputs[memo->positionInput];
+			const auto &stream = draw.streams[memo->positionSlot];
+			if ( element.semantic == memo->positionSemantic && !element.semanticIndex && element.inputSlot == memo->positionSlot &&
+				element.byteOffset == memo->positionOffset && uint32(element.format) == memo->positionFormat && stream.buffer &&
+				stream.buffer->Identity() == memo->vertexIdentity && stream.buffer->ContentVersion() == memo->vertexVersion &&
+				stream.byteOffset == memo->byteOffset && stream.firstVertex == memo->firstVertex && stream.vertexCount == memo->vertexCount &&
+				stream.repetitions == 1 )
+			{
+				if ( !s.EmitPropDraw( *memo->proof, memo->directory, modelToWorld, input ) ) return false;
+				s.CountMemoDraw( *memo, DX12_PROP_VISIBILITY_MAPPED );
+				return true;
+			}
 		}
 	}
 	const VertexInputDX12 *position = nullptr;
@@ -3741,6 +3787,20 @@ bool CLightingDX12::PrepareStaticPropDraw( uint64 meshToken, const SunReceiverDr
 	const auto finish = [&](DX12StaticPropVisibilityReason reason, bool accepted = true)
 	{
 		s.RecordPropDraw(meshToken,draw,metadata,receiver,position,flags,reason);
+		if ( memo && accepted && ( reason == DX12_PROP_VISIBILITY_AMBIGUOUS || reason == DX12_PROP_VISIBILITY_UNKNOWN_MODEL ||
+			reason == DX12_PROP_VISIBILITY_NON_STATIC_MODEL || reason == DX12_PROP_VISIBILITY_POSE_MISMATCH ||
+			reason == DX12_PROP_VISIBILITY_STATIC_MESH_UNREGISTERED ) )
+		{
+			*memo = {};
+			memo->meshToken = meshToken; memo->lookupRevision = s.propLookupRevision.load( std::memory_order_relaxed ); memo->map = s.activeMap.load();
+			memcpy( memo->pose, modelToWorld, sizeof(memo->pose) );
+			memo->negative = true; memo->reason = uint8(reason);
+			memo->counter = reason == DX12_PROP_VISIBILITY_AMBIGUOUS ? 3 : ( reason == DX12_PROP_VISIBILITY_POSE_MISMATCH || !validKey || meshRegistered ) ? 1 : 2;
+			memo->authored = metadata && metadata->value.staticPropModel; memo->registered = receiver != nullptr;
+		}
+		if ( meshMemo && accepted && !receiver && !meshRegistered &&
+			( reason == DX12_PROP_VISIBILITY_UNKNOWN_MODEL || reason == DX12_PROP_VISIBILITY_NON_STATIC_MODEL ) )
+			*meshMemo = { meshToken, s.propLookupRevision.load( std::memory_order_relaxed ), s.activeMap.load(), uint8(reason), metadata && metadata->value.staticPropModel };
 		return accepted;
 	};
 	if ( !meshToken ) return finish(DX12_PROP_VISIBILITY_MISSING_MESH_TOKEN);
@@ -3880,7 +3940,9 @@ bool CLightingDX12::PrepareViewTables( LightingViewStateDX12 &scope, bool receiv
 	const uint32 counts[4] = { view.lightCount, view.tileCount, view.tileIndexCount, view.tileCount };
 	const uint32 sizes[4] = { sizeof( RuntimeShadowLightGpu ), 8, 4, 16 };
 	const bool bindVisibility = receiverVisibility && s.highresMap;
-	if ( scope.fence != fence || scope.heap != heapGeneration || scope.cheapAuxiliary != cheapAuxiliary || scope.receiverVisibility != bindVisibility )
+	// A table built with the receiver-visibility descriptors also serves a draw that does not read them (the volume
+	// draw): rebuilding it there, and again for the next receiver, copied the whole table twice per frame.
+	if ( scope.fence != fence || scope.heap != heapGeneration || scope.cheapAuxiliary != cheapAuxiliary || ( bindVisibility && !scope.receiverVisibility ) )
 	{
 		scope.cheapAuxiliary = cheapAuxiliary;
 		scope.table = pipeline.AllocateTransientResources( DX12_LIGHTING_RESOURCE_TABLE_COUNT, fence );

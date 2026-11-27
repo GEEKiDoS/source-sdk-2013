@@ -142,6 +142,9 @@ public:
 		UINT rowsOffset = 0, rowsMask = 0;
 		const void *nativeData[16] = {};
 		uint32_t nativeSizes[16] = {};
+		// Leading bytes of nativeData a draw actually reads, 0 = all of nativeSizes. A rigid draw reads one bone row of the
+		// 2,544-byte bone block; the rest of its upload slice stays unwritten.
+		uint32_t nativeCopyBytes[16] = {};
 		uint64_t nativeVersions[16] = {};
 		bool nativeStage[2] = {};
 		uint8_t nativeCBufferMask[2] = { 0xff, 0xff };
@@ -426,7 +429,7 @@ private:
 	// Typed-null space-6 table for draws without screen-space inputs; rebuilt per recording fence / heap generation.
 	bool PrepareScreenSpaceNullTable( uint64_t nRetireFence );
 	bool AllocateUploadLocked( const void *pData, size_t nBytes, size_t nAllocationBytes, size_t nAlignment, uint64_t nRetireFence, D3D12_GPU_VIRTUAL_ADDRESS &nGpuAddress, ID3D12Resource **ppSource, size_t *pSourceOffset, const uint32_t *pSwapOffsets, size_t nSwapCount, size_t nVertexStride, unsigned char **ppMapped = nullptr );
-	bool CaptureConstant( CCommandRecorderDX12 *list, UINT slot, const void *source, size_t bytes, uint64_t fence, const BindingInputDX12 &input );
+	bool CaptureConstant( CCommandRecorderDX12 *list, UINT slot, const void *source, size_t bytes, size_t copyBytes, uint64_t fence, const BindingInputDX12 &input );
 	uint64_t m_nCaptureFence = 0;
 	UINT m_nCaptureRemaining = 0;
 	void RetainGeometryLocked( ID3D12Resource *pResource, uint64_t nRetireFence );

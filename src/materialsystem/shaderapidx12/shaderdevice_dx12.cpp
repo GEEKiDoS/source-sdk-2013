@@ -1764,9 +1764,9 @@ void CCommandRecorderDX12::Replay( ID3D12GraphicsCommandList *list, ID3D12Device
 			break;
 		case Op::UploadConstant:
 		{
-			DrawModelRowsDX12 *rows; UINT rowOffset, mask, slot, bytes;
-			get( rows ); get( rowOffset ); get( mask ); get( slot ); get( bytes );
-			const UINT padded = ( bytes + 255 ) & ~255u;
+			DrawModelRowsDX12 *rows; UINT rowOffset, mask, slot, bytes, reserve;
+			get( rows ); get( rowOffset ); get( mask ); get( slot ); get( bytes ); get( reserve );
+			const UINT padded = ( reserve + 255 ) & ~255u;
 			memcpy( constants.mapped, p, bytes );
 			if ( rows )
 			{
@@ -1774,7 +1774,7 @@ void CCommandRecorderDX12::Replay( ID3D12GraphicsCommandList *list, ID3D12Device
 				for ( UINT i=0; i<7; ++i ) if ( mask & (1u << i) )
 					memcpy( constants.mapped + rowOffset + i*16, resolved[i], 16 );
 			}
-			if ( padded != bytes ) memset( constants.mapped + bytes, 0, padded - bytes );
+			if ( bytes == reserve && padded != bytes ) memset( constants.mapped + bytes, 0, padded - bytes );
 			constants.addresses[slot] = constants.cursor;
 			constants.sizes[slot] = padded;
 			constants.mapped += padded; constants.cursor += padded;
