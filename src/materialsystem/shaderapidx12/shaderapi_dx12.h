@@ -692,6 +692,9 @@ public:
 	struct DrawStatsDX12
 	{
 		uint64_t draws = 0, memoHits = 0, shadowDraws = 0, casterInstances = 0, casterInstancedDraws = 0;
+		// Draws and triangles submitted by pass kind: 0 shadow maps, 1 depth prepass, 2 colour, 3 additive relight
+		// (the second pass of two-pass lighting), 4 motion vectors and the contact-depth replay.
+		uint64_t passDraws[5]{}, passTriangles[5]{};
 		// Queue submissions inside BeginFrame..EndFrame (sum and per-frame maximum) and texture upload bytes.
 		uint64_t submits = 0, maxFrameSubmits = 0, textureUploadBytes = 0, prepassReadOnlyDraws = 0;
 		// Depth-prepass draws that ran without a pixel stage / with their material pixel stage.
@@ -886,7 +889,7 @@ private:
 	void BeginViewModelContacts( bool reuseMainDepth ) override;
 	void EndViewModelContacts() override;
 	void PrepassPropCapture( uint32 slot, uint32 epoch, bool begin, bool verify ) override;
-	void PrepassPropReplay( const uint32 *slots, uint32 count, uint32 epoch ) override;
+	void PrepassPropReplay( const uint32 *slots, uint32 count ) override;
 	const volatile uint32 *PrepassPropStatus() override;
 	void PrepassPropFlush() override;
 
@@ -1017,7 +1020,7 @@ private:
 	uint64 PropPrepassStamp() const;
 	void CapturePropPrepassDraw( const VertexBindingDX12 ( &streams )[16], CIndexBufferDX12 *indices, size_t indexOffset, MaterialPrimitiveType_t primitive, int firstIndex, int indexCount, bool meshStreams, uint64 meshToken, const CMeshDX12 *mesh );
 	void ReplayPropPrepassCapture( uint32 slot, uint32 epoch, bool begin, bool verify );
-	void ReplayPropPrepass( const uint32 *slots, uint32 count, uint32 epoch );
+	void ReplayPropPrepass( const uint32 *slots, uint32 count );
 	void ReplayPropPrepassDraw( PropPrepassSlotDX12 &slot, const PropPrepassDrawDX12 &draw );
 	// Private contact depth (section 3): typeless R24G8 copy of the scene depth at the bracket's scene shape.
 	struct ContactDepthDX12

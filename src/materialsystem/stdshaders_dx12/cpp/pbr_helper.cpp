@@ -61,6 +61,9 @@ ConVar r_pbr_light_passes( "r_pbr_light_passes", "1", FCVAR_ARCHIVE,
 	"additive depth-EQUAL pass for the sun, realtime local lights and projected lights. Each pass keeps far fewer registers "
 	"live than the single pass. 0 = single pass, 1 = models and world, 2 = models only, 3 = world only, "
 	"4 = models and world except infected. r_shadowmap_debug views always use the single pass", true, 0, true, 4 );
+ConVar r_pbr_light_passes_distance( "r_pbr_light_passes_distance", "1024", FCVAR_ARCHIVE,
+	"With two-pass lighting, a rigid model farther than this many units from the eye shades in the single pass instead: it covers "
+	"few pixels, so the split saves little there and costs one more draw of its geometry. 0 = split at any distance", true, 0, false, 0 );
 // Runtime NMS controls are owned by the client so changing them follows the same material
 // transaction and static-combo refresh path as mat_pbr_override. client.dll registers them
 // after this DLL is loaded, so a reference bound during static initialization would stay on
@@ -1399,7 +1402,17 @@ void DrawPBR( CBaseVSShaderDX12 *pShader, IMaterialVar **params, IShaderDynamicA
 	static ConVarRef r_contactshadows_debug( "r_contactshadows_debug" );
 	const int mode = r_pbr_light_passes.GetInt();
 	const bool singlePassLeaf = pContextData->m_bMatteLeaf && r_pbr_lean_lighting.GetBool() && r_pbr_leaf_lighting.GetBool();
-	const bool splitModel = mode == 1 || mode == 2 || ( mode == 4 && !pContextData->m_bInfected );
+	bool splitModel = mode == 1 || mode == 2 || ( mode == 4 && !pContextData->m_bInfected );
+	const float splitDistance = r_pbr_light_passes_distance.GetFloat();
+	if ( splitModel && splitDistance > 0.0f && pContextData->m_bModel && pShaderAPI && pShaderAPI->GetCurrentNumBones() == 0 )
+	{
+		// GetMatrix returns the transpose: the model origin is its last row.
+		float model[16], eye[3];
+		pShaderAPI->GetMatrix( MATERIAL_MODEL, model );
+		pShaderAPI->GetWorldSpaceCameraPosition( eye );
+		const float x = model[12] - eye[0], y = model[13] - eye[1], z = model[14] - eye[2];
+		splitModel = x * x + y * y + z * z <= splitDistance * splitDistance;
+	}
 	const bool lightPasses = !singlePassLeaf && ( pContextData->m_bModel ? splitModel : ( mode == 1 || mode == 3 || mode == 4 ) && DX12HighresMap() ) &&
 		!( r_shadowmap_debug.IsValid() && r_shadowmap_debug.GetInt() != 0 ) &&
 		!( r_contactshadows_debug.IsValid() && r_contactshadows_debug.GetBool() );

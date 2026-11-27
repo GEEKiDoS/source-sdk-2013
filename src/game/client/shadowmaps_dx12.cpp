@@ -4566,6 +4566,71 @@ IVEfx *ShadowMapsDX12_WrapEffects( IVEfx *engine )
 	g_PropDecalEfx.m_pEngine = engine;
 	return &g_PropDecalEfx;
 }
+// r_dx12_prop_lod_report: what the static props of one frame's colour pass cost in triangles, by model, and what
+// level of detail each prop used. Recorded by the route below, so a prop replay cvar must be on.
+struct PropLodReportRow_t
+{
+	const model_t *model;
+	const studiohwdata_t *hardware;
+	int props[8];
+};
+static CUtlVector<PropLodReportRow_t> g_PropLodReport;
+static int g_PropLodReportFrame = -1;
+static int PropLodTriangles( const studiohwdata_t *hw, int lod )
+{
+	int triangles = 0;
+	const studiomeshdata_t *meshes = hw->m_pLODs[lod].m_pMeshData;
+	for ( int mesh = 0; meshes && mesh < hw->m_NumStudioMeshes; ++mesh )
+		for ( int group = 0; group < meshes[mesh].m_NumGroup; ++group )
+		{
+			const studiomeshgroup_t &strips = meshes[mesh].m_pMeshGroup[group];
+			for ( int strip = 0; strip < strips.m_NumStrips; ++strip )
+				triangles += ( strips.m_pStripData[strip].flags & OptimizedModel::STRIP_IS_TRISTRIP ) ? MAX( strips.m_pStripData[strip].numIndices - 2, 0 ) : strips.m_pStripData[strip].numIndices / 3;
+		}
+	return triangles;
+}
+static void PrintPropLodReport()
+{
+	struct Line_t { int row, drawn; };
+	CUtlVector<Line_t> lines;
+	int props = 0, drawn = 0, coarsest = 0, singleProps = 0, singleDrawn = 0;
+	FOR_EACH_VEC( g_PropLodReport, i )
+	{
+		const PropLodReportRow_t &row = g_PropLodReport[i];
+		const studiohwdata_t *hw = row.hardware;
+		Line_t line = { i, 0 };
+		for ( int lod = 0; lod < 8; ++lod )
+		{
+			if ( !row.props[lod] ) continue;
+			line.drawn += row.props[lod] * PropLodTriangles( hw, lod );
+			props += row.props[lod];
+			coarsest += row.props[lod] * PropLodTriangles( hw, hw->m_NumLODs - 1 );
+			if ( hw->m_NumLODs - hw->m_RootLOD <= 1 ) singleProps += row.props[lod];
+		}
+		if ( hw->m_NumLODs - hw->m_RootLOD <= 1 ) singleDrawn += line.drawn;
+		drawn += line.drawn;
+		lines.AddToTail( line );
+	}
+	lines.Sort( []( const Line_t *a, const Line_t *b ) { return b->drawn - a->drawn; } );
+	Msg( "Static props in the colour pass: %d props of %d models, %d triangles; %d if every prop used its coarsest level. Models with a single level: %d props, %d triangles.\n",
+		props, g_PropLodReport.Count(), drawn, coarsest, singleProps, singleDrawn );
+	for ( int i = 0; i < MIN( lines.Count(), 25 ); ++i )
+	{
+		const PropLodReportRow_t &row = g_PropLodReport[lines[i].row];
+		const studiohwdata_t *hw = row.hardware;
+		char used[96] = "";
+		for ( int lod = 0; lod < 8; ++lod )
+			if ( row.props[lod] ) V_snprintf( used + V_strlen( used ), sizeof( used ) - V_strlen( used ), " L%d:%d", lod, row.props[lod] );
+		Msg( "  %8d triangles |%s | levels %d (root %d), level 0 %d triangles, coarsest %d | %s\n", lines[i].drawn, used, hw->m_NumLODs, hw->m_RootLOD,
+			PropLodTriangles( hw, hw->m_RootLOD ), PropLodTriangles( hw, hw->m_NumLODs - 1 ), modelinfo->GetModelName( row.model ) );
+	}
+	g_PropLodReport.RemoveAll();
+}
+CON_COMMAND( r_dx12_prop_lod_report, "Lists the static props of the next frame's colour pass by model: triangles drawn, the level of detail each prop used and how many levels the model has. Needs r_dx12_prop_color_replay 1." )
+{
+	g_PropLodReport.RemoveAll();
+	g_PropLodReportFrame = gpGlobals->framecount + 1;
+}
 PropPrepassRoute_t ShadowMapsDX12_PropPrepassRoute( IClientRenderable *renderable, IMatRenderContext *context, bool colour, uint32 &slot, uint32 &epoch )
 {
 	static const volatile uint32 *status = NULL;
@@ -4606,6 +4671,19 @@ PropPrepassRoute_t ShadowMapsDX12_PropPrepassRoute( IClientRenderable *renderabl
 	if ( lod >= 0 ) lod = clamp( lod, hw->m_RootLOD, hw->m_NumLODs - 1 );
 	else lod = MAX( hw->GetLODForMetric( hw->LODMetric( context->ComputePixelWidthOfSphere( prop.authored.m_Origin, 0.5f ) ) ), hw->m_RootLOD );
 	if ( lod < 0 || lod > 7 ) { ++counts[4]; return PROP_PREPASS_ENGINE; }
+	if ( colour && gpGlobals->framecount == g_PropLodReportFrame )
+	{
+		int found = -1;
+		FOR_EACH_VEC( g_PropLodReport, i ) if ( g_PropLodReport[i].hardware == hw ) { found = i; break; }
+		if ( found < 0 )
+		{
+			PropLodReportRow_t row = { renderable->GetModel(), hw, {} };
+			found = g_PropLodReport.AddToTail( row );
+		}
+		++g_PropLodReport[found].props[lod];
+	}
+	else if ( g_PropLodReport.Count() && gpGlobals->framecount > g_PropLodReportFrame )
+		PrintPropLodReport();
 	// A dynamic light gives the prop engine lights, which selects another vertex shader variant in the colour pass.
 	static int dlightFrame = -1, dlightCount = 0;
 	static dlight_t *dlights[MAX_DLIGHTS];
@@ -4633,8 +4711,13 @@ PropPrepassRoute_t ShadowMapsDX12_PropPrepassRoute( IClientRenderable *renderabl
 		if ( hit ) ++prop.decals;
 	}
 	slot = ( ( prop.ordinal * 8 + lod ) << 1 ) | ( colour ? 1u : 0u );
-	// The fog mode selects the vertex shader variant too (DOWATERFOG): a capture made under another mode is not replayed.
-	epoch = ( ( g_PropPrepassEpoch + ( colour ? prop.decals : 0u ) ) << 2 ) | ( uint32( context->GetFogMode() ) & 3u );
+	// A capture is not replayed once something that selected its shader variants changed: the fog mode (DOWATERFOG),
+	// and which side of r_pbr_light_passes_distance the prop is on (two-pass or single-pass lighting; the shader
+	// applies the same test to the model origin).
+	static ConVarRef splitDistance( "r_pbr_light_passes_distance" );
+	const float split = splitDistance.IsValid() ? splitDistance.GetFloat() : 0.0f;
+	const uint32 nearSide = split > 0.0f && prop.authored.m_Origin.DistToSqr( CurrentViewOrigin() ) <= split * split ? 4u : 0u;
+	epoch = ( ( g_PropPrepassEpoch + ( colour ? prop.decals : 0u ) ) << 3 ) | nearSide | ( uint32( context->GetFogMode() ) & 3u );
 	const uint32 ready = epoch + 1, published = status[slot];
 	if ( published == ( ready | 0x80000000u ) ) { ++counts[6]; return PROP_PREPASS_ENGINE; }
 	if ( published != ready ) { ++counts[1]; return PROP_PREPASS_CAPTURE; }

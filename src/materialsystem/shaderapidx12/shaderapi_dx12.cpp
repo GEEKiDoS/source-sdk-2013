@@ -1436,6 +1436,12 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		return;
 	++m_nFrameDrawCount;
 	++m_DrawStats.draws;
+	if ( !m_CasterEmit.active ) // a batched shadow caster was counted when it was submitted, not when its batch is emitted
+	{
+		const int pass = shadowPass ? 0 : depthPrepass ? 1 : MotionPassActive() || m_ScreenSpace.contactReplay ? 4 : AdditiveRelightSnapshot() ? 3 : 2;
+		++m_DrawStats.passDraws[pass];
+		m_DrawStats.passTriangles[pass] += primitive == MATERIAL_TRIANGLES ? indexCount / 3 : primitive == MATERIAL_TRIANGLE_STRIP ? MAX( indexCount - 2, 0 ) : 0;
+	}
 	if ( shadowPass && !m_CasterEmit.active )
 		++m_DrawStats.shadowDraws;
 	const bool indexed = primitive != MATERIAL_POINTS;
@@ -6075,6 +6081,10 @@ void CShaderAPIDX12::EndFrame()
 			Msg( "ShaderAPIDX12 stats/frame: draws %.1f memoHits %.1f srvTableHits %.1f srvTableCopies %.1f constHits %.1f constUploads %.1f transientConst %.1f rootCbvSets %.1f rootTableSets %.1f rootSrvSets %.1f shadowDraws %.1f casterInstances %.1f casterInstancedDraws %.1f\n",
 			    m_DrawStats.draws / n, m_DrawStats.memoHits / n, ( p.srvTableHits + binds( CCommandRecorderDX12::SrvHits ) ) / n, binds( CCommandRecorderDX12::SrvCopies ) / n, p.constantHits / n, p.constantUploads / n, p.transientConstants / n, binds( CCommandRecorderDX12::Cbvs ) / n, binds( CCommandRecorderDX12::Tables ) / n, binds( CCommandRecorderDX12::Srvs ) / n,
 			    m_DrawStats.shadowDraws / n, m_DrawStats.casterInstances / n, m_DrawStats.casterInstancedDraws / n );
+			Msg( "ShaderAPIDX12 triangles/frame (draws): shadow %.0f (%.0f) prepass %.0f (%.0f) colour %.0f (%.0f) relight %.0f (%.0f) motion+contact %.0f (%.0f)\n",
+			    m_DrawStats.passTriangles[0] / n, m_DrawStats.passDraws[0] / n, m_DrawStats.passTriangles[1] / n, m_DrawStats.passDraws[1] / n,
+			    m_DrawStats.passTriangles[2] / n, m_DrawStats.passDraws[2] / n, m_DrawStats.passTriangles[3] / n, m_DrawStats.passDraws[3] / n,
+			    m_DrawStats.passTriangles[4] / n, m_DrawStats.passDraws[4] / n );
 			Msg( "ShaderAPIDX12 frame sync/frame: submits %.2f (max %llu) psoCreates %.2f textureUploadMiB %.2f prepassReadOnlyDraws %.1f prepassNullPS %.1f prepassShaded %.1f motionStaticSkips %.1f psoBinds %.1f rootSigBinds %.1f heapBinds %.1f\n",
 			    m_DrawStats.submits / n, static_cast<unsigned long long>( m_DrawStats.maxFrameSubmits ), m_Pipeline.TakeCreatedPipelines() / n,
 			    m_DrawStats.textureUploadBytes / n / ( 1024.0 * 1024.0 ), m_DrawStats.prepassReadOnlyDraws / n,

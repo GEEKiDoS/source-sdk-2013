@@ -516,6 +516,15 @@ like Source's flashlight pass: A the single pass, B the baked/material pass, C t
 static combo `LIGHTPASS` 0/1/2 of `pbr_model_ps51` / `pbr_world_ps51` (and its highres, early-depth and prepass twins).
 Mode 4 (low-tier preset) keeps the split for world and ordinary models, but selects A for
 infected materials: the same lighting with one fewer skinned colour draw per body part.
+`r_pbr_light_passes_distance` (`FCVAR_ARCHIVE` default 1024, 0 = no limit) keeps the split for rigid models within that
+distance of the eye and draws A for the rest: the split trades one more draw of the geometry (and its CPU and driver
+cost) for cheaper pixels, and a distant model covers few pixels. The world and skinned models always follow the mode.
+Measured on the GTX 1050 at 1080p (GPU ms, split everywhere / beyond 1024 units single / single everywhere): a
+prop-heavy custom map view with about 1 M triangles per pass 88.4 / 79.9 / 90.2 on the Ultra settings and
+39.0 / 37.4 / 34.0 on the low tier; retail c5m3 with 0.3-0.5 M triangles per pass 54.2 / 53.6 / 60.9 on Ultra and
+22.9 / 21.2 / 20.5 on the low tier. At the custom view it also removes 660 of 4,760 draws and, with prop replay on,
+1.2 ms of render-thread and 1.8 ms of driver-thread CPU (i5-9400F). The client's prop replay keys its captures on the
+same test (`ShadowMapsDX12_PropPrepassRoute`), so a prop is re-captured when it crosses the distance.
 Each draw renders A, or B then C (`Draw( false )` skips the others, so the cvar applies per draw without a re-snapshot):
 - B is the single pass without `PBR_GatherDirect`, `PBR_LocalLights`, the folded local ambient and `PBR_ProjectedSpots`,
   and writes every target A writes (depth, alpha, G-buffer, stencil).

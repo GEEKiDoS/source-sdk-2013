@@ -177,7 +177,7 @@ void CShaderAPIDX12::ExecuteScreenSpacePacket( ScreenSpacePacketDX12 *pPacket )
 	case ScreenSpaceEndViewModelContacts: ReplayEndViewModelContacts(); break;
 	case ScreenSpacePropCaptureBegin: ReplayPropPrepassCapture( pPacket->slot, pPacket->epoch, true, pPacket->flag ); break;
 	case ScreenSpacePropCaptureEnd: ReplayPropPrepassCapture( pPacket->slot, pPacket->epoch, false, pPacket->flag ); break;
-	case ScreenSpacePropReplay: ReplayPropPrepass( pPacket->slots.data(), uint32( pPacket->slots.size() ), pPacket->epoch ); break;
+	case ScreenSpacePropReplay: ReplayPropPrepass( pPacket->slots.data(), uint32( pPacket->slots.size() ) ); break;
 	case ScreenSpacePropFlush: InvalidatePropPrepass(); break;
 	default: break;
 	}
@@ -290,13 +290,12 @@ void CShaderAPIDX12::PrepassPropCapture( uint32 slot, uint32 epoch, bool begin, 
 	EnqueueScreenSpacePacket( packet );
 }
 
-void CShaderAPIDX12::PrepassPropReplay( const uint32 *slots, uint32 count, uint32 epoch )
+void CShaderAPIDX12::PrepassPropReplay( const uint32 *slots, uint32 count )
 {
 	if ( !count )
 		return;
 	ScreenSpacePacketDX12 *packet = ScreenSpacePacket( ScreenSpacePropReplay );
 	packet->slots.assign( slots, slots + count );
-	packet->epoch = epoch;
 	EnqueueScreenSpacePacket( packet );
 }
 

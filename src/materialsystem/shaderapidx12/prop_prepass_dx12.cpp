@@ -384,7 +384,7 @@ void CShaderAPIDX12::ReplayPropPrepassDraw( PropPrepassSlotDX12 &slot, const Pro
 //-----------------------------------------------------------------------------
 // Purpose: Draws the captured draws of the listed slots (one pass per list), then puts back the state the engine set
 //-----------------------------------------------------------------------------
-void CShaderAPIDX12::ReplayPropPrepass( const uint32 *slots, uint32 count, uint32 epoch )
+void CShaderAPIDX12::ReplayPropPrepass( const uint32 *slots, uint32 count )
 {
 	PropPrepassDX12 &props = m_PropPrepass;
 	if ( !count || !props.status || !m_pDevice )
@@ -419,14 +419,16 @@ void CShaderAPIDX12::ReplayPropPrepass( const uint32 *slots, uint32 count, uint3
 	for ( uint32 i = 0; i < count; ++i )
 	{
 		PropPrepassSlotDX12 *stored = slots[i] < props.slots.size() ? props.slots[slots[i]].get() : nullptr;
-		if ( stored && stored->ready && stored->epoch == epoch && stored->stamp != stamp )
+		if ( stored && stored->ready && stored->stamp != stamp )
 		{
 			stored->ready = false;
 			props.status[slots[i]].store( 0, std::memory_order_relaxed );
 		}
-		if ( !stored || !stored->ready || stored->epoch != epoch )
+		// The capture's epoch is not compared: one made under another epoch since the client chose this slot (the prop
+		// crossed the lighting split distance, the fog mode changed, a decal landed) is still a valid draw of the prop.
+		if ( !stored || !stored->ready )
 		{
-			// The client read a status this thread has since withdrawn: the prop has no prepass depth this frame.
+			// The client read a status this thread has since withdrawn: the prop is not drawn in this pass this frame.
 			++m_DrawStats.prepassPropMisses;
 			continue;
 		}

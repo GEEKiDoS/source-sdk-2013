@@ -5192,7 +5192,6 @@ static void DrawOpaqueRenderables_DrawStaticProps( CClientRenderablesList::CEntr
 	const bool bPropColour = s_bOpaqueColourPass && !bContactDepthReplay;
 	IShaderAPIDX12ScreenSpace *pPropReplay = ( s_bOpaqueDepthPrepass || bPropColour ) && DepthMode == DEPTH_MODE_NORMAL ? ScreenSpaceDX12_DepthPrepass() : nullptr;
 	CUtlVectorFixedGrowable< uint32, 1024 > replaySlots;
-	uint32 replayEpoch = 0;
 	CMatRenderContextPtr pRenderContext( materials );
 
 	for( CClientRenderablesList::CEntry *itEntity = pEntitiesBegin; itEntity < pEntitiesEnd; ++ itEntity )
@@ -5225,13 +5224,6 @@ static void DrawOpaqueRenderables_DrawStaticProps( CClientRenderablesList::CEntr
 			const PropPrepassRoute_t route = ShadowMapsDX12_PropPrepassRoute( pProp, pRenderContext, bPropColour, slot, epoch );
 			if ( route == PROP_PREPASS_REPLAY )
 			{
-				// One list per epoch: a cvar change during the loop starts captures over.
-				if ( replaySlots.Count() && epoch != replayEpoch )
-				{
-					pPropReplay->PrepassPropReplay( replaySlots.Base(), replaySlots.Count(), replayEpoch );
-					replaySlots.RemoveAll();
-				}
-				replayEpoch = epoch;
 				replaySlots.AddToTail( slot );
 				continue;
 			}
@@ -5255,7 +5247,7 @@ static void DrawOpaqueRenderables_DrawStaticProps( CClientRenderablesList::CEntr
 	if ( numScheduled )
 		staticpropmgr->DrawStaticProps( pStatics, numScheduled, DepthMode, vcollide_wireframe.GetBool() );
 	if ( replaySlots.Count() )
-		pPropReplay->PrepassPropReplay( replaySlots.Base(), replaySlots.Count(), replayEpoch );
+		pPropReplay->PrepassPropReplay( replaySlots.Base(), replaySlots.Count() );
 }
 
 static void DrawOpaqueRenderables_Range( CClientRenderablesList::CEntry *pEntitiesBegin, CClientRenderablesList::CEntry *pEntitiesEnd, ERenderDepthMode DepthMode, bool bSkipNPCs = false )
