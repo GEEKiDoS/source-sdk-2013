@@ -5317,6 +5317,9 @@ void CShaderAPIDX12::ShutdownDeviceResources()
 {
 	SetShaderPrecacheAccepting( false );
 	InvalidatePropPrepass();
+	// Ends the generation thread: a running thread keeps this module loaded (the CRT pins it), and the statics would
+	// then be destroyed at process exit, after dxcompiler.dll is gone.
+	m_PropLods.reset();
 	m_pBoundMaterial = nullptr;
 	m_pBoundMaterialPage = nullptr;
 	ProcessPendingTextureDeletes();
@@ -6096,6 +6099,9 @@ void CShaderAPIDX12::EndFrame()
 				    static_cast<unsigned long long>( m_DrawStats.prepassPropMismatches[0] ), static_cast<unsigned long long>( m_DrawStats.prepassPropMismatches[1] ),
 				    static_cast<unsigned long long>( m_DrawStats.prepassPropMismatches[2] ), static_cast<unsigned long long>( m_DrawStats.prepassPropMismatches[3] ),
 				    m_PropPrepass.reasons[0], m_PropPrepass.reasons[1], m_PropPrepass.reasons[2], m_PropPrepass.reasons[3], m_PropPrepass.reasons[4], m_PropPrepass.reasons[5], m_PropPrepass.reasons[6], m_PropPrepass.reasons[7] );
+			if ( m_DrawStats.prepassPropLodDraws )
+				Msg( "ShaderAPIDX12 prop LOD/frame: draws %.1f triangles %.0f -> %.0f\n", m_DrawStats.prepassPropLodDraws / n,
+				    m_DrawStats.prepassPropLodTriangles[0] / n, m_DrawStats.prepassPropLodTriangles[1] / n );
 			Msg( "ShaderAPIDX12 upload pool: pages %llu capacityBytes %llu bufferBytes %llu | window allocations %llu alignedBytes %llu peakFrameAlignedBytes %llu newPages %llu trimmedPages %llu trimmedBufferBytes %llu | newestFrame allocations %llu alignedBytes %llu newPages %llu\n",
 			    static_cast<unsigned long long>( p.uploadPoolPages ), static_cast<unsigned long long>( p.uploadPoolCapacityBytes ), static_cast<unsigned long long>( p.uploadPoolBufferBytes ),
 			    static_cast<unsigned long long>( p.uploadAllocations ), static_cast<unsigned long long>( p.uploadBytes ), static_cast<unsigned long long>( p.uploadPeakFrameBytes ),

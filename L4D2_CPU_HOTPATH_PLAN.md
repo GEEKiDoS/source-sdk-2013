@@ -503,6 +503,50 @@ single pass:
 - Largest single settings at the view on Ultra at 1080p (88 ms): full instead of lean lighting 23 ms, shadow maps
   19.5 ms, SSR and volumetrics 12 ms, shadow filtering 4.6 ms, four instead of one realtime light 3.4 ms.
 
+### Generated levels of detail for props (2026-11-28, experimental, off by default)
+
+`r_dx12_prop_autolod <pixels>` (0 = off) gives replayed static props levels of detail the models do not ship.
+It needs both replays on (`r_dx12_prop_prepass_replay 1; r_dx12_prop_color_replay 1`).
+
+- A level is a shorter index list over the prop's own vertices (`prop_lod_dx12.cpp`, meshoptimizer 0.22 in
+  `src/thirdparty/meshoptimizer`), so baked vertex lighting and the receiver's triangle records stay valid. Three
+  levels per mesh, at 0.5%, 1.5% and 4% of the mesh's extent; the simplifier reports each level's real error and
+  replay draws the coarsest one whose error stays under the cvar's pixel count at the prop.
+- Generation starts when a prop is first captured, not at map load (the renderer only learns which meshes are props
+  when they are drawn), runs on a worker thread and is cached under `%LOCALAPPDATA%\SourceDX12\proplod` by the hash
+  of the geometry. The prop is drawn in full until its levels arrive. zc1_m1 generates about 150 meshes; 482
+  cached meshes take 3.9 MB.
+- The client decides both passes of a prop together and asks for a level only when the prepass and the colour pass
+  are both replayed that frame: the colour pass tests depth-equal against the prepass.
+- Alpha-tested materials (foliage cards) are left alone unless `r_dx12_prop_autolod_alphatest 1`.
+- Shadow-map passes and the engine's own draws still use the full mesh.
+- The generation thread must end at device shutdown (`ShutdownDeviceResources`): the CRT pins the module while a
+  thread of it runs, the engine's unload then does nothing, and the statics die at process exit after
+  `dxcompiler.dll` is gone (abort in `IDxcUtils::Release`).
+
+| zc1_m1 view, Ultra, GTX 1050 | Prepass triangles | Colour triangles | GPU ms at 1080p | GPU ms at 640x480 |
+|---|---:|---:|---:|---:|
+| Off | 1,042 k | 1,208 k | 78.4 / 78.1 | 25.3 / 25.3 |
+| 1 px, solid props | 966 k | 1,131 k | 78.1 | 25.1 |
+| 4 px, solid props | 803 k | 969 k | 78.0 | 24.9 |
+| 1 px, foliage too | 897 k | 1,063 k | 78.3 | 24.8 |
+| 4 px, foliage too | 626 k | 791 k | 77.5 | 24.7 |
+| `r_drawstaticprops 0` | 178 k | 251 k | 60.1 | |
+
+(Triangle columns are the 1080p run; at 640x480 the same settings reach 749 k / 895 k at 1 px and 501 k / 647 k at
+4 px with foliage.)
+
+- **Triangle count is not what the props cost.** Dropping 40% of the main view's triangles saves 0.9 ms of 78;
+  removing the props saves 18 ms. The depth prepass stays at 3.5-3.7 ms throughout. The cost is in the pixels the
+  props cover (opaque model pass 22 ms; without props the world pass grows by 8 ms to shade the same pixels).
+  The "no levels of detail" finding above explains the triangle count, not the GPU time.
+- CPU is unchanged: the draw count is the same.
+- `test_3_2.dem`, both queue modes, 4 px with foliage and verify on: 218 draws per frame use a level
+  (104 k -> 38 k triangles), 0 verify differences, 0 misses.
+- Screenshots at 640x480, scene crop against full detail, pixels off by more than 12 of 255: 0.15% at 1 px (0.12%
+  at 0.5 px, so mostly frame-to-frame change: viewmodel sway, fog), 1.1% at 4 px, 3.0% at 4 px with foliage, where
+  the difference follows the tree crowns and the truss.
+
 ### Retail baseline (2026-11-28)
 
 `zc_retail.py <label> <retail|port> <w> <h>` runs the Steam install or the port to the same camera position and

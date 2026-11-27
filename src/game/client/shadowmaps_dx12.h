@@ -321,11 +321,13 @@ void ShadowMapsDX12_PrepareStaticPropReceivers();
 // Replay of static-prop draws (experimental): the main view's opaque prepass (r_dx12_prop_prepass_replay) and the
 // colour pass after it (r_dx12_prop_color_replay). For one registered prop in that pass: ENGINE submits it through
 // the engine as before, REPLAY adds `slot` to the list for IShaderAPIDX12ScreenSpace::PrepassPropReplay, CAPTURE and
-// VERIFY bracket a single-prop engine draw with PrepassPropCapture( slot, epoch, ..., verify ).
+// VERIFY bracket a single-prop engine draw with PrepassPropCapture( slot.slot, epoch, ..., verify ). Both passes of
+// a prop are decided together once per frame; slot.pixelsPerUnit is non-zero only when both are replayed.
 class IMatRenderContext;
 class IVEfx;
+struct DX12PropReplaySlot;
 enum PropPrepassRoute_t { PROP_PREPASS_ENGINE, PROP_PREPASS_REPLAY, PROP_PREPASS_CAPTURE, PROP_PREPASS_VERIFY };
-PropPrepassRoute_t ShadowMapsDX12_PropPrepassRoute( IClientRenderable *renderable, IMatRenderContext *context, bool colour, uint32 &slot, uint32 &epoch );
+PropPrepassRoute_t ShadowMapsDX12_PropPrepassRoute( IClientRenderable *renderable, IMatRenderContext *context, bool colour, DX12PropReplaySlot &slot, uint32 &epoch );
 // Returns the interface the client places decals through; it notes decal positions for the colour replay.
 IVEfx *ShadowMapsDX12_WrapEffects( IVEfx *engine );
 

@@ -318,6 +318,12 @@ struct StaticPropReceiverPose
 	uint32 ordinal, publishedGeneration;
 	StaticPropLump_t authored;
 	uint32 decalSeen, decals; // colour replay: g_PropDecalSerial at this prop's last check, decals that landed near it
+	// Replay routing of the frame's two passes (0 depth prepass, 1 colour), decided together on first use: a generated
+	// level of detail is only requested when both are replayed, since they must draw the same triangles.
+	int routeFrame;
+	uint8 routes[2];
+	uint32 routeSlots[2], routeEpochs[2];
+	float pixelsPerUnit;
 };
 struct StaticPropModelVisibility
 {
@@ -4631,7 +4637,7 @@ CON_COMMAND( r_dx12_prop_lod_report, "Lists the static props of the next frame's
 	g_PropLodReport.RemoveAll();
 	g_PropLodReportFrame = gpGlobals->framecount + 1;
 }
-PropPrepassRoute_t ShadowMapsDX12_PropPrepassRoute( IClientRenderable *renderable, IMatRenderContext *context, bool colour, uint32 &slot, uint32 &epoch )
+static PropPrepassRoute_t PropRouteDecide( IClientRenderable *renderable, IMatRenderContext *context, bool colour, uint32 &slot, uint32 &epoch, float &pixelsPerUnit )
 {
 	static const volatile uint32 *status = NULL;
 	const int mode = ( colour ? r_dx12_prop_color_replay : r_dx12_prop_prepass_replay ).GetInt();
@@ -4668,8 +4674,10 @@ PropPrepassRoute_t ShadowMapsDX12_PropPrepassRoute( IClientRenderable *renderabl
 	const studiohwdata_t *hw = model->hardware;
 	static ConVarRef r_lod( "r_lod" ), r_staticprop_lod( "r_staticprop_lod" );
 	int lod = r_staticprop_lod.IsValid() && r_staticprop_lod.GetInt() >= 0 ? r_staticprop_lod.GetInt() : r_lod.IsValid() ? r_lod.GetInt() : -1;
+	// The pixels one world unit covers at the prop: the engine's LOD metric, and the scale of a generated level's error.
+	pixelsPerUnit = context->ComputePixelWidthOfSphere( prop.authored.m_Origin, 0.5f );
 	if ( lod >= 0 ) lod = clamp( lod, hw->m_RootLOD, hw->m_NumLODs - 1 );
-	else lod = MAX( hw->GetLODForMetric( hw->LODMetric( context->ComputePixelWidthOfSphere( prop.authored.m_Origin, 0.5f ) ) ), hw->m_RootLOD );
+	else lod = MAX( hw->GetLODForMetric( hw->LODMetric( pixelsPerUnit ) ), hw->m_RootLOD );
 	if ( lod < 0 || lod > 7 ) { ++counts[4]; return PROP_PREPASS_ENGINE; }
 	if ( colour && gpGlobals->framecount == g_PropLodReportFrame )
 	{
@@ -4727,6 +4735,31 @@ PropPrepassRoute_t ShadowMapsDX12_PropPrepassRoute( IClientRenderable *renderabl
 	const bool resubmit = ( ( prop.ordinal + gpGlobals->framecount ) & period ) == 0;
 	++counts[resubmit ? 1 : 0];
 	return resubmit ? PROP_PREPASS_VERIFY : PROP_PREPASS_REPLAY;
+}
+PropPrepassRoute_t ShadowMapsDX12_PropPrepassRoute( IClientRenderable *renderable, IMatRenderContext *context, bool colour, DX12PropReplaySlot &slot, uint32 &epoch )
+{
+	slot.pixelsPerUnit = 0.0f;
+	const auto index = g_StaticPropReceivers.Find(renderable);
+	if ( index == g_StaticPropReceivers.InvalidHandle() )
+	{
+		float unused;
+		return PropRouteDecide( renderable, context, colour, slot.slot, epoch, unused );
+	}
+	StaticPropReceiverPose &prop = g_StaticPropReceivers[index];
+	if ( prop.routeFrame != gpGlobals->framecount )
+	{
+		prop.routeFrame = gpGlobals->framecount;
+		prop.pixelsPerUnit = 0.0f;
+		for ( int pass = 0; pass < 2; ++pass )
+			prop.routes[pass] = uint8( PropRouteDecide( renderable, context, pass != 0, prop.routeSlots[pass], prop.routeEpochs[pass], prop.pixelsPerUnit ) );
+		if ( prop.routes[0] != PROP_PREPASS_REPLAY || prop.routes[1] != PROP_PREPASS_REPLAY )
+			prop.pixelsPerUnit = 0.0f;
+	}
+	const int pass = colour ? 1 : 0;
+	slot.slot = prop.routeSlots[pass];
+	slot.pixelsPerUnit = prop.pixelsPerUnit;
+	epoch = prop.routeEpochs[pass];
+	return PropPrepassRoute_t( prop.routes[pass] );
 }
 bool ShadowMapsDX12_ShadowsEnabled() { return !g_ClientLevelShutdown && ShadowMapsDX12_Active() && r_shadowmap_enable.GetBool(); }
 static bool s_bInFeatureDepthView = false;

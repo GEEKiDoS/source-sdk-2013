@@ -5191,7 +5191,7 @@ static void DrawOpaqueRenderables_DrawStaticProps( CClientRenderablesList::CEntr
 	// it (r_dx12_prop_color_replay).
 	const bool bPropColour = s_bOpaqueColourPass && !bContactDepthReplay;
 	IShaderAPIDX12ScreenSpace *pPropReplay = ( s_bOpaqueDepthPrepass || bPropColour ) && DepthMode == DEPTH_MODE_NORMAL ? ScreenSpaceDX12_DepthPrepass() : nullptr;
-	CUtlVectorFixedGrowable< uint32, 1024 > replaySlots;
+	CUtlVectorFixedGrowable< DX12PropReplaySlot, 1024 > replaySlots;
 	CMatRenderContextPtr pRenderContext( materials );
 
 	for( CClientRenderablesList::CEntry *itEntity = pEntitiesBegin; itEntity < pEntitiesEnd; ++ itEntity )
@@ -5219,7 +5219,8 @@ static void DrawOpaqueRenderables_DrawStaticProps( CClientRenderablesList::CEntr
 			ShadowMapsDX12_PrepareStaticPropReceiver( itEntity->m_pRenderable );
 		if ( pPropReplay )
 		{
-			uint32 slot = 0, epoch = 0;
+			DX12PropReplaySlot slot = { 0, 0.0f };
+			uint32 epoch = 0;
 			IClientRenderable *pProp = itEntity->m_pRenderable;
 			const PropPrepassRoute_t route = ShadowMapsDX12_PropPrepassRoute( pProp, pRenderContext, bPropColour, slot, epoch );
 			if ( route == PROP_PREPASS_REPLAY )
@@ -5229,9 +5230,9 @@ static void DrawOpaqueRenderables_DrawStaticProps( CClientRenderablesList::CEntr
 			}
 			if ( route != PROP_PREPASS_ENGINE )
 			{
-				pPropReplay->PrepassPropCapture( slot, epoch, true, route == PROP_PREPASS_VERIFY );
+				pPropReplay->PrepassPropCapture( slot.slot, epoch, true, route == PROP_PREPASS_VERIFY );
 				staticpropmgr->DrawStaticProps( &pProp, 1, DepthMode, false );
-				pPropReplay->PrepassPropCapture( slot, epoch, false, route == PROP_PREPASS_VERIFY );
+				pPropReplay->PrepassPropCapture( slot.slot, epoch, false, route == PROP_PREPASS_VERIFY );
 				continue;
 			}
 		}

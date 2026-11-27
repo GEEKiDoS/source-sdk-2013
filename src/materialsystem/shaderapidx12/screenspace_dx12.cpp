@@ -72,7 +72,7 @@ struct CShaderAPIDX12::ScreenSpacePacketDX12 final : IRefCounted
 	DX12VolumetricSettings settings{};
 	// Prop prepass markers: one slot and epoch, or the replay list.
 	uint32 slot = 0, epoch = 0;
-	std::vector<uint32> slots;
+	std::vector<DX12PropReplaySlot> slots;
 	int AddRef() override { return ++references; }
 	int Release() override
 	{
@@ -290,7 +290,7 @@ void CShaderAPIDX12::PrepassPropCapture( uint32 slot, uint32 epoch, bool begin, 
 	EnqueueScreenSpacePacket( packet );
 }
 
-void CShaderAPIDX12::PrepassPropReplay( const uint32 *slots, uint32 count )
+void CShaderAPIDX12::PrepassPropReplay( const DX12PropReplaySlot *slots, uint32 count )
 {
 	if ( !count )
 		return;

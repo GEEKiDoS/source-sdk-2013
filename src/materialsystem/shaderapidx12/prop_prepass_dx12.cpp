@@ -24,6 +24,7 @@
 #include <cstring>
 
 static ConVar r_dx12_prop_replay_grouped( "r_dx12_prop_replay_grouped", "1", FCVAR_NONE, "Prop replay draws each pass of each material for all props before the next, instead of prop by prop as the engine submits them (fewer pipeline switches)." );
+extern ConVar r_dx12_prop_autolod, r_dx12_prop_autolod_alphatest; // prop_lod_dx12.cpp
 
 namespace shaderapidx12
 {
@@ -34,6 +35,8 @@ constexpr unsigned kModelEyeRegister = 56;
 // pbr_helper.cpp kInfectedPixelRegister: nine rows only the INFECTED static variant reads. Only infected materials
 // stage them, so a prop's pixel block holds whatever the last infected drawn left there.
 constexpr unsigned kInfectedPixelRegister = 47, kInfectedPixelRows = 9;
+// Draws below this many indices are not worth a generated level of detail.
+constexpr int kMinPropLodIndices = 192;
 // Byte offset of a whole float register inside a native block, or -1.
 int LegacyFloatOffset( const dx12native::NativeCBufferLegacyMapDX12 *map, unsigned reg, uint32 byteSize )
 {
@@ -76,6 +79,7 @@ void CShaderAPIDX12::InvalidatePropPrepass()
 	PropPrepassDX12 &props = m_PropPrepass;
 	props.capturing = false;
 	props.pending = {};
+	ClearPropLods(); // named by the captured draws dropped here
 	if ( !props.live )
 		return;
 	for ( size_t i = 0; i < props.slots.size(); ++i )
@@ -152,6 +156,13 @@ void CShaderAPIDX12::CapturePropPrepassDraw( const VertexBindingDX12 ( &streams 
 		draw.swayWind = row[1] == wind.x && row[2] == wind.y;
 	}
 	draw.relight = AdditiveRelightSnapshot();
+	// Generated levels of detail: triangle lists of solid materials, alpha-tested ones (foliage cards) only on request.
+	if ( r_dx12_prop_autolod.GetFloat() > 0.0f && primitive == MATERIAL_TRIANGLES && indexCount >= kMinPropLodIndices )
+	{
+		const bool alphaTested = m_pBoundMaterial->GetMaterialVarFlag( MATERIAL_VAR_ALPHATEST );
+		if ( !alphaTested || r_dx12_prop_autolod_alphatest.GetBool() )
+			draw.lod = FindPropLod( streams[0], *indices, firstIndex, indexCount, alphaTested );
+	}
 	if ( !m_PropPrepass.captureColour )
 		return;
 	// Colour pass: only a prop the engine gave neither lights nor an ambient cube (the client keeps props near dynamic
@@ -314,7 +325,7 @@ void CShaderAPIDX12::ReplayPropPrepassCapture( uint32 slotIndex, uint32 epoch, b
 	props.status[slotIndex].store( stored->ineligible ? ( ( epoch + 1 ) | 0x80000000u ) : epoch + 1, std::memory_order_relaxed );
 }
 
-void CShaderAPIDX12::ReplayPropPrepassDraw( PropPrepassSlotDX12 &slot, const PropPrepassDrawDX12 &draw )
+void CShaderAPIDX12::ReplayPropPrepassDraw( PropPrepassSlotDX12 &slot, const PropPrepassDrawDX12 &draw, int level )
 {
 	BeginPass( draw.snapshot );
 	Bind( draw.material );
@@ -378,18 +389,29 @@ void CShaderAPIDX12::ReplayPropPrepassDraw( PropPrepassSlotDX12 &slot, const Pro
 	streams[0] = draw.streams[0];
 	streams[1] = draw.streams[1];
 	streams[2] = {};
-	DrawBuffers( streams, draw.indices, 0, draw.primitive, draw.firstIndex, draw.indexCount, true, draw.meshToken, draw.mesh );
+	const int fullTriangles = draw.indexCount / 3;
+	if ( level < 0 )
+		DrawBuffers( streams, draw.indices, 0, draw.primitive, draw.firstIndex, draw.indexCount, true, draw.meshToken, draw.mesh );
+	else
+	{
+		const PropLodDX12::Level &lod = draw.lod->levels[level];
+		DrawBuffers( streams, draw.lod->indices.get(), 0, draw.primitive, lod.firstIndex, lod.indexCount, true, draw.meshToken, draw.mesh );
+		++m_DrawStats.prepassPropLodDraws;
+		m_DrawStats.prepassPropLodTriangles[0] += fullTriangles;
+		m_DrawStats.prepassPropLodTriangles[1] += lod.indexCount / 3;
+	}
 }
 
 //-----------------------------------------------------------------------------
 // Purpose: Draws the captured draws of the listed slots (one pass per list), then puts back the state the engine set
 //-----------------------------------------------------------------------------
-void CShaderAPIDX12::ReplayPropPrepass( const uint32 *slots, uint32 count )
+void CShaderAPIDX12::ReplayPropPrepass( const DX12PropReplaySlot *slots, uint32 count )
 {
 	PropPrepassDX12 &props = m_PropPrepass;
 	if ( !count || !props.status || !m_pDevice )
 		return;
 	FlushBufferedPrimitives();
+	PublishPropLods();
 	const uint64 stamp = PropPrepassStamp();
 	const VMatrix savedModel = m_Matrices[MATERIAL_MODEL];
 	const int savedBones = m_nBoneCount, savedMotionRows = m_nMotionBoneRows, savedVertexIndex = m_nVertexShaderIndex, savedPixelIndex = m_nPixelShaderIndex;
@@ -401,7 +423,7 @@ void CShaderAPIDX12::ReplayPropPrepass( const uint32 *slots, uint32 count )
 	bool savedCoordinates[ARRAYSIZE( m_UnusedTextureCoordinates )];
 	memcpy( savedCoordinates, m_UnusedTextureCoordinates, sizeof( savedCoordinates ) );
 	// Colour: captured props have no engine lights.
-	const bool colour = ( slots[0] & 1 ) != 0;
+	const bool colour = ( slots[0].slot & 1 ) != 0;
 	const Vector savedLightingOrigin = m_LightingOrigin;
 	LightDesc_t savedLights[ARRAYSIZE( m_Lights )];
 	if ( colour )
@@ -414,15 +436,16 @@ void CShaderAPIDX12::ReplayPropPrepass( const uint32 *slots, uint32 count )
 		m_bLightingDirty = true;
 	}
 	// The engine submits prop by prop, so a two-pass material alternates its pipelines draw after draw.
-	std::vector<PropPrepassSlotDX12 *> &order = props.order;
+	std::vector<std::pair<PropPrepassSlotDX12 *, float>> &order = props.order;
 	order.clear();
 	for ( uint32 i = 0; i < count; ++i )
 	{
-		PropPrepassSlotDX12 *stored = slots[i] < props.slots.size() ? props.slots[slots[i]].get() : nullptr;
+		const uint32 index = slots[i].slot;
+		PropPrepassSlotDX12 *stored = index < props.slots.size() ? props.slots[index].get() : nullptr;
 		if ( stored && stored->ready && stored->stamp != stamp )
 		{
 			stored->ready = false;
-			props.status[slots[i]].store( 0, std::memory_order_relaxed );
+			props.status[index].store( 0, std::memory_order_relaxed );
 		}
 		// The capture's epoch is not compared: one made under another epoch since the client chose this slot (the prop
 		// crossed the lighting split distance, the fog mode changed, a decal landed) is still a valid draw of the prop.
@@ -433,12 +456,15 @@ void CShaderAPIDX12::ReplayPropPrepass( const uint32 *slots, uint32 count )
 			continue;
 		}
 		if ( !stored->draws.empty() )
-			order.push_back( stored );
+			order.emplace_back( stored, slots[i].pixelsPerUnit );
 	}
-	std::vector<std::pair<PropPrepassSlotDX12 *, const PropPrepassDrawDX12 *>> &items = props.items;
+	// A generated level of detail is used when its error stays under r_dx12_prop_autolod pixels at the prop.
+	const float allowedError = r_dx12_prop_autolod.GetFloat();
+	std::vector<PropPrepassDX12::Item> &items = props.items;
 	items.clear();
-	for ( PropPrepassSlotDX12 *stored : order )
+	for ( const std::pair<PropPrepassSlotDX12 *, float> &listed : order )
 	{
+		PropPrepassSlotDX12 *stored = listed.first;
 		for ( const PropPrepassDrawDX12 &draw : stored->draws )
 		{
 			// The same request the shader makes: this frame's light rows for the prop's lighting origin.
@@ -447,28 +473,33 @@ void CShaderAPIDX12::ReplayPropPrepass( const uint32 *slots, uint32 count )
 				m_LightingOrigin = draw.lightingOrigin;
 				m_pDevice->Lighting().CaptureModelRows( draw.rowLimit, stored->stagedRows );
 			}
-			items.emplace_back( stored, &draw );
+			int level = -1;
+			if ( draw.lod && draw.lod->ready && allowedError > 0.0f && listed.second > 0.0f )
+				for ( int i = draw.lod->levelCount - 1; i >= 0 && level < 0; --i )
+					if ( draw.lod->levels[i].error * listed.second <= allowedError )
+						level = i;
+			items.push_back( { stored, &draw, level } );
 		}
 		m_DrawStats.prepassPropReplays += stored->draws.size();
 	}
 	// One pass of one material for all props, then the next: the additive relight passes last, each over the pass its
 	// prop already drew. Within a material, props of one mesh draw back to back and only the model matrix changes.
 	const bool grouped = r_dx12_prop_replay_grouped.GetBool();
-	std::sort( items.begin(), items.end(), [grouped]( const auto &a, const auto &b )
+	std::sort( items.begin(), items.end(), [grouped]( const PropPrepassDX12::Item &a, const PropPrepassDX12::Item &b )
 	{
-		const PropPrepassDrawDX12 &x = *a.second, &y = *b.second;
+		const PropPrepassDrawDX12 &x = *a.draw, &y = *b.draw;
 		if ( !grouped )
-			return a.first->draws[0].mesh != b.first->draws[0].mesh ? a.first->draws[0].mesh < b.first->draws[0].mesh : a.first != b.first ? a.first < b.first : a.second < b.second;
-		return x.relight != y.relight ? y.relight : x.snapshot != y.snapshot ? x.snapshot < y.snapshot : x.mesh != y.mesh ? x.mesh < y.mesh : a.second < b.second;
+			return a.slot->draws[0].mesh != b.slot->draws[0].mesh ? a.slot->draws[0].mesh < b.slot->draws[0].mesh : a.slot != b.slot ? a.slot < b.slot : a.draw < b.draw;
+		return x.relight != y.relight ? y.relight : x.snapshot != y.snapshot ? x.snapshot < y.snapshot : x.mesh != y.mesh ? x.mesh < y.mesh : a.draw < b.draw;
 	} );
-	for ( const auto &item : items )
+	for ( const PropPrepassDX12::Item &item : items )
 	{
-		if ( item.second->rows )
-			m_StagedRows = item.first->stagedRows;
-		ReplayPropPrepassDraw( *item.first, *item.second );
+		if ( item.draw->rows )
+			m_StagedRows = item.slot->stagedRows;
+		ReplayPropPrepassDraw( *item.slot, *item.draw, item.level );
 	}
-	for ( PropPrepassSlotDX12 *stored : order )
-		stored->stagedRows.reset();
+	for ( const std::pair<PropPrepassSlotDX12 *, float> &listed : order )
+		listed.first->stagedRows.reset();
 	if ( colour )
 	{
 		for ( size_t i = 0; i < ARRAYSIZE( m_Lights ); ++i )
