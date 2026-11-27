@@ -1,6 +1,7 @@
 # CPU hot-path rewrite plan (DX12 renderer, lighting and draw submission)
 
-Status: plan only, nothing implemented. Written 2026-11-27 from a CPU profile at the reported slow view.
+Status: Step 1 implemented on branch `perf/CpuHotPath` (section 7). Steps 2-6 are not started; section 8 lists what
+reading the draw path added to their design. Written 2026-11-27 from a CPU profile at the reported slow view.
 
 Scope: rewrite the functions that are measurably slow, not the whole renderer. Speed first; memory may be spent
 freely (64-bit). `.hlight` / `.hprobe` format changes and structural changes are allowed (early alpha).
@@ -335,3 +336,76 @@ All runs go through `C:/l4d2_work/tools/gpurun.py` with `L4D2_JOB_ROOT` set.
 
 Quick check worth doing on the 4070 SUPER now: `r_pbr_light_passes 0` at this view removes 1,280 draws and about
 1.2 ms of main-thread CPU on the dev PC. The two-pass split was tuned for GPU cost on the GTX 1050.
+
+## 7. Progress (2026-11-27, branch `perf/CpuHotPath`)
+
+Same view and settings as section 1, i5-9400F, ms of CPU per frame. Two runs of one build differ by about 0.4 ms.
+
+| Build | Main thread, `mat_queue_mode 0` | Submission thread | Render thread, `mat_queue_mode -1` | Lighting buckets |
+|---|---:|---:|---:|---:|
+| Before (`992b6e92`) | 32.3 | 13.5 | 23.4 | 8.7 |
+| Lock-free map flags, prop draw memo, cubemap memo, per-frame model check | 29.8 / 30.2 | 13.4 | 21.2 / 21.8 | 6.6 |
+| Plus one-row bone upload, negative prop memos, view-table reuse | 29.3 | 12.8 | 20.9 | 6.0 |
+
+What changed:
+
+- `CHighresLightmapsDX12::EnhancedMap()` / `Rejected()` took a `std::recursive_mutex` two to three times per draw
+  (0.6 ms of pure lock time). They now read flags published on unlock.
+- `PrepareStaticPropDraw` missed its 512-entry lookup cache on most of 2,199 props and fell into three `std::map`
+  lookups under the lighting mutex plus a diagnostic map insert. A recording-thread memo (8,192 entries, keyed by
+  mesh range and exact pose) now answers mapped draws, moved props and non-prop meshes. Per-draw detail rows for
+  `r_shadowmap_stats` are recorded only with `r_shadowmap_prop_details 1`; the totals are unchanged.
+- `SelectMapCubemaps` kept one result; every prop draw rescanned all map cubemaps with a string compare. It now
+  memoizes per (cubemap, position).
+- A rigid draw uploaded the whole 2,544-byte bone block twice (recorder, then upload page). It uploads one row.
+- The lighting view table (1,036 descriptors) was rebuilt for the volumetric draw and again for the next receiver.
+- The client revalidated each prop's model against the model cache per prop and pass; now once per model per frame.
+
+Checked with `zc_check.py` (memo on/off screenshot pairs differ by less than two repeats of the same setting,
+skinned infected next to rigid props, both queue modes) and a c1m1 load.
+
+Step 1 leftovers, all small: the remaining 0.4 ms in `PrepareViewTables` is the 1,036-descriptor copy once per
+recording fence (a tier-3 partial copy would leave stale descriptors in unused slots, so it was not done);
+`CaptureModelRows` 0.3 ms; `PrepareDraw` / `PrepareProbeDraw` still take the highres mutex once per draw.
+
+## 8. Findings that change Steps 2-5
+
+Line-level sampling (`zc_lines.py <capture> <mode>`) shows no hot line left in our DLLs: `DrawBuffers` has 2.0 ms
+of self time spread over the whole function, nothing above 0.1 ms. The cost is per new prop, not per draw: the
+second lighting pass of the same prop costs about 0.8 us, a new prop about 3.4 us (engine 0.6, shader DLL and state
+setters 0.7, `DrawBuffers` 1.9), and a prepass draw 4.2 us because it repeats the whole engine path. A new prop means
+five constant uploads (880-byte vertex engine block, bones, pixel material block, pixel engine block, prop
+receiver constants) and two 8-descriptor tables. Micro-optimizing `DrawBuffers` further is worth well under 1 ms;
+the remaining gains need the engine path skipped (Steps 2 and 3).
+
+Constraints found for retained static-prop draws (Step 2), in the order they bite:
+
+- The model shader's dynamic combos depend on per-frame data: `LOCAL_LIGHTS` is the engine light count after
+  `CaptureModelRows` blacks out lights that duplicate the view's runtime light table, fog mode selects
+  `PIXELFOGTYPE` / `DOWATERFOG`. A retained draw is valid only for props with no engine lights (decided on the
+  client with `CL_GetActiveDLights`, conservatively) and is keyed by fog mode.
+- `pbr_model_vs51` does not mark its position `precise`, so two dynamic variants are not guaranteed to produce the
+  same depth. A prepass replay must use the variant the colour pass uses, or the position must become `precise`
+  (shader pack rebuild).
+- Live values inside otherwise static blocks: eye position (pixel material block, register 56), tree sway time
+  and wind (vertex register 13), model light rows (resolved on the submission thread per lighting origin), fog
+  colour per snapshot fog mode, tone-map scale, jittered viewport scale, lightstyle values in the prop receiver
+  constants. `DrawPBR` has to tag the live registers; the backend finds their offsets through the block's legacy map.
+- Everything else `DrawBuffers` reads is pass state (targets, G-buffer and SSR attachment, prepass and read-only
+  depth flags, stencil, cull, overrides, pipeline epochs). Capture one key per pass kind and compare it per batch.
+- In queued mode the client cannot ask the backend whether a packet is valid. The backend publishes a per-slot
+  status word and its current pass key; the client reads them and falls back to the engine path on mismatch.
+- LOD must match the engine exactly or the prepass and colour geometry differ. Check the meshes of each captured
+  draw against the LOD the client computed and disable the prop on mismatch.
+- The cheapest correct replay is "restore the captured API state, then call `DrawBuffers`" (what
+  `FlushShadowCasterBatch` already does); memoizing the resolved pipeline and bindings per packet comes after.
+- Verify at capture: when a prop goes through the engine again, build the replay's blocks for the same frame and
+  compare bytes with what the engine path produced.
+
+Other observations:
+
+- On the GTX 1050 this view is GPU-limited even at 640x480 (37.8 ms GPU). `r_pbr_light_passes 0` lowers both CPU
+  (1,280 fewer draws) and GPU (28.5 ms) here, and `r_depth_prepass 0` raises GPU to 49 ms.
+- The submission thread spends 11 of 13 ms inside the NVIDIA driver, about 2.4 us per draw. One loop in the
+  driver accounts for 2.6 ms; the 1,036-descriptor lighting table bound with every root-signature switch is the
+  likely cause and is worth a test with a smaller local-atlas array.
