@@ -49,6 +49,9 @@ public:
     // On success, pair with End to restore exact queue permission/mode/service.
     virtual bool BeginClientResourceReadmission() = 0;
     virtual void EndClientResourceReadmission() = 0;
+    // State and native map generation as of the last completed backend update, without the status lock or copy.
+    // For per-draw queries (material shaders); GetStatus stays the full, polled answer.
+    virtual DX12HighresMapState PublishedState(uint64 *nativeMapGeneration) const = 0;
 protected:
     virtual ~IShaderAPIDX12HighresLightmaps() = default;
 };

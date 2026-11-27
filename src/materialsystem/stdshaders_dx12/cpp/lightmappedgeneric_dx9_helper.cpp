@@ -45,10 +45,10 @@ bool DX12HighresMap( uint64 *nativeGeneration )
 		CreateInterfaceFn factory = Sys_GetFactory( "shaderapidx12" );
 		return factory ? static_cast<IShaderAPIDX12HighresLightmaps *>( factory( SHADERAPIDX12_HIGHRES_INTERFACE_VERSION, NULL ) ) : NULL;
 	}();
-	DX12HighresMapStatus status = {};
-	if ( highres ) highres->GetStatus( status, NULL, 0 );
-	if ( nativeGeneration ) *nativeGeneration = status.nativeMapGeneration;
-	return status.state == DX12_HIGHRES_PENDING || status.state == DX12_HIGHRES_READY || status.state == DX12_HIGHRES_REJECTED;
+	uint64 generation = 0;
+	const DX12HighresMapState state = highres ? highres->PublishedState( &generation ) : DX12_HIGHRES_ORDINARY;
+	if ( nativeGeneration ) *nativeGeneration = generation;
+	return state == DX12_HIGHRES_PENDING || state == DX12_HIGHRES_READY || state == DX12_HIGHRES_REJECTED;
 }
 
 void DX12RejectUnsupportedLitShader( const char *shaderName )

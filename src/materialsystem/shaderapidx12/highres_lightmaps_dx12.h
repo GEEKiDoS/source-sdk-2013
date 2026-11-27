@@ -60,6 +60,7 @@ public:
     void EndClientLevelShutdown() override;
     bool BeginClientResourceReadmission() override;
     void EndClientResourceReadmission() override;
+    DX12HighresMapState PublishedState(uint64 *nativeMapGeneration) const override;
     bool EnhancedMap() const;
     bool Rejected() const;
     void ForgetTexture(ShaderAPITextureHandle_t handle, uint64 allocationSerial);

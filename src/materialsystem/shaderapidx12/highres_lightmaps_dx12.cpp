@@ -424,6 +424,7 @@ struct HighresStateMutex
     const bool &enhanced;
     const DX12HighresMapStatus &status;
     std::atomic<bool> enhancedPublished{false}, rejectedPublished{false};
+    std::atomic<uint64> statePublished{0}; // nativeMapGeneration << 2 | state, one word so a reader never sees a torn pair
     HighresStateMutex(const bool &enhancedRequired, const DX12HighresMapStatus &mapStatus) : enhanced(enhancedRequired), status(mapStatus) {}
 };
 struct HighresStateLock
@@ -434,6 +435,7 @@ struct HighresStateLock
     {
         mutex.enhancedPublished.store(mutex.enhanced, std::memory_order_relaxed);
         mutex.rejectedPublished.store(mutex.status.state == DX12_HIGHRES_REJECTED, std::memory_order_relaxed);
+        mutex.statePublished.store((mutex.status.nativeMapGeneration << 2) | uint64(mutex.status.state), std::memory_order_relaxed);
         mutex.inner.unlock();
     }
     HighresStateLock(const HighresStateLock &) = delete;
@@ -1643,6 +1645,12 @@ void CHighresLightmapsDX12::OnNativeResourceRelease(uint64 generation)
 void CHighresLightmapsDX12::OnNativeFailure(const char *reason) { HighresStateLock lock(m_Impl->mutex); m_Impl->Fail(reason); }
 bool CHighresLightmapsDX12::EnhancedMap() const { return m_Impl->mutex.enhancedPublished.load(std::memory_order_relaxed); }
 bool CHighresLightmapsDX12::Rejected() const { return m_Impl->mutex.rejectedPublished.load(std::memory_order_relaxed); }
+DX12HighresMapState CHighresLightmapsDX12::PublishedState(uint64 *nativeMapGeneration) const
+{
+    const uint64 packed = m_Impl->mutex.statePublished.load(std::memory_order_relaxed);
+    if (nativeMapGeneration) *nativeMapGeneration = packed >> 2;
+    return DX12HighresMapState(packed & 3);
+}
 void CHighresLightmapsDX12::GetStatus(DX12HighresMapStatus &out,char *error,int bytes)
 {
     HighresStateLock lock(m_Impl->mutex); m_Impl->Poll(); out=m_Impl->status;
