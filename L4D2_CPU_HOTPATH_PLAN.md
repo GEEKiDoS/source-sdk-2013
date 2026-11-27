@@ -335,12 +335,12 @@ by about 0.4 ms). "Needed" is 8.33 ms x 2.07 = about 17.2 ms for every thread.
 | Prepass + colour replay, engine draw order | 26.03 | 18.00 | 13.22 | 9.33 |
 | Prepass + colour replay, grouped (the default order) | 25.58 | 17.63 | 11.26 | 9.07 |
 | Replays (engine order) + `r_pbr_light_passes 0` | 22.93 | 14.91 | 4.52 | 9.11 |
+| Replays, grouped, two-pass within 1024 units (`r_pbr_light_passes_distance`, now the default) | 24.01 | 16.47 | 9.42 | 9.18 |
 
-- Multicore Rendering on: the render thread is within the noise of the target (17.63 against 17.2) with two-pass
-  lighting, and well inside it with `r_pbr_light_passes 0`. The latter is a preset decision: it shades in one pass
-  and its GPU cost at native 1080p on the 4070 SUPER is not measured (at 640x480 on the GTX 1050 the frame got
-  faster, 29.5 -> 36.2 fps).
+- Multicore Rendering on: with the last row the render thread is under the target (16.47 against 17.2) with two-pass
+  lighting kept where it pays.
 - Multicore Rendering off: 22.9 ms at best, 5.7 ms short. Not reachable with the work done so far.
+- Retail L4D2 at this view costs 8.1-8.5 ms of CPU on one thread on the same PC (section 7): a third of the port's.
 - `test_3_2.dem` is already inside the target with Multicore on (busiest thread 8.7-10.3 ms over the three heavy
   clips with replays on) and borderline with it off (16.5-19.2 ms).
 - The 2.07 ratio rests on one frame time reported from the 7700 whose queue mode is not known.
@@ -465,10 +465,67 @@ props take the receiver fallback path. That predates this branch and is not chan
 - `zc_replay.py` and `zc_demo.py` read per-thread CPU from the OS thread times. Those figures differed from ETW by
   up to 2 ms (render thread with grouped replay: 15.5 against 17.6 ms), so they are used for A/B within one run
   only. Thread costs quoted in this document are from ETW (`zc_profile.py`, `zc_profile_replay.py`).
-- After a reboot of the dev PC on 2026-11-27 the GPU-bound frame time at the test view fell from about 38 to
-  31-34 ms with unchanged binaries; main and render thread figures from before and after agree within 0.6 ms.
+- The GTX 1050 (2 GB) is at its OS video-memory budget at this view even at 640x480 on the Ultra settings (about
+  1,598 of 1,599 MiB) and 330 MiB over it at 1080p, where `r_shadowmap_resolution` is also clamped. GPU times there
+  move with that pressure: the same settings gave 6.2 or 11.8 ms for the opaque world pass in different runs
+  (once after toggling `r_shadowmap_viewmodel_self`, not reproduced), and an earlier 13.7 against 5.8 ms that was
+  first put down to a reboot.
 - Whole-frame screenshot comparison cannot judge prop changes (the viewmodel sways); the scripts' comparisons use
   the scene region, with a second engine-path frame as the baseline.
+
+### Two-pass lighting, geometry and the GPU (2026-11-28)
+
+`zc_gpu.py <label> <w> <h> <zc|demoTICK> [stages]` measures GPU time per pass, triangles per pass kind and video
+memory for one setting change at a time. GTX 1050, GPU ms, two-pass everywhere / two-pass within 1024 units /
+single pass:
+
+| Scene | Ultra settings, 1080p | Low tier (1600x900 internal) | Triangles per pass |
+|---|---|---|---|
+| zc1_m1 test view | 88.4 / 79.9 / 90.2 | 39.0 / 37.4 / 34.0 | about 1,000,000 |
+| `test_3_2.dem` tick 15000 (c5m3) | 54.2 / 53.6 / 60.9 | 22.9 / 21.2 / 20.5 | about 500,000 |
+| `test_3_2.dem` tick 21500 (c5m3) | 61.1-66.9 / 65.9 / 73.6 | 22.4 / 21.6 / 24.1 | about 330,000 |
+
+- The split is a pixel-cost saving bought with one more draw of the geometry. On retail content with the full
+  lighting it wins by 10-20 ms; at the low tier it is about neutral; at the zc1_m1 view, with two to three times the
+  geometry, it loses. At 640x480 the pixel saving nearly disappears (28.2 against 24.4 ms on Ultra), which is where
+  the earlier "single pass is faster" figure came from.
+- `r_pbr_light_passes_distance` (default 1024) keeps the split for rigid models near the eye only. It was never
+  slower than the split everywhere in these eight cases and keeps the retail win over the single pass.
+- zc1_m1 view, 640x480, Ultra: the frame draws about 3.5 M triangles (prepass 947 k, colour 1,093 k, relight 978 k
+  before the distance rule and 192 k after, shadows 319 k, motion and contact 154 k). About 18 ms of its GPU time does
+  not depend on resolution.
+- Static props are 82% of the main view's triangles there (prepass 947 k, 173 k with `r_drawstaticprops 0`), and
+  they have no levels of detail: `r_dx12_prop_lod_report` lists 519 props of 126 models, 764 k triangles, of which
+  494 props and 754 k triangles use models with a single level. `r_lod 7` changes nothing. The retail `.vtx` files
+  confirm it for the stock models (`scaffolding_320`, `urban_tree_giant01`, `urban_bush02`, ... have `numLODs` 1).
+- Grouped prop replay lowers GPU time as well as driver time: 2.8 ms at 640x480 and 4.8 ms at 1080p, in the opaque
+  model pass.
+- Largest single settings at the view on Ultra at 1080p (88 ms): full instead of lean lighting 23 ms, shadow maps
+  19.5 ms, SSR and volumetrics 12 ms, shadow filtering 4.6 ms, four instead of one realtime light 3.4 ms.
+
+### Retail baseline (2026-11-28)
+
+`zc_retail.py <label> <retail|port> <w> <h>` runs the Steam install or the port to the same camera position and
+measures PresentMon frame times and per-thread CPU. Retail runs at the install's own video settings (1080p
+borderless, 4x MSAA, 16x anisotropic) with vsync off; its cfg folder, addon list and addons are restored afterwards.
+Retail needs the game UI dismissed (`gameui_hide`: the `-insecure` warning pauses a single-player session), a LAN
+server (`sv_lan 1`) and the map's intro left to finish before `director_stop`.
+
+| zc1_m1 test view, GTX 1050 + i5-9400F | 1920x1080 | 640x480 | Busiest thread, CPU per frame |
+|---|---:|---:|---:|
+| Retail, `mat_queue_mode -1` | 101 fps | 152 fps | 4.5 ms |
+| Retail, `mat_queue_mode 0` | 102 fps | 119 fps | 8.1-8.5 ms |
+| Port, this PC's low tier, `-1` | 21 fps | 53 fps | 17.6-20.8 ms |
+| Port, low tier, prop replays on, `-1` | 21 fps | 47 fps | 14.4-18.8 ms |
+| Port, low tier, prop replays on, `0` | 21 fps | 43 fps | 22.1-24.7 ms |
+
+- Retail is GPU-limited at 9.9 ms at 1080p and CPU-limited at 8.4 ms at 640x480 with one thread. The port is
+  GPU-limited on this card at both sizes (about 47 ms and 19-21 ms).
+- Per frame the port spends about three times retail's CPU on one thread. The port draws the scene's geometry in
+  several passes where retail draws it once (depth prepass, colour, second lighting pass, shadow maps: 4,100-4,760
+  draws); retail's draw count was not measured, so "same cost per draw, three times the draws" is an inference.
+  If it holds, fewer draws is the lever: instancing props of one mesh and material, first in the depth prepass,
+  where only the model matrix differs between instances (the shadow passes already instance their casters).
 
 ## 8. Findings that change Steps 2-5
 
