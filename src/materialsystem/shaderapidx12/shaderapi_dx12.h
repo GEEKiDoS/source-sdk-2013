@@ -980,10 +980,9 @@ private:
 		// rendering parameters are replaced with the current ones.
 		int swayOffset = -1;
 		bool swayTime = false, swayWind = false;
-		// Colour pass only. The pixel block's eye position (register 56) and model light rows are refreshed per frame;
-		// the engine's ambient cube for the prop and its (empty) light slots are restored as captured.
+		// Colour pass only. The pixel block's eye position (register 56) and model light rows are refreshed per frame.
+		// A captured prop has neither engine lights nor an engine ambient cube, so replay clears both engine members.
 		Vector lightingOrigin{ 0.f, 0.f, 0.f };
-		float ambientCube[6][4]{}, lightInfo[6][4]{};
 		int eyeOffset = -1, rowLimit = 0;
 		uint32 rowsOffset = 0, rowsMask = 0;
 		bool rows = false;
@@ -993,6 +992,10 @@ private:
 		uint32 epoch = 0;
 		uint64 stamp = 0;
 		bool ready = false, ineligible = false;
+		// Why the slot cannot be replayed (first cause seen): 0 it can, 1 not the PBR model shader, 2 material proxy,
+		// 3 skinned, morphed or deformed, 4 mesh or vertex streams, 5 engine lights on the prop, 6 eye row,
+		// 7 engine ambient cube (a prop without baked lighting: its ambient follows lightstyles and dynamic lights).
+		uint8 reason = 0;
 		std::vector<PropPrepassDrawDX12> draws;
 		std::vector<unsigned char> bytes;
 	};
@@ -1006,6 +1009,7 @@ private:
 		uint32 captureSlot = 0;
 		bool capturing = false, verifying = false, captureColour = false;
 		uint32 live = 0; // slots holding a capture or an ineligible mark
+		uint32 reasons[8]{}; // stored slots by PropPrepassSlotDX12::reason
 	} m_PropPrepass;
 	uint64 PropPrepassStamp() const;
 	void CapturePropPrepassDraw( const VertexBindingDX12 ( &streams )[16], CIndexBufferDX12 *indices, size_t indexOffset, MaterialPrimitiveType_t primitive, int firstIndex, int indexCount, bool meshStreams, uint64 meshToken, const CMeshDX12 *mesh );

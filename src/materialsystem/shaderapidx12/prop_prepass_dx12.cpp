@@ -27,6 +27,9 @@ namespace
 {
 // pbr_helper.cpp kModelEyePosRegister: the eye position pbr_model_ps51 rebuilds the world position from.
 constexpr unsigned kModelEyeRegister = 56;
+// pbr_helper.cpp kInfectedPixelRegister: nine rows only the INFECTED static variant reads. Only infected materials
+// stage them, so a prop's pixel block holds whatever the last infected drawn left there.
+constexpr unsigned kInfectedPixelRegister = 47, kInfectedPixelRows = 9;
 // Byte offset of a whole float register inside a native block, or -1.
 int LegacyFloatOffset( const dx12native::NativeCBufferLegacyMapDX12 *map, unsigned reg, uint32 byteSize )
 {
@@ -78,6 +81,7 @@ void CShaderAPIDX12::InvalidatePropPrepass()
 			props.slots[i].reset();
 		}
 	props.live = 0;
+	memset( props.reasons, 0, sizeof( props.reasons ) );
 }
 
 //-----------------------------------------------------------------------------
@@ -89,16 +93,19 @@ void CShaderAPIDX12::CapturePropPrepassDraw( const VertexBindingDX12 ( &streams 
 	PropPrepassSlotDX12 &slot = m_PropPrepass.pending;
 	static const InternedNameDX12 modelVS = InternShaderNameDX12( "pbr_model_vs51" ), modelPS = InternShaderNameDX12( "pbr_model_ps51" );
 	// Only what this file knows how to restore: a rigid static mesh drawn by the PBR model shader.
-	bool eligible = meshStreams && mesh && indices && !indexOffset && !indices->IsDynamic() && m_pBoundMaterial && m_hActiveSnapshotId >= 0 &&
-		m_ActiveSnapshot.vertexShaderName == modelVS && m_ActiveSnapshot.pixelShaderName == modelPS &&
-		m_nBoneCount == 0 && !m_bMorphing && !m_Deformations.Count() && m_hBoundGS == GEOMETRY_SHADER_HANDLE_INVALID &&
-		streams[0].buffer && !streams[0].buffer->IsDynamic() && streams[0].repetitions == 1 &&
-		( !streams[1].buffer || !streams[1].buffer->IsDynamic() ) && m_NativeVSBlocks[0].written && m_NativePSBlocks[0].written &&
-		!m_pBoundMaterial->HasProxy(); // a proxy may animate the alpha-tested texture or a vertex parameter
-	for ( unsigned i = 2; eligible && i < 16; ++i )
-		eligible = !streams[i].buffer;
-	if ( !eligible )
+	bool streamsFit = meshStreams && mesh && indices && !indexOffset && !indices->IsDynamic() &&
+		streams[0].buffer && !streams[0].buffer->IsDynamic() && streams[0].repetitions == 1 && ( !streams[1].buffer || !streams[1].buffer->IsDynamic() );
+	for ( unsigned i = 2; streamsFit && i < 16; ++i )
+		streamsFit = !streams[i].buffer;
+	const uint8 reason = !m_pBoundMaterial || m_hActiveSnapshotId < 0 || m_ActiveSnapshot.vertexShaderName != modelVS || m_ActiveSnapshot.pixelShaderName != modelPS ||
+			!m_NativeVSBlocks[0].written || !m_NativePSBlocks[0].written ? 1 :
+		m_pBoundMaterial->HasProxy() ? 2 : // a proxy may animate the alpha-tested texture or a vertex parameter
+		m_nBoneCount != 0 || m_bMorphing || m_Deformations.Count() || m_hBoundGS != GEOMETRY_SHADER_HANDLE_INVALID ? 3 :
+		!streamsFit ? 4 : 0;
+	if ( reason )
 	{
+		if ( !slot.ineligible )
+			slot.reason = reason;
 		slot.ineligible = true;
 		return;
 	}
@@ -142,21 +149,23 @@ void CShaderAPIDX12::CapturePropPrepassDraw( const VertexBindingDX12 ( &streams 
 	}
 	if ( !m_PropPrepass.captureColour )
 		return;
-	// Colour pass: only a prop the engine gave no lights (the client keeps props near dynamic lights on the engine
-	// path), and only when the pixel block carries this view's eye where replay will refresh it.
+	// Colour pass: only a prop the engine gave neither lights nor an ambient cube (the client keeps props near dynamic
+	// lights on the engine path), and only when the pixel block carries this view's eye where replay will refresh it.
 	int lights[4];
 	float eye[4] = {};
 	draw.eyeOffset = LegacyFloatOffset( draw.blocks[1].legacyMap, kModelEyeRegister, draw.blocks[1].size );
 	if ( draw.eyeOffset >= 0 )
 		memcpy( eye, slot.bytes.data() + draw.blocks[1].offset + draw.eyeOffset, sizeof( eye ) );
-	if ( SortLocalLights( lights ) || draw.eyeOffset < 0 || eye[0] != m_CameraPosition.x || eye[1] != m_CameraPosition.y || eye[2] != m_CameraPosition.z )
+	static const float noAmbient[6][4]{};
+	const bool lit = SortLocalLights( lights ) != 0, ambient = memcmp( m_NativePSEngine.cAmbientCube, noAmbient, sizeof( noAmbient ) ) != 0;
+	if ( lit || ambient || draw.eyeOffset < 0 || eye[0] != m_CameraPosition.x || eye[1] != m_CameraPosition.y || eye[2] != m_CameraPosition.z )
 	{
+		if ( !slot.ineligible )
+			slot.reason = lit ? 5 : ambient ? 7 : 6;
 		slot.ineligible = true;
 		return;
 	}
 	draw.lightingOrigin = m_LightingOrigin;
-	memcpy( draw.ambientCube, m_NativePSEngine.cAmbientCube, sizeof( draw.ambientCube ) );
-	memcpy( draw.lightInfo, m_NativePSEngine.cLightInfo, sizeof( draw.lightInfo ) );
 	draw.rows = m_NativePSBlocks[0].rows != nullptr;
 	draw.rowsOffset = m_NativePSBlocks[0].rowsOffset;
 	draw.rowsMask = m_NativePSBlocks[0].rowsMask;
@@ -230,27 +239,34 @@ void CShaderAPIDX12::ReplayPropPrepassCapture( uint32 slotIndex, uint32 epoch, b
 						V_snprintf( detail, sizeof( detail ), " (draw %d: byte %u of %u, snapshot %d, vs %d)", int( i ), byte, a.blocks[0].size, int( a.snapshot ), a.vertexIndex );
 					}
 			}
-			// Colour: the pixel block outside the eye row and the model light rows (replay rewrites both), and the
-			// engine's lighting inputs for the prop.
+			// Colour: the pixel block outside the eye row and the model light rows (replay rewrites both) and the
+			// infected rows (never read by a prop's variant), and the engine's lighting inputs for the prop.
 			if ( difference < 0 && ( slotIndex & 1 ) )
 			{
 				const unsigned char *x = fresh.bytes.data() + a.blocks[1].offset, *y = stored->bytes.data() + b.blocks[1].offset;
 				const uint32 eye = uint32( b.eyeOffset ), rows = b.rows ? b.rowsOffset : ~0u;
+				uint32 infected[kInfectedPixelRows];
+				for ( unsigned row = 0; row < kInfectedPixelRows; ++row )
+					infected[row] = uint32( LegacyFloatOffset( b.blocks[1].legacyMap, kInfectedPixelRegister + row, b.blocks[1].size ) );
+				const auto unread = [&]( uint32 byte )
+				{
+					for ( uint32 offset : infected )
+						if ( byte >= offset && byte < offset + 16 )
+							return true;
+					return false;
+				};
 				for ( uint32 byte = 0; difference < 0 && byte < a.blocks[1].size; ++byte )
-					if ( x[byte] != y[byte] && !( byte >= eye && byte < eye + 16 ) && !( byte >= rows && byte < rows + 112 ) )
+					if ( x[byte] != y[byte] && !( byte >= eye && byte < eye + 16 ) && !( byte >= rows && byte < rows + 112 ) && !unread( byte ) )
 					{
 						difference = 3;
 						V_snprintf( detail, sizeof( detail ), " (draw %d: pixel block byte %u of %u, snapshot %d, ps %d)", int( i ), byte, a.blocks[1].size, int( a.snapshot ), a.pixelIndex );
 					}
-				const bool cube = memcmp( a.ambientCube, b.ambientCube, sizeof( a.ambientCube ) ) != 0, origin = a.lightingOrigin != b.lightingOrigin;
-				if ( difference < 0 && ( cube || origin || a.eyeOffset != b.eyeOffset || a.rows != b.rows || a.rowsOffset != b.rowsOffset || a.rowsMask != b.rowsMask ||
-					a.rowLimit != b.rowLimit || memcmp( a.lightInfo, b.lightInfo, sizeof( a.lightInfo ) ) ) )
+				const bool origin = a.lightingOrigin != b.lightingOrigin;
+				if ( difference < 0 && ( origin || a.eyeOffset != b.eyeOffset || a.rows != b.rows || a.rowsOffset != b.rowsOffset || a.rowsMask != b.rowsMask || a.rowLimit != b.rowLimit ) )
 				{
 					difference = 3;
-					// The engine sets no lighting origin for a prop with baked vertex lighting: both origins and the prop's own
-					// position (the model matrix translation) show whose origin such a draw is lit with.
-					V_snprintf( detail, sizeof( detail ), " (draw %d: lighting inputs, ambient cube %d rows %d/%d limit %d/%d, origin %.0f %.0f %.0f vs %.0f %.0f %.0f, prop at %.0f %.0f %.0f)",
-						int( i ), int( cube ), int( a.rows ), int( b.rows ), a.rowLimit, b.rowLimit, a.lightingOrigin.x, a.lightingOrigin.y, a.lightingOrigin.z,
+					V_snprintf( detail, sizeof( detail ), " (draw %d: lighting inputs, rows %d/%d limit %d/%d, origin %.0f %.0f %.0f vs %.0f %.0f %.0f, prop at %.0f %.0f %.0f)",
+						int( i ), int( a.rows ), int( b.rows ), a.rowLimit, b.rowLimit, a.lightingOrigin.x, a.lightingOrigin.y, a.lightingOrigin.z,
 						b.lightingOrigin.x, b.lightingOrigin.y, b.lightingOrigin.z, a.model[0][3], a.model[1][3], a.model[2][3] );
 				}
 			}
@@ -264,18 +280,33 @@ void CShaderAPIDX12::ReplayPropPrepassCapture( uint32 slotIndex, uint32 epoch, b
 					slotIndex & 1 ? "colour" : "depth", difference == 0 ? "geometry" : difference == 1 ? "shader state" : difference == 2 ? "model matrix" : "constants", detail );
 		}
 	}
+	++m_DrawStats.prepassPropCaptures;
+	if ( fresh.ineligible && stored && stored->ready && stored->epoch == epoch )
+	{
+		// The prop stopped being replayable (engine lights reached it, a decal draw joined it). With queued rendering
+		// the client read this slot's status a frame ago, and replays of the stored capture may already follow in the
+		// queue: it stays drawable for those, and only the status sends the prop back through the engine from now on.
+		--props.reasons[stored->reason];
+		stored->reason = fresh.reason;
+		++props.reasons[stored->reason];
+		fresh = {};
+		props.status[slotIndex].store( ( epoch + 1 ) | 0x80000000u, std::memory_order_relaxed );
+		return;
+	}
 	fresh.epoch = epoch;
 	fresh.stamp = PropPrepassStamp();
 	fresh.ready = !fresh.ineligible;
-	if ( !stored )
+	if ( stored )
+		--props.reasons[stored->reason];
+	else
 	{
 		stored.reset( new PropPrepassSlotDX12 );
 		++props.live;
 	}
 	*stored = std::move( fresh );
+	++props.reasons[stored->reason];
 	fresh = {};
 	props.status[slotIndex].store( stored->ineligible ? ( ( epoch + 1 ) | 0x80000000u ) : epoch + 1, std::memory_order_relaxed );
-	++m_DrawStats.prepassPropCaptures;
 }
 
 void CShaderAPIDX12::ReplayPropPrepassDraw( PropPrepassSlotDX12 &slot, const PropPrepassDrawDX12 &draw )
@@ -315,10 +346,11 @@ void CShaderAPIDX12::ReplayPropPrepassDraw( PropPrepassSlotDX12 &slot, const Pro
 	if ( colour )
 	{
 		m_LightingOrigin = draw.lightingOrigin;
-		if ( memcmp( m_NativePSEngine.cAmbientCube, draw.ambientCube, sizeof( draw.ambientCube ) ) || memcmp( m_NativePSEngine.cLightInfo, draw.lightInfo, sizeof( draw.lightInfo ) ) )
+		static const float none[6][4]{};
+		if ( memcmp( m_NativePSEngine.cAmbientCube, none, sizeof( none ) ) || memcmp( m_NativePSEngine.cLightInfo, none, sizeof( none ) ) )
 		{
-			memcpy( m_NativePSEngine.cAmbientCube, draw.ambientCube, sizeof( draw.ambientCube ) );
-			memcpy( m_NativePSEngine.cLightInfo, draw.lightInfo, sizeof( draw.lightInfo ) );
+			memset( m_NativePSEngine.cAmbientCube, 0, sizeof( m_NativePSEngine.cAmbientCube ) );
+			memset( m_NativePSEngine.cLightInfo, 0, sizeof( m_NativePSEngine.cLightInfo ) );
 			++m_nNativePSEngineVersion;
 		}
 		const float eye[4] = { m_CameraPosition.x, m_CameraPosition.y, m_CameraPosition.z, 1.f };

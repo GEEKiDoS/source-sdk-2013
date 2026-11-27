@@ -6081,10 +6081,11 @@ void CShaderAPIDX12::EndFrame()
 			    m_DrawStats.prepassNullPSDraws / n, m_DrawStats.prepassShadedDraws / n, m_DrawStats.motionStaticSkips / n,
 			    ( p.pipelineBinds + binds( CCommandRecorderDX12::Pipelines ) ) / n, binds( CCommandRecorderDX12::Root ) / n, binds( CCommandRecorderDX12::Heaps ) / n );
 			if ( m_DrawStats.prepassPropReplays || m_DrawStats.prepassPropCaptures || m_DrawStats.prepassPropMisses )
-				Msg( "ShaderAPIDX12 prop prepass/frame: replayedDraws %.1f captures %.2f misses %.2f | verify differences geometry %llu state %llu matrix %llu vertexBlock %llu\n",
+				Msg( "ShaderAPIDX12 prop prepass/frame: replayedDraws %.1f captures %.2f misses %.2f | verify differences geometry %llu state %llu matrix %llu vertexBlock %llu | slots replayable %u, not: shader %u proxy %u skinned %u mesh %u lights %u eye %u ambient %u\n",
 				    m_DrawStats.prepassPropReplays / n, m_DrawStats.prepassPropCaptures / n, m_DrawStats.prepassPropMisses / n,
 				    static_cast<unsigned long long>( m_DrawStats.prepassPropMismatches[0] ), static_cast<unsigned long long>( m_DrawStats.prepassPropMismatches[1] ),
-				    static_cast<unsigned long long>( m_DrawStats.prepassPropMismatches[2] ), static_cast<unsigned long long>( m_DrawStats.prepassPropMismatches[3] ) );
+				    static_cast<unsigned long long>( m_DrawStats.prepassPropMismatches[2] ), static_cast<unsigned long long>( m_DrawStats.prepassPropMismatches[3] ),
+				    m_PropPrepass.reasons[0], m_PropPrepass.reasons[1], m_PropPrepass.reasons[2], m_PropPrepass.reasons[3], m_PropPrepass.reasons[4], m_PropPrepass.reasons[5], m_PropPrepass.reasons[6], m_PropPrepass.reasons[7] );
 			Msg( "ShaderAPIDX12 upload pool: pages %llu capacityBytes %llu bufferBytes %llu | window allocations %llu alignedBytes %llu peakFrameAlignedBytes %llu newPages %llu trimmedPages %llu trimmedBufferBytes %llu | newestFrame allocations %llu alignedBytes %llu newPages %llu\n",
 			    static_cast<unsigned long long>( p.uploadPoolPages ), static_cast<unsigned long long>( p.uploadPoolCapacityBytes ), static_cast<unsigned long long>( p.uploadPoolBufferBytes ),
 			    static_cast<unsigned long long>( p.uploadAllocations ), static_cast<unsigned long long>( p.uploadBytes ), static_cast<unsigned long long>( p.uploadPeakFrameBytes ),
