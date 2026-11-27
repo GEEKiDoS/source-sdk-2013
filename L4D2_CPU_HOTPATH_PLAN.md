@@ -1,0 +1,337 @@
+# CPU hot-path rewrite plan (DX12 renderer, lighting and draw submission)
+
+Status: plan only, nothing implemented. Written 2026-11-27 from a CPU profile at the reported slow view.
+
+Scope: rewrite the functions that are measurably slow, not the whole renderer. Speed first; memory may be spent
+freely (64-bit). `.hlight` / `.hprobe` format changes and structural changes are allowed (early alpha).
+
+## 1. Evidence
+
+Test view: `zc1_m1` (`C:/l4d2_work/testmap_zc`: `zc806.vpk` + `zc1_m1.light`), `setpos -4509.85 2976.80 471.71`,
+`setang 24.95 -116.72 0`, director stopped. On the Ryzen 7 7700 + RTX 4070 SUPER it shows 7.10 ms GPU against a
+15.60 ms frame, so about 8.5 ms of CPU limit.
+
+Reproduced on the dev PC (i5-9400F, GTX 1050) at 640x480 with the registered default cvars the 4070 SUPER's
+Ultra preset uses. Sampled at 1 kHz with stacks, normalized per real Present. Map state at the view: 36 baked
+lights (13 relevant to the view, 4 realtime), 2,199 registered static props, about 2,060 shadow-caster candidates.
+
+Main thread, `mat_queue_mode 0`: **32.3 ms CPU per frame** (30.2-30.5 in the toggle run). The 7700 is about
+twice as fast per core, which matches its 15.6 ms frame.
+
+| Phase (main thread, ms/frame) | Total | Our DX12 backend | Our shader DLL | Our client | Valve closed DLLs |
+|---|---:|---:|---:|---:|---:|
+| Static props | 10.87 | 6.92 | 0.90 | 0.15 | 2.38 |
+| World brushes | 3.55 | 2.00 | 0.34 | 0.00 | 0.91 |
+| Other opaque entities | 3.29 | 1.69 | 0.29 | 0.27 | 0.92 |
+| Shadow and light view setup (`ShadowMapsDX12_BeginReceiverView`) | 3.19 | 0.63 | 0.09 | 1.50 | 0.62 |
+| Rest of `CViewRender::Render` | 3.18 | 1.20 | 0.25 | 0.22 | 1.10 |
+| Outside rendering (engine, server, sound, physics) | 2.89 | 0.05 | 0.00 | 0.33 | 2.44 |
+| Translucents | 1.85 | 0.94 | 0.17 | 0.12 | 0.55 |
+| `OnRenderStart` (animation, simulation) | 1.04 | 0.00 | 0.00 | 0.55 | 0.48 |
+| Build render lists | 0.82 | 0.00 | 0.00 | 0.38 | 0.43 |
+| Flashlight depth (`CShadowDepthView`) | 0.75 | 0.16 | 0.01 | 0.07 | 0.48 |
+| Motion vectors, skybox, viewmodels | 0.87 | 0.27 | 0.09 | 0.11 | 0.38 |
+| **Total** | **32.29** | **13.85** | **2.15** | **3.70** | **10.71** |
+
+Driver, D3D12 runtime and ntdll (locks, heap) make up the remaining 1.9 ms.
+
+Findings:
+
+1. **Half the main thread is our own per-draw code.** 16.7 ms is self time inside `shaderapidx12.dll` and
+   `stdshader_dx12.dll` (including the locks they take). No single function dominates:
+
+   | Self time inside our DX12 backend and shader DLL | ms/frame |
+   |---|---:|
+   | `DrawBuffers` / `DrawMesh` / command recorder | 3.00 |
+   | Unnamed lambdas and misc | 2.77 |
+   | `memcmp`, `memcpy`, `strcmp`, `V_stricmp` | 2.43 |
+   | Lighting preparation per draw | 2.14 |
+   | Bindings, descriptors, samplers, cubemap selection | 1.99 |
+   | Constant block writes and uploads | 1.44 |
+   | `DrawPBR` and shader dynamic state | 1.28 |
+   | Locks (SRW, `std::mutex`) | 0.82 |
+   | Shader and pipeline resolve | 0.78 |
+
+2. **4,764 draws per frame at about 5.5 us each.** Toggle run (main-thread CPU, same view):
+
+   | Variant | Main CPU ms | Draws/frame | Constant uploads/frame |
+   |---|---:|---:|---:|
+   | Base (Ultra defaults) | 30.2 / 30.5 | 4,764 | 9,893 |
+   | `r_pbr_light_passes 0` (single pass) | 29.2 | 3,484 | 5,211 |
+   | `r_shadowmap_enable 0` | 27.4 | 4,200 | 9,888 |
+   | `r_shadowmap_max_realtime_lights 1` | 29.3 | 4,452 | 9,883 |
+   | `r_ssr 0; r_volumetric 0` | 29.8 | 4,760 | 9,891 |
+   | `r_depth_prepass 0` (measurement only, not an option) | 25.2 | 3,573 | 7,671 |
+   | Light passes, shadows, SSR, volumetrics all off | 25.8 | 2,924 | 5,205 |
+
+   Turning every realtime lighting feature off saves only 4.5 ms. The depth prepass costs 5 ms because the client
+   submits all opaque geometry through the engine a second time. The cost is draw throughput, not light count.
+
+3. **Lighting-specific code is about 8.7 ms (27%)**, split as follows:
+
+   | Lighting / shadow cost | ms/frame | Where |
+   |---|---:|---|
+   | Static-prop receiver lookup per draw | 1.54 | `CLightingDX12::PrepareStaticPropDraw`, `RecordPropDraw` |
+   | Highres lightmap / probe binding per draw | 1.00 | `CHighresLightmapsDX12::PrepareDraw`, `PrepareProbeDraw`, `EnhancedMap`, `GetStatus` |
+   | View tables per draw | 0.72 | `PrepareReceiverDraw`, `PrepareViewTables` (0.50 in `CopyDescriptorsSimple`), `Impl::Failed` |
+   | Model light selection per draw | 0.42 | `CaptureModelRows`, `ModelJob::Compute`, plus 0.38 in `DX12StageModelRows` |
+   | Other `CLightingDX12` | 0.20 | `Execute`, sky clip, projected lights |
+   | Shadow-caster draw submission | 1.94 | `RenderChart` -> `CFeatureShadowDepthView::Draw` (sun 0.88, local 1.06) |
+   | Shadow-caster query | 0.58 | `CollectReceiverCasters`, `EnumerateDynamicShadowCasters`, `IsEligibleShadowCaster` |
+   | View packet, chart bookkeeping, relevance | 0.68 | `BuildSun`, `BuildLocal`, `BuildTiles` (0.04), `BeginView` |
+   | Static-prop receiver registration per prop per frame | 0.52 | `ShadowMapsDX12_PrepareStaticPropReceiver` |
+   | Flashlight depth | 1.00 | `CClientShadowMgr::ComputeShadowDepthTextures` |
+
+   Light culling itself (`BuildTiles`) is 0.04 ms and is not a CPU problem.
+
+4. With `mat_queue_mode -1` the same work moves: render thread 23.4 ms, main thread 11.6 ms, GPU submit thread
+   15.3 ms (13.2 of it inside the NVIDIA driver). The per-draw costs above appear unchanged on the render thread,
+   so every item below helps both modes.
+
+5. **What the engine does per draw** (from the reference engine source in `C:/ref_source_engine/src`, a 2013-branch
+   tree that is not the exact shipped build):
+   - Static props go `CStaticPropMgr::DrawStaticProps` -> `CModelRender::DrawStaticPropArrayFast` (sorts by model and
+     LOD, fetches each prop's light cache, cubemap and colour meshes) -> `CStudioRender::DrawModelStaticProp` ->
+     per mesh `Bind(material)` -> per strip `IMesh::Draw`.
+   - Every `IMesh::Draw` re-enters `CShaderSystem::DrawElements`: `SetDefaultState`, `BeginPass`, then the shader's
+     whole `DrawElements`. So a prop with three strips runs our full dynamic-state path three times per pass.
+   - Static-prop LOD is `GetLODForMetric( LODMetric( ComputePixelWidthOfSphere( origin, 0.5 ) ) )` clamped to
+     `m_RootLOD`, unless `r_lod` or `r_staticprop_lod` forces one. All three functions are public.
+   - The engine passes the material's change counter (`IMaterialInternal::GetChangeID`) to the shader on every
+     draw, which is the signal a retained draw needs for material-var changes.
+   - The depth prepass is a second full submission from the client (`viewrender.cpp`: viewmodels,
+     `render->DrawWorldLists`, `DrawOpaqueRenderables`) between `BeginDepthPrepass` and `EndDepthPrepass`.
+
+Earlier c1m1 fight profiles (2026-11-24) agree: no single hot function, the time is per-draw work.
+
+Raw data and scripts: `C:/l4d2_scratch/LightPlan` (`job2/ZcView` stacks, `job4/ZcAB/ab.json`).
+
+## 2. How current engines avoid this cost
+
+| Engine / source | Technique | What it replaces here |
+|---|---|---|
+| Unreal Engine, Mesh Drawing Pipeline | Retained mode: static meshes build `FMeshDrawCommand`s once when added to the scene; each frame only selects visible cached commands. Identical commands merge into instanced draws. Per-primitive data lives in a scene-wide buffer indexed by primitive id; per-pass data in pass uniform buffers. Loose per-draw parameters prevent merging. | Per-draw state rebuild for static props |
+| id Tech 7, "Rendering the Hellscape of Doom Eternal" (SIGGRAPH 2020) | Geometry sets of up to 256 meshes sharing a PSO drawn by one indirect call; instance id resolves all instance properties from buffers; the same merged buffer is reused for depth prepass and opaque. Reported result: opaque and pre-Z draw calls almost disappear, with CPU savings similar to the 5 ms GPU saving. | Prepass re-submission, draw count |
+| Unreal Engine, Virtual Shadow Maps | Shadow pages cached across frames; static and dynamic geometry cached separately so a moving object never re-renders static depth; invalidation by caster bounds. | Per-frame caster query and chart work |
+| Source 2 (shader structure as mirrored by ValveResourceFormat's renderer) | Lightmaps and light probe volumes store up to four light indices and strengths per texel (`g_tDirectLightIndices` / `g_tDirectLightStrengths`, `g_tLPV_Indices` / `g_tLPV_Scalars`); the shader loops those four and multiplies a stationary light's baked strength by its realtime shadow. No CPU light selection per object. | `ModelJob` light selection and BSP rays |
+| Call of Duty: IW (Drobot, SIGGRAPH 2017), Unity URP Forward+, Source 2 | Light lists as flat bitmasks: one word per 32 lights per screen tile ANDed with a depth-bin mask (z-binning). CPU cost is a few range fills per light. | Tile CSR lists (GPU quality only) |
+
+References: dev.epicgames.com/documentation/en-us/unreal-engine/mesh-drawing-pipeline-in-unreal-engine,
+dev.epicgames.com/documentation/en-us/unreal-engine/virtual-shadow-maps-in-unreal-engine,
+advances.realtimerendering.com/s2020/RenderingDoomEternal.pdf,
+advances.realtimerendering.com/s2017/2017_Sig_Improved_Culling_final.pdf,
+github.com/Unity-Technologies/Graphics (`ForwardLights.cs`),
+github.com/ValveResourceFormat/ValveResourceFormat (`Renderer/Shaders/common/lighting.slang`, `light_cull.slang`).
+
+The common rule: anything that does not change per frame is resolved once and stored in buffers the shader indexes;
+a draw carries an index, not state.
+
+## 3. Constraints
+
+- `engine.dll`, `materialsystem.dll` and `studiorender.dll` are closed binaries. We own `client.dll`,
+  `shaderapidx12.dll`, `stdshader_dx12.dll` and the baker.
+- The reference engine source is used for logic only. Anything that depends on an address, a vtable slot or a
+  struct offset is pinned by byte signature and checked by a startup self-test, with the unhooked path as fallback.
+- Hacks are acceptable. The project already detours the closed DLLs with MinHook: `hlight_engine_bridge.cpp`, and
+  `game/server/l4d2/bsp21/adapter.cpp`, which hooks `CStaticProp::DrawModel` and `CStaticPropMgr::DrawStaticProps`
+  and reads the prop index from the renderable for per-prop tint.
+- The depth prepass stays on in every case.
+- No visible rendering change unless a step says so. Each step ships behind a cvar until its A/B passes, then the
+  old path is deleted.
+- No final-quality bakes on the GTX 1050 PC: format changes come with a converter for existing `.light` files.
+
+## 4. Work items, in order
+
+Estimates are for the dev PC, `mat_queue_mode 0`, this view, and are inferred from the measured buckets; they are
+not measurements. Halve them for the 7700.
+
+### Step 1. Per-draw lighting state resolved once (about -4 ms)
+
+Rewrite `PrepareStaticPropDraw`, `PrepareReceiverDraw`, `PrepareViewTables`, `CaptureModelRows`,
+`DX12ShadowmapSnapshot::Select`, `ShadowMapsDX12_PrepareStaticPropReceiver` and the highres/probe per-draw entry
+points so a draw does no lookup, takes no lock and uploads nothing for lighting.
+
+- **View state published once.** When a view packet is replayed, the recording thread builds one plain struct:
+  descriptor table handle, view constant address, flags, failed bit. A draw copies it. `Impl::Failed` (two map
+  finds under a mutex per draw), `CHighresLightmapsDX12::Rejected`, `GetStatus`, `EnhancedMap` and
+  `ReceiverFeatureGeneration` become reads of atomics set at the state change.
+- **Persistent descriptor table.** Shadow atlases, probe textures, visibility buffers and the static light table
+  are written once per map into a persistent range. The per-view buffers (lights, tile ranges, tile indices) bind
+  as root SRVs. This removes the 1,036-descriptor copy per fence.
+- **Static-prop receiver table built at load.** After static-prop registration, build one GPU buffer of rows
+  (visibility entry range, triangle range, baked-direct offset, style ids, model-to-world) for every
+  prop x LOD x mesh, and all triangle topology buffers (1,054 are built lazily at draw time today) in a load job.
+  Retained draws (Step 2) carry the row index directly. Draws that still come through the engine map to their row
+  by an immutable open-addressing hash on (mesh token, pose bits). Either way: no mutex, no
+  `shared_ptr`, no `std::map` with 160-byte keys. The per-draw 96-byte constant upload is replaced by one row
+  index; styles are read in the shader from the view's style table. `RecordPropDraw` diagnostics run only under a
+  launch flag.
+- **Client registration once.** `ShadowMapsDX12_PrepareStaticPropReceiver` currently runs per prop per frame
+  (model cache lock, two hash finds). Registration completes at level init; the per-frame call is removed.
+- **Model light rows.** Until Step 6 replaces it: hot light fields in a 32-byte SoA instead of walking 608-byte
+  records, a direct-mapped result cache without `make_shared` / `once_flag` / mutex, and removal of the per-draw
+  duplicate-light scan if the manifest's removed worldlights already make it dead (verify first).
+
+Files: `materialsystem/shaderapidx12/lighting_dx12.cpp`, `highres_lightmaps_dx12.cpp`, `shaderapi_dx12.cpp`
+(`DrawBuffers` call sites), `stdshaders_dx12/cpp/lightmappedgeneric_dx9_helper.cpp`, `pbr_helper.cpp`,
+`native_src/shadowmap_lighting.hlsli`, `pbr_lighting.hlsli`, `game/client/shadowmaps_dx12.cpp`.
+
+Acceptance: buckets C1-C4 and B1 of `zc_report.py` sum to at most 0.5 ms (from 4.4); screenshot pair identical
+within repeat noise; `r_shadowmap_stats` prop counters unchanged.
+
+### Step 2. Retained static-prop draws (about -9 ms)
+
+Static props are the largest cost: 10.9 ms across the main pass and the prepass, plus a share of shadow charts.
+They are immutable, so the client draws them itself from data resolved once and the engine is skipped.
+
+- **Geometry from public data.** The client walks `studiohwdata_t` the way `R_StudioRenderModel` and
+  `R_StudioDrawGroupHWSkin` do (body parts, meshes, mesh groups, strips, material through the skin table) and
+  stores, per prop x LOD, the list of (mesh, index range, primitive type, material). No engine call.
+- **LOD from the engine's own formula** (finding 5), including the `r_lod` / `r_staticprop_lod` overrides.
+- **State captured once per prop x LOD x pass kind.** The first time a prop is needed at a LOD it is drawn alone
+  through `staticpropmgr->DrawStaticProps` (so the tint hook still applies) inside a backend capture scope. The
+  scope records what the draw resolved to: PSO, material tables, the engine-supplied per-prop constants (ambient
+  cube, engine lights, cubemap) and the receiver row from Step 1. Constants are copied into a persistent buffer,
+  about 20 MB for a map this size. A miss costs what a draw costs today, so there is no hitch.
+- **Per-view values out of per-draw blocks.** Anything view-dependent that today sits in a material or engine
+  block (eye position, fog, view-projection products) moves to the view block, because a retained block is not
+  rewritten per frame. The verify mode below finds these fields by comparing bytes.
+- **Replay.** Each pass (prepass depth, main A or B, light C, sun and local shadow depth) gets one backend call
+  with the visible prop ids and their LODs. The backend binds the stored tables and addresses and draws. No
+  `studiorender`, no material system, no shader `DrawElements`.
+- **Instancing second.** Identical (PSO, material, mesh) neighbours can later merge into instanced draws reading
+  per-prop rows by instance id. That mainly cuts driver time on the submit thread (13 ms in the driver with
+  Multicore on) and needs instanced variants of the model shaders, so it follows once replay is proven.
+- **Engine path for a frame** when a prop is fading, has decals, or is inside a live dynamic light
+  (`effects->CL_GetActiveDLights`, public). Decals on props are only visible inside the engine, so the engine's
+  static-prop decal entry point gets a hook that flags the prop.
+- **Never retained:** materials with proxies (`IMaterial::HasProxy`), non-enhanced maps, legacy shaders.
+- **Invalidation:** map unload, device reset, PBR override transaction, receiver feature generation, a change of
+  the material's `GetChangeID` (read once per visible material per frame), and an epoch bumped by change callbacks
+  on every cvar the shader DLL reads in dynamic state.
+
+Risks:
+- `GetChangeID` is an internal virtual. Its slot comes from the reference headers and is confirmed at startup by
+  changing a var on a scratch material and expecting the value to move; on failure the retained path stays off.
+- A missed invalidation shows stale state. Verify mode (`r_dx12_retained_props 2`) draws a rotating sample of
+  props through both paths each frame and compares LOD, meshes and constant bytes. A model that ever mismatches
+  is excluded.
+
+Files: new `materialsystem/shaderapidx12/retained_draws_dx12.{h,cpp}`, `shaderapi_dx12.cpp`, `pipeline_dx12.cpp`,
+`game/client/viewrender.cpp` (`DrawOpaqueRenderables_DrawStaticProps`, prepass and shadow scene callers), new
+`game/client/staticprop_draws_dx12.{h,cpp}`, `game/server/l4d2/bsp21/adapter.cpp` (decal hook), the generated
+model cbuffers and `native_src/pbr_model_*.fxc` for the view-block move.
+
+Acceptance: static-prop phase at most 2 ms (from 10.9); verify mode reports zero mismatches over the full
+`test_3_2.dem`; screenshot pairs identical within repeat noise.
+
+### Step 3. Depth prepass from one submission (about -2 ms after Step 2, more in entity-heavy scenes)
+
+The prepass costs 5 ms here because world, entities and viewmodels are submitted through the engine twice. Step 2
+removes the static-prop half. For the rest, the backend records two command lists while the client submits the
+opaque scene once: a depth-only draw into the prepass list and the colour draw into the main list, sharing the
+same uploaded constants and tables. Lists execute as prepass, then the screen-space passes that read prepass
+depth, then colour.
+
+- The client replaces the `BeginDepthPrepass` ... `EndDepthPrepass` re-submission with one bracket around the
+  normal opaque submission.
+- Depth-only state per draw comes from the snapshot the backend already classifies (`prepassNullPS`, coverage
+  twins for alpha-tested materials).
+- Resource states: the prepass list keeps scene depth writable throughout, the screen-space list is fully
+  recorded before the first colour draw, so each list's entry state is known when it is recorded.
+
+Risk: this changes the recording order the backend's scene boundaries and worker lanes assume. Do it after Step 2
+and only if the re-profile still shows the prepass above 1.5 ms.
+
+Acceptance: draws issued by the client per frame drop by the prepass count with GPU pass timings unchanged within
+noise; prepass depth identical (compare the depth target at a fixed camera).
+
+### Step 4. Shadow setup (about -2 ms)
+
+Rewrite `CollectReceiverCasters` / `CollectSpatialCasters` / `DistributeCasters` and the dynamic-caster part of
+`RenderChart`.
+
+- **Caster registry.** One SoA array (bounds, flags, revision, sky region) updated by the existing move and
+  registration events. Eligibility (`IsEligibleShadowCaster`, which queries materials) is cached per renderable and
+  invalidated by those events, not recomputed per query.
+- **Static casters never touched per frame.** Each light keeps its static caster list from the last static rebuild.
+  Today about 2,000 static entries are copied and re-keyed every frame.
+- **Dynamic casters by SIMD.** A few hundred boxes against each chart frustum in AVX2, producing the per-chart list
+  and a revision hash in one pass. A chart whose hash is unchanged skips its dynamic layer without building keys.
+- **Dynamic caster depth without the engine draw path.** Rigid dynamic props reuse Step 2 packets. Skinned casters
+  upload their bone palette once per frame and every cascade and cube face draws instanced from it, instead of
+  re-entering `C_BaseAnimating::DrawModel` per shadow view.
+- The flashlight depth view uses the same registry and packets.
+
+Acceptance: `ShadowMapsDX12_BeginReceiverView` at most 1.2 ms (from 3.2), flashlight depth at most 0.4 ms;
+`r_shadowmap_validate_casters` clean; shadow screenshots identical within repeat noise.
+
+### Step 5. Per-draw fast path for what still goes through the engine (about -2 ms)
+
+After Steps 1-3 re-profile, because they bypass much of this code. Then rewrite what remains hot for world
+brushes, entities and translucents (about 2,500 draws):
+
+- Name the 2.8 ms of unnamed lambdas with Tracy zones first; `DrawBuffers` is about 2,100 lines and has not been
+  read line by line for this plan.
+- Repeat-draw fast path. The engine re-runs `SetDefaultState`, `BeginPass` and the shader's `DrawElements` for
+  every strip (finding 5). When the material context, its var-change id and the backend's state epoch match the
+  previous draw, the shader DLL skips staging and the backend re-emits the previous draw's bindings with the new
+  index range and object constants.
+- String work per draw (`V_stricmp` in `SelectMapCubemaps`, semantic `strcmp` in layout matching, shader name
+  resolve in `ResolveActiveNamedShader`): intern at creation, compare ids.
+- `memcmp` of whole constant blocks: version stamp written when the block is staged.
+- Locks per draw (`AllocateUploadLocked`, highres mutex): thread-owned upload chunks taken under the lock once per
+  64 KiB.
+
+Acceptance: self time in our two DLLs on the main thread at most 6 ms (from 16.7) with Steps 1-4 in.
+
+### Step 6. Baked model light lists (format change, about -0.8 ms here, more in light-dense maps)
+
+Replaces `ModelJob`, the BSP ray tests, `ModelLightCellsDX12` and the seven staged model rows.
+
+- `.hprobe` v4 adds, per probe, up to four light ids and R8 visibilities (8 bytes on top of 33). Lights beyond the
+  four are folded into the probe's SH at bake time; only style-0 lights are folded.
+- The model shader reads the list of the pixel's nearest probe and loops it. A listed light that is resident uses
+  its shadow map capped by the baked visibility, as world surfaces do. Lights not in the list come only from the
+  fold, so nothing is counted twice.
+- Editor and other unbaked lights keep a small per-view list.
+- A converter upgrades existing `.light` files using the same structural BSP test the runtime uses today, so
+  nothing needs rebaking on the 1050. Real bakes later trace full geometry.
+
+Risk: per-pixel lists can show a seam where neighbouring probes list different lights. The baker ranks with
+hysteresis toward neighbours' lists; compare against the current look on c1m1 and c1m3 before deleting the old path.
+
+Files: `public/hprobe_bsp.h`, `utils/vrad_restir`, converter script, `highres_lightmaps_dx12.cpp`,
+`native_src/pbr_probe.hlsli`, `pbr_lighting.hlsli`, `pbr_model_ps51.fxc`, `lighting_dx12.cpp` (deletions).
+
+### Not planned
+
+- Tile and z-bin bitmask light lists: `BuildTiles` costs 0.04 ms. The current lists cull poorly (12.8 of 13 lights
+  per tile here, 56 of 64 in c1m1), which is a GPU cost for unbaked receivers only. Revisit if GPU profiles ask.
+- Disabling the depth prepass.
+
+## 5. Targets
+
+| Main thread CPU at the test view, `mat_queue_mode 0` | i5-9400F | Ryzen 7 7700 (estimated) |
+|---|---:|---:|
+| Today | 30.3 ms | about 15.6 ms |
+| After Steps 1-2 | at most 18 ms | about 9 ms |
+| After Steps 1-6 | at most 13 ms | about 6.5 ms |
+
+About 10.7 ms of today's 32.3 is Valve's closed code; Step 2 removes the part of it spent on static props
+(2.4 ms), the rest is the floor.
+
+## 6. Measurement
+
+All runs go through `C:/l4d2_work/tools/gpurun.py` with `L4D2_JOB_ROOT` set.
+
+- `C:/l4d2_scratch/LightPlan/zc_profile.py <label>`: installs the test map, goes to the view, records a 12 s ETW
+  profile for `mat_queue_mode 0` and `-1`.
+- `zc_rank.py <capture>` then `zc_report.py <capture> <mode> [--under REGEX]`: ms per Present per function, plus
+  the lighting buckets used in this document.
+- `zc_ab.py <label>`: main-thread CPU, draws and uploads per frame for each feature toggle.
+- Regression guards: the c1m1 roof view and the three heavy clips of `test_3_2.dem` from the 2026-11-24 work,
+  both queue modes, plus paired screenshots at a fixed camera.
+
+Quick check worth doing on the 4070 SUPER now: `r_pbr_light_passes 0` at this view removes 1,280 draws and about
+1.2 ms of main-thread CPU on the dev PC. The two-pass split was tuned for GPU cost on the GTX 1050.
