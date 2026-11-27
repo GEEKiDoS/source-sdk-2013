@@ -5169,6 +5169,9 @@ static void DrawOpaqueRenderables_DrawBrushModels( CClientRenderablesList::CEntr
 	}
 }
 
+// Set while the main view's opaque depth prepass submits its entities (not the contact-depth replay).
+static bool s_bOpaqueDepthPrepass = false;
+
 static void DrawOpaqueRenderables_DrawStaticProps( CClientRenderablesList::CEntry *pEntitiesBegin, CClientRenderablesList::CEntry *pEntitiesEnd, ERenderDepthMode DepthMode, bool bContactDepthReplay = false )
 {
 	if ( pEntitiesEnd == pEntitiesBegin )
@@ -5182,6 +5185,11 @@ static void DrawOpaqueRenderables_DrawStaticProps( CClientRenderablesList::CEntr
 	IClientRenderable *pStatics[ MAX_STATICS_PER_BATCH ];
 	
 	int numScheduled = 0, numAvailable = MAX_STATICS_PER_BATCH;
+	// Prepass only: props whose depth draws the renderer replays itself (r_dx12_prop_prepass_replay).
+	IShaderAPIDX12ScreenSpace *pPropReplay = s_bOpaqueDepthPrepass && DepthMode == DEPTH_MODE_NORMAL ? ScreenSpaceDX12_DepthPrepass() : nullptr;
+	CUtlVectorFixedGrowable< uint32, 1024 > replaySlots;
+	uint32 replayEpoch = 0;
+	CMatRenderContextPtr pRenderContext( materials );
 
 	for( CClientRenderablesList::CEntry *itEntity = pEntitiesBegin; itEntity < pEntitiesEnd; ++ itEntity )
 	{
@@ -5206,6 +5214,31 @@ static void DrawOpaqueRenderables_DrawStaticProps( CClientRenderablesList::CEntr
 #endif
 		if ( DepthMode != DEPTH_MODE_SHADOW && DepthMode != DEPTH_MODE_SSA0 )
 			ShadowMapsDX12_PrepareStaticPropReceiver( itEntity->m_pRenderable );
+		if ( pPropReplay )
+		{
+			uint32 slot = 0, epoch = 0;
+			IClientRenderable *pProp = itEntity->m_pRenderable;
+			const PropPrepassRoute_t route = ShadowMapsDX12_PropPrepassRoute( pProp, pRenderContext, slot, epoch );
+			if ( route == PROP_PREPASS_REPLAY )
+			{
+				// One list per epoch: a cvar change during the loop starts captures over.
+				if ( replaySlots.Count() && epoch != replayEpoch )
+				{
+					pPropReplay->PrepassPropReplay( replaySlots.Base(), replaySlots.Count(), replayEpoch );
+					replaySlots.RemoveAll();
+				}
+				replayEpoch = epoch;
+				replaySlots.AddToTail( slot );
+				continue;
+			}
+			if ( route != PROP_PREPASS_ENGINE )
+			{
+				pPropReplay->PrepassPropCapture( slot, epoch, true, route == PROP_PREPASS_VERIFY );
+				staticpropmgr->DrawStaticProps( &pProp, 1, DepthMode, false );
+				pPropReplay->PrepassPropCapture( slot, epoch, false, route == PROP_PREPASS_VERIFY );
+				continue;
+			}
+		}
 		pStatics[ numScheduled ++ ] = itEntity->m_pRenderable;
 		if ( -- numAvailable > 0 )
 			continue; // place a hint for compiler to predict more common case in the loop
@@ -5217,6 +5250,8 @@ static void DrawOpaqueRenderables_DrawStaticProps( CClientRenderablesList::CEntr
 	
 	if ( numScheduled )
 		staticpropmgr->DrawStaticProps( pStatics, numScheduled, DepthMode, vcollide_wireframe.GetBool() );
+	if ( replaySlots.Count() )
+		pPropReplay->PrepassPropReplay( replaySlots.Base(), replaySlots.Count(), replayEpoch );
 }
 
 static void DrawOpaqueRenderables_Range( CClientRenderablesList::CEntry *pEntitiesBegin, CClientRenderablesList::CEntry *pEntitiesEnd, ERenderDepthMode DepthMode, bool bSkipNPCs = false )
@@ -7412,7 +7447,11 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 				render->DrawWorldLists( m_pWorldRenderList, flags, waterZAdjust );
 			}
 			if ( bDrawEntities )
+			{
+				s_bOpaqueDepthPrepass = true;
 				DrawOpaqueRenderables( DEPTH_MODE_NORMAL, true );
+				s_bOpaqueDepthPrepass = false;
+			}
 			pDepthPrepass->EndDepthPrepass();
 			pPrepassScope = pDepthPrepass;
 		}

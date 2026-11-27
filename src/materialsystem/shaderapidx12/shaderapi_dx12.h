@@ -421,6 +421,8 @@ public:
 		return m_Pipeline.ReserveTextureUpload( bytes, fence, resource, offset, mapped );
 	}
 	void ShutdownDeviceResources();
+	// Drops every prop prepass capture; called before a mesh, the snapshot table or the device goes away.
+	void InvalidatePropPrepass();
 	// Development-only shader_precache: any thread queues; the recording owner validates in BeginFrame.
 	void QueueShaderPrecacheRequest( const char *pszName, int nStaticIndex, int nDynamicIndex );
 	void ProcessShaderPrecacheRequests();
@@ -700,6 +702,9 @@ public:
 		uint64_t hardwareFlushes = 0, forcedSyncs = 0, occlusionFlushes = 0;
 		// Draws that ran out of shader-visible sampler tables and submitted + waited for the GPU to recycle them.
 		uint64_t samplerStalls = 0;
+		// Prop prepass replay: draws replayed, capture brackets closed, listed slots that had no capture, and verify
+		// differences by kind (geometry, shader state, model matrix, vertex block).
+		uint64_t prepassPropReplays = 0, prepassPropCaptures = 0, prepassPropMisses = 0, prepassPropMismatches[4]{};
 	} m_DrawStats;
 
 	uint32_t m_nDrawStatsFrames = 0;
@@ -879,6 +884,10 @@ private:
 	void EndSkybox() override;
 	void BeginViewModelContacts( bool reuseMainDepth ) override;
 	void EndViewModelContacts() override;
+	void PrepassPropCapture( uint32 slot, uint32 epoch, bool begin, bool verify ) override;
+	void PrepassPropReplay( const uint32 *slots, uint32 count, uint32 epoch ) override;
+	const volatile uint32 *PrepassPropStatus() override;
+	void PrepassPropFlush() override;
 
 	// ---- Screen-space view + contact depth (screenspace_dx12.cpp), recording owner ----
 	void ReplayScreenSpaceBeginView( const DX12ScreenSpaceViewDesc &view );
@@ -941,6 +950,59 @@ private:
 	void EnqueueScreenSpacePacket( ScreenSpacePacketDX12 *pPacket );
 	void ExecuteScreenSpacePacket( ScreenSpacePacketDX12 *pPacket );
 	void PurgeScreenSpacePackets();
+	// Depth-prepass replay of static props (prop_prepass_dx12.cpp). A capture stores what the engine and the PBR model
+	// shader set for one prepass draw; replay restores it and calls DrawBuffers, skipping the engine, studiorender, the
+	// material system and the shader's dynamic state. Recording owner only, except the status words.
+	struct PropPrepassDrawDX12
+	{
+		VertexBindingDX12 streams[2];
+		CIndexBufferDX12 *indices = nullptr;
+		const CMeshDX12 *mesh = nullptr;
+		uint64 meshToken = 0;
+		IMaterial *material = nullptr;
+		int firstIndex = 0, indexCount = 0, vertexIndex = 0, pixelIndex = 0;
+		MaterialPrimitiveType_t primitive = MATERIAL_TRIANGLES;
+		StateSnapshot_t snapshot = static_cast<StateSnapshot_t>( -1 );
+		MaterialCullMode_t cull = MATERIAL_CULLMODE_CCW;
+		unsigned unusedFields = 0;
+		bool unusedCoordinates[VERTEX_MAX_TEXTURE_COORDINATES]{};
+		ShaderAPITextureHandle_t textures[16]{};
+		VMatrix model;
+		// PBRMaterialVS (b2) and PBRMaterialPS (b1) as written for this draw; offsets into the slot's byte store.
+		struct Block
+		{
+			const dx12native::NativeCBufferLegacyMapDX12 *legacyMap = nullptr;
+			uint64 layoutHash = 0;
+			uint32 offset = 0, size = 0;
+		} blocks[2];
+		// Tree sway reads time (x) and wind (y, z) from vertex register 217; captured values equal to the frame's
+		// rendering parameters are replaced with the current ones.
+		int swayOffset = -1;
+		bool swayTime = false, swayWind = false;
+	};
+	struct PropPrepassSlotDX12
+	{
+		uint32 epoch = 0;
+		uint64 stamp = 0;
+		bool ready = false, ineligible = false;
+		std::vector<PropPrepassDrawDX12> draws;
+		std::vector<unsigned char> bytes;
+	};
+	struct PropPrepassDX12
+	{
+		std::vector<std::unique_ptr<PropPrepassSlotDX12>> slots;
+		std::unique_ptr<std::atomic<uint32>[]> status;
+		// Open capture bracket: draws go to `pending`, which replaces or is compared with slots[captureSlot] at the end.
+		PropPrepassSlotDX12 pending;
+		uint32 captureSlot = 0;
+		bool capturing = false, verifying = false;
+		uint32 live = 0; // slots holding a capture or an ineligible mark
+	} m_PropPrepass;
+	uint64 PropPrepassStamp() const;
+	void CapturePropPrepassDraw( const VertexBindingDX12 ( &streams )[16], CIndexBufferDX12 *indices, size_t indexOffset, MaterialPrimitiveType_t primitive, int firstIndex, int indexCount, bool meshStreams, uint64 meshToken, const CMeshDX12 *mesh );
+	void ReplayPropPrepassCapture( uint32 slot, uint32 epoch, bool begin, bool verify );
+	void ReplayPropPrepass( const uint32 *slots, uint32 count, uint32 epoch );
+	void ReplayPropPrepassDraw( PropPrepassSlotDX12 &slot, const PropPrepassDrawDX12 &draw );
 	// Private contact depth (section 3): typeless R24G8 copy of the scene depth at the bracket's scene shape.
 	struct ContactDepthDX12
 	{

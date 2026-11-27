@@ -43,6 +43,8 @@
 #include "tier0/vprof.h"
 #include "shadowmaps_dx12_selection.h"
 #include "screenspace_dx12.h"
+#include "iefx.h"
+#include "dlight.h"
 #include "shaderapi/ishaderapidx12screenspace.h"
 #include "upscaler_dx12.h"
 #include "mapentities_shared.h"
@@ -4336,6 +4338,8 @@ void ShadowMapsDX12_LevelShutdown()
 	ViewRender_ClearShadowMapScenes();
 	// CPU queues drain at the early CHLClient boundary; backend leases/fences
 	// separately retire destroyed GPU storage (also safe for resource reset).
+	// Prop prepass captures name this level's materials and meshes.
+	if ( IShaderAPIDX12ScreenSpace *screen = ScreenSpaceDX12_DepthPrepass() ) screen->PrepassPropFlush();
 	if ( g_Lighting && g_MapGeneration ) g_Lighting->UnloadMap(g_MapGeneration);
 	g_MapGeneration=0; ShadowMapsDX12_InvalidateStatic(); g_Error[0]='\0'; ResetMapState();
 	g_MapName[0]='\0'; g_DeviceResetPending=false; g_DeviceRestoreComplete=false;
@@ -4475,6 +4479,58 @@ void ShadowMapsDX12_PrepareStaticPropReceivers()
 		ShadowMapsDX12_PrepareStaticPropReceiver(g_StaticPropReceivers.Key(prop));
 		if ( !g_StaticPropReceivers[prop].publishedGeneration ) g_StaticPropRegistrationComplete = false;
 	}
+}
+static ConVar r_dx12_prop_prepass_replay( "r_dx12_prop_prepass_replay", "0", FCVAR_NONE,
+	"Experimental: the renderer replays the depth prepass of static props instead of submitting them through the engine a second time. 2 also re-submits a rotating sample through the engine and counts differences (-dx12stats)." );
+// Any cvar may change a material's shader variant or a prop's LOD; captures of an older epoch are not replayed.
+static uint32 g_PropPrepassEpoch = 1;
+static void PropPrepassCvarChanged( IConVar *, const char *, float )
+{
+	g_PropPrepassEpoch = ( g_PropPrepassEpoch & 0x07ffffff ) + 1;
+}
+PropPrepassRoute_t ShadowMapsDX12_PropPrepassRoute( IClientRenderable *renderable, IMatRenderContext *context, uint32 &slot, uint32 &epoch )
+{
+	static const volatile uint32 *status = NULL;
+	IShaderAPIDX12ScreenSpace *screen = r_dx12_prop_prepass_replay.GetBool() && ShadowMapsDX12_Active() ? ScreenSpaceDX12_DepthPrepass() : NULL;
+	if ( !screen ) return PROP_PREPASS_ENGINE;
+	if ( !status )
+	{
+		status = screen->PrepassPropStatus();
+		g_pCVar->InstallGlobalChangeCallback( PropPrepassCvarChanged );
+	}
+	const auto propIndex = g_StaticPropReceivers.Find(renderable);
+	const auto modelIndex = g_StaticPropModels.Find(renderable->GetModel());
+	if ( propIndex == g_StaticPropReceivers.InvalidHandle() || modelIndex == g_StaticPropModels.InvalidHandle() ) return PROP_PREPASS_ENGINE;
+	const StaticPropReceiverPose &prop = g_StaticPropReceivers[propIndex];
+	const StaticPropModelVisibility *model = g_StaticPropModels[modelIndex];
+	if ( model->validatedFrame != gpGlobals->framecount || prop.ordinal >= IShaderAPIDX12ScreenSpace::kPrepassPropSlots / 8 ) return PROP_PREPASS_ENGINE;
+	// The colour pass still goes through the engine, so the replayed depth must be the LOD the engine picks
+	// (CModelRender::DrawStaticPropArrayFast) and the vertex shader variant it binds.
+	const studiohwdata_t *hw = model->hardware;
+	static ConVarRef r_lod( "r_lod" ), r_staticprop_lod( "r_staticprop_lod" );
+	int lod = r_staticprop_lod.IsValid() && r_staticprop_lod.GetInt() >= 0 ? r_staticprop_lod.GetInt() : r_lod.IsValid() ? r_lod.GetInt() : -1;
+	if ( lod >= 0 ) lod = clamp( lod, hw->m_RootLOD, hw->m_NumLODs - 1 );
+	else lod = MAX( hw->GetLODForMetric( hw->LODMetric( context->ComputePixelWidthOfSphere( prop.authored.m_Origin, 0.5f ) ) ), hw->m_RootLOD );
+	if ( lod < 0 || lod > 7 ) return PROP_PREPASS_ENGINE;
+	// A dynamic light gives the prop engine lights, which selects another vertex shader variant in the colour pass.
+	static int dlightFrame = -1, dlightCount = 0;
+	static dlight_t *dlights[MAX_DLIGHTS];
+	if ( dlightFrame != gpGlobals->framecount )
+	{
+		dlightCount = effects->CL_GetActiveDLights( dlights );
+		dlightFrame = gpGlobals->framecount;
+	}
+	for ( int i = 0; i < dlightCount; ++i )
+	{
+		const float reach = dlights[i]->radius + 512.0f;
+		if ( prop.authored.m_Origin.DistToSqr( dlights[i]->origin ) < reach * reach ) return PROP_PREPASS_ENGINE;
+	}
+	// The fog mode selects the vertex shader variant too (DOWATERFOG): a capture made under another mode is not replayed.
+	slot = prop.ordinal * 8 + lod; epoch = ( g_PropPrepassEpoch << 2 ) | ( uint32( context->GetFogMode() ) & 3u );
+	const uint32 ready = epoch + 1, published = status[slot];
+	if ( published == ( ready | 0x80000000u ) ) return PROP_PREPASS_ENGINE;
+	if ( published != ready ) return PROP_PREPASS_CAPTURE;
+	return r_dx12_prop_prepass_replay.GetInt() == 2 && ( ( prop.ordinal + gpGlobals->framecount ) & 63 ) == 0 ? PROP_PREPASS_VERIFY : PROP_PREPASS_REPLAY;
 }
 bool ShadowMapsDX12_ShadowsEnabled() { return !g_ClientLevelShutdown && ShadowMapsDX12_Active() && r_shadowmap_enable.GetBool(); }
 static bool s_bInFeatureDepthView = false;

@@ -318,6 +318,13 @@ void ShadowMapsDX12_EndReceiverView();
 void ShadowMapsDX12_RegisterStaticPropReceiver( uint32 ordinal, ICollideable *prop, const StaticPropLump_t &authored );
 void ShadowMapsDX12_PrepareStaticPropReceiver( IClientRenderable *renderable );
 void ShadowMapsDX12_PrepareStaticPropReceivers();
+// Depth-prepass replay of static props (r_dx12_prop_prepass_replay, experimental). For one registered prop in the
+// main view's opaque prepass: ENGINE submits it through the engine as before, REPLAY adds `slot` to the list for
+// IShaderAPIDX12ScreenSpace::PrepassPropReplay, CAPTURE and VERIFY bracket a single-prop engine draw with
+// PrepassPropCapture( slot, epoch, ..., verify ).
+class IMatRenderContext;
+enum PropPrepassRoute_t { PROP_PREPASS_ENGINE, PROP_PREPASS_REPLAY, PROP_PREPASS_CAPTURE, PROP_PREPASS_VERIFY };
+PropPrepassRoute_t ShadowMapsDX12_PropPrepassRoute( IClientRenderable *renderable, IMatRenderContext *context, uint32 &slot, uint32 &epoch );
 
 // Dynamic caster bookkeeping (clientleafsystem/renderable movement feeds this through RenderableChanged glue):
 // invalidates every light/cascade overlapped by the previous or current bounds.

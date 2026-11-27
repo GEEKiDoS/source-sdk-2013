@@ -368,6 +368,34 @@ Step 1 leftovers, all small: the remaining 0.4 ms in `PrepareViewTables` is the 
 recording fence (a tier-3 partial copy would leave stale descriptors in unused slots, so it was not done);
 `CaptureModelRows` 0.3 ms; `PrepareDraw` / `PrepareProbeDraw` still take the highres mutex once per draw.
 
+### Depth-prepass replay of static props (experimental, off by default)
+
+`r_dx12_prop_prepass_replay 1` is the first piece of Step 2, restricted to the case with almost no live state: the
+prepass of static props drawn by the PBR model shader. The first time a prop is needed at a LOD the client brackets
+its ordinary engine prepass draw (`PrepassPropCapture`); `DrawBuffers` stores what the engine and the shader left in
+the shader API for each draw (mesh streams, snapshot, shader indices, textures, the two material blocks, model
+matrix). In later frames the client sends ready slots to `PrepassPropReplay`; the backend restores that state and
+calls `DrawBuffers`, so pipelines, coverage twins and bindings are resolved by the same code as an engine draw. The
+colour pass still goes through the engine.
+
+- Client: `ShadowMapsDX12_PropPrepassRoute` (`shadowmaps_dx12.cpp`) and `DrawOpaqueRenderables_DrawStaticProps`
+  (`viewrender.cpp`). Backend: `prop_prepass_dx12.cpp`.
+- LOD is the reference engine's formula (`GetLODForMetric( LODMetric( ComputePixelWidthOfSphere( origin, 0.5 ) ) )`,
+  root LOD clamp, `r_lod` / `r_staticprop_lod`). `r_dx12_prop_prepass_replay 2` re-submits every prop through the
+  engine once per 64 frames and compares geometry, shader state, model matrix and the vertex block; it found no
+  difference along a 1,700-unit camera path on zc1_m1 or at the c1m1 start.
+- Falls back to the engine for: props within reach of a dynamic light (engine lights select another vertex shader
+  variant, and the shader does not mark its position `precise`), materials with proxies, non-PBR materials,
+  skinned or morphed draws, dynamic meshes. Captures are dropped on any cvar change, fog mode change, receiver
+  generation change, mesh destruction and level shutdown.
+- Tree sway: time and wind in vertex register 217 are refreshed from the frame's rendering parameters.
+- Measured at the test view (649 of 1,191 prepass draws replayed), same profile as the table above: main thread
+  29.3 -> 27.4 ms in `mat_queue_mode 0`; in `-1` render thread 20.9 -> 19.0 ms and main thread 10.8 -> 10.1 ms.
+  Screenshot pairs on/off match within repeat noise at the view and at six points along the path.
+- Not yet tested: gunfire next to props (the dynamic-light fallback), water, a full demo. In queued mode a capture
+  withdrawn between the client's status read and the replay leaves that prop without prepass depth for one frame;
+  alpha-tested parts of it are then not drawn in that frame.
+
 ## 8. Findings that change Steps 2-5
 
 Line-level sampling (`zc_lines.py <capture> <mode>`) shows no hot line left in our DLLs: `DrawBuffers` has 2.0 ms
