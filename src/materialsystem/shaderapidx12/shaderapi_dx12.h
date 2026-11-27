@@ -70,6 +70,7 @@ protected:
 	float m_VsFloat[256][4]{};
 	float m_PsFloat[224][4]{};
 	std::shared_ptr<DrawModelRowsDX12> m_StagedRows, m_LegacyRows;
+	int m_nStagedRowsLimit = 0; // limit of the last model-rows request (prop replay repeats it)
 	uint32_t m_LegacyRowMask = 0;
 	void MaterializeLegacyRows();
 	int m_VsInt[16][4]{};
@@ -979,6 +980,13 @@ private:
 		// rendering parameters are replaced with the current ones.
 		int swayOffset = -1;
 		bool swayTime = false, swayWind = false;
+		// Colour pass only. The pixel block's eye position (register 56) and model light rows are refreshed per frame;
+		// the engine's ambient cube for the prop and its (empty) light slots are restored as captured.
+		Vector lightingOrigin{ 0.f, 0.f, 0.f };
+		float ambientCube[6][4]{}, lightInfo[6][4]{};
+		int eyeOffset = -1, rowLimit = 0;
+		uint32 rowsOffset = 0, rowsMask = 0;
+		bool rows = false;
 	};
 	struct PropPrepassSlotDX12
 	{
@@ -991,11 +999,12 @@ private:
 	struct PropPrepassDX12
 	{
 		std::vector<std::unique_ptr<PropPrepassSlotDX12>> slots;
+		std::vector<PropPrepassSlotDX12 *> order; // replay scratch
 		std::unique_ptr<std::atomic<uint32>[]> status;
 		// Open capture bracket: draws go to `pending`, which replaces or is compared with slots[captureSlot] at the end.
 		PropPrepassSlotDX12 pending;
 		uint32 captureSlot = 0;
-		bool capturing = false, verifying = false;
+		bool capturing = false, verifying = false, captureColour = false;
 		uint32 live = 0; // slots holding a capture or an ineligible mark
 	} m_PropPrepass;
 	uint64 PropPrepassStamp() const;

@@ -110,14 +110,16 @@ public:
 	// EndContactDepth makes the result readable; EndViewModelContacts closes the receiver scope.
 	virtual void BeginViewModelContacts( bool reuseMainDepth ) = 0;
 	virtual void EndViewModelContacts() = 0;
-	// Depth-prepass replay of static props (experimental, r_dx12_prop_prepass_replay). A slot is one prop at one LOD.
-	// The client brackets a prop's ordinary engine prepass draw with PrepassPropCapture( slot, epoch, true / false );
-	// in later frames it passes ready slots to PrepassPropReplay instead of submitting those props through the engine.
+	// Replay of static-prop draws (experimental, r_dx12_prop_prepass_replay / r_dx12_prop_color_replay). A slot is one
+	// prop at one LOD in one pass: ( ( ordinal * 8 + LOD ) << 1 ) | pass, pass 0 the opaque depth prepass, 1 the main
+	// view's colour pass. The client brackets a prop's ordinary engine draw in that pass with
+	// PrepassPropCapture( slot, epoch, true / false ); in later frames it passes ready slots to PrepassPropReplay
+	// instead of submitting those props through the engine.
 	// verify compares the bracketed engine draw with the slot's existing capture and counts differences.
 	// PrepassPropStatus returns kPrepassPropSlots words for the process lifetime, written by the recording thread:
 	// epoch + 1 when a capture of that epoch is ready, that value | 0x80000000 when the prop cannot be replayed, else 0.
 	// PrepassPropFlush drops every capture (level shutdown: captures name materials and meshes).
-	enum { kPrepassPropSlots = 32768 * 8 };
+	enum { kPrepassPropSlots = 32768 * 16 };
 	virtual void PrepassPropCapture( uint32 slot, uint32 epoch, bool begin, bool verify ) = 0;
 	virtual void PrepassPropReplay( const uint32 *slots, uint32 count, uint32 epoch ) = 0;
 	virtual const volatile uint32 *PrepassPropStatus() = 0;

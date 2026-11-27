@@ -5171,6 +5171,8 @@ static void DrawOpaqueRenderables_DrawBrushModels( CClientRenderablesList::CEntr
 
 // Set while the main view's opaque depth prepass submits its entities (not the contact-depth replay).
 static bool s_bOpaqueDepthPrepass = false;
+// Set while the main view submits its opaque entities for colour after that prepass.
+static bool s_bOpaqueColourPass = false;
 
 static void DrawOpaqueRenderables_DrawStaticProps( CClientRenderablesList::CEntry *pEntitiesBegin, CClientRenderablesList::CEntry *pEntitiesEnd, ERenderDepthMode DepthMode, bool bContactDepthReplay = false )
 {
@@ -5185,8 +5187,10 @@ static void DrawOpaqueRenderables_DrawStaticProps( CClientRenderablesList::CEntr
 	IClientRenderable *pStatics[ MAX_STATICS_PER_BATCH ];
 	
 	int numScheduled = 0, numAvailable = MAX_STATICS_PER_BATCH;
-	// Prepass only: props whose depth draws the renderer replays itself (r_dx12_prop_prepass_replay).
-	IShaderAPIDX12ScreenSpace *pPropReplay = s_bOpaqueDepthPrepass && DepthMode == DEPTH_MODE_NORMAL ? ScreenSpaceDX12_DepthPrepass() : nullptr;
+	// Props whose draws the renderer replays itself: the prepass (r_dx12_prop_prepass_replay) and the colour pass after
+	// it (r_dx12_prop_color_replay).
+	const bool bPropColour = s_bOpaqueColourPass && !bContactDepthReplay;
+	IShaderAPIDX12ScreenSpace *pPropReplay = ( s_bOpaqueDepthPrepass || bPropColour ) && DepthMode == DEPTH_MODE_NORMAL ? ScreenSpaceDX12_DepthPrepass() : nullptr;
 	CUtlVectorFixedGrowable< uint32, 1024 > replaySlots;
 	uint32 replayEpoch = 0;
 	CMatRenderContextPtr pRenderContext( materials );
@@ -5218,7 +5222,7 @@ static void DrawOpaqueRenderables_DrawStaticProps( CClientRenderablesList::CEntr
 		{
 			uint32 slot = 0, epoch = 0;
 			IClientRenderable *pProp = itEntity->m_pRenderable;
-			const PropPrepassRoute_t route = ShadowMapsDX12_PropPrepassRoute( pProp, pRenderContext, slot, epoch );
+			const PropPrepassRoute_t route = ShadowMapsDX12_PropPrepassRoute( pProp, pRenderContext, bPropColour, slot, epoch );
 			if ( route == PROP_PREPASS_REPLAY )
 			{
 				// One list per epoch: a cvar change during the loop starts captures over.
@@ -7512,7 +7516,9 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 		{
 			CMatRenderContextPtr pPass( materials );
 			PIXEVENT( pPass, "Opaque renderables" );
+			s_bOpaqueColourPass = pPrepassScope != nullptr;
 			DrawOpaqueRenderables( DepthMode );
+			s_bOpaqueColourPass = false;
 		}
 		else
 			DrawOpaqueRenderables( DepthMode );

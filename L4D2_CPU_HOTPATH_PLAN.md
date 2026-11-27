@@ -322,6 +322,20 @@ Files: `public/hprobe_bsp.h`, `utils/vrad_restir`, converter script, `highres_li
 About 10.7 ms of today's 32.3 is Valve's closed code; Step 2 removes the part of it spent on static props
 (2.4 ms), the rest is the floor.
 
+**Target set by the user on 2026-11-27: CPU under 8.33 ms per frame (120 fps) on the Ryzen 7 7700.** With the 2.07x
+per-core ratio measured at this view (32.3 ms here against the 15.6 ms frame there; it is not known which queue mode
+that frame was taken in), 8.33 ms there is about 17 ms on the i5-9400F for whichever thread limits the frame.
+
+| Limiting thread at the test view | i5-9400F now | Needed for 8.33 ms on the 7700 | Gap |
+|---|---:|---:|---:|
+| Main thread, `mat_queue_mode 0` (prepass replay on) | 27.4 ms | about 17 ms | about 10 ms |
+| Render thread, `mat_queue_mode -1` (prepass replay on) | 19.0 ms | about 17 ms | about 2 ms |
+| Submission thread, either mode | 12.8-14.7 ms | about 17 ms | none |
+
+So the target is within reach only with Multicore Rendering on, and it needs the colour pass of static props taken
+off the engine path as well (Step 2 proper). Single-core needs Steps 2 and 3 in full and would still be near the
+10.7 ms of closed engine code measured in section 1.
+
 ## 6. Measurement
 
 All runs go through `C:/l4d2_work/tools/gpurun.py` with `L4D2_JOB_ROOT` set.

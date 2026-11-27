@@ -18,12 +18,15 @@
 #include "materialsystem/ishadersystem_declarations.h"
 #include "renderparm.h"
 #include "tier0/dbg.h"
+#include <algorithm>
 #include <cstring>
 
 namespace shaderapidx12
 {
 namespace
 {
+// pbr_helper.cpp kModelEyePosRegister: the eye position pbr_model_ps51 rebuilds the world position from.
+constexpr unsigned kModelEyeRegister = 56;
 // Byte offset of a whole float register inside a native block, or -1.
 int LegacyFloatOffset( const dx12native::NativeCBufferLegacyMapDX12 *map, unsigned reg, uint32 byteSize )
 {
@@ -137,11 +140,32 @@ void CShaderAPIDX12::CapturePropPrepassDraw( const VertexBindingDX12 ( &streams 
 		draw.swayTime = row[0] == m_RenderingFloats[FLOAT_RENDERPARM_L4D2_CURRENT_TIME];
 		draw.swayWind = row[1] == wind.x && row[2] == wind.y;
 	}
+	if ( !m_PropPrepass.captureColour )
+		return;
+	// Colour pass: only a prop the engine gave no lights (the client keeps props near dynamic lights on the engine
+	// path), and only when the pixel block carries this view's eye where replay will refresh it.
+	int lights[4];
+	float eye[4] = {};
+	draw.eyeOffset = LegacyFloatOffset( draw.blocks[1].legacyMap, kModelEyeRegister, draw.blocks[1].size );
+	if ( draw.eyeOffset >= 0 )
+		memcpy( eye, slot.bytes.data() + draw.blocks[1].offset + draw.eyeOffset, sizeof( eye ) );
+	if ( SortLocalLights( lights ) || draw.eyeOffset < 0 || eye[0] != m_CameraPosition.x || eye[1] != m_CameraPosition.y || eye[2] != m_CameraPosition.z )
+	{
+		slot.ineligible = true;
+		return;
+	}
+	draw.lightingOrigin = m_LightingOrigin;
+	memcpy( draw.ambientCube, m_NativePSEngine.cAmbientCube, sizeof( draw.ambientCube ) );
+	memcpy( draw.lightInfo, m_NativePSEngine.cLightInfo, sizeof( draw.lightInfo ) );
+	draw.rows = m_NativePSBlocks[0].rows != nullptr;
+	draw.rowsOffset = m_NativePSBlocks[0].rowsOffset;
+	draw.rowsMask = m_NativePSBlocks[0].rowsMask;
+	draw.rowLimit = m_nStagedRowsLimit;
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: Opens or closes a capture bracket around one prop's engine prepass draw. Closing publishes the slot;
-//          with verify it first compares the fresh capture with the stored one.
+// Purpose: Opens or closes a capture bracket around one prop's engine draw in the slot's pass. Closing publishes the
+//          slot; with verify it first compares the fresh capture with the stored one.
 //-----------------------------------------------------------------------------
 void CShaderAPIDX12::ReplayPropPrepassCapture( uint32 slotIndex, uint32 epoch, bool begin, bool verify )
 {
@@ -150,8 +174,10 @@ void CShaderAPIDX12::ReplayPropPrepassCapture( uint32 slotIndex, uint32 epoch, b
 	if ( begin )
 	{
 		props.pending = {};
-		// Outside the prepass nothing is captured, and an empty capture must not read as "this prop draws nothing".
-		props.capturing = m_bDepthPrepass && props.status && slotIndex < kPrepassPropSlots;
+		// Outside the slot's pass nothing is captured, and an empty capture must not read as "this prop draws nothing".
+		props.captureColour = ( slotIndex & 1 ) != 0;
+		props.capturing = props.status && slotIndex < kPrepassPropSlots && ( props.captureColour ?
+			!m_bDepthPrepass && !MotionPassActive() && !m_ScreenSpace.contactReplay && !m_pDevice->Lighting().ShadowPassActive() : m_bDepthPrepass );
 		props.captureSlot = slotIndex;
 		props.verifying = verify;
 		return;
@@ -165,8 +191,8 @@ void CShaderAPIDX12::ReplayPropPrepassCapture( uint32 slotIndex, uint32 epoch, b
 	PropPrepassSlotDX12 &fresh = props.pending;
 	if ( props.verifying && stored && stored->ready && stored->epoch == epoch && !fresh.ineligible )
 	{
-		// 0 draw count or geometry (wrong LOD), 1 shader state, 2 model matrix, 3 vertex block. The pixel block is not
-		// compared: it carries lighting and the eye, which depth coverage does not read.
+		// 0 draw count or geometry (wrong LOD), 1 shader state, 2 model matrix, 3 constants. A depth slot's pixel block is
+		// not compared: it carries lighting and the eye, which depth coverage does not read.
 		int difference = fresh.draws.size() != stored->draws.size() ? 0 : -1;
 		char detail[256] = "";
 		for ( size_t i = 0; difference < 0 && i < fresh.draws.size(); ++i )
@@ -192,10 +218,41 @@ void CShaderAPIDX12::ReplayPropPrepassCapture( uint32 slotIndex, uint32 epoch, b
 				difference = 3;
 			else
 			{
+				// PBRMaterialVS: transforms, morph, vertex colour and tree sway fill the first 256 bytes. The morph rows
+				// (bytes 128-159) hold the engine's hardware-morph state, which only the MORPHING variant reads and a
+				// captured draw never uses. The infected wound rows after byte 256 are staged only by infected materials;
+				// a prop's block keeps whatever the last one left.
 				const unsigned char *x = fresh.bytes.data() + a.blocks[0].offset, *y = stored->bytes.data() + b.blocks[0].offset;
-				for ( uint32 byte = 0; difference < 0 && byte < a.blocks[0].size; ++byte )
-					if ( x[byte] != y[byte] && !( b.swayOffset >= 0 && byte >= uint32( b.swayOffset ) && byte < uint32( b.swayOffset ) + 16 ) )
+				for ( uint32 byte = 0; difference < 0 && byte < MIN( a.blocks[0].size, 256u ); ++byte )
+					if ( x[byte] != y[byte] && !( byte >= 128 && byte < 160 ) && !( b.swayOffset >= 0 && byte >= uint32( b.swayOffset ) && byte < uint32( b.swayOffset ) + 16 ) )
+					{
 						difference = 3;
+						V_snprintf( detail, sizeof( detail ), " (draw %d: byte %u of %u, snapshot %d, vs %d)", int( i ), byte, a.blocks[0].size, int( a.snapshot ), a.vertexIndex );
+					}
+			}
+			// Colour: the pixel block outside the eye row and the model light rows (replay rewrites both), and the
+			// engine's lighting inputs for the prop.
+			if ( difference < 0 && ( slotIndex & 1 ) )
+			{
+				const unsigned char *x = fresh.bytes.data() + a.blocks[1].offset, *y = stored->bytes.data() + b.blocks[1].offset;
+				const uint32 eye = uint32( b.eyeOffset ), rows = b.rows ? b.rowsOffset : ~0u;
+				for ( uint32 byte = 0; difference < 0 && byte < a.blocks[1].size; ++byte )
+					if ( x[byte] != y[byte] && !( byte >= eye && byte < eye + 16 ) && !( byte >= rows && byte < rows + 112 ) )
+					{
+						difference = 3;
+						V_snprintf( detail, sizeof( detail ), " (draw %d: pixel block byte %u of %u, snapshot %d, ps %d)", int( i ), byte, a.blocks[1].size, int( a.snapshot ), a.pixelIndex );
+					}
+				const bool cube = memcmp( a.ambientCube, b.ambientCube, sizeof( a.ambientCube ) ) != 0, origin = a.lightingOrigin != b.lightingOrigin;
+				if ( difference < 0 && ( cube || origin || a.eyeOffset != b.eyeOffset || a.rows != b.rows || a.rowsOffset != b.rowsOffset || a.rowsMask != b.rowsMask ||
+					a.rowLimit != b.rowLimit || memcmp( a.lightInfo, b.lightInfo, sizeof( a.lightInfo ) ) ) )
+				{
+					difference = 3;
+					// The engine sets no lighting origin for a prop with baked vertex lighting: both origins and the prop's own
+					// position (the model matrix translation) show whose origin such a draw is lit with.
+					V_snprintf( detail, sizeof( detail ), " (draw %d: lighting inputs, ambient cube %d rows %d/%d limit %d/%d, origin %.0f %.0f %.0f vs %.0f %.0f %.0f, prop at %.0f %.0f %.0f)",
+						int( i ), int( cube ), int( a.rows ), int( b.rows ), a.rowLimit, b.rowLimit, a.lightingOrigin.x, a.lightingOrigin.y, a.lightingOrigin.z,
+						b.lightingOrigin.x, b.lightingOrigin.y, b.lightingOrigin.z, a.model[0][3], a.model[1][3], a.model[2][3] );
+				}
 			}
 		}
 		if ( difference >= 0 )
@@ -203,8 +260,8 @@ void CShaderAPIDX12::ReplayPropPrepassCapture( uint32 slotIndex, uint32 epoch, b
 			++m_DrawStats.prepassPropMismatches[difference];
 			static unsigned reported = 0;
 			if ( reported++ < 16 )
-				Warning( "ShaderAPIDX12 prop prepass: slot %u (prop %u LOD %u) differs from the engine draw: %s%s\n", slotIndex, slotIndex >> 3, slotIndex & 7,
-					difference == 0 ? "geometry" : difference == 1 ? "shader state" : difference == 2 ? "model matrix" : "vertex block", detail );
+				Warning( "ShaderAPIDX12 prop prepass: slot %u (prop %u LOD %u %s) differs from the engine draw: %s%s\n", slotIndex, slotIndex >> 4, ( slotIndex >> 1 ) & 7,
+					slotIndex & 1 ? "colour" : "depth", difference == 0 ? "geometry" : difference == 1 ? "shader state" : difference == 2 ? "model matrix" : "constants", detail );
 		}
 	}
 	fresh.epoch = epoch;
@@ -254,12 +311,30 @@ void CShaderAPIDX12::ReplayPropPrepassDraw( PropPrepassSlotDX12 &slot, const Pro
 		}
 		memcpy( stored, row, sizeof( row ) );
 	}
+	const bool colour = draw.eyeOffset >= 0;
+	if ( colour )
+	{
+		m_LightingOrigin = draw.lightingOrigin;
+		if ( memcmp( m_NativePSEngine.cAmbientCube, draw.ambientCube, sizeof( draw.ambientCube ) ) || memcmp( m_NativePSEngine.cLightInfo, draw.lightInfo, sizeof( draw.lightInfo ) ) )
+		{
+			memcpy( m_NativePSEngine.cAmbientCube, draw.ambientCube, sizeof( draw.ambientCube ) );
+			memcpy( m_NativePSEngine.cLightInfo, draw.lightInfo, sizeof( draw.lightInfo ) );
+			++m_nNativePSEngineVersion;
+		}
+		const float eye[4] = { m_CameraPosition.x, m_CameraPosition.y, m_CameraPosition.z, 1.f };
+		memcpy( slot.bytes.data() + draw.blocks[1].offset + draw.eyeOffset, eye, 3 * sizeof( float ) );
+	}
 	for ( unsigned i = 0; i < 2; ++i )
 	{
 		const PropPrepassDrawDX12::Block &block = draw.blocks[i];
-		// No model light rows: depth does not read them.
-		const dx12native::NativeCBufferWriteDX12 write{ dx12native::kDX12NativeCBufferWriteMagic, dx12native::kDX12NativeCBufferVersion,
+		dx12native::NativeCBufferWriteDX12 write{ dx12native::kDX12NativeCBufferWriteMagic, dx12native::kDX12NativeCBufferVersion,
 			i ? dx12native::kStagePixel : dx12native::kStageVertex, 1, i ? 1u : 2u, block.size, block.layoutHash, slot.bytes.data() + block.offset, block.legacyMap };
+		// Depth does not read the model light rows; colour takes the rows staged for this prop by ReplayPropPrepass.
+		if ( i && colour && draw.rows )
+		{
+			write.modelRowsOffsetPlusOne = draw.rowsOffset + 1;
+			write.modelRowsMask = draw.rowsMask;
+		}
 		ApplyNativeCBufferWrite( write, i != 0 );
 	}
 	VertexBindingDX12( &streams )[16] = m_DrawMeshBindings;
@@ -270,7 +345,7 @@ void CShaderAPIDX12::ReplayPropPrepassDraw( PropPrepassSlotDX12 &slot, const Pro
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: Draws the captured prepass draws of the listed slots, then puts back the state the engine set
+// Purpose: Draws the captured draws of the listed slots (one pass per list), then puts back the state the engine set
 //-----------------------------------------------------------------------------
 void CShaderAPIDX12::ReplayPropPrepass( const uint32 *slots, uint32 count, uint32 epoch )
 {
@@ -288,6 +363,23 @@ void CShaderAPIDX12::ReplayPropPrepass( const uint32 *slots, uint32 count, uint3
 	const unsigned savedUnused = m_nUnusedVertexFields;
 	bool savedCoordinates[ARRAYSIZE( m_UnusedTextureCoordinates )];
 	memcpy( savedCoordinates, m_UnusedTextureCoordinates, sizeof( savedCoordinates ) );
+	// Colour: captured props have no engine lights.
+	const bool colour = ( slots[0] & 1 ) != 0;
+	const Vector savedLightingOrigin = m_LightingOrigin;
+	LightDesc_t savedLights[ARRAYSIZE( m_Lights )];
+	if ( colour )
+	{
+		for ( size_t i = 0; i < ARRAYSIZE( m_Lights ); ++i )
+		{
+			savedLights[i] = m_Lights[i];
+			m_Lights[i].m_Type = MATERIAL_LIGHT_DISABLE;
+		}
+		m_bLightingDirty = true;
+	}
+	// Props of one model and LOD draw back to back, as the engine sorts them: their material blocks and textures
+	// then stay bound and only the model matrix changes between draws.
+	std::vector<PropPrepassSlotDX12 *> &order = props.order;
+	order.clear();
 	for ( uint32 i = 0; i < count; ++i )
 	{
 		PropPrepassSlotDX12 *stored = slots[i] < props.slots.size() ? props.slots[slots[i]].get() : nullptr;
@@ -302,9 +394,32 @@ void CShaderAPIDX12::ReplayPropPrepass( const uint32 *slots, uint32 count, uint3
 			++m_DrawStats.prepassPropMisses;
 			continue;
 		}
+		if ( !stored->draws.empty() )
+			order.push_back( stored );
+	}
+	std::sort( order.begin(), order.end(), []( const PropPrepassSlotDX12 *a, const PropPrepassSlotDX12 *b ) { return a->draws[0].mesh < b->draws[0].mesh; } );
+	for ( PropPrepassSlotDX12 *stored : order )
+	{
+		bool rowsStaged = false;
 		for ( const PropPrepassDrawDX12 &draw : stored->draws )
+		{
+			// The same request the shader makes: this frame's light rows for the prop's lighting origin.
+			if ( draw.rows && !rowsStaged )
+			{
+				m_LightingOrigin = draw.lightingOrigin;
+				m_pDevice->Lighting().CaptureModelRows( draw.rowLimit, m_StagedRows );
+				rowsStaged = true;
+			}
 			ReplayPropPrepassDraw( *stored, draw );
+		}
 		m_DrawStats.prepassPropReplays += stored->draws.size();
+	}
+	if ( colour )
+	{
+		for ( size_t i = 0; i < ARRAYSIZE( m_Lights ); ++i )
+			m_Lights[i] = savedLights[i];
+		m_bLightingDirty = true;
+		m_LightingOrigin = savedLightingOrigin;
 	}
 	m_Matrices[MATERIAL_MODEL] = savedModel;
 	m_bTransformsDirty = true;

@@ -317,6 +317,7 @@ struct StaticPropReceiverPose
 {
 	uint32 ordinal, publishedGeneration;
 	StaticPropLump_t authored;
+	uint32 decalSeen, decals; // colour replay: g_PropDecalSerial at this prop's last check, decals that landed near it
 };
 struct StaticPropModelVisibility
 {
@@ -4482,16 +4483,88 @@ void ShadowMapsDX12_PrepareStaticPropReceivers()
 }
 static ConVar r_dx12_prop_prepass_replay( "r_dx12_prop_prepass_replay", "0", FCVAR_NONE,
 	"Experimental: the renderer replays the depth prepass of static props instead of submitting them through the engine a second time. 2 also re-submits a rotating sample through the engine and counts differences (-dx12stats)." );
-// Any cvar may change a material's shader variant or a prop's LOD; captures of an older epoch are not replayed.
+static ConVar r_dx12_prop_color_replay( "r_dx12_prop_color_replay", "0", FCVAR_NONE,
+	"Experimental: the renderer replays the main view's colour draws of static props instead of submitting them through the engine every frame. 2 also re-submits a rotating sample through the engine and counts differences (-dx12stats)." );
+// A renderer or material cvar may change a material's shader variant; captures of an older epoch are not replayed.
+// Game cvars never reach the prop depth path. A cvar the game rewrites every frame (mat_hdr_tonemapscale from auto
+// exposure) would restart every capture every frame: one that changes in eight consecutive frames is ignored from
+// then on, and the periodic re-capture below covers whatever it might have changed.
 static uint32 g_PropPrepassEpoch = 1;
-static void PropPrepassCvarChanged( IConVar *, const char *, float )
+static void PropPrepassCvarChanged( IConVar *var, const char *, float )
 {
+	const char *name = var->GetName();
+	if ( V_strncmp( name, "r_", 2 ) && V_strncmp( name, "mat_", 4 ) ) return;
+	struct Seen { IConVar *var; int frame, streak; bool noisy; };
+	static Seen seen[16];
+	static int next = 0;
+	const int frame = gpGlobals->framecount;
+	Seen *entry = NULL;
+	for ( Seen &candidate : seen ) if ( candidate.var == var ) entry = &candidate;
+	if ( !entry )
+	{
+		entry = &seen[next++ % ARRAYSIZE( seen )];
+		*entry = { var, frame, 0, false };
+	}
+	else if ( frame != entry->frame )
+	{
+		entry->streak = frame == entry->frame + 1 ? entry->streak + 1 : 0;
+		entry->frame = frame;
+	}
+	entry->noisy = entry->noisy || entry->streak >= 8;
+	if ( entry->noisy ) return;
 	g_PropPrepassEpoch = ( g_PropPrepassEpoch & 0x07ffffff ) + 1;
+	if ( r_dx12_prop_prepass_replay.GetInt() == 2 || r_dx12_prop_color_replay.GetInt() == 2 )
+	{
+		static int reported = 0;
+		if ( reported++ < 24 ) Msg( "Prop prepass: captures restart after %s changed\n", name );
+	}
 }
-PropPrepassRoute_t ShadowMapsDX12_PropPrepassRoute( IClientRenderable *renderable, IMatRenderContext *context, uint32 &slot, uint32 &epoch )
+// The engine draws a prop's decals together with the prop, so a colour capture made before a decal landed lacks it.
+// Client decal placement goes through IVEfx: this wrapper notes where, and the route starts a prop near a new decal
+// over. Its next capture then holds the decal draw, which is not replayable, so the prop stays with the engine.
+static Vector g_PropDecals[64];
+static uint32 g_PropDecalSerial = 0;
+class CPropDecalEfx : public IVEfx
+{
+public:
+	IVEfx *m_pEngine;
+	static void Note( const Vector &position ) { g_PropDecals[g_PropDecalSerial++ % ARRAYSIZE( g_PropDecals )] = position; }
+	virtual int Draw_DecalIndexFromName( char *name ) { return m_pEngine->Draw_DecalIndexFromName( name ); }
+	virtual void DecalShoot( int textureIndex, int entity, const model_t *model, const Vector &model_origin, const QAngle &model_angles,
+		const Vector &position, const Vector *saxis, int flags )
+	{
+		Note( position );
+		m_pEngine->DecalShoot( textureIndex, entity, model, model_origin, model_angles, position, saxis, flags );
+	}
+	virtual void DecalColorShoot( int textureIndex, int entity, const model_t *model, const Vector &model_origin, const QAngle &model_angles,
+		const Vector &position, const Vector *saxis, int flags, const color32 &rgbaColor )
+	{
+		Note( position );
+		m_pEngine->DecalColorShoot( textureIndex, entity, model, model_origin, model_angles, position, saxis, flags, rgbaColor );
+	}
+	virtual void PlayerDecalShoot( IMaterial *material, void *userdata, int entity, const model_t *model, const Vector &model_origin,
+		const QAngle &model_angles, const Vector &position, const Vector *saxis, int flags, const color32 &rgbaColor )
+	{
+		Note( position );
+		m_pEngine->PlayerDecalShoot( material, userdata, entity, model, model_origin, model_angles, position, saxis, flags, rgbaColor );
+	}
+	virtual dlight_t *CL_AllocDlight( int key ) { return m_pEngine->CL_AllocDlight( key ); }
+	virtual dlight_t *CL_AllocElight( int key ) { return m_pEngine->CL_AllocElight( key ); }
+	virtual int CL_GetActiveDLights( dlight_t *pList[MAX_DLIGHTS] ) { return m_pEngine->CL_GetActiveDLights( pList ); }
+	virtual const char *Draw_DecalNameFromIndex( int nIndex ) { return m_pEngine->Draw_DecalNameFromIndex( nIndex ); }
+	virtual dlight_t *GetElightByKey( int key ) { return m_pEngine->GetElightByKey( key ); }
+};
+static CPropDecalEfx g_PropDecalEfx;
+IVEfx *ShadowMapsDX12_WrapEffects( IVEfx *engine )
+{
+	g_PropDecalEfx.m_pEngine = engine;
+	return &g_PropDecalEfx;
+}
+PropPrepassRoute_t ShadowMapsDX12_PropPrepassRoute( IClientRenderable *renderable, IMatRenderContext *context, bool colour, uint32 &slot, uint32 &epoch )
 {
 	static const volatile uint32 *status = NULL;
-	IShaderAPIDX12ScreenSpace *screen = r_dx12_prop_prepass_replay.GetBool() && ShadowMapsDX12_Active() ? ScreenSpaceDX12_DepthPrepass() : NULL;
+	const int mode = ( colour ? r_dx12_prop_color_replay : r_dx12_prop_prepass_replay ).GetInt();
+	IShaderAPIDX12ScreenSpace *screen = mode && ShadowMapsDX12_Active() ? ScreenSpaceDX12_DepthPrepass() : NULL;
 	if ( !screen ) return PROP_PREPASS_ENGINE;
 	if ( !status )
 	{
@@ -4501,10 +4574,10 @@ PropPrepassRoute_t ShadowMapsDX12_PropPrepassRoute( IClientRenderable *renderabl
 	const auto propIndex = g_StaticPropReceivers.Find(renderable);
 	const auto modelIndex = g_StaticPropModels.Find(renderable->GetModel());
 	if ( propIndex == g_StaticPropReceivers.InvalidHandle() || modelIndex == g_StaticPropModels.InvalidHandle() ) return PROP_PREPASS_ENGINE;
-	const StaticPropReceiverPose &prop = g_StaticPropReceivers[propIndex];
+	StaticPropReceiverPose &prop = g_StaticPropReceivers[propIndex];
 	const StaticPropModelVisibility *model = g_StaticPropModels[modelIndex];
-	if ( model->validatedFrame != gpGlobals->framecount || prop.ordinal >= IShaderAPIDX12ScreenSpace::kPrepassPropSlots / 8 ) return PROP_PREPASS_ENGINE;
-	// The colour pass still goes through the engine, so the replayed depth must be the LOD the engine picks
+	if ( model->validatedFrame != gpGlobals->framecount || prop.ordinal >= IShaderAPIDX12ScreenSpace::kPrepassPropSlots / 16 ) return PROP_PREPASS_ENGINE;
+	// A replayed pass must match the one the engine still draws: the LOD the engine picks
 	// (CModelRender::DrawStaticPropArrayFast) and the vertex shader variant it binds.
 	const studiohwdata_t *hw = model->hardware;
 	static ConVarRef r_lod( "r_lod" ), r_staticprop_lod( "r_staticprop_lod" );
@@ -4525,12 +4598,29 @@ PropPrepassRoute_t ShadowMapsDX12_PropPrepassRoute( IClientRenderable *renderabl
 		const float reach = dlights[i]->radius + 512.0f;
 		if ( prop.authored.m_Origin.DistToSqr( dlights[i]->origin ) < reach * reach ) return PROP_PREPASS_ENGINE;
 	}
+	if ( colour && prop.decalSeen != g_PropDecalSerial )
+	{
+		const uint32 pending = g_PropDecalSerial - prop.decalSeen;
+		Vector mins, maxs;
+		renderable->GetRenderBounds( mins, maxs );
+		const float reach = MAX( mins.Length(), maxs.Length() ) + 64.0f;
+		// More decals than the ring holds since this prop was last routed: assume one of them reached it.
+		bool hit = pending > ARRAYSIZE( g_PropDecals );
+		for ( uint32 i = 1; !hit && i <= pending; ++i )
+			hit = prop.authored.m_Origin.DistToSqr( g_PropDecals[( g_PropDecalSerial - i ) % ARRAYSIZE( g_PropDecals )] ) < reach * reach;
+		prop.decalSeen = g_PropDecalSerial;
+		if ( hit ) ++prop.decals;
+	}
+	slot = ( ( prop.ordinal * 8 + lod ) << 1 ) | ( colour ? 1u : 0u );
 	// The fog mode selects the vertex shader variant too (DOWATERFOG): a capture made under another mode is not replayed.
-	slot = prop.ordinal * 8 + lod; epoch = ( g_PropPrepassEpoch << 2 ) | ( uint32( context->GetFogMode() ) & 3u );
+	epoch = ( ( g_PropPrepassEpoch + ( colour ? prop.decals : 0u ) ) << 2 ) | ( uint32( context->GetFogMode() ) & 3u );
 	const uint32 ready = epoch + 1, published = status[slot];
 	if ( published == ( ready | 0x80000000u ) ) return PROP_PREPASS_ENGINE;
 	if ( published != ready ) return PROP_PREPASS_CAPTURE;
-	return r_dx12_prop_prepass_replay.GetInt() == 2 && ( ( prop.ordinal + gpGlobals->framecount ) & 63 ) == 0 ? PROP_PREPASS_VERIFY : PROP_PREPASS_REPLAY;
+	// Every prop goes back through the engine now and then (once per 64 frames with 2, per 256 otherwise): the fresh
+	// capture replaces the stored one, so a change no epoch covers heals within seconds.
+	const uint32 period = mode == 2 ? 63 : 255;
+	return ( ( prop.ordinal + gpGlobals->framecount ) & period ) == 0 ? PROP_PREPASS_VERIFY : PROP_PREPASS_REPLAY;
 }
 bool ShadowMapsDX12_ShadowsEnabled() { return !g_ClientLevelShutdown && ShadowMapsDX12_Active() && r_shadowmap_enable.GetBool(); }
 static bool s_bInFeatureDepthView = false;

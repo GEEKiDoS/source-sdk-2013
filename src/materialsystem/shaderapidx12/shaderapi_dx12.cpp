@@ -1404,7 +1404,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	// and its cutout (it never alpha tests).
 	if ( ( shadowPass || MotionPassActive() ) && AdditiveRelightSnapshot() )
 		return;
-	if ( m_PropPrepass.capturing && depthPrepass )
+	if ( m_PropPrepass.capturing && ( depthPrepass || m_PropPrepass.captureColour ) )
 		CapturePropPrepassDraw( bindings, indices, indexOffset, primitive, firstIndex, indexCount, meshStreams, meshToken, mesh );
 	const bool opaqueCaster = shadowPass && !m_ActiveSnapshot.alphaTest;
 	const int nViewFlags = m_RenderingInts[INT_RENDERPARM_DX12_VIEW_FLAGS];
@@ -4246,7 +4246,11 @@ void CShaderAPIDX12::SetPixelShaderConstant( int var, float const *values, int c
 	{
 		const auto &call = *reinterpret_cast<const dx12native::ModelRowsCall *>( values );
 		if ( call.destination ) m_StagedRows->Read( call.destination );
-		else *call.live = m_pDevice->Lighting().CaptureModelRows( call.limit, m_StagedRows );
+		else
+		{
+			m_nStagedRowsLimit = call.limit;
+			*call.live = m_pDevice->Lighting().CaptureModelRows( call.limit, m_StagedRows );
+		}
 		return;
 	}
 	if ( var == dx12native::kDX12NativeCBufferPointerVar )
