@@ -326,15 +326,24 @@ About 10.7 ms of today's 32.3 is Valve's closed code; Step 2 removes the part of
 per-core ratio measured at this view (32.3 ms here against the 15.6 ms frame there; it is not known which queue mode
 that frame was taken in), 8.33 ms there is about 17 ms on the i5-9400F for whichever thread limits the frame.
 
-| Limiting thread at the test view | i5-9400F now | Needed for 8.33 ms on the 7700 | Gap |
-|---|---:|---:|---:|
-| Main thread, `mat_queue_mode 0` (prepass replay on) | 27.4 ms | about 17 ms | about 10 ms |
-| Render thread, `mat_queue_mode -1` (prepass replay on) | 19.0 ms | about 17 ms | about 2 ms |
-| Submission thread, either mode | 12.8-14.7 ms | about 17 ms | none |
+ETW at the test view after the changes of section 7 (ms of CPU per frame, i5-9400F; two profiles of one build differ
+by about 0.4 ms). "Needed" is 8.33 ms x 2.07 = about 17.2 ms for every thread.
 
-So the target is within reach only with Multicore Rendering on, and it needs the colour pass of static props taken
-off the engine path as well (Step 2 proper). Single-core needs Steps 2 and 3 in full and would still be near the
-10.7 ms of closed engine code measured in section 1.
+| Configuration | Main, `mat_queue_mode 0` | Render, `-1` | Submission, `-1` | Main, `-1` |
+|---|---:|---:|---:|---:|
+| Replays off | 28.91 | 20.84 | 13.26 | 10.32 |
+| Prepass + colour replay, engine draw order | 26.03 | 18.00 | 13.22 | 9.33 |
+| Prepass + colour replay, grouped (the default order) | 25.58 | 17.63 | 11.26 | 9.07 |
+| Replays (engine order) + `r_pbr_light_passes 0` | 22.93 | 14.91 | 4.52 | 9.11 |
+
+- Multicore Rendering on: the render thread is within the noise of the target (17.63 against 17.2) with two-pass
+  lighting, and well inside it with `r_pbr_light_passes 0`. The latter is a preset decision: it shades in one pass
+  and its GPU cost at native 1080p on the 4070 SUPER is not measured (at 640x480 on the GTX 1050 the frame got
+  faster, 29.5 -> 36.2 fps).
+- Multicore Rendering off: 22.9 ms at best, 5.7 ms short. Not reachable with the work done so far.
+- `test_3_2.dem` is already inside the target with Multicore on (busiest thread 8.7-10.3 ms over the three heavy
+  clips with replays on) and borderline with it off (16.5-19.2 ms).
+- The 2.07 ratio rests on one frame time reported from the 7700 whose queue mode is not known.
 
 ## 6. Measurement
 
@@ -382,33 +391,84 @@ Step 1 leftovers, all small: the remaining 0.4 ms in `PrepareViewTables` is the 
 recording fence (a tier-3 partial copy would leave stale descriptors in unused slots, so it was not done);
 `CaptureModelRows` 0.3 ms; `PrepareDraw` / `PrepareProbeDraw` still take the highres mutex once per draw.
 
-### Depth-prepass replay of static props (experimental, off by default)
+### Replay of static-prop draws (experimental, off by default)
 
-`r_dx12_prop_prepass_replay 1` is the first piece of Step 2, restricted to the case with almost no live state: the
-prepass of static props drawn by the PBR model shader. The first time a prop is needed at a LOD the client brackets
-its ordinary engine prepass draw (`PrepassPropCapture`); `DrawBuffers` stores what the engine and the shader left in
-the shader API for each draw (mesh streams, snapshot, shader indices, textures, the two material blocks, model
+`r_dx12_prop_prepass_replay 1` (depth prepass) and `r_dx12_prop_color_replay 1` (colour pass of the main view) are
+Step 2 for static props drawn by the PBR model shader. The first time a prop is needed at a LOD in a pass the client
+brackets its ordinary engine draw (`PrepassPropCapture`); `DrawBuffers` stores what the engine and the shader left
+in the shader API for each draw (mesh streams, snapshot, shader indices, textures, the two material blocks, model
 matrix). In later frames the client sends ready slots to `PrepassPropReplay`; the backend restores that state and
-calls `DrawBuffers`, so pipelines, coverage twins and bindings are resolved by the same code as an engine draw. The
-colour pass still goes through the engine.
+calls `DrawBuffers`, so pipelines, coverage twins and bindings are resolved by the same code as an engine draw.
 
 - Client: `ShadowMapsDX12_PropPrepassRoute` (`shadowmaps_dx12.cpp`) and `DrawOpaqueRenderables_DrawStaticProps`
-  (`viewrender.cpp`). Backend: `prop_prepass_dx12.cpp`.
+  (`viewrender.cpp`). Backend: `prop_prepass_dx12.cpp`. A slot is `( ( ordinal * 8 + LOD ) << 1 ) | pass`.
 - LOD is the reference engine's formula (`GetLODForMetric( LODMetric( ComputePixelWidthOfSphere( origin, 0.5 ) ) )`,
-  root LOD clamp, `r_lod` / `r_staticprop_lod`). `r_dx12_prop_prepass_replay 2` re-submits every prop through the
-  engine once per 64 frames and compares geometry, shader state, model matrix and the vertex block; it found no
-  difference along a 1,700-unit camera path on zc1_m1 or at the c1m1 start.
-- Falls back to the engine for: props within reach of a dynamic light (engine lights select another vertex shader
-  variant, and the shader does not mark its position `precise`), materials with proxies, non-PBR materials,
-  skinned or morphed draws, dynamic meshes. Captures are dropped on any cvar change, fog mode change, receiver
-  generation change, mesh destruction and level shutdown.
-- Tree sway: time and wind in vertex register 217 are refreshed from the frame's rendering parameters.
-- Measured at the test view (649 of 1,191 prepass draws replayed), same profile as the table above: main thread
-  29.3 -> 27.4 ms in `mat_queue_mode 0`; in `-1` render thread 20.9 -> 19.0 ms and main thread 10.8 -> 10.1 ms.
-  Screenshot pairs on/off match within repeat noise at the view and at six points along the path.
-- Not yet tested: gunfire next to props (the dynamic-light fallback), water, a full demo. In queued mode a capture
-  withdrawn between the client's status read and the replay leaves that prop without prepass depth for one frame;
-  alpha-tested parts of it are then not drawn in that frame.
+  root LOD clamp, `r_lod` / `r_staticprop_lod`).
+- Live inputs refreshed at replay: tree sway (time and wind, vertex register 217); in the colour pass the eye
+  position (pixel register 56) and the prop's model light rows (`CaptureModelRows` at its lighting origin).
+- Captures restart when an `r_` / `mat_` cvar changes (one that changes in eight consecutive frames, such as
+  `mat_hdr_tonemapscale`, is ignored), on a fog mode change, a receiver generation change, mesh destruction, level
+  shutdown, and for a prop when a decal is placed near it (the client's `IVEfx` is wrapped to see decal positions).
+  Every prop is also re-captured through the engine once per 256 frames.
+- Not replayed, with the count at the zc1_m1 view (of about 1,050 slots) and in `test_3_2.dem` (of about 3,400):
+  props the engine gives local lights (65 / 48), props lit by the engine's ambient cube instead of baked vertex
+  lighting (23 / 75; that cube follows lightstyles and dynamic lights), non-PBR materials (9 / 15), material proxies
+  (0 / 26), dynamic meshes (0 / 13), and props within `radius + 512` of a dynamic light (up to 55 per frame during
+  gunfire). `-dx12stats` prints these counts; mode 2 prints where the client routed each pass's props.
+- Nearly every static prop is replayed: per frame near the test view 212 of 216 in the depth pass and 188 of 215
+  in the colour pass. The model draws left on the engine path are shadow-map passes, physics props and characters.
+- With queued rendering the client reads the status words a frame late. A capture that stops being replayable
+  stays drawable for replays already queued; before that fix a prop could lose its draw for one frame.
+- Draw order (`r_dx12_prop_replay_grouped`, default 1): each pass of each material for all props, additive relight
+  passes last, instead of prop by prop. Pipeline binds at the test view 2,962 -> 1,799 per frame.
+- Verification (`2` instead of `1`): every prop is re-submitted through the engine once per 64 frames and the fresh
+  capture is compared with the stored one (geometry, shader state, model matrix, vertex and pixel constants,
+  lighting inputs). 0 differences on a 1,700-unit camera path on zc1_m1 and over the three clips of
+  `test_3_2.dem` in both queue modes, 0 missed replays. Scene screenshots replay on / off differ by no more than
+  two engine-path frames differ from each other, at the view and at six points on the path.
+- `test_3_2.dem`, busiest thread, replays off -> prepass + colour (single runs, frame count exact to 2%):
+  `mat_queue_mode 0` 19.43 -> 19.20, 16.86 -> 16.51, 17.36 -> 16.70 ms; `-1` 11.04 -> 10.28, 10.46 -> 10.21,
+  9.20 -> 8.67 ms. 240-540 of about 2,000 draws per frame are replayed there.
+- Limits: a decal the engine places without going through the client's `IVEfx` appears on a replayed prop only at
+  its next re-capture (up to 256 frames). A receiver generation change drops all captures at once; props replayed
+  in that frame are not drawn in it. Water views and split-screen are not tested.
+
+### Lighting origin of static props with baked lighting (fix, on by default)
+
+The verify mode showed that the engine sets no lighting origin for static props with baked vertex lighting: their
+model light rows and cubemap selection used the origin of whichever lit model was drawn before them (measured
+1,900-2,300 units from the prop on zc1_m1). The client now registers each prop's origin (authored, or the model's
+`illumposition` at the prop's pose) and `DrawMaterialMesh` applies it for colour-mesh draws
+(`CLightingDX12::StaticPropLightingOrigin`). `r_dx12_prop_lighting_origin 0` restores the old behaviour. The change
+is visible: at three of six points on the camera path props are lit differently (a truss walkway is clearly
+darker). Which look is intended has not been judged.
+
+The lookup is keyed on mesh and prop position. The existing receiver lookup (`propInstances`) compares all twelve
+matrix floats and misses some rotated props (with that key, 669 of the 3,432 verify differences remained); those
+props take the receiver fallback path. That predates this branch and is not changed here.
+
+### What the profiles say about the remaining cost
+
+- The cost left is per draw, not per prop: about 2 us in `DrawBuffers` on the render thread (8.7 ms for 4,300
+  draws; a replayed draw costs the same there as an engine draw) and the NVIDIA driver on the submission thread.
+- The driver's cost follows pipeline switches more than draws: `r_pbr_light_passes 0` removes about 1,280 draws and
+  8.7 ms of submission-thread time (6.8 us each), the remaining draws cost 1.3 us each. Its time for an identical
+  command stream also varies between 7.4 and 11.5 ms with the queue mode and the producer's pace; the cause is not
+  known.
+- Next candidates, in order of expected return: group the two lighting passes of the world and of non-replayed
+  models the same way (the engine order still alternates them); a replay that records the output of `DrawBuffers`
+  (pipeline, root bindings, upload addresses) and skips the function; replay of static props in the shadow-map
+  passes.
+
+### Measurement notes
+
+- `zc_replay.py` and `zc_demo.py` read per-thread CPU from the OS thread times. Those figures differed from ETW by
+  up to 2 ms (render thread with grouped replay: 15.5 against 17.6 ms), so they are used for A/B within one run
+  only. Thread costs quoted in this document are from ETW (`zc_profile.py`, `zc_profile_replay.py`).
+- After a reboot of the dev PC on 2026-11-27 the GPU-bound frame time at the test view fell from about 38 to
+  31-34 ms with unchanged binaries; main and render thread figures from before and after agree within 0.6 ms.
+- Whole-frame screenshot comparison cannot judge prop changes (the viewmodel sways); the scripts' comparisons use
+  the scene region, with a second engine-path frame as the baseline.
 
 ## 8. Findings that change Steps 2-5
 
