@@ -321,7 +321,7 @@ struct StaticPropModelVisibility
 	const studiohwdata_t *hardware;
 	const studiohdr_t *header;
 	const studioloddata_t *hardwareLODs;
-	int rootLOD, lodCount, studioMeshCount;
+	int rootLOD, lodCount, studioMeshCount, validatedFrame;
 	uint32 checksum, generation;
 	bool valid;
 	CUtlVector<DX12StaticPropMeshIdentity> meshes;
@@ -4410,30 +4410,36 @@ void ShadowMapsDX12_PrepareStaticPropReceiver( IClientRenderable *renderable )
 {
 	if ( !ShadowMapsDX12_Active() || !g_Lighting || !renderable ) return;
 	const model_t *model = renderable->GetModel();
-	if ( !model || modelinfo->GetModelType(model) != mod_studio ) return;
-	MDLCACHE_CRITICAL_SECTION();
-	const MDLHandle_t handle = modelinfo->GetCacheHandle(model);
-	const studiohdr_t *hdr = handle != MDLHANDLE_INVALID ? mdlcache->GetStudioHdr(handle) : NULL;
-	const studiohwdata_t *hw = handle != MDLHANDLE_INVALID ? mdlcache->GetHardwareData(handle) : NULL;
-	if ( !hdr || !hw || !hw->m_pLODs || hw->m_NumLODs <= 0 ||
-		hw->m_RootLOD < 0 || hw->m_RootLOD >= hw->m_NumLODs ) return;
+	if ( !model ) return;
 	const auto cacheIndex = g_StaticPropModels.Find(model);
 	StaticPropModelVisibility *cached = cacheIndex != g_StaticPropModels.InvalidHandle() ? g_StaticPropModels[cacheIndex] : NULL;
-	if ( !cached || cached->header != hdr || cached->hardware != hw || cached->checksum != uint32(hdr->checksum) ||
-		cached->hardwareLODs != hw->m_pLODs || cached->rootLOD != hw->m_RootLOD ||
-		cached->lodCount != hw->m_NumLODs || cached->studioMeshCount != hw->m_NumStudioMeshes )
+	// The model cache is consulted once per model per frame, not once per prop and pass.
+	if ( !cached || cached->validatedFrame != gpGlobals->framecount )
 	{
-		if ( cached ) { delete cached; g_StaticPropModels.RemoveByHandle(cacheIndex); }
-		cached = new StaticPropModelVisibility;
-		cached->header = hdr; cached->hardware = hw; cached->checksum = hdr->checksum;
-		cached->hardwareLODs = hw->m_pLODs; cached->rootLOD = hw->m_RootLOD;
-		cached->lodCount = hw->m_NumLODs; cached->studioMeshCount = hw->m_NumStudioMeshes;
-		if ( !++g_StaticPropModelGeneration ) ++g_StaticPropModelGeneration;
-		cached->generation = g_StaticPropModelGeneration;
-		cached->valid = BuildStaticPropModelVisibility(model,hdr,hw,*cached);
-		if ( !cached->valid ) cached->meshes.Purge();
-		g_StaticPropModels.Insert(model,cached);
-		PublishModelMeshMetadata(model,hdr,hw);
+		if ( modelinfo->GetModelType(model) != mod_studio ) return;
+		MDLCACHE_CRITICAL_SECTION();
+		const MDLHandle_t handle = modelinfo->GetCacheHandle(model);
+		const studiohdr_t *hdr = handle != MDLHANDLE_INVALID ? mdlcache->GetStudioHdr(handle) : NULL;
+		const studiohwdata_t *hw = handle != MDLHANDLE_INVALID ? mdlcache->GetHardwareData(handle) : NULL;
+		if ( !hdr || !hw || !hw->m_pLODs || hw->m_NumLODs <= 0 ||
+			hw->m_RootLOD < 0 || hw->m_RootLOD >= hw->m_NumLODs ) return;
+		if ( !cached || cached->header != hdr || cached->hardware != hw || cached->checksum != uint32(hdr->checksum) ||
+			cached->hardwareLODs != hw->m_pLODs || cached->rootLOD != hw->m_RootLOD ||
+			cached->lodCount != hw->m_NumLODs || cached->studioMeshCount != hw->m_NumStudioMeshes )
+		{
+			if ( cached ) { delete cached; g_StaticPropModels.RemoveByHandle(cacheIndex); }
+			cached = new StaticPropModelVisibility;
+			cached->header = hdr; cached->hardware = hw; cached->checksum = hdr->checksum;
+			cached->hardwareLODs = hw->m_pLODs; cached->rootLOD = hw->m_RootLOD;
+			cached->lodCount = hw->m_NumLODs; cached->studioMeshCount = hw->m_NumStudioMeshes;
+			if ( !++g_StaticPropModelGeneration ) ++g_StaticPropModelGeneration;
+			cached->generation = g_StaticPropModelGeneration;
+			cached->valid = BuildStaticPropModelVisibility(model,hdr,hw,*cached);
+			if ( !cached->valid ) cached->meshes.Purge();
+			g_StaticPropModels.Insert(model,cached);
+			PublishModelMeshMetadata(model,hdr,hw);
+		}
+		cached->validatedFrame = gpGlobals->framecount;
 	}
 	const auto propIndex = g_StaticPropReceivers.Find(renderable);
 	if ( propIndex == g_StaticPropReceivers.InvalidHandle() ) return;

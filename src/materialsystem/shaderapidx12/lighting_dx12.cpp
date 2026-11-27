@@ -32,6 +32,7 @@
 #include <vector>
 
 static ConVar r_dx12_model_light_workers( "r_dx12_model_light_workers", "1", FCVAR_NONE, "Prepare model light visibility on CPU workers." );
+static ConVar r_shadowmap_prop_details( "r_shadowmap_prop_details", "0", FCVAR_NONE, "Record every static-prop receiver draw in the r_shadowmap_stats detail rows (takes the slow lookup path on each prop draw)." );
 
 namespace shaderapidx12
 {
@@ -1336,7 +1337,7 @@ struct CLightingDX12::Impl
 		void Compute();
 		void Read( float *out ) override { std::call_once( once, [this] { Compute(); } ); memcpy( out, rows, sizeof( rows ) ); }
 	};
-	std::array<std::shared_ptr<ModelJob>,512> modelLightingResults{};
+	std::array<std::shared_ptr<ModelJob>,4096> modelLightingResults{};
 	std::atomic<uint32> activeMap{ 0 };
 	bool highresMap = false;
 	uint64 nativeMapGeneration = 0;
@@ -1373,7 +1374,7 @@ struct CLightingDX12::Impl
 		bool registered = false, ambiguous = false;
 	};
 	std::array<PropLookup, 512> propLookups{};
-	uint64 propLookupRevision = 1;
+	std::atomic<uint64> propLookupRevision{ 1 };
 	using PropDetailKey = std::array<uint64, 12>;
 	struct PropDetail
 	{
@@ -1390,6 +1391,7 @@ struct CLightingDX12::Impl
 		propLookups.fill( PropLookup{} ); ++propLookupRevision;
 		modelMeshes.clear(); propDetails.clear();
 		propModelDraws = propAuthoredModelDraws = propRegisteredDraws = propRegisteredFallbackDraws = propDetailOverflow = 0;
+		propMemoDraws.store( 0, std::memory_order_relaxed ); propMemoAuthoredDraws.store( 0, std::memory_order_relaxed );
 		propReasons.fill(0);
 	}
 	void RecordPropDraw(uint64 meshToken, const SunReceiverDrawDX12 &draw,
@@ -1454,6 +1456,56 @@ struct CLightingDX12::Impl
 		D3D12_GPU_VIRTUAL_ADDRESS constantsAddress = 0;
 	};
 	std::map<PropDrawKey, PropDraw> propDraws;
+	// Recording-owner memo of mapped registered-prop draws: a draw seen before with the same geometry and pose skips the
+	// registry lookups and the topology map. Entries point into propDraws, which only this thread mutates; every
+	// erase bumps propDrawsEpoch. Hits are counted here and added to the shared totals when stats are read.
+	struct PropDrawMemo
+	{
+		uint64 meshToken = 0, lookupRevision = 0, drawsEpoch = 0, vertexIdentity = 0, vertexVersion = 0, indexIdentity = 0, indexVersion = 0, indexOffset = 0;
+		uint32 map = 0, firstIndex = 0, indexCount = 0, primitive = 0, byteOffset = 0, firstVertex = 0, vertexCount = 0;
+		uint32 positionInput = 0, positionSlot = 0, positionOffset = 0, positionFormat = 0;
+		const char *positionSemantic = nullptr;
+		float pose[12]{};
+		PropDraw *proof = nullptr;
+		uint32 directory[2]{};
+		bool authored = false;
+	};
+	std::array<PropDrawMemo, 8192> propDrawMemos{};
+	uint64 propDrawsEpoch = 1;
+	std::atomic<uint64> propMemoDraws{ 0 }, propMemoAuthoredDraws{ 0 };
+	static PropDrawMemo &PropDrawMemoSlot( std::array<PropDrawMemo, 8192> &memos, uint64 meshToken, int firstIndex, const float pose[12] )
+	{
+		uint32 bits[3];
+		memcpy( &bits[0], &pose[3], 4 ); memcpy( &bits[1], &pose[7], 4 ); memcpy( &bits[2], &pose[11], 4 );
+		return memos[Mix32HashFunctor()( uint32( meshToken >> 4 ) ^ uint32( firstIndex ) * 0x9E3779B1u ^ bits[0] ^ bits[1] * 31u ^ bits[2] * 131u ) % memos.size()];
+	}
+	// Uploads the draw's constants (once per fence while unchanged) and binds its triangle buffer.
+	bool EmitPropDraw( PropDraw &proof, const uint32 directory[2], const float modelToWorld[12], CPipelineCacheDX12::BindingInputDX12 &input )
+	{
+		const uint64 fence = device->NextFenceValue();
+		DX12StaticPropDrawConstants constants{};
+		constants.entriesAndTriangles[0] = directory[0]; constants.entriesAndTriangles[1] = directory[1];
+		constants.entriesAndTriangles[3] = proof.count;
+		memcpy( constants.modelToWorld, modelToWorld, sizeof(constants.modelToWorld) );
+		memcpy( constants.direct, proof.direct.direct, sizeof(constants.direct) );
+		const auto &view = views.Tail()->packet->view;
+		for ( uint32 style = 0; style < proof.direct.styleCount; ++style )
+			constants.styles[style] = view.styles[proof.direct.styles[style]];
+		if ( proof.constantsFence != fence || memcmp( &proof.constants, &constants, sizeof(constants) ) )
+		{
+			if ( !api->m_Pipeline.UploadTransient( &constants, sizeof(constants), 256, 256, fence, proof.constantsAddress ) )
+			{ Fail(SHADOWMAP_ERR_RESIDENCY); return false; }
+			proof.constants = constants; proof.constantsFence = fence;
+		}
+		if ( proof.retainedFence != fence )
+		{
+			api->m_Pipeline.RetainExternalResource( proof.triangles.Get(), fence ); proof.retainedFence = fence;
+		}
+		input.propDrawConstants = proof.constantsAddress;
+		input.propTriangles = proof.triangleAddress;
+		++propMapped;
+		return true;
+	}
 	CPipelineCacheDX12::StaticBufferPage propTrianglePage;
 	Microsoft::WRL::ComPtr<ID3D12Resource> neutralPropTriangles;
 	D3D12_GPU_VIRTUAL_ADDRESS neutralPropAddress = 0;
@@ -1728,7 +1780,7 @@ void CLightingDX12::Shutdown()
 {
 	Impl &s = *m_Impl;
 	for ( auto *scope : s.propScopes ) scope->Release();
-	s.propScopes.RemoveAll(); s.propDraws.clear(); s.neutralPropTriangles.Reset();
+	s.propScopes.RemoveAll(); s.propDraws.clear(); ++s.propDrawsEpoch; s.neutralPropTriangles.Reset();
 	s.propTrianglePage = {};
 	s.neutralPropFence = 0; s.neutralPropConstants = 0;
 	s.ReleaseVolumetricView();
@@ -2545,9 +2597,11 @@ void CLightingDX12::GetStaticPropVisibilityStats( uint32 generation, DX12StaticP
 	stats.mappedDraws = s.propMapped.load(); stats.unmatchedDraws = s.propUnmatched.load();
 	stats.movedDraws = s.propMoved.load(); stats.ambiguousDraws = s.propAmbiguous.load();
 	stats.topologyCacheBuilds = s.propCacheBuilds.load();
-	stats.modelDraws = s.propModelDraws; stats.authoredModelDraws = s.propAuthoredModelDraws;
-	stats.registeredReceiverDraws = s.propRegisteredDraws; stats.registeredReceiverFallbackDraws = s.propRegisteredFallbackDraws;
+	const uint64 memoDraws = s.propMemoDraws.load( std::memory_order_relaxed ), memoAuthored = s.propMemoAuthoredDraws.load( std::memory_order_relaxed );
+	stats.modelDraws = s.propModelDraws + memoDraws; stats.authoredModelDraws = s.propAuthoredModelDraws + memoAuthored;
+	stats.registeredReceiverDraws = s.propRegisteredDraws + memoDraws; stats.registeredReceiverFallbackDraws = s.propRegisteredFallbackDraws;
 	memcpy(stats.reasonCounts,s.propReasons.data(),sizeof(stats.reasonCounts));
+	stats.reasonCounts[DX12_PROP_VISIBILITY_MAPPED] += memoDraws;
 	stats.detailOverflowDraws = s.propDetailOverflow;
 }
 void CLightingDX12::RegisterModelMeshMetadata( const DX12ModelMeshMetadata &metadata )
@@ -2927,7 +2981,7 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 			}
 			if ( s.activeMap == map )
 			{
-				s.propDraws.clear();
+				s.propDraws.clear(); ++s.propDrawsEpoch;
 				s.propTrianglePage = {};
 				s.registeredProps.clear(); s.propInstances.clear(); s.propMeshRegistrationCounts.clear();
 				s.ClearPropDiagnostics();
@@ -3608,6 +3662,28 @@ bool CLightingDX12::PrepareStaticPropDraw( uint64 meshToken, const SunReceiverDr
 	Impl &s = *m_Impl;
 	if ( !input.lightingAbi || !s.views.Count() || !s.views.Tail()->receiverVisibility )
 		return true; // PrepareReceiverDraw installed disabled constants and a legal SRV.
+	const bool memoize = !s.propScopes.Count() && meshToken && !input.geometryStage && draw.layout && draw.indices && !r_shadowmap_prop_details.GetBool();
+	Impl::PropDrawMemo *memo = memoize ? &Impl::PropDrawMemoSlot( s.propDrawMemos, meshToken, draw.firstIndex, modelToWorld ) : nullptr;
+	if ( memo && memo->proof && memo->meshToken == meshToken && memo->lookupRevision == s.propLookupRevision.load( std::memory_order_relaxed ) &&
+		memo->drawsEpoch == s.propDrawsEpoch && memo->map == s.activeMap.load( std::memory_order_relaxed ) &&
+		memo->firstIndex == uint32(draw.firstIndex) && memo->indexCount == uint32(draw.indexCount) && memo->primitive == uint32(draw.primitive) &&
+		memo->indexOffset == draw.indexOffset && memo->indexIdentity == draw.indices->Identity() && memo->indexVersion == draw.indices->ContentVersion() &&
+		memo->positionInput < draw.layout->inputCount )
+	{
+		const VertexInputDX12 &element = draw.layout->inputs[memo->positionInput];
+		const auto &stream = draw.streams[memo->positionSlot];
+		if ( element.semantic == memo->positionSemantic && !element.semanticIndex && element.inputSlot == memo->positionSlot &&
+			element.byteOffset == memo->positionOffset && uint32(element.format) == memo->positionFormat && stream.buffer &&
+			stream.buffer->Identity() == memo->vertexIdentity && stream.buffer->ContentVersion() == memo->vertexVersion &&
+			stream.byteOffset == memo->byteOffset && stream.firstVertex == memo->firstVertex && stream.vertexCount == memo->vertexCount &&
+			stream.repetitions == 1 && !memcmp( memo->pose, modelToWorld, sizeof(memo->pose) ) )
+		{
+			if ( !s.EmitPropDraw( *memo->proof, memo->directory, modelToWorld, input ) ) return false;
+			s.propMemoDraws.store( s.propMemoDraws.load( std::memory_order_relaxed ) + 1, std::memory_order_relaxed );
+			if ( memo->authored ) s.propMemoAuthoredDraws.store( s.propMemoAuthoredDraws.load( std::memory_order_relaxed ) + 1, std::memory_order_relaxed );
+			return true;
+		}
+	}
 	const VertexInputDX12 *position = nullptr;
 	if ( draw.layout )
 		for ( uint32 i = 0; i < draw.layout->inputCount; ++i )
@@ -3729,7 +3805,7 @@ bool CLightingDX12::PrepareStaticPropDraw( uint64 meshToken, const SunReceiverDr
 		// the pipeline's fence-retained external-resource ownership.
 		for ( auto entry = s.propDraws.begin(); entry != s.propDraws.end(); )
 			if ( ( entry->first[3] == key[3] && entry->first[4] != key[4] ) ||
-				( entry->first[5] == key[5] && entry->first[6] != key[6] ) ) entry = s.propDraws.erase( entry );
+				( entry->first[5] == key[5] && entry->first[6] != key[6] ) ) { entry = s.propDraws.erase( entry ); ++s.propDrawsEpoch; }
 			else ++entry;
 		const auto vb = vertices.Data(), ib = indices.Data();
 		StaticPropTopologyDX12 topology;
@@ -3754,28 +3830,21 @@ bool CLightingDX12::PrepareStaticPropDraw( uint64 meshToken, const SunReceiverDr
 		++s.propCacheBuilds;
 	}
 	auto &proof = cached->second;
-	const uint64 fence = s.device->NextFenceValue();
-	DX12StaticPropDrawConstants constants{};
-	constants.entriesAndTriangles[0] = directory[0]; constants.entriesAndTriangles[1] = directory[1];
-	constants.entriesAndTriangles[3] = proof.count;
-	memcpy( constants.modelToWorld, modelToWorld, sizeof(constants.modelToWorld) );
-	memcpy( constants.direct, proof.direct.direct, sizeof(constants.direct) );
-	const auto &view = s.views.Tail()->packet->view;
-	for ( uint32 style = 0; style < proof.direct.styleCount; ++style )
-		constants.styles[style] = view.styles[proof.direct.styles[style]];
-	if ( proof.constantsFence != fence || memcmp( &proof.constants, &constants, sizeof(constants) ) )
+	if ( !s.EmitPropDraw( proof, directory, modelToWorld, input ) ) return finish(DX12_PROP_VISIBILITY_RESIDENCY_FAILURE,false);
+	if ( memo && record )
 	{
-		if ( !s.api->m_Pipeline.UploadTransient( &constants, sizeof(constants), 256, 256, fence, proof.constantsAddress ) )
-		{ s.Fail(SHADOWMAP_ERR_RESIDENCY); return finish(DX12_PROP_VISIBILITY_RESIDENCY_FAILURE,false); }
-		proof.constants = constants; proof.constantsFence = fence;
+		*memo = {};
+		memo->meshToken = meshToken; memo->lookupRevision = s.propLookupRevision.load( std::memory_order_relaxed ); memo->drawsEpoch = s.propDrawsEpoch;
+		memo->vertexIdentity = vertices.Identity(); memo->vertexVersion = vertices.ContentVersion();
+		memo->indexIdentity = indices.Identity(); memo->indexVersion = indices.ContentVersion(); memo->indexOffset = draw.indexOffset;
+		memo->map = s.activeMap.load(); memo->firstIndex = uint32(draw.firstIndex); memo->indexCount = uint32(draw.indexCount);
+		memo->primitive = uint32(draw.primitive); memo->byteOffset = stream.byteOffset; memo->firstVertex = stream.firstVertex; memo->vertexCount = stream.vertexCount;
+		memo->positionInput = uint32( position - draw.layout->inputs ); memo->positionSlot = position->inputSlot;
+		memo->positionOffset = position->byteOffset; memo->positionFormat = uint32(position->format); memo->positionSemantic = position->semantic;
+		memcpy( memo->pose, modelToWorld, sizeof(memo->pose) );
+		memo->proof = &proof; memo->directory[0] = directory[0]; memo->directory[1] = directory[1];
+		memo->authored = metadata && metadata->value.staticPropModel;
 	}
-	if ( proof.retainedFence != fence )
-	{
-		s.api->m_Pipeline.RetainExternalResource( proof.triangles.Get(), fence ); proof.retainedFence = fence;
-	}
-	input.propDrawConstants = proof.constantsAddress;
-	input.propTriangles = proof.triangleAddress;
-	++s.propMapped;
 	return finish(DX12_PROP_VISIBILITY_MAPPED);
 }
 // Space-2 tables, view constants and structured buffers of one view state, rebuilt per recording fence / heap

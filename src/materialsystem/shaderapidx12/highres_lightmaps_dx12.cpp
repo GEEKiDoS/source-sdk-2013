@@ -416,9 +416,32 @@ uint64 CommittedBytes(ID3D12Device *device, ID3D12Resource *resource)
     return device->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
 }
 }
+// Guards the native-domain state. Unlocking publishes the two flags every draw reads (EnhancedMap, Rejected), so the
+// recording thread tests them without taking the lock.
+struct HighresStateMutex
+{
+    std::recursive_mutex inner;
+    const bool &enhanced;
+    const DX12HighresMapStatus &status;
+    std::atomic<bool> enhancedPublished{false}, rejectedPublished{false};
+    HighresStateMutex(const bool &enhancedRequired, const DX12HighresMapStatus &mapStatus) : enhanced(enhancedRequired), status(mapStatus) {}
+};
+struct HighresStateLock
+{
+    HighresStateMutex &mutex;
+    explicit HighresStateLock(HighresStateMutex &m) : mutex(m) { mutex.inner.lock(); }
+    ~HighresStateLock()
+    {
+        mutex.enhancedPublished.store(mutex.enhanced, std::memory_order_relaxed);
+        mutex.rejectedPublished.store(mutex.status.state == DX12_HIGHRES_REJECTED, std::memory_order_relaxed);
+        mutex.inner.unlock();
+    }
+    HighresStateLock(const HighresStateLock &) = delete;
+    HighresStateLock &operator=(const HighresStateLock &) = delete;
+};
 struct CHighresLightmapsDX12::Impl
 {
-    std::recursive_mutex mutex;
+    HighresStateMutex mutex{ enhancedRequired, status };
     CShaderDeviceDX12 *device = nullptr;
     CShaderAPIDX12 *api = nullptr;
     DX12HighresMapStatus status{};
@@ -1089,7 +1112,7 @@ CHighresLightmapsDX12::CHighresLightmapsDX12() : m_Impl(new Impl) {}
 CHighresLightmapsDX12::~CHighresLightmapsDX12() { Shutdown(); delete m_Impl; }
 void CHighresLightmapsDX12::Initialize(CShaderDeviceDX12 *device,CShaderAPIDX12 *api)
 {
-    std::lock_guard<std::recursive_mutex> lock(m_Impl->mutex); m_Impl->device=device; m_Impl->api=api;
+    HighresStateLock lock(m_Impl->mutex); m_Impl->device=device; m_Impl->api=api;
     if (!m_Impl->bridgeAttempted)
     {
         m_Impl->bridgeAttempted=true;
@@ -1098,7 +1121,7 @@ void CHighresLightmapsDX12::Initialize(CShaderDeviceDX12 *device,CShaderAPIDX12 
 }
 void CHighresLightmapsDX12::ReleaseDevice()
 {
-    Impl &s=*m_Impl; std::lock_guard<std::recursive_mutex> lock(s.mutex);
+    Impl &s=*m_Impl; HighresStateLock lock(s.mutex);
     s.Poll(); // Caller has submitted/drained the old GPU device before releasing resources.
     s.ClearGpu(); s.ClearProbeGpu(); s.views.clear(); s.readbacks.clear(); s.polledFence=~uint64(0);
     if (s.mode && s.status.state!=DX12_HIGHRES_REJECTED) s.status.state=DX12_HIGHRES_PENDING;
@@ -1107,7 +1130,7 @@ void CHighresLightmapsDX12::ReleaseDevice()
 }
 void CHighresLightmapsDX12::Shutdown()
 {
-    HlightEngineBridge::Shutdown(); std::lock_guard<std::recursive_mutex> lock(m_Impl->mutex);
+    HlightEngineBridge::Shutdown(); HighresStateLock lock(m_Impl->mutex);
     m_Impl->JoinPrefetch(); m_Impl->prefetched.reset(); m_Impl->assets.reset();
     m_Impl->ClearGpu(); m_Impl->ClearProbes(); m_Impl->domain.reset(); m_Impl->atlas.reset();
     m_Impl->dynamics.clear(); m_Impl->views.clear(); m_Impl->readbacks.clear(); m_Impl->mode=nullptr;
@@ -1117,7 +1140,7 @@ void CHighresLightmapsDX12::Shutdown()
 }
 void CHighresLightmapsDX12::OnNativeMapLoad(const char *mapName)
 {
-    Impl &s=*m_Impl; std::lock_guard<std::recursive_mutex> lock(s.mutex);
+    Impl &s=*m_Impl; HighresStateLock lock(s.mutex);
     s.patchMap[0]=0; // a rebaked .light of the same map is re-read
     char path[260];
     IFileSystem *fs=g_pShaderDeviceMgrDX12?g_pShaderDeviceMgrDX12->HostFileSystem():nullptr;
@@ -1129,7 +1152,7 @@ void CHighresLightmapsDX12::OnNativeMapLoad(const char *mapName)
 }
 bool CHighresLightmapsDX12::SidecarLumpPatch(const char *mapName, HlightSidecarPatch &out)
 {
-    Impl &s=*m_Impl; std::lock_guard<std::recursive_mutex> lock(s.mutex);
+    Impl &s=*m_Impl; HighresStateLock lock(s.mutex);
     if (!mapName || V_stricmp(mapName,s.patchMap))
     {
         V_strncpy(s.patchMap,mapName?mapName:"",sizeof(s.patchMap)); s.patchValid=false; s.patch={};
@@ -1158,7 +1181,7 @@ bool CHighresLightmapsDX12::SidecarLumpPatch(const char *mapName, HlightSidecarP
 }
 bool CHighresLightmapsDX12::OnNativeDomain(std::shared_ptr<const HlightNativeDomain> domain)
 {
-    Impl &s=*m_Impl; std::lock_guard<std::recursive_mutex> lock(s.mutex);
+    Impl &s=*m_Impl; HighresStateLock lock(s.mutex);
     try
     {
         // A reload of identical pak content adopts the held bundle; any other outcome releases it.
@@ -1277,7 +1300,7 @@ void CHighresLightmapsDX12::OnNativeLevelInit(IMaterialSystem *materials)
 {
     Impl &s=*m_Impl;
     {
-        std::lock_guard<std::recursive_mutex> lock(s.mutex);
+        HighresStateLock lock(s.mutex);
         if (s.device) s.device->RequestMapMemoryReport();
         // Same predicate the material DLL snapshots with (DX12ShadowmapSnapshot::Select). The engine cached this load's
         // materials before the domain existed (ordinary); materials kept from a receiver map carry receiver snapshots.
@@ -1304,7 +1327,7 @@ void CHighresLightmapsDX12::OnNativeLevelInit(IMaterialSystem *materials)
 }
 void CHighresLightmapsDX12::OnNativeAtlas(std::shared_ptr<const HlightNativeAtlas> atlas)
 {
-    Impl &s=*m_Impl; std::lock_guard<std::recursive_mutex> lock(s.mutex);
+    Impl &s=*m_Impl; HighresStateLock lock(s.mutex);
     if (!s.mode || s.status.state==DX12_HIGHRES_REJECTED) return;
     try
     {
@@ -1554,7 +1577,7 @@ void CHighresLightmapsDX12::OnNativeAtlas(std::shared_ptr<const HlightNativeAtla
 }
 void CHighresLightmapsDX12::OnNativeDynamic(uint64 generation,uint32 face,uint32 mask,uint32 width,uint32 height,const float *const rgb[4])
 {
-    Impl &s=*m_Impl; std::lock_guard<std::recursive_mutex> lock(s.mutex);
+    Impl &s=*m_Impl; HighresStateLock lock(s.mutex);
     if (!s.domain || generation!=s.domain->mapGeneration || !s.mode || s.status.state==DX12_HIGHRES_REJECTED) return;
     if (face>=s.dynamics.size() || width!=s.domain->faces[face].extents[0]+1 || height!=s.domain->faces[face].extents[1]+1) { s.Fail("Highres lightmaps: dynamic face identity mismatch"); return; }
     // Explicitly unlit owners use the untouched native samples, including any
@@ -1601,7 +1624,7 @@ void CHighresLightmapsDX12::OnNativeDynamic(uint64 generation,uint32 face,uint32
 }
 void CHighresLightmapsDX12::OnNativeRetire(uint64 generation)
 {
-    Impl &s=*m_Impl; std::lock_guard<std::recursive_mutex> lock(s.mutex);
+    Impl &s=*m_Impl; HighresStateLock lock(s.mutex);
     if (!s.domain || generation!=s.domain->mapGeneration) return;
     if (s.api) s.api->ReleaseLevelShaderPins();
     if (s.device && s.device->CommandList() && !s.CopyFailure()) s.Fail("Highres lightmaps: cannot retire GPU validation");
@@ -1610,24 +1633,24 @@ void CHighresLightmapsDX12::OnNativeRetire(uint64 generation)
 }
 void CHighresLightmapsDX12::OnNativeResourceRelease(uint64 generation)
 {
-    Impl &s=*m_Impl; std::lock_guard<std::recursive_mutex> lock(s.mutex);
+    Impl &s=*m_Impl; HighresStateLock lock(s.mutex);
     if (!s.domain || generation!=s.domain->mapGeneration || !s.mode) return;
     if (s.device && s.device->CommandList() && !s.CopyFailure()) s.Fail("Highres lightmaps: resource release validation retirement failed");
     const bool rejected = s.status.state == DX12_HIGHRES_REJECTED;
     s.ClearGpu(); if (!rejected) s.status.state=DX12_HIGHRES_PENDING;
     s.status.layoutGeneration=0; s.status.pageCount=0;
 }
-void CHighresLightmapsDX12::OnNativeFailure(const char *reason) { std::lock_guard<std::recursive_mutex> lock(m_Impl->mutex); m_Impl->Fail(reason); }
-bool CHighresLightmapsDX12::EnhancedMap() const { std::lock_guard<std::recursive_mutex> lock(m_Impl->mutex); return m_Impl->enhancedRequired; }
-bool CHighresLightmapsDX12::Rejected() const { std::lock_guard<std::recursive_mutex> lock(m_Impl->mutex); return m_Impl->status.state==DX12_HIGHRES_REJECTED; }
+void CHighresLightmapsDX12::OnNativeFailure(const char *reason) { HighresStateLock lock(m_Impl->mutex); m_Impl->Fail(reason); }
+bool CHighresLightmapsDX12::EnhancedMap() const { return m_Impl->mutex.enhancedPublished.load(std::memory_order_relaxed); }
+bool CHighresLightmapsDX12::Rejected() const { return m_Impl->mutex.rejectedPublished.load(std::memory_order_relaxed); }
 void CHighresLightmapsDX12::GetStatus(DX12HighresMapStatus &out,char *error,int bytes)
 {
-    std::lock_guard<std::recursive_mutex> lock(m_Impl->mutex); m_Impl->Poll(); out=m_Impl->status;
+    HighresStateLock lock(m_Impl->mutex); m_Impl->Poll(); out=m_Impl->status;
     if (error && bytes>0) V_strncpy(error,m_Impl->error,bytes);
 }
 bool CHighresLightmapsDX12::RequireMap(const char *map,DX12HighresMapStatus &out,char *error,int bytes)
 {
-    Impl &s=*m_Impl; std::lock_guard<std::recursive_mutex> lock(s.mutex); char path[260];
+    Impl &s=*m_Impl; HighresStateLock lock(s.mutex); char path[260];
     if (!LightPath(map,path)) s.Fail("Highres lightmaps: invalid requested map name");
     else if (!s.domain || V_stricmp(path,s.mapPath))
     {
@@ -1654,7 +1677,7 @@ bool CHighresLightmapsDX12::BeginClientResourceReadmission() { return HlightEngi
 void CHighresLightmapsDX12::EndClientResourceReadmission() { HlightEngineBridge::EndClientResourceReadmission(); }
 void CHighresLightmapsDX12::ForgetTexture(ShaderAPITextureHandle_t handle,uint64 serial)
 {
-    Impl &s=*m_Impl; std::lock_guard<std::recursive_mutex> lock(s.mutex);
+    Impl &s=*m_Impl; HighresStateLock lock(s.mutex);
     auto *texture=s.api?s.api->FindTexture(handle):nullptr;
     if (!texture || texture->allocationSerial!=serial) return;
     bool associatedSpecial = false;
@@ -1667,7 +1690,7 @@ void CHighresLightmapsDX12::ForgetTexture(ShaderAPITextureHandle_t handle,uint64
 }
 void CHighresLightmapsDX12::BeginView(uint64 generation,const float styles[64])
 {
-    Impl &s=*m_Impl; std::lock_guard<std::recursive_mutex> lock(s.mutex); ViewStyles view{}; view.generation=generation;
+    Impl &s=*m_Impl; HighresStateLock lock(s.mutex); ViewStyles view{}; view.generation=generation;
     view.serial = s.nextViewSerial++;
     if (s.mode && (s.status.state != DX12_HIGHRES_READY || !s.domain || generation!=s.domain->mapGeneration || !styles))
         s.Fail("Highres lightmaps: view outside ready native generation");
@@ -1677,13 +1700,13 @@ void CHighresLightmapsDX12::BeginView(uint64 generation,const float styles[64])
 }
 void CHighresLightmapsDX12::EndView()
 {
-    Impl &s=*m_Impl; std::lock_guard<std::recursive_mutex> lock(s.mutex);
+    Impl &s=*m_Impl; HighresStateLock lock(s.mutex);
     if (s.mode && !s.CopyFailure()) s.Fail("Highres lightmaps: GPU validation readback allocation failed");
     if (!s.views.empty()) s.views.pop_back(); else if (s.mode) s.Fail("Highres lightmaps: unbalanced nested view");
 }
 bool CHighresLightmapsDX12::PrepareVisibilityDraw(D3D12_CPU_DESCRIPTOR_HANDLE lightingTable)
 {
-    Impl &s=*m_Impl; std::lock_guard<std::recursive_mutex> lock(s.mutex); s.Poll();
+    Impl &s=*m_Impl; HighresStateLock lock(s.mutex); s.Poll();
     if (!s.mode) return !s.enhancedRequired;
     if (s.status.state!=DX12_HIGHRES_READY || !s.device || !s.api || !s.device->CommandList() ||
         !s.visibilityDescriptors || !s.InitializeUploads())
@@ -1701,7 +1724,7 @@ bool CHighresLightmapsDX12::PrepareVisibilityDraw(D3D12_CPU_DESCRIPTOR_HANDLE li
 bool CHighresLightmapsDX12::ResolveStaticPropMesh(const DX12StaticPropReceiver &receiver,
     uint64 meshToken,uint32 directory[4],uint32 &meshIndex)
 {
-    Impl &s=*m_Impl; std::lock_guard<std::recursive_mutex> lock(s.mutex);
+    Impl &s=*m_Impl; HighresStateLock lock(s.mutex);
     if (!s.mode || s.status.state!=DX12_HIGHRES_READY || s.views.empty() ||
         !s.domain || s.views.back().generation!=s.domain->mapGeneration) return false;
     const auto &visibility=s.mode->visibility;
@@ -1710,7 +1733,7 @@ bool CHighresLightmapsDX12::ResolveStaticPropMesh(const DX12StaticPropReceiver &
 }
 bool CHighresLightmapsDX12::GetStaticPropDirect(uint32 meshIndex,StaticPropDirectMetadataDX12 &metadata)
 {
-    Impl &s=*m_Impl; std::lock_guard<std::recursive_mutex> lock(s.mutex);
+    Impl &s=*m_Impl; HighresStateLock lock(s.mutex);
     metadata={};
     if (!s.mode || s.status.state!=DX12_HIGHRES_READY || !s.mode->visibility.record ||
         meshIndex>=s.mode->visibility.record->meshCount)
@@ -1723,7 +1746,7 @@ bool CHighresLightmapsDX12::GetStaticPropDirect(uint32 meshIndex,StaticPropDirec
 }
 bool CHighresLightmapsDX12::PrepareDraw(uint32 samplerMask,const float modelToWorld[12],const DrawIdentity &draw,CPipelineCacheDX12::BindingInputDX12 &input)
 {
-    Impl &s=*m_Impl; std::lock_guard<std::recursive_mutex> lock(s.mutex); s.Poll();
+    Impl &s=*m_Impl; HighresStateLock lock(s.mutex); s.Poll();
     if (!s.mode || !samplerMask) return true;
     if (s.status.state!=DX12_HIGHRES_READY || !s.atlas || !s.device->CommandList() || s.views.empty() || s.views.back().generation!=s.domain->mapGeneration)
     {
@@ -1808,7 +1831,7 @@ bool CHighresLightmapsDX12::PrepareDraw(uint32 samplerMask,const float modelToWo
 }
 bool CHighresLightmapsDX12::PrepareProbeDraw(CPipelineCacheDX12::BindingInputDX12 &input)
 {
-    Impl &s=*m_Impl; std::lock_guard<std::recursive_mutex> lock(s.mutex);
+    Impl &s=*m_Impl; HighresStateLock lock(s.mutex);
     auto &pipeline=s.api->m_Pipeline; ID3D12Device *device=s.device->NativeDevice(); const uint64 fence=s.device->NextFenceValue();
     if (s.probeMode && !s.probeResident && !s.status.probeError[0]) s.MakeProbesResident();
     if (s.probeResident && s.probeStreaming) s.StreamProbes(fence);

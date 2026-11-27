@@ -1047,21 +1047,39 @@ void CShaderAPIDX12::RegisterMapCubemap( TextureRecord &texture )
 	texture.cubemapOrigin = origin;
 	texture.cubemapHDR = hdr;
 	m_MapCubemaps.AddToTail( &texture );
+	++m_nMapCubemapEpoch;
 }
 
 void CShaderAPIDX12::SelectMapCubemaps( ShaderAPITextureHandle_t original, const Vector &position,
 	ShaderAPITextureHandle_t ( &handles )[3], float ( &weights )[4] )
 {
-	MapCubemapSelection &last = m_LastMapCubemapSelection;
-	if ( last.textureEpoch == m_nTextureStateEpoch && last.original == original && last.position == position )
+	uint32_t bits[3];
+	memcpy( bits, position.Base(), sizeof( bits ) );
+	MapCubemapSelection &last = m_MapCubemapSelections[Mix32HashFunctor()( bits[0] ^ bits[1] * 31u ^ bits[2] * 131u ^ uint32_t( original ) * 0x9E3779B1u ) % ARRAYSIZE( m_MapCubemapSelections )];
+	if ( last.cubemapEpoch == m_nMapCubemapEpoch && last.original == original && last.position == position )
 	{
-		memcpy( handles, last.handles, sizeof( handles ) );
-		memcpy( weights, last.weights, sizeof( weights ) );
+		if ( last.blended )
+		{
+			memcpy( handles, last.handles, sizeof( handles ) );
+			memcpy( weights, last.weights, sizeof( weights ) );
+		}
 		return;
 	}
 	const TextureRecord *base = FindTexture( original );
 	if ( !base || base->cubemapMap.IsEmpty() || m_MapCubemaps.Count() < 2 || !position.IsValid() )
 		return;
+	bool allComplete = true;
+	const auto remember = [&]( bool blended )
+	{
+		if ( !allComplete )
+			return;
+		last.cubemapEpoch = m_nMapCubemapEpoch;
+		last.original = original;
+		last.position = position;
+		last.blended = blended;
+		memcpy( last.handles, handles, sizeof( handles ) );
+		memcpy( last.weights, weights, sizeof( weights ) );
+	};
 
 	// Four distances, three textures. Using the fourth distance as a support bound makes
 	// a probe reach zero weight *before* its descriptor can be replaced by the next one.
@@ -1076,7 +1094,10 @@ void CShaderAPIDX12::SelectMapCubemaps( ShaderAPITextureHandle_t original, const
 		for ( int face = 0; face < 6; ++face )
 			complete = complete && cube->initializedSubresources[face * cube->mipLevels] != 0;
 		if ( !complete )
+		{
+			allComplete = false;
 			continue;
+		}
 		const float d2 = position.DistToSqr( cube->cubemapOrigin );
 		unsigned i = 0;
 		while ( i < ARRAYSIZE( nearest ) && nearest[i].texture && nearest[i].d2 <= d2 )
@@ -1092,14 +1113,20 @@ void CShaderAPIDX12::SelectMapCubemaps( ShaderAPITextureHandle_t original, const
 		nearest[i] = { cube, d2 };
 	}
 	if ( !nearest[1].texture )
+	{
+		remember( false );
 		return;
+	}
 
 	const float closest = sqrtf( nearest[0].d2 );
 	// A probe up to 128 units farther than the closest has a smooth (quadratic) falloff.
 	// Work in distances relative to the closest to avoid loss of precision far from all probes.
 	const float span = nearest[3].texture ? MIN( 128.0f, sqrtf( nearest[3].d2 ) - closest ) : 128.0f;
 	if ( span <= 0.001f )
-		return; // 4-way equidistance: no room for a three-texture support interval
+	{
+		remember( false ); // 4-way equidistance: no room for a three-texture support interval
+		return;
+	}
 	float sum = 0.0f;
 	for ( unsigned i = 0; i < ARRAYSIZE( handles ); ++i )
 	{
@@ -1111,11 +1138,7 @@ void CShaderAPIDX12::SelectMapCubemaps( ShaderAPITextureHandle_t original, const
 	const float scale = 1.0f / sum;
 	for ( unsigned i = 0; i < ARRAYSIZE( handles ); ++i )
 		weights[i] *= scale;
-	last.textureEpoch = m_nTextureStateEpoch;
-	last.original = original;
-	last.position = position;
-	memcpy( last.handles, handles, sizeof( handles ) );
-	memcpy( last.weights, weights, sizeof( weights ) );
+	remember( true );
 }
 
 //-----------------------------------------------------------------------------
@@ -1410,7 +1433,10 @@ void CShaderAPIDX12::DeleteTexture( ShaderAPITextureHandle_t handle )
 			cached = {};
 	}
 	if ( !pRecord->cubemapMap.IsEmpty() )
+	{
 		m_MapCubemaps.FindAndFastRemove( pRecord );
+		++m_nMapCubemapEpoch;
+	}
 	m_Textures.Remove( handle );
 	delete pRecord;
 	++m_nTextureIdentityEpoch;

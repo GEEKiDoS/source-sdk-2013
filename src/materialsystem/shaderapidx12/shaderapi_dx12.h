@@ -573,15 +573,18 @@ public:
 	};
 
 	CUtlVector<TextureRecord *> m_MapCubemaps;
-	// Adjacent material batches (especially the viewmodel's) share the same query.
+	// Selection per (original cubemap, position): a static prop asks the same question on every draw of every frame.
+	// Entries are stored only when every cubemap of the map was complete, so they stay valid until one is added or removed.
 	struct MapCubemapSelection
 	{
-		uint64_t textureEpoch = 0;
+		uint64_t cubemapEpoch = 0;
 		ShaderAPITextureHandle_t original = 0;
 		Vector position{ 0.0f, 0.0f, 0.0f };
 		ShaderAPITextureHandle_t handles[3]{};
 		float weights[4]{};
-	} m_LastMapCubemapSelection;
+		bool blended = false;
+	} m_MapCubemapSelections[1024];
+	uint64_t m_nMapCubemapEpoch = 1;
 	void RegisterMapCubemap( TextureRecord &texture );
 	void SelectMapCubemaps( ShaderAPITextureHandle_t original, const Vector &position,
 		ShaderAPITextureHandle_t ( &handles )[3], float ( &weights )[4] );
