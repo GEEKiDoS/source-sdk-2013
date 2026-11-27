@@ -50,6 +50,9 @@ struct DX12StaticPropReceiver
     const DX12StaticPropMeshIdentity *meshes;
     const char *modelName; // copied diagnostic label only; never receiver identity
     uint32 skin; // authored skin for diagnostics only
+    // The engine's lighting origin for the prop: the authored one (STATIC_PROP_USE_LIGHTING_ORIGIN) or the model's
+    // illumination point at this pose. The engine itself sets it only for props it lights per vertex at draw time.
+    float lightingOrigin[3];
 };
 
 // Synchronous hardware-cache metadata. Labels are copied; the token is never

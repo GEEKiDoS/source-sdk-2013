@@ -95,6 +95,9 @@ public:
 	void ForgetSunReceiverTexture( ShaderAPITextureHandle_t texture );
 	bool PrepareStaticPropDraw( uint64 meshToken, const SunReceiverDrawDX12 &draw,
 		const float modelToWorld[12], CPipelineCacheDX12::BindingInputDX12 &input );
+	// Recording owner. The registered static prop this mesh draws at this pose: its lighting origin, false when there
+	// is none (or r_dx12_prop_lighting_origin is 0).
+	bool StaticPropLightingOrigin( uint64 meshToken, const float modelToWorld[12], Vector &origin );
 
 	bool ShadowPassActive() const;
 	bool PrepareShadowDraw( RenderTargetBindingDX12 &target, D3D12_VIEWPORT &viewport, D3D12_RECT &scissor );

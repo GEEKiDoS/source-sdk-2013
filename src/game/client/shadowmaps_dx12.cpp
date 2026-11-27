@@ -4457,6 +4457,12 @@ void ShadowMapsDX12_PrepareStaticPropReceiver( IClientRenderable *renderable )
 	matrix3x4_t modelToWorld;
 	AngleMatrix(prop.authored.m_Angles,prop.authored.m_Origin,modelToWorld);
 	memcpy(receiver.modelToWorld,modelToWorld.Base(),sizeof(receiver.modelToWorld));
+	// CStaticProp::Init: the authored lighting origin when the prop has one, else the model's illumination point
+	// (R_ComputeLightingOrigin without an illumination attachment, from the public studio header).
+	Vector lighting = prop.authored.m_LightingOrigin;
+	if ( !( prop.authored.m_Flags & STATIC_PROP_USE_LIGHTING_ORIGIN ) )
+		VectorTransform(cached->header->illumposition,modelToWorld,lighting);
+	VectorCopy(lighting.Base(),receiver.lightingOrigin);
 	receiver.meshCount = cached->meshes.Count(); receiver.meshes = cached->meshes.Base();
 	receiver.modelName = modelinfo->GetModelName(model); receiver.skin = prop.authored.m_Skin;
 	g_Lighting->RegisterStaticPropReceiver(uint64(reinterpret_cast<uintptr_t>(renderable)),receiver);

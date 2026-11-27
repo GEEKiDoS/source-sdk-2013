@@ -33,6 +33,7 @@
 
 static ConVar r_dx12_model_light_workers( "r_dx12_model_light_workers", "1", FCVAR_NONE, "Prepare model light visibility on CPU workers." );
 static ConVar r_shadowmap_prop_details( "r_shadowmap_prop_details", "0", FCVAR_NONE, "Record every static-prop receiver draw in the r_shadowmap_stats detail rows (takes the slow lookup path on each prop draw)." );
+static ConVar r_dx12_prop_lighting_origin( "r_dx12_prop_lighting_origin", "1", FCVAR_NONE, "Static props with baked vertex lighting take their local lights and cubemaps at their own lighting origin. 0: at the origin the previously drawn model left (the engine sets none for these props)." );
 
 namespace shaderapidx12
 {
@@ -1357,6 +1358,21 @@ struct CLightingDX12::Impl
 	};
 	std::map<uint64,std::shared_ptr<RegisteredProp>> registeredProps;
 	std::map<StaticPropInstanceKeyDX12,std::vector<std::shared_ptr<RegisteredProp>>> propInstances;
+	// Lighting origin by mesh and prop position (the pose's translation, which the engine copies from the authored
+	// origin; its rotation part does not always equal the client's AngleMatrix bit for bit, so propInstances misses
+	// some rotated props). Props of one mesh at one position share the first one's origin; the count is theirs.
+	using PropPlaceKey = std::array<uint64,3>;
+	std::map<PropPlaceKey,std::pair<std::array<float,3>,uint32>> propPlaces;
+	static PropPlaceKey PropPlace( uint64 meshToken, const float matrix[12] )
+	{
+		uint32 bits[3];
+		for ( int i = 0; i < 3; ++i )
+		{
+			const float value = matrix[3 + i * 4] == 0.f ? 0.f : matrix[3 + i * 4]; // either signed zero
+			memcpy( &bits[i], &value, 4 );
+		}
+		return { meshToken, uint64( bits[0] ) | ( uint64( bits[1] ) << 32 ), bits[2] };
+	}
 	std::map<uint64,uint32> propMeshRegistrationCounts;
 	std::atomic<uint64> propMapped{0}, propUnmatched{0}, propMoved{0}, propAmbiguous{0}, propCacheBuilds{0};
 	struct ModelMetadata
@@ -1484,6 +1500,15 @@ struct CLightingDX12::Impl
 		bool authored = false;
 	};
 	std::array<PropMeshMemo, 2048> propMeshMemos{};
+	// Recording-owner memo of StaticPropLightingOrigin by mesh and pose.
+	struct PropOriginMemo
+	{
+		uint64 meshToken = 0, lookupRevision = 0;
+		uint32 map = 0;
+		float pose[12]{}, origin[3]{};
+		bool found = false;
+	};
+	std::array<PropOriginMemo, 8192> propOriginMemos{};
 	uint64 propDrawsEpoch = 1;
 	std::atomic<uint64> propMemoAuthoredDraws{ 0 }, propMemoRegisteredDraws{ 0 }, propMemoFallbackDraws{ 0 };
 	std::array<std::atomic<uint64>, DX12_PROP_VISIBILITY_REASON_COUNT> propMemoReasons{};
@@ -1825,7 +1850,7 @@ void CLightingDX12::Shutdown()
 	s.skyDepthRoot.Reset();
 	s.skyClipPs = nullptr;
 	AUTO_LOCK( s.mutex );
-	s.registeredProps.clear(); s.propInstances.clear(); s.propMeshRegistrationCounts.clear();
+	s.registeredProps.clear(); s.propInstances.clear(); s.propPlaces.clear(); s.propMeshRegistrationCounts.clear();
 	s.ClearPropDiagnostics();
 	for ( ShadowTargetDX12 *target : s.targets ) if ( target ) target->Release();
 	s.targets.RemoveAll();
@@ -2151,7 +2176,7 @@ void CLightingDX12::PrepareMap( const DX12LightingMapDesc &map )
 	if ( s.statuses[status].state == DX12_LIGHTING_STATUS_FAILED ) return;
 	if ( s.activeMap.load() != map.mapGeneration )
 	{
-		s.registeredProps.clear(); s.propInstances.clear(); s.propMeshRegistrationCounts.clear();
+		s.registeredProps.clear(); s.propInstances.clear(); s.propPlaces.clear(); s.propMeshRegistrationCounts.clear();
 		s.ClearPropDiagnostics();
 		s.propMapped = 0; s.propUnmatched = 0; s.propMoved = 0; s.propAmbiguous = 0; s.propCacheBuilds = 0;
 	}
@@ -2589,6 +2614,8 @@ void CLightingDX12::RegisterStaticPropReceiver( uint64 renderableToken, const DX
 		{
 			auto count = s.propMeshRegistrationCounts.find(mesh.meshToken);
 			if ( count != s.propMeshRegistrationCounts.end() && !--count->second ) s.propMeshRegistrationCounts.erase(count);
+			const auto place = s.propPlaces.find( Impl::PropPlace( mesh.meshToken, old->second->receiver.modelToWorld ) );
+			if ( place != s.propPlaces.end() && !--place->second.second ) s.propPlaces.erase( place );
 			StaticPropInstanceKeyDX12 key;
 			if ( !StaticPropInstanceKeyForDrawDX12( mesh.meshToken, old->second->receiver.modelToWorld, key ) ) continue;
 			auto entry = s.propInstances.find( key );
@@ -2604,6 +2631,8 @@ void CLightingDX12::RegisterStaticPropReceiver( uint64 renderableToken, const DX
 	for ( const auto &mesh : record->meshes )
 	{
 		++s.propMeshRegistrationCounts[mesh.meshToken];
+		auto &place = s.propPlaces[Impl::PropPlace( mesh.meshToken, receiver.modelToWorld )];
+		if ( !place.second++ ) memcpy( place.first.data(), receiver.lightingOrigin, sizeof(receiver.lightingOrigin) );
 		StaticPropInstanceKeyDX12 key;
 		if ( StaticPropInstanceKeyForDrawDX12( mesh.meshToken, receiver.modelToWorld, key ) )
 			s.propInstances[key].push_back( record );
@@ -3010,7 +3039,7 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 			{
 				s.propDraws.clear(); ++s.propDrawsEpoch;
 				s.propTrianglePage = {};
-				s.registeredProps.clear(); s.propInstances.clear(); s.propMeshRegistrationCounts.clear();
+				s.registeredProps.clear(); s.propInstances.clear(); s.propPlaces.clear(); s.propMeshRegistrationCounts.clear();
 				s.ClearPropDiagnostics();
 				for ( auto *scope : s.propScopes ) scope->Release();
 				s.propScopes.RemoveAll();
@@ -3906,6 +3935,33 @@ bool CLightingDX12::PrepareStaticPropDraw( uint64 meshToken, const SunReceiverDr
 		memo->authored = metadata && metadata->value.staticPropModel;
 	}
 	return finish(DX12_PROP_VISIBILITY_MAPPED);
+}
+// The engine sets a lighting origin only for the models it lights itself. A static prop with baked vertex lighting is
+// drawn with whatever origin the previous model left, which the model light rows and the cubemap selection would
+// then be taken at. The client registered the origin the engine computed for each prop.
+bool CLightingDX12::StaticPropLightingOrigin( uint64 meshToken, const float modelToWorld[12], Vector &origin )
+{
+	if ( !r_dx12_prop_lighting_origin.GetBool() ) return false;
+	Impl &s = *m_Impl;
+	const uint64 revision = s.propLookupRevision.load( std::memory_order_relaxed );
+	const uint32 map = s.activeMap.load( std::memory_order_relaxed );
+	uint32 bits[3];
+	memcpy( &bits[0], &modelToWorld[3], 4 ); memcpy( &bits[1], &modelToWorld[7], 4 ); memcpy( &bits[2], &modelToWorld[11], 4 );
+	Impl::PropOriginMemo &memo = s.propOriginMemos[Mix32HashFunctor()( uint32( meshToken >> 4 ) ^ bits[0] ^ bits[1] * 31u ^ bits[2] * 131u ) % s.propOriginMemos.size()];
+	if ( memo.meshToken != meshToken || memo.lookupRevision != revision || memo.map != map || memcmp( memo.pose, modelToWorld, sizeof(memo.pose) ) )
+	{
+		memo.meshToken = meshToken; memo.lookupRevision = revision; memo.map = map; memo.found = false;
+		memcpy( memo.pose, modelToWorld, sizeof(memo.pose) );
+		AUTO_LOCK( s.mutex );
+		const auto place = s.propPlaces.find( Impl::PropPlace( meshToken, modelToWorld ) );
+		if ( place != s.propPlaces.end() )
+		{
+			memcpy( memo.origin, place->second.first.data(), sizeof(memo.origin) );
+			memo.found = true;
+		}
+	}
+	if ( memo.found ) origin.Init( memo.origin[0], memo.origin[1], memo.origin[2] );
+	return memo.found;
 }
 // Space-2 tables, view constants and structured buffers of one view state, rebuilt per recording fence / heap
 // generation. receiverVisibility adds the highres receiver-visibility descriptors, which exist only inside that

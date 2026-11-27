@@ -1300,6 +1300,9 @@ void CShaderAPIDX12::DrawMaterialMesh( CMeshDX12 *pMesh, int nFirstIndex, int nI
 	m_pRenderMesh = pMesh;
 	m_nRenderFirstIndex = nFirstIndex;
 	m_nRenderIndexCount = nIndexCount;
+	// A mesh with a colour mesh is a static prop with baked vertex lighting: the engine set no lighting origin for it.
+	if ( pMesh->ColorMesh() && m_pDevice )
+		m_pDevice->Lighting().StaticPropLightingOrigin( uint64( reinterpret_cast<uintptr_t>( static_cast<IMesh *>( pMesh ) ) ), m_VsFloat[VERTEX_SHADER_MODEL], m_LightingOrigin );
 	{
 		ZoneNamedN( materialDispatch, "DX12 MaterialShaderDispatch", DX12_DRAW_ZONES_ACTIVE );
 		reinterpret_cast<IMaterialDrawDX12 *>( m_pBoundMaterial )->DrawMesh( CompressionType( pMesh->GetVertexFormat() ) );
