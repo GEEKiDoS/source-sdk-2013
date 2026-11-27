@@ -964,6 +964,7 @@ private:
 		int firstIndex = 0, indexCount = 0, vertexIndex = 0, pixelIndex = 0;
 		MaterialPrimitiveType_t primitive = MATERIAL_TRIANGLES;
 		StateSnapshot_t snapshot = static_cast<StateSnapshot_t>( -1 );
+		bool relight = false; // AdditiveRelightSnapshot: adds light to what an earlier draw of the same mesh drew
 		MaterialCullMode_t cull = MATERIAL_CULLMODE_CCW;
 		unsigned unusedFields = 0;
 		bool unusedCoordinates[VERTEX_MAX_TEXTURE_COORDINATES]{};
@@ -998,11 +999,13 @@ private:
 		uint8 reason = 0;
 		std::vector<PropPrepassDrawDX12> draws;
 		std::vector<unsigned char> bytes;
+		std::shared_ptr<DrawModelRowsDX12> stagedRows; // replay scratch: this frame's light rows for the prop
 	};
 	struct PropPrepassDX12
 	{
 		std::vector<std::unique_ptr<PropPrepassSlotDX12>> slots;
 		std::vector<PropPrepassSlotDX12 *> order; // replay scratch
+		std::vector<std::pair<PropPrepassSlotDX12 *, const PropPrepassDrawDX12 *>> items; // replay scratch
 		std::unique_ptr<std::atomic<uint32>[]> status;
 		// Open capture bracket: draws go to `pending`, which replaces or is compared with slots[captureSlot] at the end.
 		PropPrepassSlotDX12 pending;

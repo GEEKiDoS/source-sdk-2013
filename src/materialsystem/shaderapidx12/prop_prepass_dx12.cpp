@@ -1,15 +1,16 @@
 //========= Copyright Valve Corporation, All rights reserved. ============//
 //
-// Purpose: Depth-prepass replay of static props (experimental, client cvar r_dx12_prop_prepass_replay).
+// Purpose: Replay of static-prop draws (experimental): the main view's depth prepass (client cvar
+//          r_dx12_prop_prepass_replay) and its colour pass (r_dx12_prop_color_replay).
 //
-//          The prepass submits every opaque prop through the engine a second time: static-prop manager, model render,
-//          studiorender, the material system and the PBR shader's dynamic state, all to redraw depth. A capture stores
-//          what that path left in the shader API for one prepass draw of a PBR model material (mesh streams, snapshot,
-//          shader indices, textures, the two material blocks, the model matrix); replay restores it and calls
-//          DrawBuffers, which resolves the pipeline and bindings exactly as it does for an engine draw.
+//          Each of those passes submits every opaque prop through the engine: static-prop manager, model render,
+//          studiorender, the material system and the PBR shader's dynamic state. A capture stores what that path left
+//          in the shader API for one draw of a PBR model material (mesh streams, snapshot, shader indices, textures,
+//          the two material blocks, the model matrix); replay restores it and calls DrawBuffers, which resolves the
+//          pipeline and bindings exactly as it does for an engine draw.
 //
-//          Depth only: nothing here depends on lights, the eye or fog. The one live input is tree sway (time and wind in
-//          vertex register 217), which replay refreshes from the frame's rendering parameters.
+//          Live inputs replay refreshes: tree sway (time and wind in vertex register 217) in both passes; in the colour
+//          pass the eye position and the prop's model light rows. Props the engine lights itself are not captured.
 //
 //=============================================================================//
 
@@ -18,8 +19,11 @@
 #include "materialsystem/ishadersystem_declarations.h"
 #include "renderparm.h"
 #include "tier0/dbg.h"
+#include "tier1/convar.h"
 #include <algorithm>
 #include <cstring>
+
+static ConVar r_dx12_prop_replay_grouped( "r_dx12_prop_replay_grouped", "1", FCVAR_NONE, "Prop replay draws each pass of each material for all props before the next, instead of prop by prop as the engine submits them (fewer pipeline switches)." );
 
 namespace shaderapidx12
 {
@@ -147,6 +151,7 @@ void CShaderAPIDX12::CapturePropPrepassDraw( const VertexBindingDX12 ( &streams 
 		draw.swayTime = row[0] == m_RenderingFloats[FLOAT_RENDERPARM_L4D2_CURRENT_TIME];
 		draw.swayWind = row[1] == wind.x && row[2] == wind.y;
 	}
+	draw.relight = AdditiveRelightSnapshot();
 	if ( !m_PropPrepass.captureColour )
 		return;
 	// Colour pass: only a prop the engine gave neither lights nor an ambient cube (the client keeps props near dynamic
@@ -408,8 +413,7 @@ void CShaderAPIDX12::ReplayPropPrepass( const uint32 *slots, uint32 count, uint3
 		}
 		m_bLightingDirty = true;
 	}
-	// Props of one model and LOD draw back to back, as the engine sorts them: their material blocks and textures
-	// then stay bound and only the model matrix changes between draws.
+	// The engine submits prop by prop, so a two-pass material alternates its pipelines draw after draw.
 	std::vector<PropPrepassSlotDX12 *> &order = props.order;
 	order.clear();
 	for ( uint32 i = 0; i < count; ++i )
@@ -429,23 +433,40 @@ void CShaderAPIDX12::ReplayPropPrepass( const uint32 *slots, uint32 count, uint3
 		if ( !stored->draws.empty() )
 			order.push_back( stored );
 	}
-	std::sort( order.begin(), order.end(), []( const PropPrepassSlotDX12 *a, const PropPrepassSlotDX12 *b ) { return a->draws[0].mesh < b->draws[0].mesh; } );
+	std::vector<std::pair<PropPrepassSlotDX12 *, const PropPrepassDrawDX12 *>> &items = props.items;
+	items.clear();
 	for ( PropPrepassSlotDX12 *stored : order )
 	{
-		bool rowsStaged = false;
 		for ( const PropPrepassDrawDX12 &draw : stored->draws )
 		{
 			// The same request the shader makes: this frame's light rows for the prop's lighting origin.
-			if ( draw.rows && !rowsStaged )
+			if ( draw.rows && !stored->stagedRows )
 			{
 				m_LightingOrigin = draw.lightingOrigin;
-				m_pDevice->Lighting().CaptureModelRows( draw.rowLimit, m_StagedRows );
-				rowsStaged = true;
+				m_pDevice->Lighting().CaptureModelRows( draw.rowLimit, stored->stagedRows );
 			}
-			ReplayPropPrepassDraw( *stored, draw );
+			items.emplace_back( stored, &draw );
 		}
 		m_DrawStats.prepassPropReplays += stored->draws.size();
 	}
+	// One pass of one material for all props, then the next: the additive relight passes last, each over the pass its
+	// prop already drew. Within a material, props of one mesh draw back to back and only the model matrix changes.
+	const bool grouped = r_dx12_prop_replay_grouped.GetBool();
+	std::sort( items.begin(), items.end(), [grouped]( const auto &a, const auto &b )
+	{
+		const PropPrepassDrawDX12 &x = *a.second, &y = *b.second;
+		if ( !grouped )
+			return a.first->draws[0].mesh != b.first->draws[0].mesh ? a.first->draws[0].mesh < b.first->draws[0].mesh : a.first != b.first ? a.first < b.first : a.second < b.second;
+		return x.relight != y.relight ? y.relight : x.snapshot != y.snapshot ? x.snapshot < y.snapshot : x.mesh != y.mesh ? x.mesh < y.mesh : a.second < b.second;
+	} );
+	for ( const auto &item : items )
+	{
+		if ( item.second->rows )
+			m_StagedRows = item.first->stagedRows;
+		ReplayPropPrepassDraw( *item.first, *item.second );
+	}
+	for ( PropPrepassSlotDX12 *stored : order )
+		stored->stagedRows.reset();
 	if ( colour )
 	{
 		for ( size_t i = 0; i < ARRAYSIZE( m_Lights ); ++i )
