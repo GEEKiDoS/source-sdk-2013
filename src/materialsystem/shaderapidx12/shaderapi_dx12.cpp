@@ -1393,6 +1393,33 @@ static bool ReflectRecordInputsDX12( ShaderRecordDX12 *pRecord )
 	return true;
 }
 
+// Prop replay fast path, verification (r_dx12_prop_replay_fast 2): what PrepareBindings and the draw read of a
+// binding input, hashed by group. The prop constants are left out: every preparation uploads them again.
+static void DigestReplayBinding( const CPipelineCacheDX12::BindingInputDX12 &input, const RecordedPipelineDX12 *pipeline, uint64_t ( &digest )[8] )
+{
+	const auto mix = []( uint64_t &hash, const void *data, size_t bytes )
+	{
+		const unsigned char *p = static_cast<const unsigned char *>( data );
+		for ( size_t i = 0; i < bytes; ++i )
+			hash = ( hash ^ p[i] ) * 1099511628211ull;
+	};
+	for ( uint64_t &hash : digest )
+		hash = 14695981039346656037ull;
+#define DIGEST( group, field ) mix( digest[group], &input.field, sizeof( input.field ) )
+	DIGEST( 0, constantData ); DIGEST( 0, constantSizes ); DIGEST( 0, constantVersions ); DIGEST( 0, constantShaderIds ); DIGEST( 0, consumedRegisters );
+	DIGEST( 1, nativeData ); DIGEST( 1, nativeSizes ); DIGEST( 1, nativeCopyBytes ); DIGEST( 1, nativeVersions ); DIGEST( 1, nativeStage ); DIGEST( 1, nativeCBufferMask );
+	DIGEST( 2, rows ); DIGEST( 2, rowsOffset ); DIGEST( 2, rowsMask );
+	DIGEST( 3, textures ); DIGEST( 3, srvSources ); DIGEST( 3, samplerIds ); DIGEST( 3, samplerTables.pixel.gpu.ptr ); DIGEST( 3, samplerTables.vertex.gpu.ptr );
+	DIGEST( 4, propTriangles );
+	DIGEST( 5, lightingAbi ); DIGEST( 5, lightingVisibilityRequired ); DIGEST( 5, lightingViewTable.gpu.ptr ); DIGEST( 5, lightingVisibilityTable.gpu.ptr );
+	DIGEST( 5, lightingViewConstants ); DIGEST( 5, highresAbi ); DIGEST( 5, pbrSpotsTable.count ); DIGEST( 5, pbrSpotsTable.gpu.ptr );
+	DIGEST( 6, probeAbi ); DIGEST( 6, probeTable.gpu.ptr ); DIGEST( 6, probeConstants );
+	DIGEST( 6, screenSpaceTable.count ); DIGEST( 6, screenSpaceTable.gpu.ptr ); DIGEST( 6, screenSpaceView ); DIGEST( 6, volumetricConstants );
+	DIGEST( 6, shadowSkyClipConstants ); DIGEST( 6, instanceTransforms ); DIGEST( 6, retireFence ); DIGEST( 6, vertexTextures ); DIGEST( 6, geometryStage );
+#undef DIGEST
+	mix( digest[7], &pipeline, sizeof( pipeline ) );
+}
+
 //-----------------------------------------------------------------------------
 // Purpose: Validates the stream/index ranges, resolves translation, input layout, PSO, bindings and
 //          constants for the current state and records one draw
@@ -1400,6 +1427,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
     size_t indexOffset, MaterialPrimitiveType_t primitive, int firstIndex, int indexCount, bool meshStreams, uint64 meshToken, const CMeshDX12 *mesh )
 {
 	ZoneNamedN( ___tracy_scoped_zone, "DX12 DrawBuffers", DX12_DRAW_ZONES_ACTIVE );
+	m_ReplayRun.valid = false; // only a draw that completes below can be continued (ReplayRunDraw)
 	if ( !m_pDevice || m_bDisallowAccess || !m_pDevice->CommandList() || !m_pDevice->NativeDevice() || !bindings[0].buffer || firstIndex < 0 || indexCount <= 0 )
 		return;
 	const bool shadowPass = m_pDevice->Lighting().ShadowPassActive();
@@ -1447,7 +1475,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	{
 		const int pass = shadowPass ? 0 : depthPrepass ? 1 : MotionPassActive() || m_ScreenSpace.contactReplay ? 4 : AdditiveRelightSnapshot() ? 3 : 2;
 		++m_DrawStats.passDraws[pass];
-		m_DrawStats.passTriangles[pass] += primitive == MATERIAL_TRIANGLES ? indexCount / 3 : primitive == MATERIAL_TRIANGLE_STRIP ? MAX( indexCount - 2, 0 ) : 0;
+		m_DrawStats.passTriangles[pass] += ( primitive == MATERIAL_TRIANGLES ? indexCount / 3 : primitive == MATERIAL_TRIANGLE_STRIP ? MAX( indexCount - 2, 0 ) : 0 ) * uint64_t( MAX( m_PropInstances.instances, 1u ) );
 	}
 	if ( shadowPass && !m_CasterEmit.active )
 		++m_DrawStats.shadowDraws;
@@ -1722,6 +1750,9 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	ShaderAPITextureHandle_t blendedTextures[ARRAYSIZE( m_BoundTextures )];
 	const ShaderAPITextureHandle_t *drawPixelTextures = m_BoundTextures;
 	float cubemapWeights[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
+	// Kept for ReplayRunDraw: the cubemaps selected for this draw's lighting origin.
+	ShaderAPITextureHandle_t cubeOriginal = 0, cubeHandles[3]{};
+	bool cubeSelect = false, cubeViewModel = false;
 	if ( modelCubeBlend )
 	{
 		const ShaderAPITextureHandle_t original = m_PsFloat[4][0] != 0.0f ? m_BoundTextures[2] : 0;
@@ -1733,7 +1764,11 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 			const bool viewModel = m_nViewportCount > 0 && m_Viewports[0].m_flMaxZ <= 0.1f;
 			if ( !viewModel || m_bCachedCameraValid )
 				SelectMapCubemaps( original, viewModel ? m_CameraPosition : m_LightingOrigin, handles, cubemapWeights );
+			cubeSelect = true;
+			cubeViewModel = viewModel;
 		}
+		cubeOriginal = original;
+		memcpy( cubeHandles, handles, sizeof( cubeHandles ) );
 		memcpy( blendedTextures, m_BoundTextures, sizeof( blendedTextures ) );
 		for ( unsigned i = 0; i < ARRAYSIZE( kCubeSlots ); ++i )
 			blendedTextures[kCubeSlots[i]] = handles[i];
@@ -2842,147 +2877,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	if ( motionActive )
 		CommitTransforms();
 	// Native records read engine state from space-1 blocks built from the same values the legacy registers hold.
-	const bool nativeVS = vsRecord && vsRecord->legacyBytecode.IsEmpty(), nativePS = psRecord && psRecord->legacyBytecode.IsEmpty();
-	bindingInput.nativeStage[0] = nativeVS;
-	bindingInput.nativeStage[1] = nativePS;
-	bindingInput.rows = nullptr; bindingInput.rowsMask = bindingInput.rowsOffset = 0;
-	// Keep the descriptor tables complete, but point unused slots to the
-	// persistent zero CBV instead of uploading the last material's stale data.
-	if ( !geometryStage )
-	{
-		if ( nativeVS && vsRecord->nativeReflectionReady )
-			bindingInput.nativeCBufferMask[0] = vsRecord->nativeCBufferMask;
-		if ( nativePS && psRecord->nativeReflectionReady )
-			bindingInput.nativeCBufferMask[1] = psRecord->nativeCBufferMask;
-	}
-	memset( bindingInput.nativeData, 0, sizeof( bindingInput.nativeData ) );
-	memset( bindingInput.nativeSizes, 0, sizeof( bindingInput.nativeSizes ) );
-	memset( bindingInput.nativeCopyBytes, 0, sizeof( bindingInput.nativeCopyBytes ) );
-	memset( bindingInput.nativeVersions, 0, sizeof( bindingInput.nativeVersions ) );
-	if ( nativeVS )
-	{
-		ZoneNamedN( nativeEngine, "DX12 NativeVSEngine", DX12_DRAW_ZONES_ACTIVE );
-		// Rebuilt only when a source register bank, the vertex extension (viewport/clip planes) or the clip mask changed.
-		const uint64_t engineInputs[5] = { m_ConstantVersions[0], m_ConstantVersions[1], m_ConstantVersions[2], m_ExtensionVersions[0], drawClipMask };
-		if ( memcmp( m_NativeVSEngineInputs, engineInputs, sizeof( engineInputs ) ) )
-		{
-			dx12native::DX12VSEngine &e = m_NativeVSEngine;
-			const auto copy = [&]( float *dst, unsigned reg, unsigned count )
-			{
-				memcpy( dst, m_VsFloat[reg], sizeof( float ) * 4 * count );
-			};
-			copy( e.cConstants0, VERTEX_SHADER_MATH_CONSTANTS0, 1 );
-			copy( e.cConstants1, VERTEX_SHADER_MATH_CONSTANTS1, 1 );
-			copy( e.cEyePosWaterZ, VERTEX_SHADER_CAMERA_POS, 1 );
-			copy( e.cFlexScale, VERTEX_SHADER_FLEXSCALE, 1 );
-			copy( e.cModelViewProj, VERTEX_SHADER_MODELVIEWPROJ, 4 );
-			copy( e.cViewProj, VERTEX_SHADER_VIEWPROJ, 4 );
-			copy( e.cModelViewProjZ, VERTEX_SHADER_MODELVIEWPROJ_THIRD_ROW, 1 );
-			copy( e.cViewProjZ, VERTEX_SHADER_VIEWPROJ_THIRD_ROW, 1 );
-			copy( e.cFogParams, VERTEX_SHADER_FOG_PARAMS, 1 );
-			copy( e.cViewModel, VERTEX_SHADER_VIEWMODEL, 4 );
-			copy( e.cAmbientCube[0], VERTEX_SHADER_AMBIENT_LIGHT, 6 );
-			copy( e.cLightInfo[0].color, VERTEX_SHADER_LIGHTS, 20 );
-			memcpy( e.cLightCount, m_VsInt[0], sizeof( e.cLightCount ) );
-			for ( unsigned i = 0; i < 4; ++i )
-				e.cLightEnabled[i] = m_VsBool[VERTEX_SHADER_LIGHT_ENABLE_BOOL_CONST + i] ? 1u : 0u;
-			memcpy( e.cViewportScale, m_PreviousVertexExtension.viewportScale, sizeof( e.cViewportScale ) );
-			memcpy( e.cClipPlanes, m_PreviousVertexExtension.clipPlanes, sizeof( e.cClipPlanes ) );
-			e.cClipMask[0] = drawClipMask;
-			e.cClipMask[1] = e.cClipMask[2] = e.cClipMask[3] = 0;
-			memcpy( m_NativeVSEngineInputs, engineInputs, sizeof( m_NativeVSEngineInputs ) );
-			++m_nNativeVSEngineVersion;
-		}
-		bindingInput.nativeData[0] = &m_NativeVSEngine;
-		bindingInput.nativeSizes[0] = sizeof( m_NativeVSEngine );
-		bindingInput.nativeVersions[0] = m_nNativeVSEngineVersion;
-		// The native bone layout is the contiguous legacy register range. Only a write that
-		// overlaps that range invalidates its upload; viewport/clip/light changes don't.
-		static_assert( VERTEX_SHADER_MODEL + sizeof( dx12native::DX12VSBones ) / 16 <= ARRAYSIZE( m_VsFloat ), "bone rows" );
-		bindingInput.nativeData[1] = m_VsFloat[VERTEX_SHADER_MODEL];
-		bindingInput.nativeSizes[1] = sizeof( dx12native::DX12VSBones );
-		// Without bone weights the vertex shader transforms by cModel[0] alone.
-		if ( m_nBoneCount == 0 )
-			bindingInput.nativeCopyBytes[1] = 12 * sizeof( float );
-		bindingInput.nativeVersions[1] = m_nBoneRowsVersion;
-		for ( unsigned slot = 0; slot < ARRAYSIZE( m_NativeVSBlocks ); ++slot )
-			if ( m_NativeVSBlocks[slot].written )
-			{
-				bindingInput.nativeData[2 + slot] = m_NativeVSBlocks[slot].bytes.Base();
-				bindingInput.nativeSizes[2 + slot] = m_NativeVSBlocks[slot].byteSize;
-				bindingInput.nativeVersions[2 + slot] = m_NativeVSBlocks[slot].version;
-			}
-		if ( motionActive )
-		{
-			bindingInput.nativeData[7] = &m_MotionBlock;
-			bindingInput.nativeSizes[7] = sizeof( m_MotionBlock );
-			bindingInput.nativeVersions[7] = m_nMotionBlockVersion;
-		}
-	}
-	if ( nativePS )
-	{
-		dx12native::DX12PSEngine &e = m_NativePSEngine;
-		const float alphaTest[4] = { m_ActiveSnapshot.alphaTest ? 1.f : 0.f, static_cast<float>( m_ActiveSnapshot.alphaFunction ) + 1.f, m_PreviousPixelExtension.alphaReference, 0.f };
-		const float rasterFog[4] = { m_PreviousPixelExtension.fogColor[0], m_PreviousPixelExtension.fogColor[1], m_PreviousPixelExtension.fogColor[2], raster.fog ? 1.f : 0.f };
-		const float rasterFogParams[4] = { m_PreviousPixelExtension.fogStart, m_PreviousPixelExtension.fogEnd, m_PreviousPixelExtension.fogDistanceInverse, m_PreviousPixelExtension.fogDensity };
-		const float lightScale[4] = { m_ToneScale.x, m_ToneScale.y, m_ToneScale.z, m_flToneScaleGamma };
-		const auto update = [&]( float *dst, const float *value, size_t bytes )
-		{
-			if ( memcmp( dst, value, bytes ) )
-			{
-				memcpy( dst, value, bytes );
-				++m_nNativePSEngineVersion;
-			}
-		};
-		update( e.cPixelFogParams, m_FogPixelParams, sizeof( e.cPixelFogParams ) );
-		update( e.cLinearFogColor, m_FogPixelColor, sizeof( e.cLinearFogColor ) );
-		update( e.cLightScale, lightScale, sizeof( lightScale ) );
-		update( e.cAlphaTest, alphaTest, sizeof( alphaTest ) );
-		update( e.cRasterFogColor, rasterFog, sizeof( rasterFog ) );
-		update( e.cRasterFogParams, rasterFogParams, sizeof( rasterFogParams ) );
-		bindingInput.nativeData[8] = &m_NativePSEngine;
-		bindingInput.nativeSizes[8] = sizeof( m_NativePSEngine );
-		bindingInput.nativeVersions[8] = m_nNativePSEngineVersion;
-		for ( unsigned slot = 0; slot < ARRAYSIZE( m_NativePSBlocks ); ++slot )
-			if ( m_NativePSBlocks[slot].written )
-			{
-				bindingInput.nativeData[9 + slot] = m_NativePSBlocks[slot].bytes.Base();
-				bindingInput.nativeSizes[9 + slot] = m_NativePSBlocks[slot].byteSize;
-				bindingInput.nativeVersions[9 + slot] = m_NativePSBlocks[slot].version;
-				if ( !slot && m_NativePSBlocks[0].rows && ( bindingInput.nativeCBufferMask[1] & 2 ) )
-				{
-					const auto &block = m_NativePSBlocks[0];
-					bindingInput.rows = block.rows.get(); bindingInput.rowsMask = block.rowsMask; bindingInput.rowsOffset = block.rowsOffset;
-					m_pDevice->RetainModelRows( block.rows );
-				}
-			}
-	}
-	if ( nativeVS && vsRecord->gameRegisters )
-	{
-		bindingInput.nativeData[4] = m_VsFloat;
-		bindingInput.nativeSizes[4] = sizeof( dx12native::DX12GameRegistersVS );
-		bindingInput.nativeVersions[4] = ( uint64_t( 1 ) << 63 ) | m_ConstantVersions[0];
-	}
-	if ( nativePS && psRecord->gameRegisters )
-	{
-		bindingInput.nativeData[12] = m_PsFloat;
-		bindingInput.nativeSizes[12] = sizeof( dx12native::DX12GameRegistersPS );
-		bindingInput.nativeVersions[12] = ( uint64_t( 1 ) << 63 ) | m_ConstantVersions[3];
-	}
-	// Payload identity is per original key, not per projected shader record. The existing
-	// engine upload ring reuses these bytes until the entry or submission fence changes.
-	for ( unsigned stage = 0; stage < 2; ++stage )
-	{
-		const NamedShaderComboDX12 *combo = m_BoundNamedCombos[stage];
-		const bool named = stage ? m_bBoundPixelShaderIsNamed : m_bBoundVertexShaderIsNamed;
-		if ( motionActive || !named || !combo || !combo->folded || !( stage ? nativePS : nativeVS ) )
-			continue;
-		const unsigned slot = stage ? 10 : 3;
-		bindingInput.nativeData[slot] = combo->projection.payload;
-		bindingInput.nativeSizes[slot] = sizeof( dx12native::DX12ComboFold );
-		// Separate from material-block versions at the same b-register.
-		bindingInput.nativeVersions[slot] = ( uint64_t( 1 ) << 63 ) | combo->version;
-	}
+	AssignNativeBlocks( vsRecord, psRecord, geometryStage, motionActive, drawClipMask, raster.fog, depthPrepass );
 	bindingInput.constantData[3] = &m_PreviousVertexExtension;
 	bindingInput.constantSizes[3] = sizeof( m_PreviousVertexExtension );
 	bindingInput.constantData[7] = &m_PreviousPixelExtension;
@@ -3061,7 +2956,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		Warning( "Probe draw rejected: vertex=%s pixel=%s\n", m_ActiveSnapshot.vertexShaderName.c_str(), m_ActiveSnapshot.pixelShaderName.c_str() );
 		return;
 	}
-	bindingInput.instanceTransforms = m_CasterEmit.active ? m_CasterEmit.transforms : 0;
+	bindingInput.instanceTransforms = m_CasterEmit.active ? m_CasterEmit.transforms : m_PropInstances.transforms;
 	{
 		ZoneNamedN( ___tracy_scoped_zone, "DX12 PrepareBindings", DX12_DRAW_ZONES_ACTIVE );
 		if ( !m_Pipeline.PrepareBindings( list, bindingInput ) )
@@ -3436,6 +3331,85 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 			Warning( "ShaderAPIDX12: shaders unavailable vs=%p ps=%p materialVS=%s materialPS=%s\n", reinterpret_cast<void *>( m_hBoundVS ), reinterpret_cast<void *>( m_hBoundPS ), m_ActiveSnapshot.vertexShaderName.c_str(), m_ActiveSnapshot.pixelShaderName.c_str() );
 		return;
 	}
+	const DrawEmitDX12 emit{ indices, indexOffset, indexBytes, sunCoordinateInput ? sunCoordinates.values : nullptr, sunCoordinateBytes, iaTopology, drawPipeline,
+		stencilReference, firstIndex, indexCount, m_PropInstances.instances ? m_PropInstances.instances : instanceCount, indexed, zeroInput, depthOnly, shadowPass, depthPrepass };
+	ReplayRunDX12 &run = m_ReplayRun;
+	if ( run.verifyPending )
+	{
+		// r_dx12_prop_replay_fast 2: ReplayRunDraw has just prepared this same draw from the run.
+		run.verifyPending = false;
+		uint64_t digest[ARRAYSIZE( run.verifyDigest )];
+		DigestReplayBinding( bindingInput, drawPipeline, digest );
+		for ( size_t i = 0; i < ARRAYSIZE( digest ); ++i )
+			if ( digest[i] != run.verifyDigest[i] )
+			{
+				static const char *const groups[] = { "register banks", "native blocks", "model rows", "textures and samplers", "prop triangles", "lighting view tables", "probe and screen-space inputs", "pipeline" };
+				if ( !m_DrawStats.replayRunMismatches++ )
+					Warning( "ShaderAPIDX12 prop replay: a continued draw differs in its %s (material %s)\n", groups[i], m_pBoundMaterial ? m_pBoundMaterial->GetName() : "?" );
+				break;
+			}
+	}
+	if ( !EmitDraw( bindings, emit ) || !run.recording )
+		return;
+	// The next replayed prop of this pass and material may continue from this draw when every per-draw step between
+	// here and it is one ReplayRunDraw repeats: native shaders reading the register banks as they are, the mesh memo's
+	// pipeline, and the cubemaps as selected.
+	bool cubeAsSelected = true;
+	if ( modelCubeBlend )
+		for ( unsigned i = 0; i < ARRAYSIZE( kCubeSlots ); ++i )
+			cubeAsSelected = cubeAsSelected && blendedTextures[kCubeSlots[i]] == cubeHandles[i];
+	run.valid = memoSlot && meshStreams && indexed && highresMap && !cheapAuxiliary && !generatedVS && !generatedPS && !geometryStage && !sunCoordinateInput && !motionActive &&
+		!contactReplay && !skyboxDraw && !shadowPass && !m_CasterEmit.active && !m_PropInstances.instances && !bindingInput.highresAbi && cubeAsSelected && !cubeViewModel && m_ActiveOcclusionQueries.IsEmpty() &&
+		vsRecord->legacyBytecode.IsEmpty() && !vsRecord->inlineConstantMask && !vsRecord->constantCounts[2] &&
+		( !psRecord || ( psRecord->legacyBytecode.IsEmpty() && !psRecord->inlineConstantMask && !psRecord->constantCounts[2] ) );
+	if ( !run.valid )
+		return;
+	run.vs = vsRecord;
+	run.ps = psRecord;
+	run.pass = depthPrepass ? 1 : AdditiveRelightSnapshot() ? 3 : 2;
+	run.pipelineIndex = memoSlot->pipelineIndex;
+	run.drawClipMask = drawClipMask;
+	run.rasterFog = raster.fog;
+	run.prepassReadOnly = prepassReadOnly;
+	run.lightingAbi = bindingInput.lightingAbi;
+	run.propVisibility = bindingInput.lightingAbi && ( ( psRecord && psRecord->propVisibilityAbi ) || vsRecord->propVisibilityAbi );
+	run.probe = bindingInput.probeAbi;
+	run.cubeWeights = cubeWeightData != nullptr;
+	run.cubeSelect = cubeSelect;
+	run.cubeBlend = modelCubeBlend;
+	run.pixelSamplers = pixelSamplers;
+	run.vertexSamplers = vertexSamplers;
+	memcpy( run.textures, m_BoundTextures, sizeof( run.textures ) );
+	memcpy( run.vertexTextures, m_VertexTextures, sizeof( run.vertexTextures ) );
+	run.cubeOriginal = cubeOriginal;
+	memcpy( run.cubeHandles, cubeHandles, sizeof( run.cubeHandles ) );
+	run.cubeWeightOffset = cubeWeightData ? uint32_t( cubeWeightData - modelMaterial.bytes.Base() ) : 0;
+	run.fence = retireFence;
+	run.heapGeneration = m_Pipeline.ResourceHeapGeneration();
+	run.memoEpoch = m_nPipelineMemoEpoch;
+	run.psoEpoch = m_Pipeline.PipelineEpoch();
+	run.textureEpoch = m_nTextureStateEpoch;
+	run.resolveEpoch = m_nNamedResolveEpoch;
+	run.emit = emit;
+	run.sunDraw = sunDraw;
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: Binds the draw's vertex and index streams (uploading what is not on the GPU yet) and records the draw
+//          with its resolved pipeline. False when a stream could not be uploaded: nothing was drawn.
+//-----------------------------------------------------------------------------
+bool CShaderAPIDX12::EmitDraw( const VertexBindingDX12 ( &bindings )[16], const DrawEmitDX12 &emit )
+{
+	CCommandRecorderDX12 *list = m_pDevice->CommandList();
+	const CPipelineCacheDX12::BindingInputDX12 &bindingInput = m_DrawBindingInput;
+	const uint64_t retireFence = bindingInput.retireFence;
+	CIndexBufferDX12 *const indices = emit.indices;
+	const size_t indexOffset = emit.indexOffset, indexBytes = emit.indexBytes, sunCoordinateBytes = emit.sunBytes;
+	const bool sunCoordinateInput = emit.sunValues != nullptr, zeroInput = emit.zeroInput, indexed = emit.indexed, depthOnly = emit.depthOnly, shadowPass = emit.shadowPass, depthPrepass = emit.depthPrepass;
+	const D3D12_PRIMITIVE_TOPOLOGY iaTopology = emit.topology;
+	RecordedPipelineDX12 *const drawPipeline = emit.pipeline;
+	const int stencilReference = emit.stencilReference, firstIndex = emit.firstIndex, indexCount = emit.indexCount;
+	const UINT instanceCount = emit.instanceCount;
 	{
 		ZoneNamedN( ___tracy_scoped_zone, "DX12 GeometryUploads", DX12_DRAW_ZONES_ACTIVE );
 		// Engine-prefix gaps are zeroed independently of the two reserved backend streams.
@@ -3456,10 +3430,10 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 				{
 					ZoneNamedN( ___tracy_scoped_zone, "DX12 DynamicVertexUpload", DX12_DRAW_ZONES_ACTIVE );
 					if ( !m_Pipeline.UploadDynamic( vertices, bytes, 16, retireFence, address, swaps, swapCount, vertices.Stride() ) )
-						return;
+						return false;
 				}
 				else if ( !m_Pipeline.EnsureGeometryBuffer( list, vertices, bytes, retireFence, address, swaps, swapCount, vertices.Stride() ) )
-					return;
+					return false;
 				// firstVertex is the declared minimum index, not an additional base vertex.
 				vertexViews[slot] = { address + binding.byteOffset, static_cast<UINT>( ( binding.firstVertex + binding.vertexCount ) * vertices.Stride() ), vertices.Stride() };
 				vertexViewCount = slot + 1;
@@ -3471,17 +3445,17 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 			if ( !m_Pipeline.UploadTransient( zero, sizeof( zero ), sizeof( zero ), 16, retireFence, address ) )
 			{
 				if ( sunCoordinateInput ) m_pDevice->Lighting().FailRecording( SHADOWMAP_ERR_RESIDENCY );
-				return;
+				return false;
 			}
 			vertexViews[16] = { address, sizeof( zero ), 0 };
 		}
 		if ( sunCoordinateInput )
 		{
 			D3D12_GPU_VIRTUAL_ADDRESS address = 0;
-			if ( !m_Pipeline.UploadTransient( sunCoordinates.values, sunCoordinateBytes, sunCoordinateBytes, 16, retireFence, address ) )
+			if ( !m_Pipeline.UploadTransient( emit.sunValues, sunCoordinateBytes, sunCoordinateBytes, 16, retireFence, address ) )
 			{
 				m_pDevice->Lighting().FailRecording( SHADOWMAP_ERR_RESIDENCY );
-				return;
+				return false;
 			}
 			vertexViews[17] = { address, static_cast<UINT>( sunCoordinateBytes ), 2 * sizeof( float ) };
 		}
@@ -3514,10 +3488,10 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 			if ( indices->IsDynamic() )
 			{
 				if ( !m_Pipeline.UploadDynamic( *indices, indexBytes, 4, retireFence, address ) )
-					return;
+					return false;
 			}
 			else if ( !m_Pipeline.EnsureIndexBuffer( list, *indices, indexBytes, retireFence, address ) )
-				return;
+				return false;
 			const D3D12_INDEX_BUFFER_VIEW view{ address + indexOffset, static_cast<UINT>( indexBytes - indexOffset ), indices->IndexFormat() == MATERIAL_INDEX_FORMAT_32BIT ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT };
 			m_Pipeline.BindIndexBuffer( list, &view, retireFence );
 			m_pDevice->GpuReceiverDraw( !depthOnly && bindingInput.lightingAbi && bindingInput.lightingViewTable.count != 0 );
@@ -3533,6 +3507,294 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		}
 		m_pDevice->GpuBreadcrumbEnd( nBreadcrumb );
 	}
+	return true;
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: Points the binding input's native (space 1) constant slots at the engine blocks, rebuilt here when their
+//          sources changed, and at the material blocks written through the bridge.
+//-----------------------------------------------------------------------------
+void CShaderAPIDX12::AssignNativeBlocks( ShaderRecordDX12 *vsRecord, ShaderRecordDX12 *psRecord, bool geometryStage, bool motionActive, uint32_t drawClipMask, bool bRasterFog, bool depthPrepass )
+{
+	CPipelineCacheDX12::BindingInputDX12 &bindingInput = m_DrawBindingInput;
+	const bool nativeVS = vsRecord && vsRecord->legacyBytecode.IsEmpty(), nativePS = psRecord && psRecord->legacyBytecode.IsEmpty();
+	bindingInput.nativeStage[0] = nativeVS;
+	bindingInput.nativeStage[1] = nativePS;
+	bindingInput.rows = nullptr; bindingInput.rowsMask = bindingInput.rowsOffset = 0;
+	// Keep the descriptor tables complete, but point unused slots to the
+	// persistent zero CBV instead of uploading the last material's stale data.
+	if ( !geometryStage )
+	{
+		if ( nativeVS && vsRecord->nativeReflectionReady )
+			bindingInput.nativeCBufferMask[0] = vsRecord->nativeCBufferMask;
+		if ( nativePS && psRecord->nativeReflectionReady )
+			bindingInput.nativeCBufferMask[1] = psRecord->nativeCBufferMask;
+	}
+	memset( bindingInput.nativeData, 0, sizeof( bindingInput.nativeData ) );
+	memset( bindingInput.nativeSizes, 0, sizeof( bindingInput.nativeSizes ) );
+	memset( bindingInput.nativeCopyBytes, 0, sizeof( bindingInput.nativeCopyBytes ) );
+	memset( bindingInput.nativeVersions, 0, sizeof( bindingInput.nativeVersions ) );
+	if ( nativeVS )
+	{
+		ZoneNamedN( nativeEngine, "DX12 NativeVSEngine", DX12_DRAW_ZONES_ACTIVE );
+		// Rebuilt only when a source register bank, the vertex extension (viewport/clip planes) or the clip mask changed.
+		// cClipMask.y tells the vertex stage its outputs other than the position are not read (the depth prepass).
+		const uint64_t engineInputs[5] = { m_ConstantVersions[0], m_ConstantVersions[1], m_ConstantVersions[2], m_ExtensionVersions[0], drawClipMask | ( depthPrepass ? uint64_t( 1 ) << 32 : 0 ) };
+		if ( memcmp( m_NativeVSEngineInputs, engineInputs, sizeof( engineInputs ) ) )
+		{
+			dx12native::DX12VSEngine &e = m_NativeVSEngine;
+			const auto copy = [&]( float *dst, unsigned reg, unsigned count )
+			{
+				memcpy( dst, m_VsFloat[reg], sizeof( float ) * 4 * count );
+			};
+			copy( e.cConstants0, VERTEX_SHADER_MATH_CONSTANTS0, 1 );
+			copy( e.cConstants1, VERTEX_SHADER_MATH_CONSTANTS1, 1 );
+			copy( e.cEyePosWaterZ, VERTEX_SHADER_CAMERA_POS, 1 );
+			copy( e.cFlexScale, VERTEX_SHADER_FLEXSCALE, 1 );
+			copy( e.cModelViewProj, VERTEX_SHADER_MODELVIEWPROJ, 4 );
+			copy( e.cViewProj, VERTEX_SHADER_VIEWPROJ, 4 );
+			copy( e.cModelViewProjZ, VERTEX_SHADER_MODELVIEWPROJ_THIRD_ROW, 1 );
+			copy( e.cViewProjZ, VERTEX_SHADER_VIEWPROJ_THIRD_ROW, 1 );
+			copy( e.cFogParams, VERTEX_SHADER_FOG_PARAMS, 1 );
+			copy( e.cViewModel, VERTEX_SHADER_VIEWMODEL, 4 );
+			copy( e.cAmbientCube[0], VERTEX_SHADER_AMBIENT_LIGHT, 6 );
+			copy( e.cLightInfo[0].color, VERTEX_SHADER_LIGHTS, 20 );
+			memcpy( e.cLightCount, m_VsInt[0], sizeof( e.cLightCount ) );
+			for ( unsigned i = 0; i < 4; ++i )
+				e.cLightEnabled[i] = m_VsBool[VERTEX_SHADER_LIGHT_ENABLE_BOOL_CONST + i] ? 1u : 0u;
+			memcpy( e.cViewportScale, m_PreviousVertexExtension.viewportScale, sizeof( e.cViewportScale ) );
+			memcpy( e.cClipPlanes, m_PreviousVertexExtension.clipPlanes, sizeof( e.cClipPlanes ) );
+			e.cClipMask[0] = drawClipMask;
+			e.cClipMask[1] = depthPrepass ? 1u : 0u;
+			e.cClipMask[2] = e.cClipMask[3] = 0;
+			memcpy( m_NativeVSEngineInputs, engineInputs, sizeof( m_NativeVSEngineInputs ) );
+			++m_nNativeVSEngineVersion;
+		}
+		bindingInput.nativeData[0] = &m_NativeVSEngine;
+		bindingInput.nativeSizes[0] = sizeof( m_NativeVSEngine );
+		bindingInput.nativeVersions[0] = m_nNativeVSEngineVersion;
+		// The native bone layout is the contiguous legacy register range. Only a write that
+		// overlaps that range invalidates its upload; viewport/clip/light changes don't.
+		static_assert( VERTEX_SHADER_MODEL + sizeof( dx12native::DX12VSBones ) / 16 <= ARRAYSIZE( m_VsFloat ), "bone rows" );
+		bindingInput.nativeData[1] = m_VsFloat[VERTEX_SHADER_MODEL];
+		bindingInput.nativeSizes[1] = sizeof( dx12native::DX12VSBones );
+		// Without bone weights the vertex shader transforms by cModel[0] alone.
+		if ( m_nBoneCount == 0 )
+			bindingInput.nativeCopyBytes[1] = 12 * sizeof( float );
+		bindingInput.nativeVersions[1] = m_nBoneRowsVersion;
+		for ( unsigned slot = 0; slot < ARRAYSIZE( m_NativeVSBlocks ); ++slot )
+			if ( m_NativeVSBlocks[slot].written )
+			{
+				bindingInput.nativeData[2 + slot] = m_NativeVSBlocks[slot].bytes.Base();
+				bindingInput.nativeSizes[2 + slot] = m_NativeVSBlocks[slot].byteSize;
+				bindingInput.nativeVersions[2 + slot] = m_NativeVSBlocks[slot].version;
+			}
+		if ( motionActive )
+		{
+			bindingInput.nativeData[7] = &m_MotionBlock;
+			bindingInput.nativeSizes[7] = sizeof( m_MotionBlock );
+			bindingInput.nativeVersions[7] = m_nMotionBlockVersion;
+		}
+	}
+	if ( nativePS )
+	{
+		dx12native::DX12PSEngine &e = m_NativePSEngine;
+		const float alphaTest[4] = { m_ActiveSnapshot.alphaTest ? 1.f : 0.f, static_cast<float>( m_ActiveSnapshot.alphaFunction ) + 1.f, m_PreviousPixelExtension.alphaReference, 0.f };
+		const float rasterFog[4] = { m_PreviousPixelExtension.fogColor[0], m_PreviousPixelExtension.fogColor[1], m_PreviousPixelExtension.fogColor[2], bRasterFog ? 1.f : 0.f };
+		const float rasterFogParams[4] = { m_PreviousPixelExtension.fogStart, m_PreviousPixelExtension.fogEnd, m_PreviousPixelExtension.fogDistanceInverse, m_PreviousPixelExtension.fogDensity };
+		const float lightScale[4] = { m_ToneScale.x, m_ToneScale.y, m_ToneScale.z, m_flToneScaleGamma };
+		const auto update = [&]( float *dst, const float *value, size_t bytes )
+		{
+			if ( memcmp( dst, value, bytes ) )
+			{
+				memcpy( dst, value, bytes );
+				++m_nNativePSEngineVersion;
+			}
+		};
+		update( e.cPixelFogParams, m_FogPixelParams, sizeof( e.cPixelFogParams ) );
+		update( e.cLinearFogColor, m_FogPixelColor, sizeof( e.cLinearFogColor ) );
+		update( e.cLightScale, lightScale, sizeof( lightScale ) );
+		update( e.cAlphaTest, alphaTest, sizeof( alphaTest ) );
+		update( e.cRasterFogColor, rasterFog, sizeof( rasterFog ) );
+		update( e.cRasterFogParams, rasterFogParams, sizeof( rasterFogParams ) );
+		bindingInput.nativeData[8] = &m_NativePSEngine;
+		bindingInput.nativeSizes[8] = sizeof( m_NativePSEngine );
+		bindingInput.nativeVersions[8] = m_nNativePSEngineVersion;
+		for ( unsigned slot = 0; slot < ARRAYSIZE( m_NativePSBlocks ); ++slot )
+			if ( m_NativePSBlocks[slot].written )
+			{
+				bindingInput.nativeData[9 + slot] = m_NativePSBlocks[slot].bytes.Base();
+				bindingInput.nativeSizes[9 + slot] = m_NativePSBlocks[slot].byteSize;
+				bindingInput.nativeVersions[9 + slot] = m_NativePSBlocks[slot].version;
+				if ( !slot && m_NativePSBlocks[0].rows && ( bindingInput.nativeCBufferMask[1] & 2 ) )
+				{
+					const auto &block = m_NativePSBlocks[0];
+					bindingInput.rows = block.rows.get(); bindingInput.rowsMask = block.rowsMask; bindingInput.rowsOffset = block.rowsOffset;
+					m_pDevice->RetainModelRows( block.rows );
+				}
+			}
+	}
+	if ( nativeVS && vsRecord->gameRegisters )
+	{
+		bindingInput.nativeData[4] = m_VsFloat;
+		bindingInput.nativeSizes[4] = sizeof( dx12native::DX12GameRegistersVS );
+		bindingInput.nativeVersions[4] = ( uint64_t( 1 ) << 63 ) | m_ConstantVersions[0];
+	}
+	if ( nativePS && psRecord->gameRegisters )
+	{
+		bindingInput.nativeData[12] = m_PsFloat;
+		bindingInput.nativeSizes[12] = sizeof( dx12native::DX12GameRegistersPS );
+		bindingInput.nativeVersions[12] = ( uint64_t( 1 ) << 63 ) | m_ConstantVersions[3];
+	}
+	// Payload identity is per original key, not per projected shader record. The existing
+	// engine upload ring reuses these bytes until the entry or submission fence changes.
+	for ( unsigned stage = 0; stage < 2; ++stage )
+	{
+		const NamedShaderComboDX12 *combo = m_BoundNamedCombos[stage];
+		const bool named = stage ? m_bBoundPixelShaderIsNamed : m_bBoundVertexShaderIsNamed;
+		if ( motionActive || !named || !combo || !combo->folded || !( stage ? nativePS : nativeVS ) )
+			continue;
+		const unsigned slot = stage ? 10 : 3;
+		bindingInput.nativeData[slot] = combo->projection.payload;
+		bindingInput.nativeSizes[slot] = sizeof( dx12native::DX12ComboFold );
+		// Separate from material-block versions at the same b-register.
+		bindingInput.nativeVersions[slot] = ( uint64_t( 1 ) << 63 ) | combo->version;
+	}
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: Issues a replayed prop draw from what DrawBuffers resolved for the replayed draw before it (ReplayRunDX12).
+//          The caller changed nothing but the prop's own constant blocks, model matrix, lighting origin and geometry;
+//          this repeats the steps of DrawBuffers that depend on those, in its order. False when the run cannot be
+//          continued: the caller then draws through DrawBuffers. With `emit` false nothing is drawn and the bindings
+//          are left hashed for that DrawBuffers call to compare with its own.
+//-----------------------------------------------------------------------------
+bool CShaderAPIDX12::ReplayRunDraw( const VertexBindingDX12 ( &bindings )[16], CIndexBufferDX12 *indices, int firstIndex, int indexCount, uint64 meshToken, const CMeshDX12 *mesh, bool emit )
+{
+	ReplayRunDX12 &run = m_ReplayRun;
+	CPipelineCacheDX12::BindingInputDX12 &input = m_DrawBindingInput;
+	if ( !run.valid || !indices || firstIndex < 0 || indexCount <= 0 || run.fence != m_pDevice->NextFenceValue() || run.heapGeneration != m_Pipeline.ResourceHeapGeneration() ||
+		run.memoEpoch != m_nPipelineMemoEpoch || run.psoEpoch != m_Pipeline.PipelineEpoch() || run.textureEpoch != m_nTextureStateEpoch || run.resolveEpoch != m_nNamedResolveEpoch ||
+		m_PropPrepass.capturing || m_MotionPassState == MotionPassStateDX12::Suppressed || m_pDevice->Highres().Rejected() || m_pDevice->Lighting().PresentationBlocked() )
+		return false;
+	const size_t indexBytes = static_cast<size_t>( indices->WrittenCount() ) * indices->IndexSize();
+	if ( indexBytes > UINT_MAX || !RangeFitsDX12( static_cast<uint32_t>( firstIndex ), static_cast<uint32_t>( indexCount ), indices->IndexSize(), indexBytes ) )
+		return false;
+	for ( const VertexBindingDX12 &binding : bindings )
+		if ( binding.buffer )
+		{
+			const size_t stride = binding.buffer->Stride(), bytes = static_cast<size_t>( binding.buffer->WrittenCount() ) * stride;
+			if ( !stride || !binding.vertexCount || binding.byteOffset > bytes || bytes > UINT_MAX || !RangeFitsDX12( binding.firstVertex, binding.vertexCount, stride, bytes - binding.byteOffset ) )
+				return false;
+		}
+	CommitTransforms();
+	CommitFogState();
+	CommitVertexLighting();
+	// The textures the run's shaders sample must be those its first draw had bound. The map cubemap slots of a model
+	// are chosen per prop below; of those only the material's own cubemap is compared here.
+	const uint32_t cubeSlots = run.cubeBlend ? ( 1u << 2 ) | ( 1u << 14 ) | ( 1u << 15 ) : 0u;
+	for ( uint32_t sampled = run.pixelSamplers & ~cubeSlots; sampled; sampled &= sampled - 1 )
+	{
+		unsigned long slot = 0;
+		_BitScanForward( &slot, sampled );
+		if ( m_BoundTextures[slot] != run.textures[slot] )
+			return false;
+	}
+	if ( ( run.vertexSamplers && memcmp( m_VertexTextures, run.vertexTextures, sizeof( run.vertexTextures ) ) ) ||
+		( run.cubeBlend && ( m_PsFloat[4][0] != 0.0f ? m_BoundTextures[2] : 0 ) != run.cubeOriginal ) )
+		return false;
+	if ( run.cubeWeights )
+	{
+		// The prop's own map cubemaps must be the ones already bound; their weights go into its material block.
+		float weights[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
+		if ( run.cubeSelect )
+		{
+			ShaderAPITextureHandle_t handles[3] = { run.cubeOriginal, run.cubeOriginal, run.cubeOriginal };
+			SelectMapCubemaps( run.cubeOriginal, m_LightingOrigin, handles, weights );
+			if ( memcmp( handles, run.cubeHandles, sizeof( handles ) ) || ( weights[1] > 0.0f && !input.textures[14] ) || ( weights[2] > 0.0f && !input.textures[15] ) )
+				return false;
+		}
+		NativeCBufferSlotDX12 &material = m_NativePSBlocks[0];
+		unsigned char *stored = material.bytes.Base() + run.cubeWeightOffset;
+		if ( memcmp( stored, weights, 3 * sizeof( float ) ) )
+		{
+			memcpy( stored, weights, 3 * sizeof( float ) );
+			material.version = ++m_nNativePSVersion;
+		}
+	}
+	if ( run.vs->translated.cpuFlexInput )
+	{
+		const float flexScale[4] = { bindings[2].buffer ? 1.f : 0.f, bindings[2].buffer && ( bindings[2].format & VERTEX_WRINKLE ) ? 1.f : 0.f, 0.f, 0.f };
+		SetVertexShaderConstant( VERTEX_SHADER_FLEXSCALE, flexScale, 1 );
+	}
+	// Register banks: a native shader without inline constants reads them as they are, at their current versions.
+	if ( run.ps && m_LegacyRowMask && ( run.ps->constantCounts[0] > 40 || run.ps->gameRegisters ) )
+		MaterializeLegacyRows();
+	for ( unsigned bank = 0; bank < 3; ++bank )
+	{
+		input.constantVersions[bank] = m_ConstantVersions[bank];
+		if ( run.ps )
+			input.constantVersions[3 + bank] = m_ConstantVersions[3 + bank];
+	}
+	AssignNativeBlocks( run.vs, run.ps, false, false, run.drawClipMask, run.rasterFog, run.pass == 1 );
+	// Preparing the view tables may have moved on to the next descriptor heap: the tables kept from the run's first
+	// draw are of the old one then.
+	if ( !m_pDevice->Lighting().PrepareReceiverDraw( run.lightingAbi, input, false ) || run.heapGeneration != m_Pipeline.ResourceHeapGeneration() )
+		return false;
+	if ( run.propVisibility )
+	{
+		SunReceiverDrawDX12 &sunDraw = run.sunDraw;
+		sunDraw.indices = indices;
+		sunDraw.indexOffset = 0;
+		sunDraw.firstIndex = firstIndex;
+		sunDraw.indexCount = indexCount;
+		sunDraw.diagnosticFlags &= DX12_PROP_DRAW_TRANSLUCENT | DX12_PROP_DRAW_ALPHA_TEST;
+		if ( mesh )
+			sunDraw.diagnosticFlags |= DX12_PROP_DRAW_AUXILIARY_KNOWN | ( mesh->ColorMesh() ? DX12_PROP_DRAW_COLOR_PRESENT : 0u ) |
+				( mesh->FlexMesh() ? DX12_PROP_DRAW_FLEX_PRESENT : 0u ) | ( mesh->IsDynamic() ? DX12_PROP_DRAW_DYNAMIC_MESH : 0u );
+		for ( unsigned slot = 0; slot < ARRAYSIZE( bindings ); ++slot )
+		{
+			sunDraw.streams[slot].buffer = bindings[slot].buffer;
+			sunDraw.streams[slot].byteOffset = bindings[slot].byteOffset;
+			sunDraw.streams[slot].firstVertex = bindings[slot].firstVertex;
+			sunDraw.streams[slot].vertexCount = bindings[slot].vertexCount;
+			sunDraw.streams[slot].repetitions = bindings[slot].repetitions;
+		}
+		if ( !m_pDevice->Lighting().PrepareStaticPropDraw( meshToken, sunDraw, m_VsFloat[VERTEX_SHADER_MODEL], input ) )
+			return false;
+	}
+	if ( run.probe && !m_pDevice->Highres().PrepareProbeDraw( input ) )
+		return false;
+	input.texturesUnchanged = true;
+	RecordedPipelineDX12 *pipeline = m_Pipeline.UseCachedPipeline( run.pipelineIndex, run.fence );
+	if ( !emit )
+	{
+		DigestReplayBinding( input, pipeline, run.verifyDigest );
+		run.verifyPending = true;
+		return false;
+	}
+	if ( !m_Pipeline.PrepareBindings( m_pDevice->CommandList(), input ) )
+		return false;
+	DrawEmitDX12 draw = run.emit;
+	draw.indices = indices;
+	draw.indexOffset = 0;
+	draw.indexBytes = indexBytes;
+	draw.pipeline = pipeline;
+	draw.firstIndex = firstIndex;
+	draw.indexCount = indexCount;
+	if ( !EmitDraw( bindings, draw ) )
+		return true; // as in DrawBuffers the draw is lost: there is nothing to fall back to
+	++m_nFrameDrawCount;
+	++m_DrawStats.draws;
+	++m_DrawStats.memoHits;
+	++m_DrawStats.replayRunDraws;
+	++m_DrawStats.passDraws[run.pass];
+	m_DrawStats.passTriangles[run.pass] += draw.topology == D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST ? indexCount / 3 : MAX( indexCount - 2, 0 );
+	if ( run.pass == 1 )
+		++( draw.depthOnly ? m_DrawStats.prepassNullPSDraws : m_DrawStats.prepassShadedDraws );
+	if ( run.prepassReadOnly )
+		++m_DrawStats.prepassReadOnlyDraws;
+	return true;
 }
 
 //-----------------------------------------------------------------------------
@@ -6109,6 +6371,11 @@ void CShaderAPIDX12::EndFrame()
 				    static_cast<unsigned long long>( m_DrawStats.prepassPropMismatches[0] ), static_cast<unsigned long long>( m_DrawStats.prepassPropMismatches[1] ),
 				    static_cast<unsigned long long>( m_DrawStats.prepassPropMismatches[2] ), static_cast<unsigned long long>( m_DrawStats.prepassPropMismatches[3] ),
 				    m_PropPrepass.reasons[0], m_PropPrepass.reasons[1], m_PropPrepass.reasons[2], m_PropPrepass.reasons[3], m_PropPrepass.reasons[4], m_PropPrepass.reasons[5], m_PropPrepass.reasons[6], m_PropPrepass.reasons[7] );
+			if ( m_DrawStats.replayRunDraws || m_DrawStats.replayRunMismatches )
+				Msg( "ShaderAPIDX12 prop replay fast path/frame: continued draws %.1f | verify differences %llu\n", m_DrawStats.replayRunDraws / n,
+				    static_cast<unsigned long long>( m_DrawStats.replayRunMismatches ) );
+			if ( m_DrawStats.prepassPropInstancedDraws )
+				Msg( "ShaderAPIDX12 prop replay instanced/frame: draws %.1f instances %.1f\n", m_DrawStats.prepassPropInstancedDraws / n, m_DrawStats.prepassPropInstances / n );
 			if ( m_DrawStats.prepassPropLodDraws )
 				Msg( "ShaderAPIDX12 prop LOD/frame: draws %.1f triangles %.0f -> %.0f\n", m_DrawStats.prepassPropLodDraws / n,
 				    m_DrawStats.prepassPropLodTriangles[0] / n, m_DrawStats.prepassPropLodTriangles[1] / n );

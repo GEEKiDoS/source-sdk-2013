@@ -27,6 +27,11 @@
 // Leaf probes use the unbumped static-light interpolant; no other model needs a new varying.
 // DYNAMIC: "LEAFPROBE" "0..1"
 // SKIP: $LEAFPROBE && ( $TANGENT || $INFECTED )
+// Instanced draws read cModel[0] per instance (studio_model_vertex.hlsli). The backend sets this combo itself when it
+// instances the depth prepass of replayed static props: it MUST stay the last DYNAMIC combo, its index weight (128) is
+// dx12native::kPbrModelVsInstanced. The material code always requests 0.
+// DYNAMIC: "INSTANCED" "0..1"
+// SKIP: $INSTANCED && ( $SKINNING || $MORPHING || $INFECTED )
 // Static per-vertex prop lighting (COLOR1) exists only in the unbumped legacy VS; the bumped legacy VS and its
 // shadowmap twin never read it, so the bumped PBR variant has no such combo.
 // SKIP: $STATIC_LIGHT_VERTEX && $TANGENT

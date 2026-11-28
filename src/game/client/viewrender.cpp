@@ -5217,6 +5217,8 @@ static void DrawOpaqueRenderables_DrawStaticProps( CClientRenderablesList::CEntr
 #endif
 		if ( DepthMode != DEPTH_MODE_SHADOW && DepthMode != DEPTH_MODE_SSA0 )
 			ShadowMapsDX12_PrepareStaticPropReceiver( itEntity->m_pRenderable );
+		if ( DepthMode == DEPTH_MODE_NORMAL && ShadowMapsDX12_PropCulled( itEntity->m_pRenderable, pRenderContext ) )
+			continue;
 		if ( pPropReplay )
 		{
 			DX12PropReplaySlot slot = { 0, 0.0f };

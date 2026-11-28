@@ -4736,6 +4736,18 @@ static PropPrepassRoute_t PropRouteDecide( IClientRenderable *renderable, IMatRe
 	++counts[resubmit ? 1 : 0];
 	return resubmit ? PROP_PREPASS_VERIFY : PROP_PREPASS_REPLAY;
 }
+static ConVar r_dx12_prop_cull_pixels( "r_dx12_prop_cull_pixels", "0", FCVAR_ARCHIVE,
+	"Static props whose bounding sphere is fewer pixels across than this are not drawn in the scene (0 = off). They still cast their shadows, and they pop in when they grow past the size.", true, 0, false, 0 );
+bool ShadowMapsDX12_PropCulled( IClientRenderable *renderable, IMatRenderContext *context )
+{
+	const float limit = r_dx12_prop_cull_pixels.GetFloat();
+	if ( limit <= 0.0f ) return false;
+	// A sphere about the prop's origin that holds its render bounds: never smaller than the prop.
+	Vector mins, maxs;
+	renderable->GetRenderBounds( mins, maxs );
+	const Vector reach( MAX( fabsf( mins.x ), fabsf( maxs.x ) ), MAX( fabsf( mins.y ), fabsf( maxs.y ) ), MAX( fabsf( mins.z ), fabsf( maxs.z ) ) );
+	return context->ComputePixelWidthOfSphere( renderable->GetRenderOrigin(), reach.Length() ) < limit;
+}
 PropPrepassRoute_t ShadowMapsDX12_PropPrepassRoute( IClientRenderable *renderable, IMatRenderContext *context, bool colour, DX12PropReplaySlot &slot, uint32 &epoch )
 {
 	slot.pixelsPerUnit = 0.0f;

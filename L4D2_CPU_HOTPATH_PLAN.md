@@ -624,6 +624,68 @@ the 274 of a 16:9 window; prop replays on):
 | `r_dx12_merge_prim_lists 0` | 24.46 | 16.86 | 9.19 | 9.40 |
 | `r_dx12_merge_prim_lists 1` | 23.45 | 16.00 | 8.05 | 9.39 |
 
+### Prop replay: continued draws, instanced prepass, screen-size cull (2026-11-28)
+
+Three additions, each with its own cvar; the first two only act while the replays are on.
+
+- **Continued draws** (`r_dx12_prop_replay_fast`, default 1; 2 verifies). Grouped replay draws one pass of one
+  material for many props back to back. `DrawBuffers` leaves what it resolved for a replayed draw in `m_ReplayRun`
+  (shader records, pipeline, sampled texture set, per-view tables); `ReplayRunDraw` issues the next prop of the same
+  pass, material and shader indices from it and repeats only the per-prop steps: transforms, native constant
+  blocks, map cubemap weights, prop receiver constants, bindings, geometry. It gives up, and the draw goes through
+  `DrawBuffers`, when the fence, descriptor heap generation, pipeline or texture epochs changed, when a sampled
+  texture differs, or when the prop's map cubemaps are not the bound ones. `DrawBuffers` lost its tail to `EmitDraw`
+  and its native-block assignment to `AssignNativeBlocks`, shared with the continuation.
+  - A full replayed draw costs 2.1 us in `DrawBuffers`, a continued one 1.3 to 1.45 us in `ReplayRunDraw`.
+  - Value 2 prepares each continued draw both ways and compares the binding input by group and the pipeline: 0
+    differences over the zc1_m1 view and `test_3_2.dem` (both queue modes). The one case it found on the way: view-table
+    preparation can move on to the next descriptor heap, which leaves the run's other tables in the old one; the
+    continuation now ends there.
+  - Captured draws carry whatever sat in texture slots their material does not sample, so replay rebinds all sixteen
+    and the continuation compares the sampled ones.
+- **Instanced depth prepass** (`r_dx12_prop_replay_instanced`, default 1). Props that share mesh, index range, level
+  of detail, material and vertex constants are one draw: `pbr_model_vs51` gained a last dynamic combo `INSTANCED`
+  (index weight 128, `dx12native::kPbrModelVsInstanced`, set by the backend alone) that reads `cModel[0]` per
+  instance from the root SRV the shadow caster batches already use. The position is `precise` and the instanced
+  variant evaluates the very expression of the ordinary one, so the colour pass's depth-EQUAL tests hold: in two
+  runs the scene crop with and without differed no more than two frames of one setting do (0 and 106 of 99,000
+  pixels off by more than 12 of 255, against 114 and 103 between two settings that draw the same). Without the
+  rebuilt shader pack the variant does not resolve and the props draw one by one. The instanced draws are issued
+  before the single ones, so the two variants of a material do not alternate (pipeline binds 1,203 -> 1,222).
+- **Leaf lighting in the prepass.** The `LEAFPROBE` variant (low tier) computed probe and local lighting per vertex
+  in the depth prepass too. The backend flags prepass draws in `cClipMask.y` of the vertex engine block and the
+  shader branches over the lighting. Applies to engine-path draws as well; needs the rebuilt shader pack.
+- **Screen-size cull** (`r_dx12_prop_cull_pixels`, default 0 = off, client). A static prop whose bounding sphere is
+  fewer pixels across than the value is skipped in the scene passes of a view; it still casts its shadow and pops in.
+
+zc1_m1 view, 640x480 Ultra, replays on, ETW on the i5-9400F (ms per frame):
+
+| | Main, mode 0 | Render, -1 | Submission, -1 | Under replay, -1 | Draws | GPU |
+|---|---:|---:|---:|---:|---:|---:|
+| `r_dx12_prop_replay_fast 0; r_dx12_prop_replay_instanced 0` | 23.19 | 15.92 | 7.80 | 3.87 | 3,709 | 23.4 |
+| Defaults | 22.27 | 15.01 | 7.80 | 2.95 | 3,297 | 22.5 |
+
+Of 1,266 replayed draws per frame (both passes), 77 instanced draws cover 489 props (prepass draws 1,117 -> 705)
+and about 400 of the rest are continued.
+
+Low preset at 1080p, started clean (GPU ms):
+
+| | Frame | Models | Prepass | Draws |
+|---|---:|---:|---:|---:|
+| Replays off, before | 30.3 | 9.4 | 5.1 | 3,506 |
+| Replays off, now (leaf lighting skipped in the prepass) | 28.5 | 9.7 | 3.65 | 3,506 |
+| Replays on, `fast 0; instanced 0` | 27.7 | 8.7 | 3.6 | 3,506 |
+| Replays on, defaults | 27.0 | 8.7 | 3.0 | 3,114 |
+| + `r_dx12_prop_cull_pixels 32` | 27.2 | 8.8 | 3.05 | 3,102 |
+| + `r_dx12_prop_cull_pixels 64` | 26.75 | 8.55 | 2.8 | 2,995 |
+| + `r_dx12_prop_cull_pixels 128` | 24.7 | 7.5 | 2.3 | 2,634 |
+
+- At this view the cull removes 12 draws at 32 px, 119 at 64 px and 480 at 128 px: most of the props that cost are
+  larger than that.
+- Seen while reading `DrawBuffers`, not changed: on a pipeline-memo hit `raster` is left zeroed, so the native pixel
+  engine block gets `cRasterFogColor.w` 0 where the memo-miss draw of the same state computes `raster.fog`. It only
+  differs under raster (non-pixel) fog.
+
 ### Retail baseline (2026-11-28)
 
 `zc_retail.py <label> <retail|port> <w> <h>` runs the Steam install or the port to the same camera position and

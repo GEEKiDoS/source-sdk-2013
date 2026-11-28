@@ -1,5 +1,6 @@
 // ALL SKIP STATEMENTS THAT AFFECT THIS SHADER!!!
 // $LEAFPROBE && ( $TANGENT || $INFECTED )
+// $INSTANCED && ( $SKINNING || $MORPHING || $INFECTED )
 // $STATIC_LIGHT_VERTEX && $TANGENT
 // $INFECTED && ( $TREESWAY || $VERTEXCOLOR )
 // defined $LIGHTING_PREVIEW && defined $FASTPATH && $LIGHTING_PREVIEW && $FASTPATH
@@ -76,7 +77,7 @@ public:
 	{
 		Assert( m_bTANGENT && m_bVERTEXCOLOR && m_bTREESWAY && m_bINFECTED );
 		AssertMsg( !( m_nINFECTED && ( m_nTREESWAY || m_nVERTEXCOLOR ) ), "Invalid combo combination ( INFECTED && ( TREESWAY || VERTEXCOLOR ) )" );
-		return ( 128 * m_nTANGENT ) + ( 256 * m_nVERTEXCOLOR ) + ( 512 * m_nTREESWAY ) + ( 1536 * m_nINFECTED ) + 0;
+		return ( 256 * m_nTANGENT ) + ( 512 * m_nVERTEXCOLOR ) + ( 1024 * m_nTREESWAY ) + ( 3072 * m_nINFECTED ) + 0;
 	}
 };
 
@@ -92,6 +93,7 @@ class pbr_model_vs51_Dynamic_Index
 	unsigned int m_nSTATIC_LIGHT_VERTEX : 2;
 	unsigned int m_nLOCAL_LIGHTS : 2;
 	unsigned int m_nLEAFPROBE : 2;
+	unsigned int m_nINSTANCED : 2;
 #ifdef _DEBUG
 	bool m_bCOMPRESSED_VERTS : 1;
 	bool m_bSKINNING : 1;
@@ -100,6 +102,7 @@ class pbr_model_vs51_Dynamic_Index
 	bool m_bSTATIC_LIGHT_VERTEX : 1;
 	bool m_bLOCAL_LIGHTS : 1;
 	bool m_bLEAFPROBE : 1;
+	bool m_bINSTANCED : 1;
 #endif	// _DEBUG
 public:
 	void SetCOMPRESSED_VERTS( int i )
@@ -165,6 +168,15 @@ public:
 #endif	// _DEBUG
 	}
 
+	void SetINSTANCED( int i )
+	{
+		Assert( i >= 0 && i <= 1 );
+		m_nINSTANCED = i;
+#ifdef _DEBUG
+		m_bINSTANCED = true;
+#endif	// _DEBUG
+	}
+
 	pbr_model_vs51_Dynamic_Index(  )
 	{
 		DX12SelectNativeBlock< pbr_model_vs51_Block >( dx12native::kStageVertex );
@@ -175,6 +187,7 @@ public:
 		m_nSTATIC_LIGHT_VERTEX = 0;
 		m_nLOCAL_LIGHTS = 0;
 		m_nLEAFPROBE = 0;
+		m_nINSTANCED = 0;
 #ifdef _DEBUG
 		m_bCOMPRESSED_VERTS = false;
 		m_bSKINNING = false;
@@ -183,15 +196,16 @@ public:
 		m_bSTATIC_LIGHT_VERTEX = false;
 		m_bLOCAL_LIGHTS = false;
 		m_bLEAFPROBE = false;
+		m_bINSTANCED = false;
 #endif	// _DEBUG
 	}
 
 	int GetIndex() const
 	{
-		Assert( m_bCOMPRESSED_VERTS && m_bSKINNING && m_bMORPHING && m_bDOWATERFOG && m_bSTATIC_LIGHT_VERTEX && m_bLOCAL_LIGHTS && m_bLEAFPROBE );
-		return ( 1 * m_nCOMPRESSED_VERTS ) + ( 2 * m_nSKINNING ) + ( 4 * m_nMORPHING ) + ( 8 * m_nDOWATERFOG ) + ( 16 * m_nSTATIC_LIGHT_VERTEX ) + ( 32 * m_nLOCAL_LIGHTS ) + ( 64 * m_nLEAFPROBE ) + 0;
+		Assert( m_bCOMPRESSED_VERTS && m_bSKINNING && m_bMORPHING && m_bDOWATERFOG && m_bSTATIC_LIGHT_VERTEX && m_bLOCAL_LIGHTS && m_bLEAFPROBE && m_bINSTANCED );
+		return ( 1 * m_nCOMPRESSED_VERTS ) + ( 2 * m_nSKINNING ) + ( 4 * m_nMORPHING ) + ( 8 * m_nDOWATERFOG ) + ( 16 * m_nSTATIC_LIGHT_VERTEX ) + ( 32 * m_nLOCAL_LIGHTS ) + ( 64 * m_nLEAFPROBE ) + ( 128 * m_nINSTANCED ) + 0;
 	}
 };
 
-#define shaderDynamicTest_pbr_model_vs51 vsh_forgot_to_set_dynamic_COMPRESSED_VERTS + vsh_forgot_to_set_dynamic_SKINNING + vsh_forgot_to_set_dynamic_MORPHING + vsh_forgot_to_set_dynamic_DOWATERFOG + vsh_forgot_to_set_dynamic_STATIC_LIGHT_VERTEX + vsh_forgot_to_set_dynamic_LOCAL_LIGHTS + vsh_forgot_to_set_dynamic_LEAFPROBE
+#define shaderDynamicTest_pbr_model_vs51 vsh_forgot_to_set_dynamic_COMPRESSED_VERTS + vsh_forgot_to_set_dynamic_SKINNING + vsh_forgot_to_set_dynamic_MORPHING + vsh_forgot_to_set_dynamic_DOWATERFOG + vsh_forgot_to_set_dynamic_STATIC_LIGHT_VERTEX + vsh_forgot_to_set_dynamic_LOCAL_LIGHTS + vsh_forgot_to_set_dynamic_LEAFPROBE + vsh_forgot_to_set_dynamic_INSTANCED
 

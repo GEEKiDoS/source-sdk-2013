@@ -25,6 +25,10 @@
 
 static ConVar r_dx12_prop_replay_grouped( "r_dx12_prop_replay_grouped", "1", FCVAR_NONE, "Prop replay draws each pass of each material for all props before the next, instead of prop by prop as the engine submits them (fewer pipeline switches)." );
 extern ConVar r_dx12_prop_autolod, r_dx12_prop_autolod_alphatest; // prop_lod_dx12.cpp
+static ConVar r_dx12_prop_replay_fast( "r_dx12_prop_replay_fast", "1", FCVAR_NONE,
+	"A replayed prop that follows another prop of the same pass and material reuses what the renderer resolved for that one (shaders, pipeline, targets, textures) and redoes only its own constants and geometry. 0: every replayed draw is resolved in full. 2: both, compared (-dx12stats prints the differences)." );
+static ConVar r_dx12_prop_replay_instanced( "r_dx12_prop_replay_instanced", "1", FCVAR_NONE,
+	"The depth prepass replay draws the props that share a mesh, a material and a level of detail in one instanced draw. 0: one draw per prop." );
 
 namespace shaderapidx12
 {
@@ -155,6 +159,12 @@ void CShaderAPIDX12::CapturePropPrepassDraw( const VertexBindingDX12 ( &streams 
 		draw.swayTime = row[0] == m_RenderingFloats[FLOAT_RENDERPARM_L4D2_CURRENT_TIME];
 		draw.swayWind = row[1] == wind.x && row[2] == wind.y;
 	}
+	// What an instanced draw of several props shares: PBRMaterialVS as the capture verification reads it (the first 256
+	// bytes without the hardware-morph rows), less the tree sway values replay refreshes each frame.
+	draw.vertexBlockKey = dx12native::kFnvOffset;
+	for ( uint32 byte = 0, sway = draw.swayOffset >= 0 ? uint32( draw.swayOffset ) : ~0u; byte < MIN( draw.blocks[0].size, 256u ); ++byte )
+		if ( !( byte >= 128 && byte < 160 ) && !( byte >= sway && byte < sway + 4 && draw.swayTime ) && !( byte >= sway + 4 && byte < sway + 12 && draw.swayWind ) )
+			draw.vertexBlockKey = dx12native::HashByte( draw.vertexBlockKey, slot.bytes[draw.blocks[0].offset + byte] );
 	draw.relight = AdditiveRelightSnapshot();
 	// Generated levels of detail: triangle lists of solid materials, alpha-tested ones (foliage cards) only on request.
 	if ( r_dx12_prop_autolod.GetFloat() > 0.0f && primitive == MATERIAL_TRIANGLES && indexCount >= kMinPropLodIndices )
@@ -325,20 +335,27 @@ void CShaderAPIDX12::ReplayPropPrepassCapture( uint32 slotIndex, uint32 epoch, b
 	props.status[slotIndex].store( stored->ineligible ? ( ( epoch + 1 ) | 0x80000000u ) : epoch + 1, std::memory_order_relaxed );
 }
 
-void CShaderAPIDX12::ReplayPropPrepassDraw( PropPrepassSlotDX12 &slot, const PropPrepassDrawDX12 &draw, int level )
+// sameState: the replayed draw before this one left this draw's pass, material, shader indices and textures bound.
+void CShaderAPIDX12::ReplayPropPrepassDraw( PropPrepassSlotDX12 &slot, const PropPrepassDrawDX12 &draw, int level, bool sameState, bool verifyRun )
 {
-	BeginPass( draw.snapshot );
-	Bind( draw.material );
-	SetVertexShaderIndex( draw.vertexIndex );
-	SetPixelShaderIndex( draw.pixelIndex );
+	if ( !sameState )
+	{
+		BeginPass( draw.snapshot );
+		Bind( draw.material );
+		// An instanced draw runs the variant that takes each prop's model rows from m_PropInstances.transforms.
+		SetVertexShaderIndex( draw.vertexIndex | ( m_PropInstances.instances ? dx12native::kPbrModelVsInstanced : 0 ) );
+		SetPixelShaderIndex( draw.pixelIndex );
+		m_nUnusedVertexFields = draw.unusedFields;
+		memcpy( m_UnusedTextureCoordinates, draw.unusedCoordinates, sizeof( m_UnusedTextureCoordinates ) );
+		m_CullMode = draw.cull;
+		m_ShadeMode = SHADER_SMOOTH;
+		m_nBoneCount = 0;
+		m_nMotionBoneRows = 1;
+	}
+	// Always: the slots a material does not sample hold whatever was bound when the prop was captured, so two props
+	// of one material differ there. ReplayRunDraw compares the sampled ones.
 	for ( int sampler = 0; sampler < int( ARRAYSIZE( draw.textures ) ); ++sampler )
 		BindTexture( Sampler_t( sampler ), draw.textures[sampler] );
-	m_nUnusedVertexFields = draw.unusedFields;
-	memcpy( m_UnusedTextureCoordinates, draw.unusedCoordinates, sizeof( m_UnusedTextureCoordinates ) );
-	m_CullMode = draw.cull;
-	m_ShadeMode = SHADER_SMOOTH;
-	m_nBoneCount = 0;
-	m_nMotionBoneRows = 1;
 	if ( memcmp( &m_Matrices[MATERIAL_MODEL], &draw.model, sizeof( draw.model ) ) )
 	{
 		m_Matrices[MATERIAL_MODEL] = draw.model;
@@ -389,17 +406,53 @@ void CShaderAPIDX12::ReplayPropPrepassDraw( PropPrepassSlotDX12 &slot, const Pro
 	streams[0] = draw.streams[0];
 	streams[1] = draw.streams[1];
 	streams[2] = {};
-	const int fullTriangles = draw.indexCount / 3;
-	if ( level < 0 )
-		DrawBuffers( streams, draw.indices, 0, draw.primitive, draw.firstIndex, draw.indexCount, true, draw.meshToken, draw.mesh );
-	else
+	CIndexBufferDX12 *indices = draw.indices;
+	int firstIndex = draw.firstIndex, indexCount = draw.indexCount;
+	if ( level >= 0 )
 	{
 		const PropLodDX12::Level &lod = draw.lod->levels[level];
-		DrawBuffers( streams, draw.lod->indices.get(), 0, draw.primitive, lod.firstIndex, lod.indexCount, true, draw.meshToken, draw.mesh );
-		++m_DrawStats.prepassPropLodDraws;
-		m_DrawStats.prepassPropLodTriangles[0] += fullTriangles;
-		m_DrawStats.prepassPropLodTriangles[1] += lod.indexCount / 3;
+		indices = draw.lod->indices.get();
+		firstIndex = lod.firstIndex;
+		indexCount = lod.indexCount;
+		const uint64 copies = MAX( m_PropInstances.instances, 1u );
+		m_DrawStats.prepassPropLodDraws += copies;
+		m_DrawStats.prepassPropLodTriangles[0] += copies * ( draw.indexCount / 3 );
+		m_DrawStats.prepassPropLodTriangles[1] += copies * ( indexCount / 3 );
 	}
+	// With verifyRun the continuation only prepares its bindings; DrawBuffers then draws and compares them with its own.
+	if ( !sameState || !ReplayRunDraw( streams, indices, firstIndex, indexCount, draw.meshToken, draw.mesh, !verifyRun ) )
+		DrawBuffers( streams, indices, 0, draw.primitive, firstIndex, indexCount, true, draw.meshToken, draw.mesh );
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: Depth prepass: draws `count` props that differ only in their model matrix as one instanced draw of the
+//          first one. False when the shader pack has no instanced variant of its vertex shader or the rows cannot be
+//          uploaded: the caller draws them one by one.
+//-----------------------------------------------------------------------------
+bool CShaderAPIDX12::ReplayPropPrepassInstanced( const PropPrepassDX12::Item *items, size_t count )
+{
+	const PropPrepassDrawDX12 &draw = *items[0].draw;
+	if ( draw.snapshot < 0 || draw.snapshot >= static_cast<StateSnapshot_t>( m_Snapshots.Count() ) )
+		return false;
+	const ShaderRecordDX12 *record = ResolveNamedShader( "pbr_model_vs51", false, m_Snapshots[draw.snapshot].staticVertexIndex, draw.vertexIndex | dx12native::kPbrModelVsInstanced );
+	if ( !record || !record->legacyBytecode.IsEmpty() )
+		return false;
+	// The three rows the vertex shader reads as cModel[0], per prop.
+	std::vector<float> &rows = m_PropPrepass.instanceRows;
+	rows.resize( count * 12 );
+	for ( size_t i = 0; i < count; ++i )
+		memcpy( &rows[i * 12], items[i].draw->model.Base(), 12 * sizeof( float ) );
+	const size_t bytes = rows.size() * sizeof( float );
+	D3D12_GPU_VIRTUAL_ADDRESS address = 0;
+	if ( !m_Pipeline.UploadTransient( rows.data(), bytes, bytes, D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT, m_pDevice->NextFenceValue(), address ) )
+		return false;
+	m_PropInstances.instances = static_cast<UINT>( count );
+	m_PropInstances.transforms = address;
+	ReplayPropPrepassDraw( *items[0].slot, draw, items[0].level, false, false );
+	m_PropInstances = {};
+	++m_DrawStats.prepassPropInstancedDraws;
+	m_DrawStats.prepassPropInstances += count;
+	return true;
 }
 
 //-----------------------------------------------------------------------------
@@ -483,21 +536,67 @@ void CShaderAPIDX12::ReplayPropPrepass( const DX12PropReplaySlot *slots, uint32 
 		m_DrawStats.prepassPropReplays += stored->draws.size();
 	}
 	// One pass of one material for all props, then the next: the additive relight passes last, each over the pass its
-	// prop already drew. Within a material, props of one mesh draw back to back and only the model matrix changes.
+	// prop already drew. Within a material, props of one mesh draw back to back and only the prop's own state changes.
 	const bool grouped = r_dx12_prop_replay_grouped.GetBool();
 	std::sort( items.begin(), items.end(), [grouped]( const PropPrepassDX12::Item &a, const PropPrepassDX12::Item &b )
 	{
 		const PropPrepassDrawDX12 &x = *a.draw, &y = *b.draw;
 		if ( !grouped )
 			return a.slot->draws[0].mesh != b.slot->draws[0].mesh ? a.slot->draws[0].mesh < b.slot->draws[0].mesh : a.slot != b.slot ? a.slot < b.slot : a.draw < b.draw;
-		return x.relight != y.relight ? y.relight : x.snapshot != y.snapshot ? x.snapshot < y.snapshot : x.mesh != y.mesh ? x.mesh < y.mesh : a.draw < b.draw;
+		return x.relight != y.relight ? y.relight : x.snapshot != y.snapshot ? x.snapshot < y.snapshot : x.material != y.material ? x.material < y.material :
+			x.mesh != y.mesh ? x.mesh < y.mesh : a.level != b.level ? a.level < b.level : x.vertexBlockKey != y.vertexBlockKey ? x.vertexBlockKey < y.vertexBlockKey : a.draw < b.draw;
 	} );
+	const int fast = r_dx12_prop_replay_fast.GetInt();
+	// Whether two captured draws differ in nothing DrawBuffers resolves per pass and material: only in the prop (and
+	// possibly in their textures, which ReplayRunDraw compares where the shaders sample them).
+	const auto sameState = []( const PropPrepassDrawDX12 &a, const PropPrepassDrawDX12 &b )
+	{
+		return a.snapshot == b.snapshot && a.material == b.material && a.vertexIndex == b.vertexIndex && a.pixelIndex == b.pixelIndex && a.primitive == b.primitive &&
+			a.cull == b.cull && a.unusedFields == b.unusedFields && !memcmp( a.unusedCoordinates, b.unusedCoordinates, sizeof( a.unusedCoordinates ) ) &&
+			a.streams[0].format == b.streams[0].format &&
+			!a.streams[1].buffer == !b.streams[1].buffer && a.streams[1].format == b.streams[1].format &&
+			a.blocks[0].legacyMap == b.blocks[0].legacyMap && a.blocks[0].layoutHash == b.blocks[0].layoutHash && a.blocks[0].size == b.blocks[0].size &&
+			a.blocks[1].legacyMap == b.blocks[1].legacyMap && a.blocks[1].layoutHash == b.blocks[1].layoutHash && a.blocks[1].size == b.blocks[1].size;
+	};
+	// Depth only: whether two props can be instances of one draw, i.e. differ in nothing but the model matrix and, in
+	// what the depth pass does not read, their vertex colours and pixel constants (see ReplayPropPrepassCapture).
+	const bool instancing = !colour && grouped && r_dx12_prop_replay_instanced.GetBool();
+	const auto sameInstance = [&sameState]( const PropPrepassDX12::Item &x, const PropPrepassDX12::Item &y )
+	{
+		const PropPrepassDrawDX12 &a = *x.draw, &b = *y.draw;
+		return x.level == y.level && a.lod == b.lod && a.mesh == b.mesh && a.meshToken == b.meshToken && a.indices == b.indices && a.firstIndex == b.firstIndex &&
+			a.indexCount == b.indexCount && a.streams[0].buffer == b.streams[0].buffer && a.streams[0].byteOffset == b.streams[0].byteOffset &&
+			a.streams[0].firstVertex == b.streams[0].firstVertex && a.streams[0].vertexCount == b.streams[0].vertexCount &&
+			a.vertexBlockKey == b.vertexBlockKey && a.swayOffset == b.swayOffset && a.swayTime == b.swayTime && a.swayWind == b.swayWind && a.textures[0] == b.textures[0] && sameState( a, b );
+	};
+	// The instanced draws first, then the props drawn one by one: mixed, the two variants of a material's vertex
+	// shader would alternate and switch pipeline each time.
+	if ( instancing )
+		for ( size_t i = 0; i < items.size(); )
+		{
+			size_t end = i + 1;
+			// COMPRESSED_VERTS + 2 * SKINNING + 4 * MORPHING: the instanced variant is rigid.
+			if ( !( items[i].draw->vertexIndex & 6 ) )
+				while ( end < items.size() && sameInstance( items[i], items[end] ) )
+					++end;
+			if ( end - i > 1 && ReplayPropPrepassInstanced( &items[i], end - i ) )
+				for ( size_t drawn = i; drawn < end; ++drawn )
+					items[drawn].draw = nullptr;
+			i = end;
+		}
+	const PropPrepassDrawDX12 *previous = nullptr;
+	m_ReplayRun.valid = false;
+	m_ReplayRun.recording = fast != 0;
 	for ( const PropPrepassDX12::Item &item : items )
 	{
+		if ( !item.draw )
+			continue; // drawn above
 		if ( item.draw->rows )
 			m_StagedRows = item.slot->stagedRows;
-		ReplayPropPrepassDraw( *item.slot, *item.draw, item.level );
+		ReplayPropPrepassDraw( *item.slot, *item.draw, item.level, previous && m_ReplayRun.valid && sameState( *previous, *item.draw ), fast == 2 );
+		previous = item.draw;
 	}
+	m_ReplayRun.recording = m_ReplayRun.valid = m_ReplayRun.verifyPending = false;
 	for ( const std::pair<PropPrepassSlotDX12 *, float> &listed : order )
 		listed.first->stagedRows.reset();
 	if ( colour )

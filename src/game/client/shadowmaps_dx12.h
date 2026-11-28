@@ -328,6 +328,8 @@ class IVEfx;
 struct DX12PropReplaySlot;
 enum PropPrepassRoute_t { PROP_PREPASS_ENGINE, PROP_PREPASS_REPLAY, PROP_PREPASS_CAPTURE, PROP_PREPASS_VERIFY };
 PropPrepassRoute_t ShadowMapsDX12_PropPrepassRoute( IClientRenderable *renderable, IMatRenderContext *context, bool colour, DX12PropReplaySlot &slot, uint32 &epoch );
+// r_dx12_prop_cull_pixels: whether a static prop is too small on screen to be drawn in this view (every pass of it).
+bool ShadowMapsDX12_PropCulled( IClientRenderable *renderable, IMatRenderContext *context );
 // Returns the interface the client places decals through; it notes decal positions for the colour replay.
 IVEfx *ShadowMapsDX12_WrapEffects( IVEfx *engine );
 

@@ -6,6 +6,15 @@
 #define PBR_HAS_TANGENT 0
 #endif
 #undef TANGENT
+#if INSTANCED
+// Instanced draws (the depth prepass of replayed static props, shaderapidx12 prop_prepass_dx12.cpp) take the model
+// matrix per instance: three float4 rows, the registers cModel[0] holds, through the vertex-stage root SRV t0 space7.
+// Everything below reads them as cModel[0], so the transform is the very expression the ordinary variant evaluates;
+// with the position precise, both produce the same depth.
+StructuredBuffer<float4> g_InstanceModelRows : register( t0, space7 );
+static float4x3 g_InstanceModel[1];
+#define cModel g_InstanceModel
+#endif
 // Include the shared material block before the tree helper so its register aliases are visible.
 #include "common_vs_fxc.h"
 #include "pbr_material.h"
@@ -41,6 +50,9 @@ struct DX12_VS_INPUT
 #if LEAFPROBE
 	uint leafVertex : SV_VertexID;
 #endif
+#if INSTANCED
+	uint instance : SV_InstanceID;
+#endif
 #if PBR_HAS_TANGENT
 #if COMPRESSED_VERTS
 	uint4 vTangentS : TANGENT;
@@ -74,7 +86,9 @@ struct DX12_VS_INPUT
 
 struct VS_OUTPUT
 {
-	float4 projPos : SV_Position;
+	// precise: the depth prepass, the colour pass and the additive light pass of a model run different variants of this
+	// shader (INSTANCED, LOCAL_LIGHTS, ...) and test depth EQUAL against each other.
+	precise float4 projPos : SV_Position;
 	float fog : FOG;
 	float4 baseBumpUV : TEXCOORD0;    // xy base, zw bump
 	float2 detailUV : TEXCOORD1;
@@ -107,6 +121,13 @@ VS_OUTPUT main( const DX12_VS_INPUT v )
 {
 	VS_OUTPUT o = (VS_OUTPUT)0;
 	bool bSkinning = SKINNING != 0;
+#if INSTANCED
+	// A register of cModel[0] is a column of the float4x3 (mul4x3: world = dot( position, register )).
+	const uint instanceRow = v.instance * 3u;
+	g_InstanceModel[0]._m00_m10_m20_m30 = g_InstanceModelRows[instanceRow];
+	g_InstanceModel[0]._m01_m11_m21_m31 = g_InstanceModelRows[instanceRow + 1u];
+	g_InstanceModel[0]._m02_m12_m22_m32 = g_InstanceModelRows[instanceRow + 2u];
+#endif
 
 #if COMPRESSED_VERTS
 	float4 boneWeights = float4( (float2)v.vBoneWeights, 0, 1 );
@@ -138,7 +159,8 @@ VS_OUTPUT main( const DX12_VS_INPUT v )
 #if TREESWAY
 	vPosition.xyz = ComputeTreeSway( vPosition.xyz, g_flTime );
 #endif
-	float3 worldNormal, worldPos;
+	float3 worldNormal;
+	precise float3 worldPos;
 #if PBR_HAS_TANGENT
 	float3 worldTangentS, worldTangentT;
 	SkinPositionNormalAndTangentSpace( bSkinning, vPosition, vNormal, vTangent, boneWeights, v.vBoneIndices,
@@ -149,7 +171,7 @@ VS_OUTPUT main( const DX12_VS_INPUT v )
 #endif
 	o.worldNormal = normalize( worldNormal );
 
-	float4 projPos = mul( float4( worldPos, 1 ), cViewProj );
+	precise float4 projPos = mul( float4( worldPos, 1 ), cViewProj );
 	o.dx12Clip = DX12UserClipDistances( projPos );
 	o.projPos = DX12Position( projPos );
 	projPos.z = dot( float4( worldPos, 1 ), cViewProjZ );
@@ -171,14 +193,19 @@ VS_OUTPUT main( const DX12_VS_INPUT v )
 	o.staticLight.rgb = GammaToLinear( v.vSpecular.rgb * cOverbright );
 #endif
 #if LEAFPROBE
-	ProbeSH probe;
-	bool resident;
-	bool covered = Probe_Decode( worldPos, o.worldNormal, probe, resident );
-	if ( resident )
-		o.staticLight.rgb = covered ? Probe_Irradiance( probe, o.worldNormal ) : 0.0;
-	// Only missing bricks use the engine cube. Interpolate its weight across a brick boundary.
-	o.staticLight.rgb += ShadowMap_LeafLocals( worldPos, o.worldNormal, projPos, v.leafVertex, g_TreeSwayParams4.z != 0.0 );
-	o.staticLight.a = resident ? 0.0 : 1.0;
+	// The depth prepass runs this variant too, for the same depth, and reads none of the lighting: the backend flags
+	// its draws in cClipMask.y and the probe and light work is skipped.
+	[branch] if ( cClipMask.y == 0u )
+	{
+		ProbeSH probe;
+		bool resident;
+		bool covered = Probe_Decode( worldPos, o.worldNormal, probe, resident );
+		if ( resident )
+			o.staticLight.rgb = covered ? Probe_Irradiance( probe, o.worldNormal ) : 0.0;
+		// Only missing bricks use the engine cube. Interpolate its weight across a brick boundary.
+		o.staticLight.rgb += ShadowMap_LeafLocals( worldPos, o.worldNormal, projPos, v.leafVertex, g_TreeSwayParams4.z != 0.0 );
+		o.staticLight.a = resident ? 0.0 : 1.0;
+	}
 #endif
 #if INFECTED
 	// infected_vs20.fxc WOUNDED: the ellipsoids are in model space (their CPU producer owns the bone transforms), so the

@@ -1356,7 +1356,9 @@ footprint arithmetic is paid once per pixel (again only for a tile whose extent 
 
 Native logicals (`tools/pairs.py` slice `pbr`, `manifests/pbr.txt`): `pbr_world_vs51` (4), `pbr_world_ps51` (12), their
 `pbr_world_highres_vs51`/`_ps51`/`_earlydepth_ps51` twins selected by the backend on enhanced maps (4/12/12),
-`pbr_model_vs51` (14 static x 32 dynamic combos; `INFECTED` adds the wound projection), `pbr_model_ps51` (16 static x 12
+`pbr_model_vs51` (14 static x 256 dynamic combos, 1,296 present; `INFECTED` adds the wound projection; `INSTANCED`,
+requested by the backend alone for the instanced depth prepass of replayed static props, reads `cModel[0]` per instance
+from `t0` space 7; the position is `precise` so every variant produces the same depth), `pbr_model_ps51` (16 static x 12
 dynamic; `ENHANCED` adds the receiver lighting ABI and dense probes, `INFECTED` the `PBR_Infected` material terms),
 `pbr_gbuffer_debug_cs51` (2). Register space 5 (`t0` 128-byte `PBRSpotGpu` records, `t1..t12` cookies, `t13..t24` depth,
 `s0`/`s1`) is backend-owned: eight ordinary projected lights plus four reserved survivor flashlights. Array capacities

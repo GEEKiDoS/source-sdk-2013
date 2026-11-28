@@ -1335,6 +1335,8 @@ void DrawPBR( CBaseVSShaderDX12 *pShader, IMaterialVar **params, IShaderDynamicA
 			SET_DYNAMIC_VERTEX_SHADER_COMBO( DOWATERFOG, bWaterFog );
 			const bool leafLighting = bEnhanced && pContextData->m_bMatteLeaf && r_pbr_lean_lighting.GetBool() && r_pbr_leaf_lighting.GetBool();
 			SET_DYNAMIC_VERTEX_SHADER_COMBO( LEAFPROBE, leafLighting );
+			// Set by the backend alone, when it instances a replayed depth prepass draw (dx12native::kPbrModelVsInstanced).
+			SET_DYNAMIC_VERTEX_SHADER_COMBO( INSTANCED, 0 );
 			// COLOR1 (static prop vertex lighting) exists only in the unbumped variant; the backend binds the mesh's color
 			// stream because the variant's input signature declares it.
 			SET_DYNAMIC_VERTEX_SHADER_COMBO( STATIC_LIGHT_VERTEX, !pContextData->m_bBump && lightState.m_bStaticLightVertex );
