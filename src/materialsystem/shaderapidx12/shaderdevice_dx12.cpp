@@ -3836,10 +3836,10 @@ void CShaderDeviceDX12::DestroyPixelShader( PixelShaderHandle_t hShader )
 //-----------------------------------------------------------------------------
 // Purpose: Draw callback of static meshes; renders through the shader API's material path
 //-----------------------------------------------------------------------------
-static void DrawStaticMesh( void *, CMeshDX12 *pMesh, int nFirst, int nCount )
+static void DrawStaticMesh( void *, CMeshDX12 *pMesh, int nFirst, int nCount, const CPrimList *pMore, int nMore )
 {
 	if ( g_pShaderAPIDX12 )
-		g_pShaderAPIDX12->DrawMaterialMesh( pMesh, nFirst, nCount );
+		g_pShaderAPIDX12->DrawMaterialMesh( pMesh, nFirst, nCount, pMore, nMore );
 }
 
 //-----------------------------------------------------------------------------

@@ -6,11 +6,14 @@
 
 #include "resources_dx12.h"
 #include "shaderdevice_dx12.h"
+#include "shaderapi_dx12.h"
+#include "tier1/convar.h"
 #include "shaderapi/ishaderutil.h"
 #include "tier0/dbg.h"
 #include <algorithm>
 #include <atomic>
 #include <new>
+#include <vector>
 #include <windows.h>
 
 namespace shaderapidx12
@@ -224,7 +227,9 @@ void TrackResourceMemoryDX12( ID3D12Device *device, ID3D12Resource *resource, co
 // Residency priority. Over the OS video memory budget, Windows moves allocations of this process to system memory
 // (the GPU then reads them over PCIe) and keeps the higher-priority ones in video memory. Every allocation stays
 // movable; render, depth and UAV targets, written every frame, are HIGH so that sampled textures and buffers
-// (NORMAL, the default) leave video memory first.
+// (NORMAL, the default) leave video memory first. Raising the high-resolution lightmap pages as well was measured
+// (zc1_m1, 1080p, 2 GB card): 6 ms per frame faster 130 MiB over the budget, 60 ms slower 540 MiB over it, where
+// every other sampled texture and the vertex buffers then leave instead.
 static void SetResidencyPriorityDX12( ID3D12Device *device, const D3D12_HEAP_PROPERTIES *heap, const D3D12_RESOURCE_DESC *desc, ID3D12Resource *resource )
 {
 	const D3D12_RESOURCE_FLAGS written = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
@@ -784,12 +789,19 @@ void CMeshDX12::Draw( int nFirstIndex, int nIndexCount )
 	if ( nFirstIndex > DrawIndices().WrittenCount() || nIndexCount > DrawIndices().WrittenCount() - nFirstIndex )
 		return;
 	if ( m_pfnDraw )
-		m_pfnDraw( m_pDrawContext, this, nFirstIndex, nIndexCount );
+		m_pfnDraw( m_pDrawContext, this, nFirstIndex, nIndexCount, nullptr, 0 );
 	m_bDrawn = true;
 }
 
+static ConVar r_dx12_merge_prim_lists( "r_dx12_merge_prim_lists", "1", FCVAR_NONE,
+	"The displacements of one material are drawn together: those back to back in their index buffer as one draw, and each pass of the material for all of them before the next. 0: every displacement through the whole material on its own, for comparison." );
+
 //-----------------------------------------------------------------------------
-// Purpose: Draws each valid primitive list through the draw callback
+// Purpose: Draws the valid primitive lists through the draw callback. The engine sends one list per visible
+//          displacement of a material. Lists that touch in the index buffer become one range (an opaque material's
+//          lists are put in index order first: the visible displacements of a group are stored back to back, whatever
+//          order the engine found them in), and the ranges are drawn pass by pass, as the DX9 backend issues them:
+//          a two-pass material no longer switches pipeline twice per displacement.
 //-----------------------------------------------------------------------------
 void CMeshDX12::Draw( CPrimList *pLists, int nLists )
 {
@@ -798,15 +810,40 @@ void CMeshDX12::Draw( CPrimList *pLists, int nLists )
 		m_bDrawn = true;
 		return;
 	}
-	if ( !pLists || nLists <= 0 )
+	if ( !pLists || nLists <= 0 || !m_pfnDraw )
 		return;
+	static thread_local std::vector<CPrimList> ranges;
+	ranges.clear();
 	for ( int i = 0; i < nLists; ++i )
 	{
-		int nFirst = pLists[i].m_FirstIndex, nCount = pLists[i].m_NumIndices;
-		if ( nFirst >= 0 && nCount > 0 && nFirst <= DrawIndices().WrittenCount() && nCount <= DrawIndices().WrittenCount() - nFirst && m_pfnDraw )
-			m_pfnDraw( m_pDrawContext, this, nFirst, nCount );
+		const int nFirst = pLists[i].m_FirstIndex, nCount = pLists[i].m_NumIndices;
+		if ( nFirst >= 0 && nCount > 0 && nFirst <= DrawIndices().WrittenCount() && nCount <= DrawIndices().WrittenCount() - nFirst )
+			ranges.push_back( pLists[i] );
 	}
 	m_bDrawn = true;
+	if ( ranges.empty() )
+		return;
+	if ( !r_dx12_merge_prim_lists.GetBool() )
+	{
+		for ( const CPrimList &range : ranges )
+			m_pfnDraw( m_pDrawContext, this, range.m_FirstIndex, range.m_NumIndices, nullptr, 0 );
+		return;
+	}
+	if ( m_Primitive == MATERIAL_TRIANGLES )
+	{
+		if ( !( g_pShaderAPIDX12 && g_pShaderAPIDX12->DrawOrderMatters() ) )
+			std::sort( ranges.begin(), ranges.end(), []( const CPrimList &a, const CPrimList &b ) { return a.m_FirstIndex < b.m_FirstIndex; } );
+		size_t merged = 0;
+		for ( size_t i = 1; i < ranges.size(); ++i )
+		{
+			if ( ranges[i].m_FirstIndex == ranges[merged].m_FirstIndex + ranges[merged].m_NumIndices )
+				ranges[merged].m_NumIndices += ranges[i].m_NumIndices;
+			else
+				ranges[++merged] = ranges[i];
+		}
+		ranges.resize( merged + 1 );
+	}
+	m_pfnDraw( m_pDrawContext, this, ranges[0].m_FirstIndex, ranges[0].m_NumIndices, ranges.data() + 1, int( ranges.size() ) - 1 );
 }
 
 //-----------------------------------------------------------------------------

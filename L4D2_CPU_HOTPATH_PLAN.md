@@ -547,6 +547,83 @@ It needs both replays on (`r_dx12_prop_prepass_replay 1; r_dx12_prop_color_repla
   at 0.5 px, so mostly frame-to-frame change: viewmodel sway, fog), 1.1% at 4 px, 3.0% at 4 px with foliage, where
   the difference follows the tree crowns and the truss.
 
+### Why the zc1_m1 view is heavy (2026-11-28)
+
+Measured on the GTX 1050 (2 GB) + i5-9400F at 1920x1080. `zc_gpu.py` gained stages for each test below;
+`zc_probe.py <label> <w> <h> <ultra|low> [console commands...]` starts the game in one tier from the command line
+(nothing is created under other settings first), runs commands and prints GPU time per pass and video memory.
+
+What it is not:
+
+- **Overdraw.** With `-dx12shadowstats`, the lit draws of the main view run 2.54 M pixel-shader invocations on
+  2.07 M pixels (7.2 M with `r_depth_prepass 0`). The statistics queries themselves add about 38 ms of GPU time:
+  read counts from such a run, not times.
+- **Triangles** (generated levels of detail, above), **light lists** (22 lights are relevant, 12-21 per screen tile,
+  16.7 on average; emptying every tile's list changes the world pass by nothing), normal-map shadows, decals and
+  overlays, fog, GTAO, detail props (each under 0.7 ms).
+
+What it is:
+
+1. **Video memory, on this card.** zc1_m1 holds 617 MiB of textures and 325 MiB of high-resolution lightmaps. The
+   low tier at 1080p uses 1,580 of a 1,590 MiB budget. Over the budget Windows moves the lightmap pages to system
+   memory and the opaque world pass doubles:
+
+   | Low tier, 1080p, same view and settings | Video memory | World pass | GPU frame |
+   |---|---:|---:|---:|
+   | Started in the low tier | 1,578 MiB | 7.6 ms | 30.7 ms |
+   | After `r_ssr 1; r_volumetric 1` for 6 s and off again (before the fix) | 1,721 MiB | 13.9 ms | 36.6 ms |
+   | The same with the fix below | 1,585 MiB | 7.5 ms | 30.6 ms |
+
+   The SSR scratch targets (88 MiB) and the G-buffer's SSR payload (50 MiB) stayed allocated after reflections were
+   turned off. `zc_gpu.py` applies every stage on top of Ultra, so **every earlier "low tier" figure at 1080p in
+   this document (37-39 ms) carries about 7 ms of this**, as does the "world pass flips between two values" note.
+   Fix: `ReleaseIdleSSRResources` gives both back after 120 frames without a reflection pass.
+   Ultra itself needs 2,150 MiB on this card (81 ms).
+   Raising the lightmap pages' residency priority was tried and is not kept: 6 ms faster 130 MiB over the budget,
+   60 ms slower 540 MiB over it (140 ms: the material textures and vertex buffers leave instead; with the vertex
+   buffers raised too, 154-170 ms).
+2. **Terrain drawn one displacement at a time.** 47% of the screen is displacement surface. The engine hands
+   `IMesh::Draw( CPrimList *, n )` one list per visible displacement of a material; `CMeshDX12` ran the whole material
+   (every pass) for each: 274 displacements, 870 draws and 583 pipeline switches per frame for 19 k triangles.
+   The DX9 backend binds once per pass and issues n draw calls. Fix (`r_dx12_merge_prim_lists`, default 1): lists
+   that touch in the index buffer become one range, an opaque material's lists in index order first, and the ranges
+   are drawn pass by pass. 274 -> 98 draws per pass at 16:9 (the 98 are about as many material and lightmap-page
+   groups: drawing pass by pass removed only 19 more pipeline switches), 140 -> 10 at 4:3; 530 fewer draws and 370
+   fewer pipeline switches per frame at 1080p. GPU 77.2 -> 75.4 ms on Ultra and 36.1 -> 34.6 ms in the low tier as
+   `zc_gpu.py` sets it (1080p), 25.1 -> 24.4 ms at 640x480. Screenshots differ by frame-to-frame noise only.
+3. **Static props are the rest.** Low tier, started clean, prop replays on:
+
+   | | GPU frame | World | Models | Prepass | Draws |
+   |---|---:|---:|---:|---:|---:|
+   | Replays off | 30.3 | 7.7 | 9.4 | 5.1 | 3,506 |
+   | Replays on (grouped) | 28.8 | 7.6 | 8.5 | 4.9 | 3,506 |
+   | + `r_dx12_prop_autolod 4`, foliage included | 27.2 | 7.7 | 7.4 | 4.3 | 3,506 |
+   | `r_pbr_leaf_lighting 0` | 29.7 | 7.7 | 10.4 | 3.8 | 3,557 |
+   | `r_pbr_light_passes 0` | 28.6 | 7.5 | 8.7 | 4.6 | 3,027 |
+   | `r_drawstaticprops 0` | 17.1 | 9.4 | 0.9 | 0.7 | 1,739 |
+
+   - The 519 props cost 11.7 of 28.8 ms and 1,767 of 3,506 draws; without them the frame is at 17.1 ms on this card.
+   - Generated levels of detail are worth 1.6 ms here, against 0.9 ms on Ultra: leaf lighting (low tier) lights
+     foliage in the vertex shader, so vertices cost more.
+   - The depth prepass runs that same vertex shader, lighting included, and throws the result away: 1.1 ms
+     (prepass 4.9 -> 3.8 ms without leaf lighting). A prepass variant without it needs `precise` positions in
+     `studio_model_vertex.hlsli` and a shader pack rebuild; not done.
+4. **A draw whose state differs from the one before it costs the GPU 2-3 us, whatever it draws.** Replaying the
+   prop depth list (647 draws, 755 k triangles) again within the prepass, at 640x480: each draw repeated back to
+   back +0.9 to +1.4 ms, the whole list a second time +2.1 to +2.4 ms; triangles cost 0.86 ns each
+   (levels of detail: -465 k triangles, -0.4 ms). Uploading the vertex constants again for the repeated draw adds
+   nothing, so it is not the constant upload or its descriptor table; pipeline switches cost about 2.4 us each
+   (grouped replay). At 3,500-5,000 draws that rate gives 7-10 ms per frame on this card at any resolution
+   (extrapolated, not measured as a whole).
+
+CPU per frame with the displacement merge (ETW, 640x480, where 140 displacements per pass are in view instead of
+the 274 of a 16:9 window; prop replays on):
+
+| | Main, mode 0 | Render, -1 | Submission, -1 | Main, -1 |
+|---|---:|---:|---:|---:|
+| `r_dx12_merge_prim_lists 0` | 24.46 | 16.86 | 9.19 | 9.40 |
+| `r_dx12_merge_prim_lists 1` | 23.45 | 16.00 | 8.05 | 9.39 |
+
 ### Retail baseline (2026-11-28)
 
 `zc_retail.py <label> <retail|port> <w> <h>` runs the Steam install or the port to the same camera position and
@@ -559,10 +636,14 @@ server (`sv_lan 1`) and the map's intro left to finish before `director_stop`.
 |---|---:|---:|---:|
 | Retail, `mat_queue_mode -1` | 101 fps | 152 fps | 4.5 ms |
 | Retail, `mat_queue_mode 0` | 102 fps | 119 fps | 8.1-8.5 ms |
-| Port, this PC's low tier, `-1` | 21 fps | 53 fps | 17.6-20.8 ms |
-| Port, low tier, prop replays on, `-1` | 21 fps | 47 fps | 14.4-18.8 ms |
-| Port, low tier, prop replays on, `0` | 21 fps | 43 fps | 22.1-24.7 ms |
+| Port, this PC's saved settings, `-1` | 21 fps | 53 fps | 17.6-20.8 ms |
+| Port, saved settings, prop replays on, `-1` | 21 fps | 47 fps | 14.4-18.8 ms |
+| Port, saved settings, prop replays on, `0` | 21 fps | 43 fps | 22.1-24.7 ms |
 
+- The port rows are this PC's `config.cfg`: the low tier's lighting settings but `r_upscaler 5` (SMAA T2x, native
+  1920x1080), not the low preset's 1600x900 (`r_upscaler 6`, scale 0.8334). The low preset itself, started clean,
+  measures 30.3 ms of GPU time at this view (28.8 ms with prop replays; its frame rate was not measured); see
+  "Why the zc1_m1 view is heavy".
 - Retail is GPU-limited at 9.9 ms at 1080p and CPU-limited at 8.4 ms at 640x480 with one thread. The port is
   GPU-limited on this card at both sizes (about 47 ms and 19-21 ms).
 - Per frame the port spends about three times retail's CPU on one thread. The port draws the scene's geometry in

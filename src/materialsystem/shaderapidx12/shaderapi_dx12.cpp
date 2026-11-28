@@ -1272,7 +1272,7 @@ ShaderRecordDX12 *CShaderAPIDX12::ResolveActiveNamedShader( bool bPixel, int nDy
 //-----------------------------------------------------------------------------
 // Purpose: Draws a mesh through the bound material's shader (DrawMesh dispatch), or directly without a material
 //-----------------------------------------------------------------------------
-void CShaderAPIDX12::DrawMaterialMesh( CMeshDX12 *pMesh, int nFirstIndex, int nIndexCount )
+void CShaderAPIDX12::DrawMaterialMesh( CMeshDX12 *pMesh, int nFirstIndex, int nIndexCount, const CPrimList *pMore, int nMore )
 {
 	ZoneNamedN( ___tracy_scoped_zone, "DX12 MaterialDraw", DX12_DRAW_ZONES_ACTIVE );
 	{
@@ -1291,15 +1291,20 @@ void CShaderAPIDX12::DrawMaterialMesh( CMeshDX12 *pMesh, int nFirstIndex, int nI
 	if ( !pMesh || !m_pBoundMaterial )
 	{
 		DrawMesh( pMesh, nFirstIndex, nIndexCount );
+		for ( int i = 0; i < nMore; ++i )
+			DrawMesh( pMesh, pMore[i].m_FirstIndex, pMore[i].m_NumIndices );
 		return;
 	}
 	if ( m_pShaderUtil && m_pShaderUtil->GetConfig().m_bSuppressRendering )
 		return;
 	CMeshDX12 *pPreviousMesh = m_pRenderMesh;
-	const int nPreviousFirst = m_nRenderFirstIndex, nPreviousCount = m_nRenderIndexCount;
+	const int nPreviousFirst = m_nRenderFirstIndex, nPreviousCount = m_nRenderIndexCount, nPreviousMore = m_nRenderMore;
+	const CPrimList *pPreviousMore = m_pRenderMore;
 	m_pRenderMesh = pMesh;
 	m_nRenderFirstIndex = nFirstIndex;
 	m_nRenderIndexCount = nIndexCount;
+	m_pRenderMore = pMore;
+	m_nRenderMore = nMore;
 	// A mesh with a colour mesh is a static prop with baked vertex lighting: the engine set no lighting origin for it.
 	if ( pMesh->ColorMesh() && m_pDevice )
 		m_pDevice->Lighting().StaticPropLightingOrigin( uint64( reinterpret_cast<uintptr_t>( static_cast<IMesh *>( pMesh ) ) ), m_VsFloat[VERTEX_SHADER_MODEL], m_LightingOrigin );
@@ -1310,6 +1315,8 @@ void CShaderAPIDX12::DrawMaterialMesh( CMeshDX12 *pMesh, int nFirstIndex, int nI
 	m_pRenderMesh = pPreviousMesh;
 	m_nRenderFirstIndex = nPreviousFirst;
 	m_nRenderIndexCount = nPreviousCount;
+	m_pRenderMore = pPreviousMore;
+	m_nRenderMore = nPreviousMore;
 }
 
 //-----------------------------------------------------------------------------
@@ -5759,9 +5766,9 @@ IMesh *CShaderAPIDX12::GetDynamicMeshEx( IMaterial *material, VertexFormat_t req
 	}
 	if ( !selected )
 	{
-		selected = new CMeshDX12( format, 65536, true, []( void *context, CMeshDX12 *draw, int first, int count )
+		selected = new CMeshDX12( format, 65536, true, []( void *context, CMeshDX12 *draw, int first, int count, const CPrimList *more, int moreCount )
 		    {
-			    static_cast<CShaderAPIDX12 *>( context )->DrawMaterialMesh( draw, first, count );
+			    static_cast<CShaderAPIDX12 *>( context )->DrawMaterialMesh( draw, first, count, more, moreCount );
 		    },
 		    this );
 		m_DynamicMeshes.AddToTail( selected );
@@ -5876,6 +5883,8 @@ void CShaderAPIDX12::RenderPass( int nPass, int nPassCount )
 	if ( !m_pRenderMesh || nPass < 0 || nPass >= nPassCount )
 		return;
 	DrawMesh( m_pRenderMesh, m_nRenderFirstIndex, m_nRenderIndexCount );
+	for ( int i = 0; i < m_nRenderMore; ++i )
+		DrawMesh( m_pRenderMesh, m_pRenderMore[i].m_FirstIndex, m_pRenderMore[i].m_NumIndices );
 }
 
 void CShaderAPIDX12::SetNumBoneWeights( int numBones )
@@ -6001,6 +6010,7 @@ void CShaderAPIDX12::BeginFrame()
 {
 	++m_nFrameCounter;
 	ZoneNamedN( ___tracy_scoped_zone, "DX12 BeginFrame", DX12_ZONES_ACTIVE );
+	ReleaseIdleSSRResources();
 	ProcessPendingTextureDeletes();
 	ProcessShaderPrecacheRequests();
 	m_nFrameDrawCount = 0;
@@ -6873,9 +6883,9 @@ int CShaderAPIDX12::CompareSnapshots( StateSnapshot_t snapshot0, StateSnapshot_t
 IMesh *CShaderAPIDX12::GetFlexMesh()
 {
 	if ( !m_pFlexMesh )
-		m_pFlexMesh = new CMeshDX12( VERTEX_POSITION | VERTEX_NORMAL | VERTEX_WRINKLE | VERTEX_FORMAT_USE_EXACT_FORMAT, 65536, true, []( void *context, CMeshDX12 *m, int f, int n )
+		m_pFlexMesh = new CMeshDX12( VERTEX_POSITION | VERTEX_NORMAL | VERTEX_WRINKLE | VERTEX_FORMAT_USE_EXACT_FORMAT, 65536, true, []( void *context, CMeshDX12 *m, int f, int n, const CPrimList *more, int moreCount )
 		    {
-			    static_cast<CShaderAPIDX12 *>( context )->DrawMaterialMesh( m, f, n );
+			    static_cast<CShaderAPIDX12 *>( context )->DrawMaterialMesh( m, f, n, more, moreCount );
 		    },
 		    this );
 	return m_pFlexMesh;

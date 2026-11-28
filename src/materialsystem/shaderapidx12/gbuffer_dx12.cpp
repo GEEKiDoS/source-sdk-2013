@@ -276,6 +276,8 @@ void CShaderAPIDX12::SetGBufferPass( int nMode )
 	// dispatch skips a bracket whose payload never existed.
 	SetGBufferAlbedoEnabled( nMode != DX12_GBUFFER_PASS_BEGIN );
 	const bool bSsrPayload = m_ScreenSpace.ssrCapture && EnsureGBufferSsrResources();
+	if ( bSsrPayload )
+		m_nGBufferSsrFrame = m_nFrameCounter;
 	TransitionGBuffer( D3D12_RESOURCE_STATE_RENDER_TARGET );
 	if ( m_pGBufferAlbedo )
 	{

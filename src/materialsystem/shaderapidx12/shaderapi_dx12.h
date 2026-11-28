@@ -447,7 +447,9 @@ public:
 	bool IsDebugTextureListFresh( int numFramesAllowed = 1 ) override;
 	bool SetDebugTextureRendering( bool bEnable ) override;
 	void DrawMesh( CMeshDX12 *pMesh, int nFirstIndex, int nIndexCount );
-	void DrawMaterialMesh( CMeshDX12 *pMesh, int nFirstIndex, int nIndexCount );
+	void DrawMaterialMesh( CMeshDX12 *pMesh, int nFirstIndex, int nIndexCount, const CPrimList *pMore = nullptr, int nMore = 0 );
+	// A translucent material's draws blend in the order they are issued.
+	bool DrawOrderMatters() const { return m_pBoundMaterial && m_pBoundMaterial->IsTranslucent(); }
 	void RetireShaderPipelines( ShaderRecordDX12 *pRecord );
 	void ResetNativeState();
 	ShaderVcsFile *OpenNamedShader( const char *pszName, bool bPixel );
@@ -1076,6 +1078,7 @@ private:
 	// ---- SSR (screenspace_ssr_dx12.cpp), recording owner ----
 	void ReplayDispatchSSR();
 	void ReleaseSSRResources();
+	void ReleaseIdleSSRResources();
 	// Backend-owned scratch render targets (ordinary texture records, UAV-promoted at creation, fence-retained on
 	// recreation/deletion). Scene, depth, resolve, history and delta are viewport-sized, trace and ray are
 	// profile-sized; none alias the live scene. depth/history/historyAux ( O, history length ) ping-pong: [current] is written this
@@ -1108,6 +1111,8 @@ private:
 		float prevWorldToClip[16]{};
 		Rect_t prevRect{};
 		uint64_t prevFrame = ~0ull;
+		// The last frame the passes ran: their targets are released once reflections have been off for a while.
+		uint64_t usedFrame = 0;
 		// SetAmbientOcclusionTerm: the frame's AO term, used to occlude reflected hits when aoFrame is the current frame.
 		ShaderAPITextureHandle_t aoTerm = 0;
 		int aoWidth = 0, aoHeight = 0;
@@ -1517,6 +1522,9 @@ private:
 	IMaterial *m_pBoundMaterialPage = nullptr;
 	CMeshDX12 *m_pRenderMesh = nullptr;
 	int m_nRenderFirstIndex = 0, m_nRenderIndexCount = 0;
+	// Further index ranges of the mesh draw in progress: every pass draws them after the first range.
+	const CPrimList *m_pRenderMore = nullptr;
+	int m_nRenderMore = 0;
 	CUtlVector<CMeshDX12 *> m_DynamicMeshes;
 	// Stream-2 flex deltas (studiorender writes position, wrinkle and normal deltas); never handed out as a dynamic mesh.
 	CMeshDX12 *m_pFlexMesh = nullptr;
@@ -1573,6 +1581,8 @@ private:
 	bool m_bGBufferPass = false, m_bGBufferWarned = false, m_bGBufferSsrWarned = false;
 	// The SSR payload was created reduced (R11G11B10 E/K/S + R16F D).
 	bool m_bGBufferReducedPayload = false;
+	// The last frame a pass captured the SSR payload.
+	uint64_t m_nGBufferSsrFrame = 0;
 	void SetGBufferAlbedoEnabled( bool enabled );
 	bool EnsureGBufferSsrResources();
 	ID3D12Resource *GBufferTarget( UINT nTarget ) const;

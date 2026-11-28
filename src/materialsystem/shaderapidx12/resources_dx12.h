@@ -294,7 +294,8 @@ private:
 class CMeshDX12 final : public IMesh
 {
 public:
-	using DrawCallback = void ( * )( void *, CMeshDX12 *, int, int );
+	// Draws an index range of the mesh with the bound material, then `nMore` further ranges of it, pass by pass.
+	using DrawCallback = void ( * )( void *, CMeshDX12 *, int nFirstIndex, int nIndexCount, const CPrimList *pMore, int nMore );
 	CMeshDX12( VertexFormat_t format, int nVertexCount, bool bDynamic, DrawCallback pfnDraw, void *pDrawContext );
 
 	int VertexCount() const override { return DrawVertices().VertexCount(); }

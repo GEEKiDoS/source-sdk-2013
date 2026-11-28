@@ -377,7 +377,7 @@ bool CShaderAPIDX12::RunSSRPasses( const Rect_t &sceneRect )
 
 	memcpy( m_SSR.prevWorldToClip, view.worldToClip, sizeof( m_SSR.prevWorldToClip ) );
 	m_SSR.prevRect = sceneRect;
-	m_SSR.prevFrame = m_nFrameCounter;
+	m_SSR.prevFrame = m_SSR.usedFrame = m_nFrameCounter;
 	m_SSR.current = nPrevious;
 	return true;
 }
@@ -469,5 +469,29 @@ void CShaderAPIDX12::ReleaseSSRResources()
 	m_SSR.aoTerm = 0;
 	m_SSR.aoFrame = ~0ull;
 	m_SSR.warned = m_SSR.msaaWarned = false;
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: Gives back the scratch targets and the G-buffer's payload targets once reflections have not run for a
+//			while (r_ssr turned off, a preset change): about 140 MiB at 1080p. On a card at its video memory budget
+//			that much pushes sampled textures into system memory (zc1_m1, GTX 1050: 6 ms of GPU time per frame).
+//-----------------------------------------------------------------------------
+void CShaderAPIDX12::ReleaseIdleSSRResources()
+{
+	constexpr uint64_t kIdleFrames = 120;
+	if ( !m_pDevice || !m_pDevice->IsRecordingOwner() )
+		return;
+	if ( m_SSR.scene.handle && m_nFrameCounter - m_SSR.usedFrame > kIdleFrames )
+		ReleaseSSRResources();
+	if ( m_pGBufferEnvironment && !m_bGBufferPass && m_nFrameCounter - m_nGBufferSsrFrame > kIdleFrames )
+	{
+		for ( UINT i = kGBufferBaseTargets; i < kGBufferAlbedoTarget; ++i )
+			if ( ID3D12Resource *pOld = GBufferTarget( i ) )
+				m_pDevice->RetainResource( pOld );
+		m_pGBufferEnvironment.Reset();
+		m_pGBufferResponse.Reset();
+		m_pGBufferSpecular.Reset();
+		m_pGBufferDistance.Reset();
+	}
 }
 } // namespace shaderapidx12
