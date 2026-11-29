@@ -12,6 +12,9 @@
 #include "rumble_shared.h"
 #include "world.h"
 #include "l4d2/director/terror_director.h"
+#if defined( INSURGENCY2 )
+#include "ins2/ins_theater.h"
+#endif
 #include "l4d2/weapons/terror_gun.h"
 #include "l4d2/weapons/weapon_chainsaw.h"
 #include "usermessages.h"
@@ -345,6 +348,16 @@ void CTerrorPlayer::TraceAttack( const CTakeDamageInfo &inputInfo, const Vector 
 		default:
 			break;
 		}
+#if defined( INSURGENCY2 )
+		if ( IsSurvivorDamageTeam( this ) && !( type & 0x20000000u ) )
+		{
+			const INSPlayerSettings_t &ps = INSTheater()->GetPlayerSettings();
+			if ( trace->hitgroup >= 0 && trace->hitgroup < ARRAYSIZE( ps.flDamageHitgroups ) )
+			{
+				damage = rawDamage * ps.flDamageHitgroups[trace->hitgroup];
+			}
+		}
+#endif
 	}
 	if ( bodyPunch )
 	{
@@ -536,6 +549,10 @@ bool CTerrorPlayer::ShouldApplySurvivorDamage( const CTakeDamageInfo &info )
 		}
 		return true;
 	}
+#if defined( INSURGENCY2 )
+	// Stock INS2 health: no incapacitation; survivors die at 0 HP.
+	return true;
+#endif
 	if ( IsIncapacitated() || m_isFallingFromLedge )
 		return true;
 	const int totalHealth = static_cast< int >( GetHealthBuffer() + health );

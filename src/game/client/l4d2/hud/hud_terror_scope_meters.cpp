@@ -14,6 +14,9 @@
 #include <vgui_controls/EditablePanel.h>
 #include <vgui_controls/ImagePanel.h>
 #include <vgui_controls/CircularProgressBar.h>
+#if defined( INSURGENCY2 )
+#include "ins2/hud/ins_hud_common.h"
+#endif
 #include "tier0/memdbgon.h"
 #if defined( _MSC_VER )
 #pragma float_control( precise, on, push )
@@ -40,6 +43,9 @@ public:
 	virtual void VidInit() OVERRIDE { Init(); }
 	virtual bool ShouldDraw() OVERRIDE
 	{
+#if defined( INSURGENCY2 )
+		if ( INS2_IsLocalPlayerINSControlled() ) return false;
+#endif
 		C_BasePlayer *player = C_BasePlayer::GetLocalPlayer();
 		CWeaponCSBase *weapon = player ? dynamic_cast<CWeaponCSBase *>( player->GetActiveWeapon() ) : NULL;
 		return weapon && weapon->GetWeaponID() != 34 && weapon->HasScope() && player->GetFOV() != player->GetDefaultFOV() && CHudElement::ShouldDraw();

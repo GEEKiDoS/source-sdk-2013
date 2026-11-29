@@ -72,6 +72,10 @@
 #include "fx_impact.h"
 #include "physics_shared.h"
 #include "l4d2/player/c_terror_fp_legs.h"
+#if defined( INSURGENCY2 )
+#include "ins2/ins_player_shared.h"
+#include "ins2/ins_weapon_entity.h"
+#endif
 #include "winlite.h"
 #undef CreateEvent
 #include <emmintrin.h>
@@ -302,6 +306,19 @@ IMPLEMENT_CLIENTCLASS_DT( C_TerrorPlayer, DT_TerrorPlayer, CTerrorPlayer )
 	RecvPropEHandle( RECVINFO( m_lookatPlayer ) ),
 	RecvPropBool( RECVINFO( m_bSurvivorGlowEnabled ) ),
 	RecvPropBool( RECVINFO( m_bSurvivorPositionHidingWeapons ) ),
+#if defined( INSURGENCY2 )
+	RecvPropInt( RECVINFO( m_iINSStance ) ),
+	RecvPropInt( RECVINFO( m_iINSPlayerFlags ) ),
+	RecvPropInt( RECVINFO( m_nINSButtonsLast ) ),
+	RecvPropFloat( RECVINFO( m_flINSCarryWeight ) ),
+	RecvPropFloat( RECVINFO( m_flINSStamina ) ),
+	RecvPropFloat( RECVINFO( m_flINSLean ) ),
+	RecvPropFloat( RECVINFO( m_flINSSprintTime ) ),
+	RecvPropFloat( RECVINFO( m_flINSFinishSprintTime ) ),
+	RecvPropFloat( RECVINFO( m_flINSSlideTime ) ),
+	RecvPropInt( RECVINFO( m_nINSVictimActivity ) ),
+	RecvPropFloat( RECVINFO( m_flINSVictimActivityStart ) ),
+#endif
 END_RECV_TABLE()
 
 // Whole native five own prediction rows, in native descriptor order.
@@ -311,6 +328,17 @@ BEGIN_PREDICTION_DATA( C_TerrorPlayer )
 	DEFINE_PRED_FIELD( m_flNextShoveTime, FIELD_FLOAT, FTYPEDESC_INSENDTABLE ),
 	DEFINE_PRED_FIELD( m_flLastShoveTime, FIELD_FLOAT, 0 ),
 	DEFINE_PRED_FIELD( m_iShovePenalty, FIELD_INTEGER, FTYPEDESC_INSENDTABLE ),
+#if defined( INSURGENCY2 )
+	DEFINE_PRED_FIELD( m_iINSStance, FIELD_INTEGER, FTYPEDESC_INSENDTABLE ),
+	DEFINE_PRED_FIELD( m_iINSPlayerFlags, FIELD_INTEGER, FTYPEDESC_INSENDTABLE ),
+	DEFINE_PRED_FIELD( m_nINSButtonsLast, FIELD_INTEGER, FTYPEDESC_INSENDTABLE ),
+	DEFINE_PRED_FIELD( m_flINSCarryWeight, FIELD_FLOAT, FTYPEDESC_INSENDTABLE ),
+	DEFINE_PRED_FIELD_TOL( m_flINSStamina, FIELD_FLOAT, FTYPEDESC_INSENDTABLE, 0.01f ),
+	DEFINE_PRED_FIELD_TOL( m_flINSLean, FIELD_FLOAT, FTYPEDESC_INSENDTABLE, 0.001f ),
+	DEFINE_PRED_FIELD_TOL( m_flINSSprintTime, FIELD_FLOAT, FTYPEDESC_INSENDTABLE, TD_MSECTOLERANCE ),
+	DEFINE_PRED_FIELD_TOL( m_flINSFinishSprintTime, FIELD_FLOAT, FTYPEDESC_INSENDTABLE, TD_MSECTOLERANCE ),
+	DEFINE_PRED_FIELD_TOL( m_flINSSlideTime, FIELD_FLOAT, FTYPEDESC_INSENDTABLE, TD_MSECTOLERANCE ),
+#endif
 END_PREDICTION_DATA()
 
 // C2540D0: one virtual speed query, rounded into the existing player speed.
@@ -330,7 +358,23 @@ C_TerrorPlayer::C_TerrorPlayer()
 	AddVar( &m_Local.m_vecPunchAngleVel, &m_Local.m_iv_vecPunchAngleVel, LATCH_SIMULATION_VAR, false );
 	{
 		MDLCACHE_CRITICAL_SECTION();
+#if defined( INSURGENCY2 )
+		extern CTerrorPlayerAnimState *CreateINS2PlayerAnimState( C_TerrorPlayer *pPlayer );
+		m_PlayerAnimState = CreateINS2PlayerAnimState( this );
+		m_iINSStance = 0;
+		m_iINSPlayerFlags = 0;
+		m_nINSButtonsLast = 0;
+		m_flINSCarryWeight = 0.0f;
+		m_flINSStamina = 0.0f;
+		m_flINSLean = 0.0f;
+		m_flINSSprintTime = 0.0f;
+		m_flINSFinishSprintTime = 0.0f;
+		m_flINSSlideTime = 0.0f;
+		m_nINSVictimActivity = -1;
+		m_flINSVictimActivityStart = 0.0f;
+#else
 		m_PlayerAnimState = new CTerrorPlayerAnimState( this );
+#endif
 	}
 	m_bGrenadePresentationSuppressed = false;
 	m_lowViolenceSequenceMap.SetLessFunc( DefLessFunc( int ) );
@@ -724,7 +768,11 @@ public:
 
     CUseTraceFilter( C_TerrorPlayer *pUser )
         : BaseClass( COLLISION_GROUP_INTERACTIVE ), m_pUser( pUser ),
+#if defined( INSURGENCY2 )
+          m_pWeapon( dynamic_cast< CTerrorWeapon * >( pUser->GetActiveWeapon() ) )
+#else
           m_pWeapon( static_cast< CTerrorWeapon * >( pUser->GetActiveWeapon() ) )
+#endif
     {
     }
 
@@ -799,7 +847,11 @@ C_BaseEntity *C_TerrorPlayer::FindUseEntity( float flRange, float flDirectRange,
         flDirectRange = flRange;
     if ( flMinimumDot <= 0.0f )
     {
+#if defined( INSURGENCY2 )
+        CTerrorWeapon *pWeapon = dynamic_cast< CTerrorWeapon * >( GetActiveWeapon() );
+#else
         CTerrorWeapon *pWeapon = static_cast< CTerrorWeapon * >( GetActiveWeapon() );
+#endif
         // Native client weapon v412, not backpack/melee/weapon-ID inference.
         flMinimumDot = pWeapon && pWeapon->IsCarriedProp() ? 0.98f : z_use_tolerance.GetFloat();
     }
@@ -1173,7 +1225,11 @@ bool C_TerrorPlayer::CanPerformBackpackAction() const
 	if ( IsBeingPounced() || m_pounceVictim.Get() || IsPummelVictim() ||
 		m_pummelVictim.Get() || m_jockeyVictim.Get() || IsBeingCarried() || IsTongueVictim() )
 		return false;
+#if defined( INSURGENCY2 )
+	const CTerrorWeapon *weapon = dynamic_cast< const CTerrorWeapon * >( GetActiveWeapon() );
+#else
 	const CTerrorWeapon *weapon = static_cast< const CTerrorWeapon * >( GetActiveWeapon() );
+#endif
 	return ( !weapon || weapon->CanPerformUseAction() ) && m_iCurrentUseAction == 0;
 }
 
@@ -1223,6 +1279,13 @@ static float TerrorCommandAngleDiff( float desired, float current )
 bool C_TerrorPlayer::CreateMove( float inputSampleTime, CUserCmd *cmd )
 {
 	const bool result = BaseClass::CreateMove( inputSampleTime, cmd );
+#if defined( INSURGENCY2 )
+	if ( cmd )
+	{
+		extern void INS2_PopulateUserCmd( CUserCmd *pCmd );
+		INS2_PopulateUserCmd( cmd );
+	}
+#endif
 	if ( !IsBeingPounced() && !m_pounceVictim.Get() && !IsBeingCarried() && !IsPummelVictim() )
 	{
 		if ( GetUseEntity() && m_flCurrentThirdPersonCameraDistance == 0.0f )
@@ -1572,8 +1635,18 @@ void C_TerrorPlayer::AvoidPlayers( CUserCmd *cmd )
 // this is NOT primary175 BuildTransformations. No bone-transform suppression.
 void C_TerrorPlayer::AccumulateLayers( IBoneSetup &setup, Vector pos[], Quaternion q[], float currentTime )
 {
+#if defined( INSURGENCY2 )
+	if ( m_nAnimationCullFrame != gpGlobals->framecount || !m_bAnimationCulled )
+	{
+		BaseClass::AccumulateLayers( setup, pos, q, currentTime );
+		// L4D2 victim animations (pounced, ridden, pulled, carried, getting up) on the INS2 soldier.
+		extern void INS2_ApplyVictimRetarget( C_TerrorPlayer *, IBoneSetup &, Vector[], Quaternion[] );
+		INS2_ApplyVictimRetarget( this, setup, pos, q );
+	}
+#else
 	if ( m_nAnimationCullFrame != gpGlobals->framecount || !m_bAnimationCulled )
 		BaseClass::AccumulateLayers( setup, pos, q, currentTime );
+#endif
 }
 
 // Whole C259740. CUtlVector RemoveAll retains allocation, matching native count0.
@@ -2992,6 +3065,15 @@ void C_TerrorPlayer::CalcView( Vector &eyeOrigin, QAngle &eyeAngles, float &zNea
 		C_BaseEntity::SetViewOffset( offset );
 	}
 	C_BasePlayer::CalcView( eyeOrigin, eyeAngles, zNear, zFar, fov );
+#if defined( INSURGENCY2 )
+	// C:0x1802E0200: the INS2 player view moves the camera by the eye lean (C:0x1802DFE30)
+	// and by the recoil m_aimPunchAngleVel offset (C:0x1802E0030).
+	if ( m_lifeState == LIFE_ALIVE )
+	{
+		INS2_ApplyPlayerLeanEyeOffset( this, eyeOrigin, eyeAngles );
+		INS2_ApplyRecoilViewOffset( this, eyeOrigin, eyeAngles );
+	}
+#endif
 	if ( m_lifeState == LIFE_ALIVE || GetObserverMode() == OBS_MODE_IN_EYE )
 		AddViewBob( eyeOrigin, fov );
 	if ( m_lifeState == LIFE_ALIVE )
@@ -4566,6 +4648,14 @@ const QAngle &C_TerrorPlayer::GetAimEyeAnglesWithPunch()
 
 void C_TerrorPlayer::UpdateLaserSightParticles()
 {
+#if defined( INSURGENCY2 )
+	// C:0x1802C7170: an active INS2 weapon draws the INS2 laser sight on the same handles.
+	extern bool INS2_UpdatePlayerLaserSight( C_BasePlayer *pPlayer, HPARTICLEFFECT &hFirstPerson,
+		HPARTICLEFFECT &hThirdPerson, bool bDrawFirstPerson, bool bDrawThirdPerson );
+	if ( INS2_UpdatePlayerLaserSight( this, m_hFirstPersonLaserSightParticles[0], m_hThirdPersonLaserSightParticles[0],
+		r_draw_lasersight_1st_person.GetBool(), r_draw_lasersight_3rd_person.GetBool() ) )
+		return;
+#endif
 	const int user = 0;
 	if ( m_lifeState != LIFE_ALIVE ) goto cleanup; // Native327 is lifeState; waterLevel is326.
 	{
@@ -4761,7 +4851,11 @@ void C_TerrorPlayer::UpdateFlashlightParticles()
 		if ( IsEffectActive( EF_DIMLIGHT ) && GetRenderTeamNumber() == TEAM_SURVIVOR )
 		{
 			C_BaseViewModel *viewModel = GetViewModel( 0 );
+#if defined( INSURGENCY2 )
+			CTerrorWeapon *weapon = dynamic_cast< CTerrorWeapon * >( GetActiveWeapon() );
+#else
 			CTerrorWeapon *weapon = static_cast< CTerrorWeapon * >( GetActiveWeapon() );
+#endif
 			if ( !weapon || !viewModel || !viewModel->ShouldDraw() || !weapon->IsWeaponVisible() )
 			{
 				ClearFlashlightParticles();
@@ -4844,7 +4938,11 @@ void C_TerrorPlayer::UpdateFlashlightParticles()
 		return;
 	}
 	TurnOffFlashlight(); // Genuine C10067B00 physical-manager path, NOT UpdateVisibility.
+#if defined( INSURGENCY2 )
+	CTerrorWeapon *weapon = dynamic_cast< CTerrorWeapon * >( GetActiveWeapon() );
+#else
 	CTerrorWeapon *weapon = static_cast< CTerrorWeapon * >( GetActiveWeapon() );
+#endif
 	if ( !weapon || !weapon->ShouldDrawWeapon() )
 	{
 		RemoveTerrorTeammateFlashlight( entindex() );
@@ -5187,8 +5285,18 @@ bool C_TerrorPlayer::Simulate()
 
 	if ( IsLocalPlayer() )
 	{
+#if defined( INSURGENCY2 )
+		// C:0x1802C0BD0 (local player, per frame): recoil camera kick and return (C:0x1802EB760),
+		// then the weapon aim cache (C:0x1802C2DD0) sent in the next usercmd.
+		INS2_UpdateRecoilViewKick( this );
+		INS2_UpdateAimCache( this );
+#endif
 		const int oldWeaponID = m_iLastSimulatedWeaponID;
+#if defined( INSURGENCY2 )
+		CWeaponCSBase *weapon = dynamic_cast< CWeaponCSBase * >( GetActiveWeapon() );
+#else
 		CWeaponCSBase *weapon = static_cast< CWeaponCSBase * >( GetActiveWeapon() );
+#endif
 		m_iLastSimulatedWeaponID = weapon ? weapon->GetWeaponID() : 0;
 		if ( m_iLastSimulatedWeaponID != oldWeaponID )
 			m_weaponChangeInterval.Start();
@@ -5216,6 +5324,42 @@ bool C_TerrorPlayer::Simulate()
 				// Missing VM/weapon does NOT reset the7136 offset in the native path.
 				EyeVectors( &forward, &right, &up );
 			}
+#if defined( INSURGENCY2 )
+			else if ( CWeaponINSBase *pINSWeapon = ToINSWeapon( weapon ) )
+			{
+				// C:0x1802C8960 (INS2 r_flashlight_attach_to_viewmodel path, active INS weapon
+				// C:0x1802E3130): on a ladder (movetype 9) the eye with offset (+5, -5); else the
+				// viewmodel's attachment_muzzleflash attachment (VM+5472, C:0x1803A8230), else its
+				// muzzle attachment (VM+5452, C:0x1803987B0), else the weapon aim origin / angles
+				// (C:0x1802E3F10, player+8356 / +8368).
+				m_vecFlashlightOffset = vec3_origin;
+				if ( GetMoveType() == MOVETYPE_LADDER )
+				{
+					EyeVectors( &forward, &right, &up );
+					m_vecFlashlightOffset.x += 5.0f;
+					m_vecFlashlightOffset.y -= 5.0f;
+				}
+				else
+				{
+					const INSWeaponDef_t *pDef = pINSWeapon->GetINSInstance().pDef;
+					int iAttachment = ( pDef && !pDef->attachmentMuzzleflash.IsEmpty() ) ? viewModel->LookupAttachment( pDef->attachmentMuzzleflash.Get() ) : -1;
+					const char *pszMuzzle = pINSWeapon->GetMuzzleAttachmentName();
+					if ( iAttachment <= 0 && pszMuzzle && pszMuzzle[0] )
+						iAttachment = viewModel->LookupAttachment( pszMuzzle );
+					QAngle angLight;
+					const CINSPlayerShared *pShared = INS2_GetPlayerShared( this );
+					if ( iAttachment > 0 && viewModel->GetAttachment( iAttachment, origin, angLight ) )
+						AngleVectors( angLight, &forward, &right, &up );
+					else if ( pShared )
+					{
+						origin = pShared->m_vecAimOrigin;
+						AngleVectors( pShared->m_angAim, &forward, &right, &up );
+					}
+					else
+						EyeVectors( &forward, &right, &up );
+				}
+			}
+#endif
 			else
 			{
 				m_vecFlashlightOffset = vec3_origin;
@@ -5844,7 +5988,11 @@ void C_TerrorPlayer::ReloadEffect( int originalActivity )
 {
 	// C226CE0. Local predicted sounds are intentionally not scheduled here.
 	if ( this == C_BasePlayer::GetLocalPlayer() ) return;
+#if defined( INSURGENCY2 )
+	CTerrorWeapon *weapon = dynamic_cast< CTerrorWeapon * >( GetActiveWeapon() );
+#else
 	CTerrorWeapon *weapon = static_cast< CTerrorWeapon * >( GetActiveWeapon() );
+#endif
 	if ( !weapon ) return;
 	const CTerrorWeaponInfo &info = weapon->GetTerrorWpnData();
 	const char *name = info.GetCharacterViewModel( GetSurvivorCharacterName( static_cast< SurvivorCharacterType >( m_survivorCharacter ) ), weapon->IsDualWielding() );

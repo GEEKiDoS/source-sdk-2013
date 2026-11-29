@@ -63,9 +63,11 @@ extern ConVar z_debug_ledges;
 extern ConVar z_grab_ledges_solo;
 #endif
 
+#if !defined( INSURGENCY2 )
 static CTerrorGameMovement s_TerrorGameMovement;
 IGameMovement *g_pGameMovement = &s_TerrorGameMovement;
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CTerrorGameMovement, IGameMovement, INTERFACENAME_GAMEMOVEMENT, s_TerrorGameMovement );
+#endif
 
 CTerrorGameMovement::CTerrorGameMovement()
 {
@@ -1253,15 +1255,31 @@ void CTerrorGameMovement::TraceGroundMoveHull( const Vector &start, const Vector
 		OnPlayerMoveCollision( start, end, &trace );
 }
 
+#if defined( INSURGENCY2 )
+void CTerrorGameMovement::GetGroundMoveHull( const CTerrorPlayer *movingPlayer, Vector &mins, Vector &maxs ) const
+{
+	const CViewVectors *views = g_pGameRules->GetViewVectors();
+	mins = views->m_vHullMin;
+	maxs = views->m_vHullMax;
+	mins.z = movingPlayer->m_Local.m_bDucked ? views->m_vDuckHullMin.z : views->m_vHullMin.z;
+	maxs.z = movingPlayer->m_Local.m_bDucked ? views->m_vDuckHullMax.z : views->m_vHullMax.z;
+}
+#endif
+
 void CTerrorGameMovement::TryGroundMove( CTerrorPlayer *movingPlayer, const Vector &vecStart, const Vector &vecDestination, const Vector *pStep,
 	float flStandableNormal, Vector &vecVelocity, trace_t &trace, ITraceFilter *filter, unsigned int mask )
 {
 	// 0x2D6BC0 slides displacement (not the incoming velocity) up to three
 	// times, then reconstructs velocity from the actual displacement.
+#if defined( INSURGENCY2 )
+	Vector mins, maxs;
+	GetGroundMoveHull( movingPlayer, mins, maxs );
+#else
 	const CViewVectors *views = g_pGameRules->GetViewVectors();
 	Vector mins = views->m_vHullMin, maxs = views->m_vHullMax;
 	mins.z = movingPlayer->m_Local.m_bDucked ? views->m_vDuckHullMin.z : views->m_vHullMin.z;
 	maxs.z = movingPlayer->m_Local.m_bDucked ? views->m_vDuckHullMax.z : views->m_vHullMax.z;
+#endif
 	Vector vecDelta = vecDestination - vecStart;
 	Vector vecMoveStart = vecStart;
 	Vector vecMoveEnd = vecDestination;
@@ -2025,6 +2043,10 @@ void CTerrorGameMovement::UpdateLedgeGrab()
 	}
 	if ( grabMode == 1 )
 		return;
+#if defined( INSURGENCY2 )
+	// Deviation (user request, 2026-11-28): L4I2 survivors (INS2 soldiers) never hang from ledges.
+	return;
+#endif
 	for ( int i = 0; i < ARRAYSIZE( directions ); ++i )
 	{
 		const Vector direction( directions[i].x, directions[i].y, mv->m_vecVelocity.z );
@@ -2182,7 +2204,11 @@ void CTerrorGameMovement::OnPlayerMoveCollision( const Vector &start, const Vect
 			CTerrorPlayer *victim = ToTerrorPlayer( other );
 			if ( victim && m_lungePushedPlayers.Find( victim ) == m_lungePushedPlayers.InvalidIndex() && victim->IsLungePushable() )
 			{
+#if defined( INSURGENCY2 )
+				CTerrorWeapon *weapon = dynamic_cast< CTerrorWeapon * >( m_pTerrorPlayer->GetActiveWeapon() );
+#else
 				CTerrorWeapon *weapon = static_cast< CTerrorWeapon * >( m_pTerrorPlayer->GetActiveWeapon() );
+#endif
 				// NativeS2D5A1C first-lookup NULL dereference: approved minimal skip
 				// only the ID query/callback, then continue native push bookkeeping.
 				if ( weapon && weapon->GetWeaponID() == TERROR_WEAPON_HUNTER_CLAW )

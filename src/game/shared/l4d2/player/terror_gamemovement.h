@@ -73,6 +73,10 @@ protected:
 	void MoveGround( const Vector &vecDestination, float flStandableNormal );
 	void TryGroundMove( CTerrorPlayer *movingPlayer, const Vector &vecStart, const Vector &vecDestination, const Vector *pStep,
 		float flStandableNormal, Vector &vecVelocity, trace_t &trace, ITraceFilter *filter, unsigned int mask );
+#if defined( INSURGENCY2 )
+	// Hull traced by TryGroundMove for movingPlayer (stock: the L4D2 view-vector hull).
+	virtual void GetGroundMoveHull( const CTerrorPlayer *movingPlayer, Vector &mins, Vector &maxs ) const;
+#endif
 	void TraceGroundMoveHull( const Vector &start, const Vector &end, const Vector &mins, const Vector &maxs,
 		unsigned int mask, ITraceFilter *filter, trace_t &trace );
 	void CheckAutoCrouch( const Vector &vecDestination, const trace_t &trace, bool bStepped, ITraceFilter *filter );

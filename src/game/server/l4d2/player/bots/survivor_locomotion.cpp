@@ -1,5 +1,10 @@
 //========= Copyright Valve Corporation, All rights reserved. ============//
 #include "cbase.h"
+#if defined( INSURGENCY2 )
+#include "ins2/ins_theater.h"
+#include "ins2/ins_bot_locomotion.h"
+#include "ins2/ins_bot_body.h"
+#endif
 #include "l4d2/player/bots/survivor_locomotion.h"
 #include "l4d2/player/terrorplayer.h"
 #include "NextBot/NextBotUtil.h"
@@ -42,6 +47,10 @@ void SurvivorLocomotion::Reset()
 	m_hasMoved = false;
 	m_previousFeet.Init();
 	m_waitTimer.Invalidate();
+#if defined( INSURGENCY2 )
+	if ( GetBot() && GetBot()->GetEntity() )
+		INS2_ResetBotInputHolds( static_cast< CTerrorPlayer * >( GetBot()->GetEntity() ) );
+#endif
 }
 
 void SurvivorLocomotion::Approach( const Vector &pos, float goalWeight )
@@ -62,6 +71,10 @@ void SurvivorLocomotion::Update()
 {
 	PlayerLocomotion::Update();
 	CTerrorPlayer *player = static_cast< CTerrorPlayer * >( GetBot()->GetEntity() );
+#if defined( INSURGENCY2 )
+	INS2_EnsureBotBodyPresentation( player );
+	INS2_UpdateSurvivorBotLocomotion( this, player );
+#endif
 	if ( ( !m_waitTimer.IsElapsed() || !player->CanPerformBackpackAction() || player->IsBusy() ||
 		player->IsStaggeringOrPending() || !NextBotPlayerMove.GetBool() ) && IsOnGround() )
 	{
@@ -153,10 +166,16 @@ bool SurvivorLocomotion::IsEntityTraversable( CBaseEntity *obstacle, TraverseWhe
 
 float SurvivorLocomotion::GetRunSpeed() const
 {
+#if defined( INSURGENCY2 )
+	return INSTheater()->GetPlayerSettings().flSpeedRun;
+#endif
 	return 230.0f;
 }
 
 float SurvivorLocomotion::GetWalkSpeed() const
 {
+#if defined( INSURGENCY2 )
+	return INSTheater()->GetPlayerSettings().flSpeedWalk;
+#endif
 	return 100.0f;
 }

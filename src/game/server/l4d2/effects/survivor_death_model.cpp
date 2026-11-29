@@ -15,6 +15,10 @@ LINK_ENTITY_TO_CLASS( survivor_death_model, CSurvivorDeathModel );
 
 IMPLEMENT_SERVERCLASS_ST( CSurvivorDeathModel, DT_SurvivorDeathModel )
 	SendPropInt( SENDINFO( m_nCharacterType ), 32 ),
+#if defined( INSURGENCY2 )
+	SendPropInt( SENDINFO( m_nINSDeathActivity ), 12, 0 ),
+	SendPropFloat( SENDINFO( m_flINSDeathStart ), 0, SPROP_NOSCALE ),
+#endif
 END_SEND_TABLE()
 
 BEGIN_DATADESC( CSurvivorDeathModel )
@@ -76,7 +80,17 @@ void CSurvivorDeathModel::Initialize( CTerrorPlayer *pPlayer )
 	Activity deathActivity = SurvivorDeathActivity( pPlayer->IsIncapacitated() ? "ACT_DIE_INCAP" : "ACT_DIE_STANDING" );
 	m_nCharacterType = pPlayer->GetSurvivorCharacter();
 	SetModelIndex( pPlayer->GetModelIndex() );
+#if defined( INSURGENCY2 )
+	// The INS2 model lacks ACT_DIE_*: sequence 0 (its 'ragdoll' pose) is the base the client
+	// retarget overwrites, instead of an invalid -1.
+	const int nDeathSequence = SelectWeightedSequence( deathActivity );
+	SetSequence( nDeathSequence >= 0 ? nDeathSequence : 0 );
+	const int nOriginal = nDeathSequence >= 0 ? -1 : TerrorActivityToOriginal( deathActivity );
+	m_nINSDeathActivity = ( nOriginal >= 0 && nOriginal < NUM_TERROR_ORIGINAL_ACTIVITIES ) ? nOriginal : -1;
+	m_flINSDeathStart = gpGlobals->curtime;
+#else
 	SetSequence( SelectWeightedSequence( deathActivity ) );
+#endif
 	SetPlaybackRate( 1.0f );
 
 	// S:0x30C310 uses the DUCK hull, not the standing player hull.

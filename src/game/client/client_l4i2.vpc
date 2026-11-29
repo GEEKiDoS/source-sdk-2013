@@ -1,0 +1,121 @@
+//-----------------------------------------------------------------------------
+//	CLIENT_L4I2.VPC
+//
+//	Project Script
+//-----------------------------------------------------------------------------
+
+$Macro SRCDIR		"..\.."
+$Macro GAMENAME 	"left4insurgency2"
+
+$Include "$SRCDIR\game\client\client_base.vpc"
+
+$Configuration
+{
+	$Compiler
+	{
+		$PreprocessorDefinitions			"$BASE;L4D2;INSURGENCY2;NEXT_BOT"
+		$AdditionalIncludeDirectories		"$BASE;$SRCDIR\thirdparty\libbinkdec\interface"
+	}
+	$Linker
+	{
+		$AdditionalDependencies		"$BASE;Gdi32.lib;Bcrypt.lib"
+	}
+}
+
+$Project "Client (L4I2)"
+{
+	$Include "$SRCDIR\game\client\client_l4d2_files.vpci"
+
+	$Folder	"Source Files"
+	{
+		$Folder	"INS2"
+		{
+			$File	"$SRCDIR\game\shared\ins2\ins_theater.h"
+			$File	"$SRCDIR\game\shared\ins2\ins_theater.cpp"
+			$File	"$SRCDIR\game\shared\ins2\ins_player_shared.h"
+			$File	"$SRCDIR\game\shared\ins2\ins_player_shared.cpp"
+			$File	"$SRCDIR\game\shared\ins2\ins_activities.h"
+			$File	"$SRCDIR\game\shared\ins2\ins_activities.cpp"
+			$File	"ins2\ins_studiorender_vtx.h"
+			$File	"ins2\ins_studiorender_vtx.cpp"
+			$File	"ins2\ins_vtf75.h"
+			$File	"ins2\ins_vtf75.cpp"
+			$File	"$SRCDIR\game\shared\ins2\ins_playeranimstate.h"
+			$File	"$SRCDIR\game\shared\ins2\ins_playeranimstate.cpp"
+			$File	"$SRCDIR\game\shared\ins2\ins_input.h"
+			$File	"$SRCDIR\game\shared\ins2\ins_input.cpp"
+			$File	"$SRCDIR\game\shared\ins2\ins_weapon.h"
+			$File	"$SRCDIR\game\shared\ins2\ins_weapon.cpp"
+			$File	"ins2\ins_sound.h"
+			$File	"ins2\ins_sound.cpp"
+			$File	"$SRCDIR\game\shared\ins2\ins_gamemovement.h"
+			$File	"$SRCDIR\game\shared\ins2\ins_gamemovement.cpp"
+			$File	"$SRCDIR\game\shared\ins2\ins_weapon_entity.h"
+			$File	"$SRCDIR\game\shared\ins2\ins_weapon_entity.cpp"
+			$File	"$SRCDIR\game\shared\ins2\ins_spawn_mapping.h"
+			$File	"$SRCDIR\game\shared\ins2\ins_spawn_mapping.cpp"
+			$File	"$SRCDIR\game\shared\ins2\ins_weapon_ballistic.h"
+			$File	"$SRCDIR\game\shared\ins2\ins_weapon_ballistic.cpp"
+			$File	"$SRCDIR\game\shared\ins2\ins_weapon_melee.h"
+			$File	"$SRCDIR\game\shared\ins2\ins_weapon_melee.cpp"
+			$File	"$SRCDIR\game\shared\ins2\ins_weapon_rocket.h"
+			$File	"$SRCDIR\game\shared\ins2\ins_weapon_rocket.cpp"
+			$File	"$SRCDIR\game\shared\ins2\ins_weapon_grenade.h"
+			$File	"$SRCDIR\game\shared\ins2\ins_weapon_grenade.cpp"
+			$File	"$SRCDIR\game\shared\ins2\ins_viewmodel.h"
+			$File	"$SRCDIR\game\shared\ins2\ins_viewmodel.cpp"
+			$File	"ins2\ins_material_proxies.cpp"
+			$File	"ins2\hud\ins_hud_common.h"
+			$File	"ins2\hud\ins_hud_elements.cpp"
+			$File	"ins2\ins_victim_retarget.h"
+			$File	"ins2\ins_victim_retarget.cpp"
+		}
+		// Vendored MinHook (shared with the server BSP21 reader) for the VTF 7.5 hooks.
+		$Folder "MinHook" [$WIN64]
+		{
+			$File "$SRCDIR\game\server\l4d2\bsp21\third_party\minhook-1.3.4\src\buffer.c"
+			{
+				$Configuration
+				{
+					$Compiler
+					{
+						$Create/UsePrecompiledHeader "Not Using Precompiled Headers"
+					}
+				}
+			}
+			$File "$SRCDIR\game\server\l4d2\bsp21\third_party\minhook-1.3.4\src\hook.c"
+			{
+				$Configuration
+				{
+					$Compiler
+					{
+						$Create/UsePrecompiledHeader "Not Using Precompiled Headers"
+						$DisableSpecificWarnings "$BASE;4310"
+					}
+				}
+			}
+			$File "$SRCDIR\game\server\l4d2\bsp21\third_party\minhook-1.3.4\src\trampoline.c"
+			{
+				$Configuration
+				{
+					$Compiler
+					{
+						$Create/UsePrecompiledHeader "Not Using Precompiled Headers"
+						$DisableSpecificWarnings "$BASE;4244"
+					}
+				}
+			}
+			$File "$SRCDIR\game\server\l4d2\bsp21\third_party\minhook-1.3.4\src\hde\hde64.c"
+			{
+				$Configuration
+				{
+					$Compiler
+					{
+						$Create/UsePrecompiledHeader "Not Using Precompiled Headers"
+						$DisableSpecificWarnings "$BASE;4701"
+					}
+				}
+			}
+		}
+	}
+}

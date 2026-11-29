@@ -202,7 +202,11 @@ void CTerrorPlayer::StopUseAction()
 	CTerrorPlayer *pTarget = ToTerrorPlayer( m_useActionTarget );
 	if ( pOwner )
 	{
+#if defined( INSURGENCY2 )
+		CTerrorWeapon *pWeapon = dynamic_cast< CTerrorWeapon * >( pOwner->GetActiveWeapon() );
+#else
 		CTerrorWeapon *pWeapon = static_cast< CTerrorWeapon * >( pOwner->GetActiveWeapon() );
+#endif
 		if ( pWeapon )
 			pWeapon->SuppressHelpingHand( 0.0f );
 		pOwner->SetProgressBarTime( 0.0f );
@@ -718,7 +722,11 @@ class CUseTraceFilter : public CTraceFilterSimple
 public:
 	CUseTraceFilter( CTerrorPlayer *pUser, const UseCandidateVector *pIgnored )
 		: CTraceFilterSimple( NULL, COLLISION_GROUP_INTERACTIVE ), m_pUser( pUser ),
+#if defined( INSURGENCY2 )
+		m_pWeapon( pUser ? dynamic_cast< CTerrorWeapon * >( pUser->GetActiveWeapon() ) : NULL ), m_pIgnored( pIgnored )
+#else
 		m_pWeapon( pUser ? static_cast< CTerrorWeapon * >( pUser->GetActiveWeapon() ) : NULL ), m_pIgnored( pIgnored )
+#endif
 	{
 	}
 
@@ -803,7 +811,11 @@ CBaseEntity *CTerrorPlayer::FindUseEntity( float flRange, float flDirectRange, f
 	if ( flMinimumDot <= 0.0f )
 	{
 		// S:0x34E790 uses original weapon v419, not backpack ancestry.
+#if defined( INSURGENCY2 )
+		CTerrorWeapon *pWeapon = dynamic_cast< CTerrorWeapon * >( GetActiveWeapon() );
+#else
 		CTerrorWeapon *pWeapon = static_cast< CTerrorWeapon * >( GetActiveWeapon() );
+#endif
 		flMinimumDot = pWeapon && pWeapon->IsCarriedProp() ? 0.98f : z_use_tolerance.GetFloat();
 	}
 	if ( pOutInRange )
@@ -1053,7 +1065,11 @@ bool CTerrorPlayer::CanPerformBackpackAction() const
 	if ( IsBeingPounced() || m_pounceVictim.Get() || IsPummelVictim() ||
 		m_pummelVictim.Get() || m_jockeyVictim.Get() || IsBeingCarried() || IsTongueVictim() )
 		return false;
+#if defined( INSURGENCY2 )
+	const CTerrorWeapon *pWeapon = dynamic_cast< const CTerrorWeapon * >( GetActiveWeapon() );
+#else
 	const CTerrorWeapon *pWeapon = static_cast< const CTerrorWeapon * >( GetActiveWeapon() );
+#endif
 	return ( !pWeapon || pWeapon->CanPerformUseAction() ) && m_iCurrentUseAction == 0;
 }
 

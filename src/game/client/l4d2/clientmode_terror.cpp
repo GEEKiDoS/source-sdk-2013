@@ -27,6 +27,9 @@
 #include "l4d2/hud/terror_client_scoreboard.h"
 #include "l4d2/hud/terror_ready_countdown.h"
 #include "KeyValues.h"
+#if defined( INSURGENCY2 )
+#include "ins2/ins_weapon_entity.h"
+#endif
 #include "l4d2/player/c_terrorplayer.h"
 #include "l4d2/gamerules/terror_gamerules.h"
 #include "l4d2/player/c_cs_player.h"
@@ -540,6 +543,17 @@ void ClientModeTerrorNormal::OverrideView( CViewSetup *setup )
 		else if ( player->GetObserverMode() == OBS_MODE_ROAMING ) yaw = 12.0f;
 	}
 	m_flObserverYaw = yaw;
+#if defined( INSURGENCY2 )
+	if ( player && player->m_lifeState == LIFE_ALIVE && setup )
+	{
+		if ( C_WeaponINSBase *pINS = ToINSWeapon( player->GetActiveWeapon() ) )
+		{
+			// No-PiP ADS + Focus FOV override (C:0x1802C1CD0) and magnified optic zoom; the
+			// viewmodel FOV (C:0x1802C29F0) is applied in CViewRender::SetUpViews.
+			setup->fov = clamp( pINS->GetPlayerFOV( setup->fov ), 1.0f, 120.0f );
+		}
+	}
+#endif
 	//107DD0A8 and107DD0B0 are zero immutable angle components. The global
 	//yaw107DD0AC is NOT added: it is replaced by this frame's observer yaw.
 	setup->angles.x += 0.0f;
@@ -1281,7 +1295,13 @@ bool ClientModeTerrorNormal::ShouldDrawViewModel()
 	//2286B0, with native client230D70 zoom-hide virtual on the real weapon.
 	C_CSPlayer *player = ToCSPlayer( C_BasePlayer::GetLocalPlayer() );
 	if ( !player ) return false;
+#if defined( INSURGENCY2 )
+	if ( ToINSWeapon( player->GetActiveWeapon() ) )
+		return BaseClass::ShouldDrawViewModel();
+	C_WeaponCSBase *weapon = dynamic_cast< C_WeaponCSBase * >( player->GetActiveWeapon() );
+#else
 	C_WeaponCSBase *weapon = static_cast< C_WeaponCSBase * >( player->GetActiveWeapon() );
+#endif
 	if ( !weapon ) return false;
 	const float fov = player->GetFOV();
 	if ( (double)fov != (double)player->GetDefaultFOV() && weapon->HideViewModelWhenZoomed() ) return false;

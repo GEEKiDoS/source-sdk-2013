@@ -2540,7 +2540,17 @@ void ActivityList_RegisterSharedActivities( void )
 	AssertMsg( g_HighestActivity == LAST_SHARED_ACTIVITY - 1, "Not all activities from ai_activity.h registered in activitylist.cpp" ); 
 	#if defined( L4D2 )
 	RegisterTerrorActivities();
+	#if defined( INSURGENCY2 )
+	// RegisterInfectedActivities adds two client-only activities (ACT_EXP_IDLE/ANGRY), which
+	// would shift every later client index by 2. Client and server share each studiohdr_t's
+	// sequence activity indices on a listen server, so the INS2 list goes first to keep its
+	// indices identical in both DLLs.
+	extern void RegisterINS2Activities();
+	RegisterINS2Activities();
 	RegisterInfectedActivities();
+	#else
+	RegisterInfectedActivities();
+	#endif
 	#endif
 } 
 

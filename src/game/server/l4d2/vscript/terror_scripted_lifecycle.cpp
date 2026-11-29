@@ -155,7 +155,11 @@ bool CDirectorScriptedMode::CanTriggerVIP( CBaseEntity *entity ) const
 		CBaseEntity *actor = touching[i].Get();
 		if ( actor && actor->IsPlayer() )
 		{
+#if defined( INSURGENCY2 )
+			CTerrorWeapon *weapon = dynamic_cast< CTerrorWeapon * >( static_cast< CTerrorPlayer * >( actor )->GetActiveWeapon() );
+#else
 			CTerrorWeapon *weapon = static_cast< CTerrorWeapon * >( static_cast< CTerrorPlayer * >( actor )->GetActiveWeapon() );
+#endif
 			if ( weapon && weapon->GetWeaponID() == TERROR_WEAPON_GNOME ) return true;
 		}
 	}
@@ -169,7 +173,11 @@ bool CDirectorScriptedMode::HasRequiredGnome() const
 		CBasePlayer *player = UTIL_PlayerByIndex( i );
 		if ( player && player->IsPlayer() )
 		{
+#if defined( INSURGENCY2 )
+			CTerrorWeapon *weapon = dynamic_cast< CTerrorWeapon * >( player->GetActiveWeapon() );
+#else
 			CTerrorWeapon *weapon = static_cast< CTerrorWeapon * >( player->GetActiveWeapon() );
+#endif
 			if ( weapon && weapon->GetWeaponID() == TERROR_WEAPON_GNOME ) return true;
 		}
 	}

@@ -385,6 +385,10 @@ bool VGui_Startup( CreateInterfaceFn appSystemFactory )
 
 #ifdef L4D2
 	g_pVGuiLocalize->AddFile( "resource/left4dead2_%language%.txt", "GAME", true );
+#if defined( INSURGENCY2 )
+	// INS2 strings (weapon / upgrade / HUD tokens) from the mounted insurgency_misc VPK.
+	g_pVGuiLocalize->AddFile( "resource/insurgency_%language%.txt", "GAME", true );
+#endif
 #endif
 
 	if ( !vgui::VGui_InitMatSysInterfacesList( "CLIENT", &appSystemFactory, 1 ) )

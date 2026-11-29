@@ -7,6 +7,9 @@
 #include "NextBot/NextBotBodyInterface.h"
 #include "l4d2/player/terrorplayer.h"
 #include "querycache.h"
+#if defined( INSURGENCY2 )
+#include "ins2/ins_l4d2_hooks.h"
+#endif
 #include "tier0/memdbgon.h"
 
 extern ConVar nb_blind;
@@ -226,6 +229,10 @@ bool IVision::IsAbleToSee( CBaseEntity *subject, FieldOfViewCheckType checkFOV, 
 	if ( GetBot()->GetEntity()->IsHiddenByFog( subject ) ) return false;
 	if ( checkFOV == USE_FOV && !IsInFieldOfView( subject ) ) return false;
 	if ( !IsVisibleEntityNoticed( subject ) ) return false;
+#if defined( INSURGENCY2 )
+	// M18 smoke hides survivors from infected (ins_l4d2_hooks.cpp).
+	if ( INS2_IsVisionBlockedBySmoke( GetBot()->GetEntity(), m_body->GetEyePosition(), subject ) ) return false;
+#endif
 	return IsLineOfSightClearToEntity( subject, NULL );
 }
 

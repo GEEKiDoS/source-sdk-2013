@@ -187,6 +187,10 @@ public:
 	virtual bool IsThirdPersonCameraActive() const OVERRIDE;
 	virtual void CalcThirdPersonView( Vector &, QAngle & ); // Native INTRODUCER1456, not override.
 	virtual void CalcView( Vector &, QAngle &, float &, float &, float & ) OVERRIDE;
+#if defined( INSURGENCY2 )
+	// S:0x18033C950 (CINSPlayer vtable +1072): shoot position plus the INS2 eye lean.
+	virtual Vector Weapon_ShootPosition() OVERRIDE;
+#endif
 	virtual void CalcDeathCamView( Vector &, QAngle &, float & ) OVERRIDE; // Native1312/mode4.
 	virtual void CalcChaseCamView( Vector &, QAngle &, float & ) OVERRIDE;
 	virtual void CalcRoamingView( Vector &, QAngle &, float & ) OVERRIDE;
@@ -405,6 +409,19 @@ public:
 	float m_PreviousServerGestureStartTime[6]; // 7024..7047.
 
 	int m_survivorCharacter;
+#if defined( INSURGENCY2 )
+	int m_iINSStance;
+	int m_iINSPlayerFlags;
+	int m_nINSButtonsLast;
+	float m_flINSCarryWeight;
+	float m_flINSStamina;
+	float m_flINSLean;
+	float m_flINSSprintTime;
+	float m_flINSFinishSprintTime;
+	float m_flINSSlideTime;
+	int m_nINSVictimActivity;
+	float m_flINSVictimActivityStart;
+#endif
 	int m_zombieClass;
 	int m_zombieState;
 	int m_iMaxHealth;

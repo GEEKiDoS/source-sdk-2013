@@ -619,7 +619,38 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 	const std::string sdkBin = std::string( szGameInstallDir ) + "\\bin\\x64\\";
 	preloads.filesystem = Launcher_LoadModule( (sdkBin + "filesystem_stdio.dll").c_str() );
 	preloads.material = Launcher_LoadModule( (sdkBin + "materialsystem.dll").c_str() );
-	const std::string serverPath = std::string( pRootDir ) + "\\mod_l4d2\\bin\\x64\\server.dll";
+	std::string sGameDir;
+	{
+		int nArgc = 0;
+		LPWSTR *pArgv = CommandLineToArgvW( GetCommandLineW(), &nArgc );
+		if ( pArgv )
+		{
+			for ( int i = 1; i + 1 < nArgc; ++i )
+			{
+				if ( _wcsicmp( pArgv[i], L"-game" ) == 0 && pArgv[i + 1][0] != L'\0' )
+				{
+					char szGame[MAX_PATH] = {};
+					if ( WideCharToMultiByte( CP_ACP, 0, pArgv[i + 1], -1, szGame, sizeof( szGame ), NULL, NULL ) > 0 )
+					{
+						sGameDir = szGame;
+					}
+					break;
+				}
+			}
+			LocalFree( pArgv );
+		}
+	}
+	if ( sGameDir.empty() )
+	{
+#if defined( INSURGENCY2 )
+		sGameDir = "left4insurgency2";
+#else
+		sGameDir = "mod_l4d2";
+#endif
+	}
+	const bool bAbsGameDir = ( sGameDir.size() >= 2 && sGameDir[1] == ':' ) ||
+		( sGameDir.size() >= 2 && ( sGameDir[0] == '\\' || sGameDir[0] == '/' ) && ( sGameDir[1] == '\\' || sGameDir[1] == '/' ) );
+	const std::string serverPath = ( bAbsGameDir ? sGameDir : ( std::string( pRootDir ) + "\\" + sGameDir ) ) + "\\bin\\x64\\server.dll";
 	preloads.server = Launcher_LoadModule( serverPath.c_str() );
 	InstallOwnerHooks( preloads.server, "L4D2_BSP21_EarlyInstall", "BSP21_PRELOAD_ERROR",
 		preloads.filesystem ? NULL : "filesystem_stdio.dll" );

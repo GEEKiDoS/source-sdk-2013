@@ -17,6 +17,9 @@
 #include "BasePropDoor.h"
 #include "doors.h"
 #include "NextBot/Behavior/BehaviorBackUp.h"
+#if defined( INSURGENCY2 )
+#include "ins2/ins_weapon_entity.h"
+#endif
 #include "tier0/memdbgon.h"
 
 static ConVar sb_close_checkpoint_door_interval( "sb_close_checkpoint_door_interval", "2", 0x00004004 );
@@ -112,10 +115,20 @@ ActionResult< SurvivorBot > SurvivorCheckpointLeaving::Update( SurvivorBot *me, 
 	if ( me->IsSafeForCombatAction() && TerrorGameRules()->GetDifficultyLevel() != 3 && me->GetHealth() < 75 && me->GetWeaponOfType( 12 ) )
 		return SuspendFor( new SurvivorHealSelf );
 	CTerrorWeapon *secondary = dynamic_cast< CTerrorWeapon * >( me->Weapon_GetSlot( 1 ) );
+#if defined( INSURGENCY2 )
+	// INS2 melee weapons are carried in slot 3 (CWeaponINSBase::GetSlot).
+	CWeaponINSBase *insMelee = ToINSWeapon( me->Weapon_GetSlot( 3 ) );
+	const bool bHasInsMelee = insMelee && insMelee->GetINSDef() && !Q_stricmp( insMelee->GetINSDef()->weaponClass.Get(), "melee" );
+	if ( me->Weapon_GetSlot( 0 ) || bHasInsMelee || ( secondary &&
+		( secondary->GetWeaponID() == 19 || secondary->GetWeaponID() == 32 ||
+		( secondary->GetWeaponID() == 1 && static_cast< CTerrorGun * >( secondary )->IsDualWielding() ) ) ) )
+		me->m_isReadyToLeaveCheckpoint = true;
+#else
 	if ( me->Weapon_GetSlot( 0 ) || ( secondary &&
 		( secondary->GetWeaponID() == 19 || secondary->GetWeaponID() == 32 ||
 		( secondary->GetWeaponID() == 1 && static_cast< CTerrorGun * >( secondary )->IsDualWielding() ) ) ) )
 		me->m_isReadyToLeaveCheckpoint = true;
+#endif
 	SurvivorTeamSituation &team = me->GetTeamSituation();
 	if ( TheDirector->IsAllBotSurvivorTeamAllowed() && team.AreAllTeammatesBots() )
 	{

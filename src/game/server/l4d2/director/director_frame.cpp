@@ -31,6 +31,9 @@
 #if defined( L4D2 ) && !defined( CLIENT_DLL )
 #include "tier1/convar.h"
 #endif
+#if defined( INSURGENCY2 )
+#include "ins2/ins_l4d2_hooks.h"
+#endif
 #include "tier0/memdbgon.h"
 
 extern ConVar z_mob_spawn_max_size;
@@ -633,12 +636,20 @@ void CDirector::UpdateSurvivorFlow()
 // handle scan; no fabricated grenade count is substituted for the real vector.
 void CDirector::UpdatePipeBombs()
 {
+#if defined( INSURGENCY2 )
+	const bool bInsDirty = INS2_ConsumeFragLureDirty();
+	if ( !bInsDirty && gpGlobals->curtime < m_PipeBombScanTimer.m_timestamp ) return;
+#else
 	if ( gpGlobals->curtime < m_PipeBombScanTimer.m_timestamp ) return;
+#endif
 	m_PipeBombScanTimer.Start( 1.0f );
 	m_pipeBombs.RemoveAll();
 	CBaseEntity *entity = NULL;
 	while ( ( entity = gEntList.FindEntityByClassname( entity, "pipe_bomb_projectile" ) ) )
 		m_pipeBombs.AddToTail( entity );
+#if defined( INSURGENCY2 )
+	INS2_AppendArmedFragGrenades( m_pipeBombs );
+#endif
 }
 
 // S:26D5F0. This is the real +640 producer, not the speech cleanup265450.

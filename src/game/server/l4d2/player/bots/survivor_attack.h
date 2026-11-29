@@ -44,6 +44,10 @@ private:
 	CountdownTimer m_enemyInjuryDecayTimer;
 	CountdownTimer m_shoveTimer;
 	bool m_isApproaching;
+#if defined( INSURGENCY2 )
+	CountdownTimer m_insPistolFireTimer;
+	CountdownTimer m_insSemiFireTimer;
+#endif
 };
 
 class SurvivorAmbushBoomer : public SurvivorUseObject

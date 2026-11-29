@@ -18,6 +18,9 @@
 #include "iinput.h"
 #include "particle_parse.h"
 #endif
+#if defined( INSURGENCY2 )
+#include "ins2/ins_weapon_entity.h"
+#endif
 
 // memdbgon must be the last include file in a .cpp file!!!
 #ifdef L4D2
@@ -204,7 +207,11 @@ void CTerrorViewModel::UpdateViewModelPoseParameters( CBasePlayer * )
 		const float *standingZ = &standingVectors->m_vView.z;
 		const CViewVectors *secondDuckVectors = GameRules()->GetViewVectors();
 		float standingFraction = height / ( *standingZ - secondDuckVectors->m_vDuckView.z );
+#if defined( INSURGENCY2 )
+		CTerrorWeapon *weapon = dynamic_cast< CTerrorWeapon * >( GetOwningWeapon() );
+#else
 		CTerrorWeapon *weapon = static_cast< CTerrorWeapon * >( GetOwningWeapon() );
+#endif
 		if ( weapon && weapon->GetWeaponID() == TERROR_WEAPON_MOLOTOV )
 			standingFraction = 1.0f;
 		const float angle = ( 1.0f - standingFraction ) * negativePitch + standingFraction * pitch;
@@ -276,7 +283,11 @@ void CTerrorViewModel::UpdateViewModelFidget( CBasePlayer * )
 	if ( !( gpGlobals->curtime >= m_viewmodelFidgetTimer.m_timestamp ) )
 		return;
 	m_viewmodelFidgetTimer.Invalidate();
+#if defined( INSURGENCY2 )
+	CTerrorWeapon *weapon = dynamic_cast< CTerrorWeapon * >( GetOwningWeapon() );
+#else
 	CTerrorWeapon *weapon = static_cast< CTerrorWeapon * >( GetOwningWeapon() );
+#endif
 	if ( !weapon )
 		return;
 	const int sequence = SelectWeightedSequence( weapon->TranslateViewModelActivity(
@@ -308,7 +319,16 @@ void CTerrorViewModel::CalcViewModelView( CBasePlayer *owner,
 		UpdateViewModelPoseParameters( owner );
 		UpdateViewModelFidget( owner );
 	}
+#if defined( INSURGENCY2 )
+	// INS2 weapons use C_INSViewModel's view calculation (bob / sway / freeaim) instead of the lag.
+	CWeaponINSBase *insWeapon = ToINSWeapon( GetOwningWeapon() );
+	if ( insWeapon )
+		insWeapon->CalcINSViewModelView( owner, origin, angles );
+	else
+		CalcViewModelLag( origin, angles, original );
+#else
 	CalcViewModelLag( origin, angles, original );
+#endif
 	if ( !prediction->InPrediction() )
 	{
 		// Native active-split-user guard omitted ONLY under Main's real user0
@@ -356,7 +376,12 @@ void CTerrorViewModel::OnParticleEffectDeleted( CNewParticleEffect *effect )
 void CTerrorViewModel::UpdateThrowableParticles()
 {
 	C_BaseCombatWeapon *weapon = GetOwningWeapon();
+#if defined( INSURGENCY2 )
+	CWeaponCSBase *csWeapon = dynamic_cast< CWeaponCSBase * >( weapon );
+	const int weaponID = csWeapon ? csWeapon->GetWeaponID() : TERROR_WEAPON_NONE;
+#else
 	const int weaponID = weapon ? static_cast< CWeaponCSBase * >( weapon )->GetWeaponID() : TERROR_WEAPON_NONE;
+#endif
 	C_BaseEntity *owner = GetOwner();
 	if ( !owner || !owner->IsPlayer() )
 		return; // Native early return deliberately does NOT stop existing effects.

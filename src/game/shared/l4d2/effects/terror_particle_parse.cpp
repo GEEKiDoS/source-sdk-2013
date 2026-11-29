@@ -100,6 +100,18 @@ bool CTerrorPCFReader::GetString( const char *&pValue )
 
 bool CTerrorPCFReader::GetSymbol( short &nSymbol )
 {
+#if defined( INSURGENCY2 )
+	if ( m_nVersion >= 5 )
+	{
+		int nSym32 = 0;
+		if ( !GetInt( nSym32 ) )
+			return false;
+		if ( nSym32 < 0 || nSym32 >= m_Strings.Count() || nSym32 > 32767 )
+			return Fail( "invalid string-table index" );
+		nSymbol = static_cast< short >( nSym32 );
+		return true;
+	}
+#endif
 	if ( !GetShort( nSymbol ) )
 		return false;
 	if ( nSymbol < 0 || nSymbol >= m_Strings.Count() )
@@ -147,7 +159,11 @@ bool CTerrorPCFReader::ConvertValue( int nType, bool bArrayEntry )
 	if ( nType == 5 )
 	{
 		const char *pValue;
+#if defined( INSURGENCY2 )
+		if ( m_nVersion >= 4 && !bArrayEntry )
+#else
 		if ( m_nVersion == 4 && !bArrayEntry )
+#endif
 		{
 			short nSymbol;
 			if ( !GetSymbol( nSymbol ) )
@@ -179,7 +195,11 @@ bool CTerrorPCFReader::ConvertValue( int nType, bool bArrayEntry )
 bool CTerrorPCFReader::Convert()
 {
 	int nStrings;
+#if defined( INSURGENCY2 )
+	if ( m_nVersion >= 4 )
+#else
 	if ( m_nVersion == 4 )
+#endif
 	{
 		if ( !GetInt( nStrings ) )
 			return false;
@@ -220,7 +240,11 @@ bool CTerrorPCFReader::Convert()
 		if ( !GetSymbol( nType ) || !Put( &nType, sizeof( nType ) ) )
 			return false;
 		const char *pName;
+#if defined( INSURGENCY2 )
+		if ( m_nVersion >= 4 )
+#else
 		if ( m_nVersion == 4 )
+#endif
 		{
 			short nName;
 			if ( !GetSymbol( nName ) )
@@ -308,8 +332,13 @@ static bool ReadTerrorParticleConfigBuffer( CUtlBuffer &input, bool precache,
 	const char *header = static_cast< const char * >( input.Base() );
 	const char *headerEnd = static_cast< const char * >( memchr( header, 0, input.TellPut() ) );
 	int encoding = 0, format = 0, headerChars = 0;
+#if defined( INSURGENCY2 )
+	if ( !headerEnd || sscanf( header, "<!-- dmx encoding binary %d format pcf %d -->%n",
+		&encoding, &format, &headerChars ) != 2 || !headerChars || ( encoding != 3 && encoding != 4 && encoding != 5 ) )
+#else
 	if ( !headerEnd || sscanf( header, "<!-- dmx encoding binary %d format pcf %d -->%n",
 		&encoding, &format, &headerChars ) != 2 || !headerChars || ( encoding != 3 && encoding != 4 ) )
+#endif
 	{
 		input.SeekGet( CUtlBuffer::SEEK_HEAD, 0 );
 		return ReadTerrorNormalizedParticleConfig( input, precache, decommitTempMemory, fileName );
@@ -347,7 +376,24 @@ bool ReadTerrorParticleConfigFile( const char *fileName, bool precache, bool dec
 		++fileName;
 	}
 	CUtlBuffer input;
+#if defined( INSURGENCY2 )
+	// L4I2: "<pathid>:<file>" reads a file that an L4D2 file of the same name shadows from its own
+	// search path (gameinfo "ins2_particles": the INS2 particles/weapon_fx.pcf laser sight
+	// systems). The prefixed name stays the file's identity.
+	const char *pszPathID = "GAME";
+	const char *pszReadName = fileName;
+	char szPathID[32];
+	const char *pszColon = strchr( fileName, ':' );
+	if ( pszColon && pszColon - fileName > 1 && pszColon - fileName < (ptrdiff_t)sizeof( szPathID ) )
+	{
+		V_strncpy( szPathID, fileName, (int)( pszColon - fileName ) + 1 );
+		pszPathID = szPathID;
+		pszReadName = pszColon + 1;
+	}
+	if ( !filesystem->ReadFile( pszReadName, pszPathID, input ) )
+#else
 	if ( !filesystem->ReadFile( fileName, "GAME", input ) )
+#endif
 	{
 		Warning( "Particles: Missing '%s'\n", fileName );
 		return false;

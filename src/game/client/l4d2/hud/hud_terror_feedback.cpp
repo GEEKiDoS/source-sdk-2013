@@ -23,6 +23,9 @@
 #include <vgui_controls/Label.h>
 #include <vgui_controls/ImagePanel.h>
 #include "steam/isteaminput.h"
+#if defined( INSURGENCY2 )
+#include "ins2/hud/ins_hud_common.h"
+#endif
 #include "tier0/memdbgon.h"
 #if defined( _MSC_VER )
 #pragma float_control( precise, on, push )
@@ -40,7 +43,11 @@ public:
 	CHudDamageIndicator( const char *name ) : CHudElement( name ), BaseClass( g_pClientMode->GetViewport(), "HudDamageIndicator" ) { SetHiddenBits( 8 ); m_Material.Init( "VGUI/damageindicator", TEXTURE_GROUP_VGUI ); }
 	virtual void Init() OVERRIDE;
 	virtual void Reset() OVERRIDE { m_Records.Purge(); }
+#if defined( INSURGENCY2 )
+	virtual bool ShouldDraw() OVERRIDE { if ( INS2_IsLocalPlayerINSControlled() ) return false; return CHudElement::ShouldDraw() && m_Records.Count() != 0; }
+#else
 	virtual bool ShouldDraw() OVERRIDE { return CHudElement::ShouldDraw() && m_Records.Count() != 0; }
+#endif
 	void MsgFunc_Damage( bf_read &message )
 	{
 		Record record;

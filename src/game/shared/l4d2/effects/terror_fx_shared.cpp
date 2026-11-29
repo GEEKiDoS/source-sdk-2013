@@ -495,6 +495,14 @@ namespace
 	}
 }
 
+#if defined( INSURGENCY2 )
+// INS2 weapons with an L4D2 balance reference (ins_weapon_ballistic.cpp) use the L4D2 damage.
+float L4I2_TerrorBulletDamage( const CTerrorWeaponInfo &info, float flDistance )
+{
+	return TerrorBulletDamage( info, flDistance );
+}
+#endif
+
 #ifndef CLIENT_DLL
 	void FinishTerrorBulletPellet( const TerrorBulletShotContext &shot, const TerrorBulletPelletResult &pellet )
 	{

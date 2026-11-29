@@ -14,6 +14,9 @@
 #include "l4d2/terror_shareddefs.h"
 #include "l4d2/weapons/weapon_variants.h"
 #endif
+#if defined( L4D2 ) && defined( INSURGENCY2 )
+#include "ins2/ins_weapon_entity.h"
+#endif
 #if defined( L4D2 ) && !defined( CLIENT_DLL )
 #include "l4d2/weapons/terror_weapon.h"
 #include "l4d2/terror_shareddefs.h"
@@ -378,8 +381,14 @@ void CBaseViewModel::SetWeaponModel( const char *modelName, CBaseCombatWeapon *w
 	if ( model && model->IsValid() )
 	{
 		Activity idle = TerrorActivityFromOriginal( TERROR_ORIGINAL_ACT_VM_IDLE );
+#if defined( INSURGENCY2 )
+		// INS2 weapons are not CTerrorWeapons; they drive their own viewmodel activities.
+		if ( CTerrorWeapon *terrorVMWeapon = dynamic_cast< CTerrorWeapon * >( weapon ) )
+			idle = terrorVMWeapon->TranslateViewModelActivity( idle );
+#else
 		if ( weapon )
 			idle = static_cast< CTerrorWeapon * >( weapon )->TranslateViewModelActivity( idle );
+#endif
 		// Native0F2E0 is HEAVIEST, not31890 weighted/RNG selection. No Send/Apply,
 		// parity/event cursor/layer/main-cycle/time mutation is added here.
 		SetSequence( ::SelectHeaviestSequence( model, idle ) );
@@ -408,8 +417,13 @@ void CBaseViewModel::SetWeaponModel( const char *modelName, CBaseCombatWeapon *w
 		if ( studio && studio->IsValid() )
 		{
 			Activity idle = TerrorActivityFromOriginal( TERROR_ORIGINAL_ACT_VM_IDLE );
+#if defined( INSURGENCY2 )
+			if ( CTerrorWeapon *terrorVMWeapon = dynamic_cast< CTerrorWeapon * >( weapon ) )
+				idle = terrorVMWeapon->TranslateViewModelActivity( idle );
+#else
 			if ( weapon )
 				idle = static_cast< CTerrorWeapon * >( weapon )->TranslateViewModelActivity( idle );
+#endif
 			SetSequence( SelectHeaviestSequence( idle ) );
 		}
 	}
@@ -465,6 +479,26 @@ CBaseCombatWeapon *CBaseViewModel::GetOwningWeapon( void )
 void CBaseViewModel::SendViewModelMatchingSequence( int sequence )
 {
 	#if defined( L4D2 )
+#if defined( INSURGENCY2 )
+	// INS2 weapons are CWeaponINSBase, not CTerrorWeapon.  Bypass the
+	// L4D2 layer translator (which intentionally ignores foreign weapons) and
+	// drive the INS2 model's main sequence directly.
+	if ( ToINSWeapon( GetOwningWeapon() ) )
+	{
+		// Every send restarts the sequence, also when it repeats (a second ACT_VM_RELOAD_INSERT
+		// or the same fire sequence): animation parity + anim time like the SDK body below,
+		// which INS2's client consumes (parity reset C:0x1800CB710 in C:0x1800CB120).
+		SetSequence( sequence );
+		m_nAnimationParity = ( m_nAnimationParity + 1 ) & ( ( 1 << VIEWMODEL_ANIMATION_PARITY_BITS ) - 1 );
+#if defined( CLIENT_DLL )
+		m_nOldAnimationParity = m_nAnimationParity;
+		m_flAnimTime = gpGlobals->curtime;
+#endif
+		SetCycle( 0 );
+		ResetSequenceInfo();
+		return;
+	}
+#endif
 	SendTerrorLayerSequence( sequence );
 	#else
 	// since all we do is send a sequence number down to the client, 

@@ -1301,7 +1301,11 @@ bool CTerrorPlayerAnimState::HandleMoving( Activity &idealActivity )
 	// C280B60 calculates only gesture side effects; the received sequence
 	// remains authoritative. Preserve ordered35/40 queries and old layer cycle.
 	const Activity movement = UntranslateActivity( m_eCurrentMainSequenceActivity );
+#if defined( INSURGENCY2 )
+	CWeaponCSBase *pWeapon = dynamic_cast< CWeaponCSBase * >( GetTerrorPlayer()->GetActiveWeapon() );
+#else
 	CWeaponCSBase *pWeapon = static_cast< CWeaponCSBase * >( GetTerrorPlayer()->GetActiveWeapon() );
+#endif
 	if ( pWeapon )
 	{
 		static const TerrorPlayerAnimEvent events[] =
@@ -1554,9 +1558,18 @@ bool CTerrorPlayerAnimState::ShouldFaceAim()
 #endif
 	if ( pPlayer->IsIncapacitated() && !bHanging )
 		return false;
+#if defined( INSURGENCY2 )
+	if ( IsGestureSlotActive( GESTURE_SLOT_ATTACK_AND_RELOAD ) )
+	{
+		CWeaponCSBase *pActiveCS = dynamic_cast< CWeaponCSBase * >( pPlayer->GetActiveWeapon() );
+		if ( pActiveCS && pActiveCS->GetWeaponID() == TERROR_WEAPON_MELEE )
+			return true;
+	}
+#else
 	if ( IsGestureSlotActive( GESTURE_SLOT_ATTACK_AND_RELOAD ) && pPlayer->GetActiveWeapon() &&
 		static_cast< CWeaponCSBase * >( pPlayer->GetActiveWeapon() )->GetWeaponID() == TERROR_WEAPON_MELEE )
 		return true;
+#endif
 	if ( bHanging || IsLedgeClimbAnimation() || pPlayer->GetMoveType() == MOVETYPE_LADDER )
 		return true;
 #ifdef CLIENT_DLL

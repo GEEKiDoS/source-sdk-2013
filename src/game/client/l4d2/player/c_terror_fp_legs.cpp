@@ -13,9 +13,17 @@
 #include "model_types.h"
 #include "gamerules.h"
 #include "view.h"
+#if defined( INSURGENCY2 )
+#include "ins2/ins_weapon_entity.h"
+#endif
 #include "tier0/memdbgon.h"
 
+#if defined( INSURGENCY2 )
+// Off by default (user request, 2026-11-28): the crouched INS2 legs pose puts the knee and foot into view.
+ConVar cl_fp_legs( "cl_fp_legs", "0", FCVAR_ARCHIVE, "Show your survivor's legs when looking down in first person." );
+#else
 ConVar cl_fp_legs( "cl_fp_legs", "1", FCVAR_ARCHIVE, "Show your survivor's legs when looking down in first person." );
+#endif
 ConVar cl_fp_self_shadow( "cl_fp_self_shadow", "1", FCVAR_ARCHIVE,
 	"In first person, your full body and weapon cast native shadowmap shadows (never into your own flashlight)." );
 static ConVar cl_fp_legs_offset( "cl_fp_legs_offset", "0", 0,
@@ -41,6 +49,20 @@ static ConVar cl_fp_legs_near_fade_end( "cl_fp_legs_near_fade_end", "45", 0,
 	"the clip would cut open the jacket." );
 static int s_nBoneNamesGeneration = 0;
 static void BoneNameChanged( IConVar *, const char *, float ) { ++s_nBoneNamesGeneration; }
+#if defined( INSURGENCY2 )
+// INS2 character skeletons (models/characters/security_*.mdl) name bones with spaces
+// ("L Clavicle"), so the lists are ';'-separated.
+static ConVar cl_fp_legs_hide_bones( "cl_fp_legs_hide_bones", "Neck;L Clavicle;R Clavicle", 0,
+	"';'-separated bones collapsed with all of their descendants on the first-person legs. Default: head and arms "
+	"(the chest stays); \"Spine1\": chest, arms and head.", BoneNameChanged );
+static ConVar cl_fp_legs_lean_bone( "cl_fp_legs_lean_bone", "Spine", 0,
+	"Bone the first-person legs' upper body leans back from (cl_fp_legs_lean).", BoneNameChanged );
+static ConVar cl_fp_self_shadow_viewmodel_hide_bones( "cl_fp_self_shadow_viewmodel_hide_bones",
+	"L Clavicle;R Clavicle", 0,
+	"';'-separated bones collapsed with all of their descendants on the shadow copy drawn into the first-person "
+	"viewmodel's private shadow charts, where the viewmodel casts its own arms and weapon. Default: both arms.", BoneNameChanged );
+#define FP_BONE_LIST_SEPARATOR ";"
+#else
 static ConVar cl_fp_legs_hide_bones( "cl_fp_legs_hide_bones", "ValveBiped.Bip01_Neck1 ValveBiped.Bip01_L_Clavicle ValveBiped.Bip01_R_Clavicle", 0,
 	"Space-separated bones collapsed with all of their descendants on the first-person legs. Default: head and arms "
 	"(the chest stays); \"ValveBiped.Bip01_Spine1\": chest, arms and head.", BoneNameChanged );
@@ -50,6 +72,8 @@ static ConVar cl_fp_self_shadow_viewmodel_hide_bones( "cl_fp_self_shadow_viewmod
 	"ValveBiped.Bip01_L_Clavicle ValveBiped.Bip01_R_Clavicle", 0,
 	"Space-separated bones collapsed with all of their descendants on the shadow copy drawn into the first-person "
 	"viewmodel's private shadow charts, where the viewmodel casts its own arms and weapon. Default: both arms.", BoneNameChanged );
+#define FP_BONE_LIST_SEPARATOR " "
+#endif
 
 // Marks `root` and every descendant; studio bones are ordered parent before child.
 static void MarkSubtree( CStudioHdr *studio, int root, CBitVec< MAXSTUDIOBONES > &bones )
@@ -256,7 +280,7 @@ void C_TerrorFirstPersonBody::FindHiddenBones()
 		return;
 	const int bones = MIN( studio->numbones(), MAXSTUDIOBONES );
 	CUtlStringList names;
-	V_SplitString( ( m_Role == ROLE_LEGS ? cl_fp_legs_hide_bones : cl_fp_self_shadow_viewmodel_hide_bones ).GetString(), " ", names );
+	V_SplitString( ( m_Role == ROLE_LEGS ? cl_fp_legs_hide_bones : cl_fp_self_shadow_viewmodel_hide_bones ).GetString(), FP_BONE_LIST_SEPARATOR, names );
 	for ( int n = 0; n < names.Count(); ++n )
 	{
 		const int root = Studio_BoneIndexByName( studio, names[n] );
@@ -326,7 +350,13 @@ void C_TerrorFirstPersonBody::BuildTransformations( CStudioHdr *studio, Vector *
 void C_TerrorFirstPersonShadowWeapon::Maintain( CHandle< C_TerrorFirstPersonShadowWeapon > &handle, C_TerrorPlayer *player, C_TerrorFirstPersonBody *body )
 {
 	// Same visibility rules as the third-person C_ShadowWeapon (C_CSPlayer::UpdateShadowWeapon).
+#if defined( INSURGENCY2 )
+	// INS2 weapons are not CWeaponCSBase (the cast left the shadow without a weapon); only base
+	// weapon members are read. The INS2 world model's root bone ("R Hand") bone-merges onto the body.
+	C_BaseCombatWeapon *weapon = player->GetActiveWeapon();
+#else
 	CWeaponCSBase *weapon = static_cast< CWeaponCSBase * >( player->GetActiveWeapon() );
+#endif
 	int modelIndex = -1;
 	if ( body && weapon && weapon->IsWeaponVisible() && weapon->m_iWorldModelIndex != 0 && player->GetTeamNumber() != TEAM_INFECTED &&
 		!player->GetTerrorAnimState()->IsGrenadeProjectilePresentationActive() &&
@@ -344,6 +374,10 @@ void C_TerrorFirstPersonShadowWeapon::Maintain( CHandle< C_TerrorFirstPersonShad
 	{
 		if ( current )
 			current->SetSkin( weapon->GetSkin() );
+#if defined( INSURGENCY2 )
+		if ( current )
+			current->SyncINSAttachments( weapon );
+#endif
 		return;
 	}
 	current = new C_TerrorFirstPersonShadowWeapon( player );
@@ -358,6 +392,9 @@ void C_TerrorFirstPersonShadowWeapon::Maintain( CHandle< C_TerrorFirstPersonShad
 	current->SetSolid( SOLID_NONE );
 	current->RemoveEFlags( EFL_USE_PARTITION_WHEN_NOT_SOLID );
 	handle = current;
+#if defined( INSURGENCY2 )
+	current->SyncINSAttachments( weapon );
+#endif
 }
 
 bool C_TerrorFirstPersonShadowWeapon::ShouldCastShadowWhileHidden()
@@ -372,3 +409,52 @@ int C_TerrorFirstPersonShadowWeapon::DrawModel( int flags )
 		return 0;
 	return BaseClass::DrawModel( flags );
 }
+
+#if defined( INSURGENCY2 )
+void C_TerrorFirstPersonShadowWeapon::Release()
+{
+	ReleaseINSAttachments();
+	BaseClass::Release();
+}
+
+void C_TerrorFirstPersonShadowWeapon::ReleaseINSAttachments()
+{
+	for ( int i = 0; i < m_INSAttachments.Count(); ++i )
+	{
+		if ( C_TerrorFirstPersonShadowWeapon *attachment = m_INSAttachments[i].Get() )
+			attachment->Release();
+	}
+	m_INSAttachments.RemoveAll();
+	m_nINSAttachmentSignature = 0;
+}
+
+// The same world attachment models the server bone-merges onto the weapon (CWeaponINSBase::RebuildAttachments),
+// rebuilt when the set changes (e.g. a laser sight added).
+void C_TerrorFirstPersonShadowWeapon::SyncINSAttachments( C_BaseCombatWeapon *weapon )
+{
+	CUtlVector< const char * > worldModels, viewModels;
+	if ( const CWeaponINSBase *insWeapon = ToINSWeapon( weapon ) )
+		insWeapon->CollectAttachmentModels( worldModels, viewModels );
+	const int count = MIN( worldModels.Count(), INS_MAX_WEAPON_ATTACHMENTS );
+	unsigned int signature = (unsigned int)count + 1u;
+	for ( int i = 0; i < count; ++i )
+		signature = signature * 31u + (unsigned int)modelinfo->GetModelIndex( worldModels[i] );
+	if ( signature == m_nINSAttachmentSignature )
+		return;
+	ReleaseINSAttachments();
+	m_nINSAttachmentSignature = signature;
+	for ( int i = 0; i < count; ++i )
+	{
+		C_TerrorFirstPersonShadowWeapon *attachment = new C_TerrorFirstPersonShadowWeapon( m_hPlayer.Get() );
+		if ( !attachment->InitializeAsClientEntity( worldModels[i], false ) )
+		{
+			attachment->Release();
+			continue;
+		}
+		attachment->FollowEntity( this, true );
+		attachment->SetSolid( SOLID_NONE );
+		attachment->RemoveEFlags( EFL_USE_PARTITION_WHEN_NOT_SOLID );
+		m_INSAttachments.AddToTail( attachment );
+	}
+}
+#endif

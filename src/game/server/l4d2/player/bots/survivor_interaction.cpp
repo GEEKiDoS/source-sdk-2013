@@ -17,6 +17,9 @@
 #include "NextBot/NextBotVisionInterface.h"
 #include "NextBot/NextBotUtil.h"
 #include "ammodef.h"
+#if defined( INSURGENCY2 )
+#include "ins2/ins_weapon_entity.h"
+#endif
 #include "tier0/memdbgon.h"
 
 extern ConVar player_use_radius;
@@ -205,9 +208,34 @@ bool SurvivorCollectObject::ShouldGiveUp( SurvivorBot *me )
 	CBaseCombatWeapon *active = me->GetActiveWeapon();
 	if ( spawn && spawn->GetWeaponID() == 54 && active )
 	{
+#if defined( INSURGENCY2 )
+		if ( me->GetHealth() < me->GetMaxHealth() / 2 )
+			return false;
+		CWeaponINSBase *insCheck = ToINSWeapon( me->Weapon_GetSlot( 0 ) );
+		if ( !insCheck )
+			insCheck = ToINSWeapon( active );
+		if ( insCheck )
+		{
+			const INSWeaponDef_t *def = insCheck->GetINSDef();
+			if ( def && def->nClipMaxRounds > 0 )
+			{
+				const int maxRounds = def->nClipMaxRounds * MAX( def->nClipDefault, 1 );
+				const int curRounds = insCheck->GetClipRounds() + insCheck->GetReserveMagCount() * def->nClipMaxRounds;
+				if ( (float)curRounds < (float)maxRounds * 0.4f )
+					return false;
+			}
+		}
+		else
+		{
+			int ammoType = active->GetPrimaryAmmoType();
+			if ( (float)me->GetAmmoCount( ammoType ) < (float)GetAmmoDef()->MaxCarry( ammoType, me ) * 0.4f )
+				return false;
+		}
+#else
 		int ammoType = active->GetPrimaryAmmoType();
 		if ( (float)me->GetAmmoCount( ammoType ) < (float)GetAmmoDef()->MaxCarry( ammoType, me ) * 0.4f )
 			return false;
+#endif
 	}
 	return true;
 }

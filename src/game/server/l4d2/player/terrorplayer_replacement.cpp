@@ -25,6 +25,9 @@
 #include "l4d2/infected/base_ability.h"
 #include "l4d2/infected/special/ability_tongue.h"
 #include "l4d2/director/zombie_spawn.h"
+#if defined( INSURGENCY2 )
+#include "ins2/ins_weapon_entity.h"
+#endif
 #include "tier0/memdbgon.h"
 
 // Native globals85D950/8523D8. The actual infected Spawn/model producers consume
@@ -68,6 +71,13 @@ void CaptureWeapons( CTerrorPlayer *source, CUtlVector< CBaseCombatWeapon * > &w
 		CTerrorWeapon *weapon = source->GetWeaponOfType( id );
 		if ( weapon ) { source->Weapon_Detach( weapon ); weapons.AddToTail( weapon ); }
 	}
+#if defined( INSURGENCY2 )
+	for ( int i = 0; i < MAX_WEAPONS; ++i )
+	{
+		CWeaponINSBase *insWeapon = ToINSWeapon( source->GetWeapon( i ) );
+		if ( insWeapon ) { source->Weapon_Detach( insWeapon ); weapons.AddToTail( insWeapon ); }
+	}
+#endif
 	for ( int i = 0; i < 32; ++i ) ammo[i] = source->GetAmmoCount( i );
 	CBaseViewModel *viewmodel = source->GetViewModel( 0 );
 	if ( viewmodel ) viewmodel->AddEffects( EF_NODRAW );

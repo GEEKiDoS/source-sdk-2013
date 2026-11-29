@@ -1,0 +1,27 @@
+$Macro OUTBINNAME "left4insurgency2"
+
+$Conditional "MOD_LAUNCHER" "1"
+
+$Include "launcher_main.vpc"
+
+$Configuration
+{
+	$Compiler
+	{
+		$PreprocessorDefinitions	"$BASE;L4D2;INSURGENCY2;MOD_APPID=243750"
+	}
+
+	$Linker [$WINDOWS]
+	{
+		$StackReserveSize			"16777216"
+	}
+}
+
+$Project "Launcher Main (Left 4 Insurgency 2)"
+{
+	$Folder "Resource Files" [$WINDOWS]
+	{
+		$File	"launcher_main_mod_l4d2.rc"
+		$File	"res\mod_l4d2.ico"
+	}
+}

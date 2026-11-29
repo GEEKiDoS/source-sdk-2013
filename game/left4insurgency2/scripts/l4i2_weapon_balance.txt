@@ -1,0 +1,54 @@
+// Left 4 Insurgency 2 weapon balance (user request, 2026-11-28; a deviation from INS2).
+//
+// Each INS2 theater weapon names the L4D2 weapon whose script values it uses:
+//   - bullet damage ("Damage"), range falloff ("RangeModifier", "Range", "GainRange") and
+//     pellet count ("Bullets"), with L4D2's damage type and the victim's own hitgroup handling;
+//   - reserve ammo: the L4D2 weapon's ammo type maximum (ammo_*_max), e.g. 360 rounds for
+//     AMMO_TYPE_ASSAULTRIFLE. -2 (pistols) is infinite outside realism mode; 0 (M60) is none.
+// Weapons without an entry keep the INS2 theater values.
+// The first entries follow the L4D2 -> INS2 spawn mapping (ins_spawn_mapping.cpp); the rest
+// use the L4D2 weapon of the same kind.
+
+"L4I2WeaponBalance"
+{
+	// pistols
+	"weapon_m9"			"weapon_pistol"
+	"weapon_model10"	"weapon_pistol_magnum"
+	"weapon_m45"		"weapon_pistol"
+	"weapon_m1911"		"weapon_pistol"
+	"weapon_makarov"	"weapon_pistol"
+
+	// submachine guns
+	"weapon_ump45"		"weapon_smg"
+	"weapon_mp5"		"weapon_smg_mp5"
+	"weapon_mp40"		"weapon_smg_mp5"
+	"weapon_sterling"	"weapon_smg_mp5"
+	"weapon_aks74u"		"weapon_smg"
+
+	// shotguns
+	"weapon_toz"		"weapon_pumpshotgun"
+	"weapon_m590"		"weapon_shotgun_chrome"
+
+	// assault rifles
+	"weapon_m16a4"		"weapon_rifle"
+	"weapon_m4a1"		"weapon_rifle"
+	"weapon_mk18"		"weapon_rifle"
+	"weapon_ak74"		"weapon_rifle"
+	"weapon_akm"		"weapon_rifle_ak47"
+	"weapon_galil"		"weapon_rifle_sg552"
+	"weapon_galil_sar"	"weapon_rifle_sg552"
+	"weapon_fal"		"weapon_rifle_desert"
+	"weapon_l1a1"		"weapon_rifle_desert"
+	"weapon_m1a1"		"weapon_rifle_desert"
+	"weapon_sks"		"weapon_rifle_ak47"
+
+	// marksman / sniper rifles
+	"weapon_mini14"		"weapon_hunting_rifle"
+	"weapon_m14"		"weapon_sniper_military"
+	"weapon_mosin"		"weapon_sniper_scout"
+	"weapon_m40a1"		"weapon_sniper_awp"
+
+	// machine guns
+	"weapon_m249"		"weapon_rifle_m60"
+	"weapon_rpk"		"weapon_rifle_m60"
+}

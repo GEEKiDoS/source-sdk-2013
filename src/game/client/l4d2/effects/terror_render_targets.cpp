@@ -66,6 +66,23 @@ public:
 		PostProcessDX12_Init( pHardwareConfig );
 		PostProcessDX12_CreateRenderTargets( pMaterialSystem, pHardwareConfig );
 		TerrorGlow_CreateRenderTargets( pMaterialSystem, pHardwareConfig );
+#if defined( INSURGENCY2 )
+		// L4I2 optic lenses: the scene before the viewmodel pass, read at the same pixel.
+		m_L4I2ScopeTexture.Init( pMaterialSystem->CreateNamedRenderTargetTextureEx2(
+			"_rt_L4I2Scope", 1, 1, RT_SIZE_FULL_FRAME_BUFFER, pMaterialSystem->GetBackBufferFormat(), MATERIAL_RT_DEPTH_NONE,
+			TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT | TEXTUREFLAGS_POINTSAMPLE | TEXTUREFLAGS_NOMIP, 0 ) );
+		// L4I2 minimap (1x, anti-aliased by SMAA 1x through the L4I2_SMAA compute material): the
+		// premultiplied colour in rows [0, 640), the uncovered fraction in rows [640, 1280); then the
+		// SMAA edges, blending weights and output.
+		static const char *s_pszMinimapTargets[4] = { "_rt_L4I2Minimap", "_rt_L4I2MinimapEdges",
+			"_rt_L4I2MinimapWeights", "_rt_L4I2MinimapAA" };
+		for ( int i = 0; i < 4; ++i )
+		{
+			m_L4I2MinimapTextures[i].Init( pMaterialSystem->CreateNamedRenderTargetTextureEx2(
+				s_pszMinimapTargets[i], 640, 1280, RT_SIZE_LITERAL, IMAGE_FORMAT_RGBA8888, MATERIAL_RT_DEPTH_NONE,
+				TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT | TEXTUREFLAGS_NOMIP, 0 ) );
+		}
+#endif
 	}
 	virtual void ShutdownClientRenderTargets() OVERRIDE
 	{
@@ -79,10 +96,26 @@ public:
 		MotionVectorsDX12_ShutdownRenderTarget();
 		m_WaterReflectionTexture.Shutdown();
 		m_WaterRefractionTexture.Shutdown();
+#if defined( INSURGENCY2 )
+		m_L4I2ScopeTexture.Shutdown();
+		for ( int i = 0; i < 4; ++i )
+			m_L4I2MinimapTextures[i].Shutdown();
+#endif
 		// Native shadow-manager ShutdownRenderTargets is not a target API.
 	}
+#if defined( INSURGENCY2 )
+	CTextureReference m_L4I2ScopeTexture;
+	CTextureReference m_L4I2MinimapTextures[4];
+#endif
 };
 
 static CTerrorRenderTargets g_TerrorRenderTargets;
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CTerrorRenderTargets, IClientRenderTargets,
 	CLIENTRENDERTARGETS_INTERFACE_VERSION, g_TerrorRenderTargets );
+
+#if defined( INSURGENCY2 )
+ITexture *L4I2_GetScopeTexture()
+{
+	return g_TerrorRenderTargets.m_L4I2ScopeTexture;
+}
+#endif

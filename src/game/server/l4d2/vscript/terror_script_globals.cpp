@@ -24,6 +24,9 @@
 #include "NextBot/NextBotManager.h"
 #include "NextBot/NextBotInterface.h"
 #include <xmmintrin.h>
+#if defined( INSURGENCY2 )
+#include "ins2/ins_weapon_entity.h"
+#endif
 #include "tier0/memdbgon.h"
 
 namespace
@@ -248,6 +251,16 @@ void Script_GetInvTable( HSCRIPT entity, HSCRIPT table )
 			if ( backpack && backpack->IsPerformingAction() ) DevMsg( "   is performing action!\n" );
 		}
 	}
+#if defined( INSURGENCY2 )
+	for ( int i = 0; i < MAX_WEAPONS; ++i )
+	{
+		CWeaponINSBase *insWeapon = ToINSWeapon( player->GetWeapon( i ) );
+		if ( !insWeapon ) continue;
+		char key[64];
+		Q_snprintf( key, sizeof( key ), "slot%d", insWeapon->GetSlot() );
+		g_pScriptVM->SetValue( table, key, insWeapon->GetScriptInstance() );
+	}
+#endif
 	CBaseEntity *held = player->GetHeldEntity();
 	if ( held )
 	{

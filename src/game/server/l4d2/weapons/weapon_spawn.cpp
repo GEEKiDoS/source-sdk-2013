@@ -18,6 +18,10 @@
 #ifdef L4D2
 #include "precache_register.h"
 #endif
+#if defined( INSURGENCY2 )
+#include "ins2/ins_spawn_mapping.h"
+#include "ins2/ins_weapon_entity.h"
+#endif
 #include "tier0/memdbgon.h"
 
 // S:29E980/29E360: construction order, including unspawned entities, is the
@@ -120,12 +124,14 @@ TERROR_FIXED_WEAPON_SPAWN( weapon_pipe_bomb_spawn, CWeaponpipe_bombSpawn, TERROR
 TERROR_FIXED_WEAPON_SPAWN( weapon_molotov_spawn, CWeaponmolotovSpawn, TERROR_WEAPON_MOLOTOV, 0, "weapon_molotov_spawn" );
 TERROR_FIXED_WEAPON_SPAWN( weapon_vomitjar_spawn, CWeaponvomitjarSpawn, TERROR_WEAPON_VOMITJAR, 0, "weapon_vomitjar_spawn" );
 TERROR_FIXED_WEAPON_SPAWN( weapon_grenade_launcher_spawn, CWeaponGrenade_LauncherSpawn, TERROR_WEAPON_GRENADE_LAUNCHER, 0, NULL );
+#if !defined( INSURGENCY2 )
 TERROR_FIXED_WEAPON_SPAWN( weapon_first_aid_kit_spawn, CWeaponfirst_aid_kitSpawn, TERROR_WEAPON_FIRST_AID_KIT, 0, "weapon_first_aid_kit_spawn" );
 TERROR_FIXED_WEAPON_SPAWN( weapon_pain_pills_spawn, CWeaponpain_pillsSpawn, TERROR_WEAPON_PAIN_PILLS, 0, "weapon_pain_pills_spawn" );
 TERROR_FIXED_WEAPON_SPAWN( weapon_adrenaline_spawn, CWeaponadrenalineSpawn, TERROR_WEAPON_ADRENALINE, 0, "weapon_adrenaline_spawn" );
 TERROR_FIXED_WEAPON_SPAWN( weapon_defibrillator_spawn, CWeapondefibrillatorSpawn, TERROR_WEAPON_DEFIBRILLATOR, 0, "weapon_defibrillator_spawn" );
 TERROR_FIXED_WEAPON_SPAWN( weapon_upgradepack_incendiary_spawn, CWeaponupgradepack_incendiarySpawn, TERROR_WEAPON_UPGRADEPACK_INCENDIARY, 0, "weapon_upgradepack_incendiary_spawn" );
 TERROR_FIXED_WEAPON_SPAWN( weapon_upgradepack_explosive_spawn, CWeaponupgradepack_explosiveSpawn, TERROR_WEAPON_UPGRADEPACK_EXPLOSIVE, 0, "weapon_upgradepack_explosive_spawn" );
+#endif
 TERROR_FIXED_WEAPON_SPAWN( weapon_gascan_spawn, CWeapongascanSpawn, TERROR_WEAPON_GASCAN, 0, "weapon_gascan_spawn" );
 #undef TERROR_FIXED_WEAPON_SPAWN
 
@@ -188,6 +194,10 @@ const char *CWeaponSpawn::GetWeaponName() const
 
 const char *CWeaponSpawn::GetWeaponModel() const
 {
+#if defined( INSURGENCY2 )
+	if ( const char *pszINSModel = INS2_GetMappedWorldModelForWeaponID( GetWeaponID(), entindex() ) )
+		return pszINSModel;
+#endif
 	const CTerrorWeaponInfo *pInfo = GetTerrorWeaponInfo( GetWeaponID() );
 	if ( !pInfo )
 		return "";
@@ -302,7 +312,32 @@ bool CWeaponSpawn::ReplaceWithScriptedWeapon()
 		pszReplacement = szConverted;
 	if ( !pszReplacement )
 		return false;
+#if defined( INSURGENCY2 )
+	const char *pszCreateClass = pszReplacement;
+	const char *pszForcedUpgrade = NULL;
+	{
+		INSSpawnMappingResult_t insMapping;
+		if ( INS2_MapL4D2Classname( pszReplacement, insMapping, entindex() ) )
+		{
+			if ( insMapping.bRemoved )
+			{
+				if ( previous.Get() )
+					UTIL_Remove( previous.Get() );
+				return true;
+			}
+			const size_t nLen = Q_strlen( pszReplacement );
+			const bool bIsSpawnerClass = ( nLen > 6 && !Q_stricmp( pszReplacement + nLen - 6, "_spawn" ) );
+			if ( !bIsSpawnerClass && insMapping.bMapped && insMapping.pszINSWeaponClass )
+			{
+				pszCreateClass = insMapping.pszINSWeaponClass;
+				pszForcedUpgrade = insMapping.pszForcedUpgrade;
+			}
+		}
+	}
+	CBaseEntity *pEntity = CreateEntityByName( pszCreateClass );
+#else
 	CBaseEntity *pEntity = CreateEntityByName( pszReplacement );
+#endif
 	if ( !pEntity )
 		return false;
 	CWeaponSpawn *pPrevious = previous.Get();
@@ -325,6 +360,14 @@ bool CWeaponSpawn::ReplaceWithScriptedWeapon()
 	pEntity->Precache();
 	if ( replacement.Get() )
 		DispatchSpawn( replacement.Get() );
+#if defined( INSURGENCY2 )
+	if ( replacement.Get() && pszForcedUpgrade && pszForcedUpgrade[0] )
+	{
+		CWeaponINSBase *pINSWeapon = ToINSWeapon( replacement.Get() );
+		if ( pINSWeapon )
+			pINSWeapon->ForceUpgrade( pszForcedUpgrade );
+	}
+#endif
 	if ( previous.Get() )
 		UTIL_Remove( previous.Get() );
 	return true;
@@ -335,6 +378,16 @@ void CWeaponSpawn::Spawn()
 	// S:2A2350. This base's original v237 is true for all implemented leaves;
 	// the engine's other population gate is consequently short-circuited.
 	CHandle< CWeaponSpawn > self = this;
+#if defined( INSURGENCY2 )
+	// The upgrade items share one weapon ID; the classname keeps the laser sight (Deviation, user
+	// request 2026-11-28) and removes the ammo upgrades. Melee and chainsaw spawns are removed
+	// (survivors get their melee at spawn).
+	if ( GetWeaponID() == TERROR_WEAPON_UPGRADE_ITEM ? INS2_IsRemovedL4D2Classname( GetClassname() ) : INS2_IsRemovedL4D2WorldSpawnWeaponID( GetWeaponID() ) )
+	{
+		UTIL_Remove( this );
+		return;
+	}
+#endif
 	const bool bBlocked = !HasSpawnFlags( SF_WEAPON_SPAWN_INFINITE ) && !TerrorGameRules()->AllowWeaponSpawn( GetWeaponID() );
 	if ( !self.Get() )
 		return;
@@ -426,7 +479,24 @@ CBaseEntity *CWeaponSpawn::GiveToPlayer( CTerrorPlayer *pPlayer, const char *psz
 {
 	// S:29E410: skin changes happen after acquisition, not on the prototype.
 	CHandle< CWeaponSpawn > self = this;
+#if defined( INSURGENCY2 )
+	INSSpawnMappingResult_t insMapping;
+	const bool bHasMapping = INS2_MapL4D2WeaponID( GetWeaponID(), insMapping, entindex() ) ||
+		INS2_MapL4D2Classname( pszClassname, insMapping, entindex() );
+	if ( bHasMapping && insMapping.bRemoved )
+		return NULL;
+	const char *pszGiveClass = ( bHasMapping && insMapping.bMapped && insMapping.pszINSWeaponClass )
+		? insMapping.pszINSWeaponClass : pszClassname;
+	CBaseEntity *pItem = pPlayer->GiveNamedItemInternal( pszGiveClass, 0, true, NULL, GetWeaponVariant() );
+	if ( bHasMapping && pItem && insMapping.pszForcedUpgrade && insMapping.pszForcedUpgrade[0] )
+	{
+		CWeaponINSBase *pINSWeapon = ToINSWeapon( pItem );
+		if ( pINSWeapon )
+			pINSWeapon->ForceUpgrade( insMapping.pszForcedUpgrade );
+	}
+#else
 	CBaseEntity *pItem = pPlayer->GiveNamedItemInternal( pszClassname, 0, true, NULL, GetWeaponVariant() );
+#endif
 	CWeaponSpawn *pSpawn = self.Get();
 	if ( pSpawn && pSpawn->m_nWeaponSkin >= 0 && pItem && pItem->GetBaseAnimating() )
 	{
@@ -469,6 +539,41 @@ void CWeaponSpawn::Use( CBaseEntity *pActivator, CBaseEntity *pCaller, USE_TYPE 
 	CHandle< CTerrorPlayer > player = pPlayer;
 	const char *szClassname = WeaponIDToClassname( id );
 	CTerrorWeapon *pOwned = pPlayer->GetWeaponOfType( id );
+#if defined( INSURGENCY2 )
+	INSSpawnMappingResult_t insUseMapping;
+	const bool bHasINSUseMapping = INS2_MapL4D2WeaponID( id, insUseMapping, entindex() );
+	if ( bHasINSUseMapping && insUseMapping.bRemoved )
+		return;
+	if ( bHasINSUseMapping && insUseMapping.bMapped && insUseMapping.pszINSWeaponClass )
+	{
+		CBaseCombatWeapon *pExisting = pPlayer->Weapon_OwnsThisType( insUseMapping.pszINSWeaponClass, 0 );
+		CWeaponINSBase *pOwnedINS = pExisting ? ToINSWeapon( pExisting ) : NULL;
+		if ( pOwnedINS )
+		{
+			bool bNeedsForcedUpgrade = false;
+			if ( insUseMapping.pszForcedUpgrade && insUseMapping.pszForcedUpgrade[0] )
+			{
+				CUtlVector< CUtlString > upgrades;
+				pOwnedINS->GetUpgradeNames( upgrades );
+				bNeedsForcedUpgrade = true;
+				for ( int u = 0; u < upgrades.Count(); ++u )
+				{
+					if ( !Q_stricmp( upgrades[u].Get(), insUseMapping.pszForcedUpgrade ) )
+					{
+						bNeedsForcedUpgrade = false;
+						break;
+					}
+				}
+			}
+			if ( !bNeedsForcedUpgrade )
+			{
+				pOwnedINS->RefillMagazines();
+				pPlayer->OnAmmoPickup();
+				return;
+			}
+		}
+	}
+#endif
 	bool bGiveItem = true;
 	if ( pOwned )
 	{
@@ -521,8 +626,13 @@ void CWeaponSpawn::Use( CBaseEntity *pActivator, CBaseEntity *pCaller, USE_TYPE 
 		gameeventmanager->FireEvent( pEvent );
 	}
 	pPlayer = player.Get();
+#if defined( INSURGENCY2 )
+	if ( pPlayer && !( bHasINSUseMapping && insUseMapping.bMapped ) )
+		pPlayer->GiveAmmo( GetAmmoDef()->MaxCarry( pInfo->iAmmoType, pPlayer ), pInfo->iAmmoType );
+#else
 	if ( pPlayer )
 		pPlayer->GiveAmmo( GetAmmoDef()->MaxCarry( pInfo->iAmmoType, pPlayer ), pInfo->iAmmoType );
+#endif
 	CWeaponSpawn *pSpawn = self.Get();
 	if ( pSpawn && pSpawn->m_itemCount )
 	{
@@ -827,6 +937,27 @@ void CWeaponAmmoSpawn::Use( CBaseEntity *pActivator, CBaseEntity *pCaller, USE_T
 	CTerrorPlayer *pPlayer = ToTerrorPlayer( pActivator );
 	if ( !pPlayer )
 		return;
+#if defined( INSURGENCY2 )
+	// L4I2 §1 Consumables / §4 M6: ammo piles restore full health and refill every carried INS2 weapon.
+	if ( pPlayer->IsAlive() && pPlayer->GetHealth() < pPlayer->GetMaxHealth() )
+	{
+		pPlayer->SetHealth( pPlayer->GetMaxHealth() );
+	}
+	bool bRefilledINS = false;
+	const int nWeaponCount = pPlayer->WeaponCount();
+	for ( int i = 0; i < nWeaponCount; ++i )
+	{
+		CBaseCombatWeapon *pCarried = pPlayer->GetWeapon( i );
+		CWeaponINSBase *pINSWeapon = pCarried ? ToINSWeapon( pCarried ) : NULL;
+		if ( pINSWeapon )
+		{
+			pINSWeapon->RefillMagazines();
+			bRefilledINS = true;
+		}
+	}
+	if ( bRefilledINS )
+		pPlayer->OnAmmoPickup();
+#endif
 	CTerrorWeapon *pWeapon = dynamic_cast< CTerrorWeapon * >( pPlayer->Weapon_GetSlot( 0 ) );
 	if ( !pWeapon )
 		return;
@@ -868,6 +999,10 @@ int CWeaponMeleeSpawn::GetWeaponID() const
 
 const char *CWeaponMeleeSpawn::GetWeaponModel() const
 {
+#if defined( INSURGENCY2 )
+	if ( const char *pszINSModel = INS2_GetMappedWorldModelForWeaponID( TERROR_WEAPON_MELEE, entindex() ) )
+		return pszINSModel;
+#endif
 	const CMeleeWeaponInfo *pInfo = MeleeWeaponInfoStore()->GetMeleeWeaponInfo( m_meleeWeapon );
 	// S:29CAF0's original invalid-info model, not a replacement melee item.
 	return pInfo ? pInfo->m_szPlayerModel : "models/props_junk/gascan001a.mdl";
@@ -895,8 +1030,12 @@ CBaseEntity *CWeaponMeleeSpawn::GiveToPlayer( CTerrorPlayer *pPlayer, const char
 {
 	if ( !pPlayer->IsWeaponAllowedForTeam( TERROR_WEAPON_MELEE ) )
 		return NULL;
+#if defined( INSURGENCY2 )
+	return BaseClass::GiveToPlayer( pPlayer, pszClassname );
+#else
 	const CMeleeWeaponInfo *pInfo = MeleeWeaponInfoStore()->GetMeleeWeaponInfo( m_meleeWeapon );
 	return pInfo ? BaseClass::GiveToPlayer( pPlayer, pInfo->m_szName ) : NULL;
+#endif
 }
 
 void CWeaponMeleeSpawn::SelectMeleeWeapon()
@@ -941,8 +1080,10 @@ void CWeaponMeleeSpawn::Spawn()
 	// S:2A2730, unlike firearm spawners, converts an explicit zero to one.
 	if ( !m_itemCount )
 		m_itemCount = 1;
+#if !defined( INSURGENCY2 )
 	if ( m_meleeWeapon == INVALID_MELEE_WEAPON_INFO_HANDLE )
 		SelectMeleeWeapon();
+#endif
 	BaseClass::Spawn();
 }
 
@@ -977,6 +1118,27 @@ void CWeaponScavengeItemSpawn::InputSpawnScavengeItem( inputdata_t &inputdata )
 	if ( !GetTerrorWeaponInfo( GetWeaponID() ) )
 		return;
 	const char *szClassname = WeaponIDToClassname( GetWeaponID() );
+#if defined( INSURGENCY2 )
+	const char *pszForcedUpgrade = NULL;
+	{
+		INSSpawnMappingResult_t insMapping;
+		if ( INS2_MapL4D2WeaponID( GetWeaponID(), insMapping, entindex() ) ||
+			 INS2_MapL4D2Classname( szClassname, insMapping, entindex() ) )
+		{
+			if ( insMapping.bRemoved )
+			{
+				m_hItem = NULL;
+				UTIL_Remove( this );
+				return;
+			}
+			if ( insMapping.bMapped && insMapping.pszINSWeaponClass )
+			{
+				szClassname = insMapping.pszINSWeaponClass;
+				pszForcedUpgrade = insMapping.pszForcedUpgrade;
+			}
+		}
+	}
+#endif
 	CBaseEntity *pItem = CreateEntityByName( szClassname );
 	if ( !pItem )
 	{
@@ -996,6 +1158,14 @@ void CWeaponScavengeItemSpawn::InputSpawnScavengeItem( inputdata_t &inputdata )
 	origin.z += 12.0f;
 	pItem->SetAbsOrigin( origin );
 	DispatchSpawn( pItem );
+#if defined( INSURGENCY2 )
+	if ( pszForcedUpgrade && pszForcedUpgrade[0] )
+	{
+		CWeaponINSBase *pINSWeapon = ToINSWeapon( pItem );
+		if ( pINSWeapon )
+			pINSWeapon->ForceUpgrade( pszForcedUpgrade );
+	}
+#endif
 	pItem->GlowProp()->SetType( m_iGlowState );
 	pItem->GlowProp()->SetRange( 0.0f );
 	Color glowColor;

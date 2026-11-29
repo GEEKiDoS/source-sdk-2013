@@ -11,6 +11,9 @@
 #include "l4d2/nav/terror_nav_area.h"
 #include "in_buttons.h"
 #include "recipientfilter.h"
+#if defined( INSURGENCY2 )
+#include "ins2/ins_weapon_entity.h"
+#endif
 #include "tier0/memdbgon.h"
 
 static ConVar intensity_factor( "intensity_factor", "0.25", 0x00004004, "How quickly intensity increases" );
@@ -730,6 +733,11 @@ bool CTerrorPlayer::CanUseFlashlight() const
 
 bool CTerrorPlayer::FlashlightTurnOn( bool playSound )
 {
+#if defined( INSURGENCY2 )
+	// Deviation: the light is the active INS2 weapon's flashlight accessory.
+	if ( INS2_RouteFlashlightRequest( this, true, playSound ) )
+		return true;
+#endif
 	// S2FCB40 consumes the real CCS success result before the area bookkeeping.
 	if ( !BaseClass::FlashlightTurnOn( playSound ) )
 		return false;
@@ -744,6 +752,11 @@ bool CTerrorPlayer::FlashlightTurnOn( bool playSound )
 
 void CTerrorPlayer::FlashlightTurnOff( bool playSound )
 {
+#if defined( INSURGENCY2 )
+	// Deviation: the light is the active INS2 weapon's flashlight accessory.
+	if ( INS2_RouteFlashlightRequest( this, false, playSound ) )
+		return;
+#endif
 	// S303560: living infected keep the effect while their policy is enabled.
 	if ( GetTeamNumber() == TEAM_INFECTED && IsAlive() && z_infected_flashlight.GetInt() != 0 )
 		return;

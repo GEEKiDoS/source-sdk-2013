@@ -111,7 +111,12 @@ static void HolsterPinWeapon( CTerrorPlayer *player )
 {
 	CBaseCombatWeapon *weapon = player->GetActiveWeapon();
 	if ( !weapon ) return;
+#if defined( INSURGENCY2 )
+	if ( CTerrorWeapon *terrorWeapon = dynamic_cast< CTerrorWeapon * >( weapon ) )
+		terrorWeapon->CancelSwing();
+#else
 	static_cast< CTerrorWeapon * >( weapon )->CancelSwing();
+#endif
 	weapon->Holster( NULL );
 	CBaseCombatWeapon *active = player->GetActiveWeapon();
 	if ( active && active != weapon ) active->Holster( NULL );
@@ -411,8 +416,13 @@ void CTerrorPlayer::TryJockeyRide( CTerrorPlayer *victim )
 	victim->StopUseAction();
 	victim->ClearUseEntity();
 	victim->SetPushEntity( NULL );
+#if defined( INSURGENCY2 )
+	if ( CTerrorWeapon *terrorWeapon = dynamic_cast< CTerrorWeapon * >( victim->GetActiveWeapon() ) )
+		terrorWeapon->SuppressHelpingHand( 0.0f );
+#else
 	if ( victim->GetActiveWeapon() )
 		static_cast< CTerrorWeapon * >( victim->GetActiveWeapon() )->SuppressHelpingHand( 0.0f );
+#endif
 	victim->StopBeingDragged();
 	victim->GetMusic()->OnJockeyRide();
 	victim->ClearStagger();

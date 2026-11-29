@@ -1538,6 +1538,12 @@ void CViewRender::DrawViewModelDepthPrepass()
 		if ( ViewModelListRenderable( translucentViewModelList[i] )->GetIClientUnknown()->GetClientRenderable()->UsesPowerOfTwoFrameBufferTexture() )
 			return;
 	}
+#if defined( INSURGENCY2 )
+	// The L4I2 scope lens reads the scene behind the viewmodel as well (L4I2_ScopeLens).
+	extern bool INS2_LocalViewModelHasScopeLens();
+	if ( INS2_LocalViewModelHasScopeLens() )
+		return;
+#endif
 
 	CMatRenderContextPtr pRenderContext( materials );
 	// Water fog selects another vertex shader combo than the fog-free colour pass; only identical vertex programs
@@ -1584,6 +1590,21 @@ void CViewRender::DrawViewModels( const CViewSetup &viewRender, bool drawViewmod
 	CMatRenderContextPtr pRenderContext( materials );
 
 	PIXEVENT( pRenderContext, "DrawViewModels" );
+
+#if defined( INSURGENCY2 )
+	// L4I2 optic lenses (L4I2_ScopeLens) read this frame without the viewmodel at each pixel's own
+	// screen position.
+	if ( bShouldDrawPlayerViewModel )
+	{
+		extern ITexture *L4I2_GetScopeTexture();
+		if ( ITexture *pScope = L4I2_GetScopeTexture() )
+		{
+			Rect_t rect;
+			pRenderContext->GetViewport( rect.x, rect.y, rect.width, rect.height );
+			pRenderContext->CopyRenderTargetToTextureEx( pScope, 0, &rect, &rect );
+		}
+	}
+#endif
 
 	// Restore the matrices
 	pRenderContext->MatrixMode( MATERIAL_PROJECTION );
@@ -4383,6 +4404,7 @@ bool CViewRender::DrawOneMonitor( ITexture *pRenderTarget, int cameraNum, C_Poin
 #endif // USE_MONITORS
 	return true;
 }
+
 
 void CViewRender::DrawMonitors( const CViewSetup &cameraView )
 {

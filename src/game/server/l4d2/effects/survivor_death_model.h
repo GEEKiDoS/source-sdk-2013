@@ -38,6 +38,12 @@ private:
 	static bool OnVisible( CBaseEntity *pEntity, CBasePlayer *pObserver );
 
 	CNetworkVar( int, m_nCharacterType );
+#if defined( INSURGENCY2 )
+	// The L4D2 death activity (original number) and its start: the INS2 model has no death
+	// sequences, so the client retargets the L4D2 one (ins_victim_retarget.cpp).
+	CNetworkVar( int, m_nINSDeathActivity );
+	CNetworkVar( float, m_flINSDeathStart );
+#endif
 };
 
 #endif // SURVIVOR_DEATH_MODEL_H

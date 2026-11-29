@@ -31,6 +31,9 @@
 #include "iinput.h"
 #include "l4d2/terror_shareddefs.h"
 #include "l4d2/effects/terror_glow_policy.h"
+#if defined( INSURGENCY2 )
+#include "ins2/ins_weapon_entity.h"
+#endif
 #endif
 
 #if defined( REPLAY_ENABLED )
@@ -423,6 +426,37 @@ bool C_BaseViewModel::Interpolate( float currentTime )
 			playback = 1.0f;
 	}
 	const float rate = GetSequenceCycleRate( pHdr, GetSequence() );
+#if defined( INSURGENCY2 )
+	// INS weapons drive the main sequence directly (SendWeaponAnim), not variant layers, so the
+	// accumulated main cycle above would carry the previous sequence's end into the new one.
+	// INS2 C_BaseViewModel::Interpolate (C:0x1800CB120): parity reset (C:0x1800CB710), then
+	// cycle = rate * (predicted time - m_flAnimTime [+ interpolation]) * own playback rate,
+	// fmod for looping sequences, else clamped to 0.999. It has no Terror layer pass: the INS
+	// overlay layers are set directly by CWeaponINSBase::UpdateViewModelLayers (C:0x1803A7750).
+	if ( ToINSWeapon( weapon ) )
+	{
+		if ( m_nOldAnimationParity != m_nAnimationParity && !GetPredictable() )
+		{
+			SetCycle( 0.0f );
+			m_flAnimTime = ( player && IsIntermediateDataAllocated() ) ? player->GetFinalPredictedTime() : gpGlobals->curtime;
+		}
+		float flElapsed = currentTime - m_flAnimTime;
+		if ( GetPredictable() || IsClientCreated() )
+		{
+			flElapsed = ( player ? player->GetFinalPredictedTime() : gpGlobals->curtime ) - m_flAnimTime;
+			if ( !engine->IsPaused() )
+				flElapsed += gpGlobals->interpolation_amount * TICK_INTERVAL;
+		}
+		if ( flElapsed < 0.0f )
+			flElapsed = 0.0f;
+		float flCycle = rate * flElapsed * static_cast< float >( GetEffectivePlaybackRate() );
+		if ( flCycle >= 1.0f )
+			flCycle = IsSequenceLooping( GetSequence() ) ? fmodf( flCycle, 1.0f ) : 0.999f;
+		SetCycle( flCycle );
+		m_flMainSequenceCycle = flCycle;
+		return result;
+	}
+#endif
 	// Main-approved x87-extended/x64-double numeric boundary, NOT bit-parity.
 	// C6B419 stores increment to float BEFORE the native SSE prior-cycle add.
 	const double product = static_cast< double >( rate ) * static_cast< double >( delta ) * static_cast< double >( playback );

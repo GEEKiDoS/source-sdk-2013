@@ -1,0 +1,68 @@
+"GameInfo"
+{
+	game	"Left 4 Insurgency 2"
+	title	""
+	type multiplayer_only
+	nomodels 1
+	nohimodel 1
+	nocrosshair 1
+	hidden_maps
+	{
+		"test_speakers"		1
+		"test_hardware"		1
+	}
+
+	FileSystem
+	{
+		SteamAppId				243750
+
+		SearchPaths
+		{
+			mod+mod_write		|gameinfo_path|.
+			game+game_write		|gameinfo_path|.
+			default_write_path	|gameinfo_path|.
+			// Shared repo DX12 shaders, scripts, and UI resources from mod_l4d2
+			game	|gameinfo_path|../mod_l4d2
+
+			gamebin				|gameinfo_path|bin
+
+
+			// Left 4 Dead 2 maps, campaigns, infected, and shared assets
+			game	"I:/SteamLibrary/steamapps/common/Left 4 Dead 2/update/pak01.vpk"
+			game	"I:/SteamLibrary/steamapps/common/Left 4 Dead 2/update"
+			game	"I:/SteamLibrary/steamapps/common/Left 4 Dead 2/left4dead2_dlc3/pak01.vpk"
+			game	"I:/SteamLibrary/steamapps/common/Left 4 Dead 2/left4dead2_dlc3"
+			game	"I:/SteamLibrary/steamapps/common/Left 4 Dead 2/left4dead2_dlc2/pak01.vpk"
+			game	"I:/SteamLibrary/steamapps/common/Left 4 Dead 2/left4dead2_dlc2"
+			game	"I:/SteamLibrary/steamapps/common/Left 4 Dead 2/left4dead2_dlc1/pak01.vpk"
+			game	"I:/SteamLibrary/steamapps/common/Left 4 Dead 2/left4dead2_dlc1"
+			game	"I:/SteamLibrary/steamapps/common/Left 4 Dead 2/left4dead2/pak01.vpk"
+			game	"I:/SteamLibrary/steamapps/common/Left 4 Dead 2/left4dead2"
+
+			// Insurgency 2 assets (lower priority than L4D2 so L4D2 wins name collisions)
+			game	"F:/Steam/steamapps/common/insurgency2/insurgency/insurgency_misc_dir.vpk"
+			game	"F:/Steam/steamapps/common/insurgency2/insurgency/insurgency_models_dir.vpk"
+			game	"F:/Steam/steamapps/common/insurgency2/insurgency/insurgency_materials_dir.vpk"
+			game	"F:/Steam/steamapps/common/insurgency2/insurgency/insurgency_sound_dir.vpk"
+			game	"F:/Steam/steamapps/common/insurgency2/insurgency/insurgency_particles_dir.vpk"
+			game	"F:/Steam/steamapps/common/insurgency2/insurgency"
+			// Insurgency 2 particles shadowed by same-named L4D2 files (particles_manifest
+			// "ins2_particles:" entries)
+			ins2_particles	"F:/Steam/steamapps/common/insurgency2/insurgency/insurgency_particles_dir.vpk"
+
+			// Source SDK Base 2013 Multiplayer
+			game				"E:/SteamLibrary/steamapps/common/Source SDK Base 2013 Multiplayer/hl2/hl2_textures.vpk"
+			game				"E:/SteamLibrary/steamapps/common/Source SDK Base 2013 Multiplayer/hl2/hl2_sound_misc.vpk"
+			game				"E:/SteamLibrary/steamapps/common/Source SDK Base 2013 Multiplayer/hl2/hl2_misc.vpk"
+			platform			"E:/SteamLibrary/steamapps/common/Source SDK Base 2013 Multiplayer/platform/platform_misc.vpk"
+
+			game				"E:/SteamLibrary/steamapps/common/Source SDK Base 2013 Multiplayer/hl2"
+			platform			"E:/SteamLibrary/steamapps/common/Source SDK Base 2013 Multiplayer/platform"
+
+			// Preserve SDK platform layouts; supply missing original VGUI resources.
+			platform			"I:/SteamLibrary/steamapps/common/Left 4 Dead 2/platform"
+
+			game+download		|gameinfo_path|download
+		}
+	}
+}

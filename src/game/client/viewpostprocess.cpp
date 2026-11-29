@@ -541,6 +541,17 @@ void Terror_RenderTransitionBlur( float alpha, float desaturation )
 	context->DrawScreenSpaceRectangle( fade, 0, 0, width, height, (float)x, (float)y,
 		(float)( x + width - 1 ), (float)( y + height - 1 ), targetWidth, targetHeight );
 }
+#if defined( INSURGENCY2 )
+// L4I2 minimal HUD backdrop (Deviation, user request 2026-11-28): the transition blur chain
+// (backbuffer -> _rt_FullFrameFB -> blurred _rt_SmallFB0) without its full-screen composite.
+void INS2_PrepareHudBlur()
+{
+	const CViewSetup *setup = view->GetViewSetup();
+	UpdateScreenEffectTexture( 0, setup->x, setup->y, setup->width, setup->height, false );
+	CMatRenderContextPtr context( materials );
+	Terror_PrepareTransitionBlur( context );
+}
+#endif
 #endif
 
 extern ConVar localplayer_visionflags;

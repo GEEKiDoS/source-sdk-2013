@@ -8,6 +8,9 @@
 #include "ammodef.h"
 #include "nav_mesh.h"
 #include "NextBot/NextBotManager.h"
+#if defined( INSURGENCY2 )
+#include "ins2/ins_weapon_entity.h"
+#endif
 #include "tier0/memdbgon.h"
 
 extern ConVar bot_mimic;
@@ -104,8 +107,24 @@ void SurvivorBot::Update()
 	CBaseCombatWeapon *primary = Weapon_GetSlot( 0 );
 	if ( primary )
 	{
+#if defined( INSURGENCY2 )
+		if ( CWeaponINSBase *insPrimary = ToINSWeapon( primary ) )
+		{
+			const INSWeaponDef_t *def = insPrimary->GetINSDef();
+			const int magSize = ( def && def->nClipMaxRounds > 0 ) ? def->nClipMaxRounds : 30;
+			const int maxRounds = magSize * MAX( def ? def->nClipDefault : 3, 1 );
+			const int curRounds = insPrimary->GetClipRounds() + insPrimary->GetReserveMagCount() * magSize;
+			m_isLowOnAmmo = curRounds < maxRounds / 3;
+		}
+		else
+		{
+			int ammoType = primary->GetPrimaryAmmoType();
+			m_isLowOnAmmo = primary->Clip1() + GetAmmoCount( ammoType ) < GetAmmoDef()->MaxCarry( ammoType, this ) / 3;
+		}
+#else
 		int ammoType = primary->GetPrimaryAmmoType();
 		m_isLowOnAmmo = primary->Clip1() + GetAmmoCount( ammoType ) < GetAmmoDef()->MaxCarry( ammoType, this ) / 3;
+#endif
 	}
 	else m_isLowOnAmmo = false;
 	EnforceHumanProximity();

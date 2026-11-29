@@ -39,6 +39,10 @@
 #include "soundenvelope.h"
 #if defined( L4D2 )
 #include "l4d2/studiorender_bone_limit.h"
+#if defined( INSURGENCY2 )
+#include "ins2/ins_studiorender_vtx.h"
+#include "ins2/ins_vtf75.h"
+#endif
 #include "l4d2/sound/terror_music.h"
 #include "l4d2/effects/terror_fx_shared.h"
 #include "l4d2/effects/terror_materials.h"
@@ -992,6 +996,10 @@ int CHLClient::Init( CreateInterfaceFn appSystemFactory, CreateInterfaceFn physi
 	ConnectTier3Libraries( &appSystemFactory, 1 );
 #if defined( L4D2 )
 	StudioRender_InitBoneLimit();
+#if defined( INSURGENCY2 )
+	INS2_InstallStudioRenderVtxWrapper();
+	INS2_InstallVTF75Hooks();
+#endif
 
 	// Default to non-VAC operation unless explicitly overridden. This is not an
 	// offline-authentication bypass: insecure Internet servers still check Steam tickets.
@@ -1376,6 +1384,10 @@ void CHLClient::PostInit()
 //-----------------------------------------------------------------------------
 void CHLClient::Shutdown( void )
 {
+#if defined( INSURGENCY2 )
+	INS2_RemoveStudioRenderVtxWrapper();
+	INS2_RemoveVTF75Hooks();
+#endif
     if (g_pAchievementsAndStatsInterface)
     {
         g_pAchievementsAndStatsInterface->ReleasePanel();

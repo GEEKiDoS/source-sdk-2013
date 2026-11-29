@@ -47,7 +47,12 @@ void CDirectorScriptedMode::OnZombieDeath( CBaseCombatCharacter *victim, const C
 	if ( info.GetAttacker() ) event->SetInt( "attacker", info.GetAttacker()->entindex() );
 	CBaseEntity *weaponEntity = info.GetWeapon();
 	CBaseCombatWeapon *combatWeapon = weaponEntity ? weaponEntity->MyCombatWeaponPointer() : NULL;
+#if defined( INSURGENCY2 )
+	CTerrorWeapon *terrorWeapon = dynamic_cast< CTerrorWeapon * >( combatWeapon );
+	if ( terrorWeapon ) event->SetInt( "weapon_id", terrorWeapon->GetWeaponID() );
+#else
 	if ( combatWeapon ) event->SetInt( "weapon_id", static_cast< CTerrorWeapon * >( combatWeapon )->GetWeaponID() );
+#endif
 	else if ( inflictor && !Q_stricmp( inflictor->GetClassname(), "grenade_launcher_projectile" ) ) event->SetInt( "weapon_id", 21 );
 	event->SetInt( "victim", victim->entindex() );
 	event->SetInt( "gender", victim->GetGender() ); // Actual base entity224 getter, NOT infected modelType.

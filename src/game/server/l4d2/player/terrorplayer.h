@@ -382,6 +382,12 @@ public:
 	void OnTerrorReloadFinished();
 	bool TraceTerrorShove( CTerrorWeapon *, const Vector &direction );
 	TerrorPlayerAnimEvent SelectTerrorShoveAnimation( CTerrorWeapon *pWeapon );
+#if defined( INSURGENCY2 )
+	// S:0x18033C950 (CINSPlayer vtable +1072): shoot position plus the INS2 eye lean.
+	virtual Vector Weapon_ShootPosition() OVERRIDE;
+	bool TraceTerrorShove( CBaseCombatWeapon *pWeapon, float flSwingRange, CUtlVectorFixed< EHANDLE, 128 > &affected, int nShoveTargetCount, CountdownTimer &hitSoundTimer, const Vector &direction );
+	bool OnTerrorShoveHit( CBaseCombatWeapon *pWeapon, CUtlVectorFixed< EHANDLE, 128 > &affected, CountdownTimer &hitSoundTimer, trace_t &trace, const Vector &direction, bool bNewHit );
+#endif
 	void NoteTerrorWeaponFired();
 	double GetTimeSinceWeaponFired() const;
 	virtual void SetNoiseLevel( float flRequested );
@@ -514,6 +520,27 @@ public:
 	void UpdateCulling();
 
 	CNetworkVar( int, m_survivorCharacter );
+#if defined( INSURGENCY2 )
+	// INS2 CINSPlayerShared state that must be networked and predicted (stance, player flags)
+	// plus the previous INS2 button bits for predicted press/release edges.
+	CNetworkVar( int, m_iINSStance );
+	CNetworkVar( int, m_iINSPlayerFlags );
+	CNetworkVar( int, m_nINSButtonsLast );
+	// CINSPlayerShared carry weight: drives the theater *ByWeight movement curves, so the
+	// predicting client needs the server value.
+	CNetworkVar( float, m_flINSCarryWeight );
+	// CINSPlayerShared movement state that later commands read (stamina, lean, sprint/slide
+	// timestamps): networked so client re-prediction restarts from the server value.
+	CNetworkVar( float, m_flINSStamina );
+	CNetworkVar( float, m_flINSLean );
+	CNetworkVar( float, m_flINSSprintTime );
+	CNetworkVar( float, m_flINSFinishSprintTime );
+	CNetworkVar( float, m_flINSSlideTime );
+	// L4D2 activity (original number, -1 for none) the INS2 animstate plays in place of a
+	// missing INS2 sequence and its start time: the client retargets the L4D2 victim animation.
+	CNetworkVar( int, m_nINSVictimActivity );
+	CNetworkVar( float, m_flINSVictimActivityStart );
+#endif
 	CNetworkVar( float, m_flEyeHeightScale );
 	CNetworkVar( int, m_zombieClass );
 	CNetworkVar( int, m_zombieState );

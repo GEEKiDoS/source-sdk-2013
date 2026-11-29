@@ -26,9 +26,17 @@ public:
 	C_TerrorPlayer *GetSurvivor() const;
 	static C_SurvivorDeathModel *FindForPlayer( const C_TerrorPlayer *pPlayer );
 	static const CUtlVector< C_SurvivorDeathModel * > &GetAll();
+#if defined( INSURGENCY2 )
+	// The INS2 model has no death sequences: the L4D2 one is retargeted onto it.
+	virtual void AccumulateLayers( IBoneSetup &boneSetup, Vector pos[], Quaternion q[], float currentTime ) OVERRIDE;
+#endif
 
 private:
 	int m_nCharacterType;
+#if defined( INSURGENCY2 )
+	int m_nINSDeathActivity;
+	float m_flINSDeathStart;
+#endif
 };
 
 #endif // C_SURVIVOR_DEATH_MODEL_H

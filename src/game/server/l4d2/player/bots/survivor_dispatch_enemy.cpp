@@ -4,8 +4,20 @@
 #include "l4d2/player/bots/survivor_bot.h"
 #include "l4d2/player/bots/survivor_body.h"
 #include "l4d2/weapons/terror_weapon.h"
+#if defined( INSURGENCY2 )
+#include "ins2/ins_weapon_entity.h"
+#endif
 #include "tier0/memdbgon.h"
 
+#if defined( INSURGENCY2 )
+static bool IsDispatchLauncher( CBaseCombatWeapon *weapon )
+{
+	if ( CWeaponINSBase *ins = ToINSWeapon( weapon ) )
+		return ins->GetINSDef() && !Q_stricmp( ins->GetINSDef()->weaponClass.Get(), "launcher" );
+	CTerrorWeapon *tw = dynamic_cast< CTerrorWeapon * >( weapon );
+	return tw && tw->GetWeaponID() == TERROR_WEAPON_GRENADE_LAUNCHER;
+}
+#endif
 SurvivorDispatchEnemy::SurvivorDispatchEnemy( CBaseCombatCharacter *enemy ) : m_enemy( enemy )
 {
 	m_triggerDown = false;
@@ -29,7 +41,11 @@ ActionResult< SurvivorBot > SurvivorDispatchEnemy::SelectDispatchWeapon( Survivo
 	CBaseCombatWeapon *secondary = me->Weapon_GetSlot( 1 );
 	if ( primary == active )
 	{
+#if defined( INSURGENCY2 )
+		if ( IsDispatchLauncher( active ) )
+#else
 		if ( static_cast< CTerrorWeapon * >( active )->GetWeaponID() == TERROR_WEAPON_GRENADE_LAUNCHER )
+#endif
 		{
 			if ( !secondary )
 				return Done( "No suitable weapon" );
@@ -38,7 +54,11 @@ ActionResult< SurvivorBot > SurvivorDispatchEnemy::SelectDispatchWeapon( Survivo
 	}
 	else if ( secondary != active )
 	{
+#if defined( INSURGENCY2 )
+		if ( !primary || IsDispatchLauncher( primary ) )
+#else
 		if ( !primary || static_cast< CTerrorWeapon * >( primary )->GetWeaponID() == TERROR_WEAPON_GRENADE_LAUNCHER )
+#endif
 		{
 			if ( !secondary )
 				return Done( "We have no weapons with which to dispatch an enemy." );

@@ -43,6 +43,9 @@ extern ConVar survivor_allow_crawling;
 #include "particle_parse.h"
 #include "l4d2/weapons/terror_weapon_console_server_cvars.inc"
 #include "l4d2/terror_trace_filter.h"
+#if defined( INSURGENCY2 )
+#include "ins2/ins_weapon_entity.h"
+#endif
 #include "tier0/memdbgon.h"
 
 ConVar allow_weapon_fire_to_use( "allow_weapon_fire_to_use", "0", 
@@ -1243,6 +1246,18 @@ int GetTerrorWeaponGlowType( CBaseEntity *pUser, int weaponID, int clip, int max
    }
   }
  }
+#if defined( INSURGENCY2 )
+ if ( pPlayer->GetHealth() < pPlayer->GetMaxHealth() ) return 2;
+ for ( int i = 0; i < MAX_WEAPONS; ++i )
+ {
+  CWeaponINSBase *pINS = ToINSWeapon( pPlayer->GetWeapon( i ) );
+  if ( !pINS ) continue;
+  const INSWeaponDef_t *pDef = pINS->GetINSDef();
+  if ( !pDef || pDef->nClipMaxRounds <= 0 ) continue;
+  if ( pINS->GetClipRounds() < pDef->nClipMaxRounds || pINS->GetReserveMagCount() < MAX( pDef->nClipDefault - 1, 0 ) )
+   return 2;
+ }
+#endif
  return 0;
 }
 

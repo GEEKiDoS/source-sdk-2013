@@ -1,0 +1,36 @@
+// L4I2 optic lens. Shares the skinned NekoToon VS (packed layout up to TEXCOORD0 as in
+// l4n_digits_ps51). The scene captured before the viewmodel pass (_rt_L4I2Scope, copied at the
+// same pixel coordinates) is read in screen space, shifted by $sceneoffset so the lens centre
+// shows the screen point the weapon aims at (INS2's scope camera looks along the weapon axis,
+// C:0x1802F6820); the image stays 1x. Over it lies the INS2 parallax mask ("scope shadow"),
+// which INS2 draws across the whole _rt_Scope image and therefore lives in lens UV space; its
+// texture transform comes from the ScopeGeometry proxy (C:0x1802F3D80).
+#define DX12_NATIVE_PS 1
+#include "dx12_preamble.h"
+#include "common_ps_fxc.h"
+Texture2D SceneTexture : register( t0 );
+SamplerState SceneSampler : register( s0 );
+Texture2D MaskTexture : register( t1 );
+SamplerState MaskSampler : register( s1 );
+cbuffer L4I2ScopeLensPS : register( b1, space1 )
+{
+	float4 g_MaskTransformU; // @legacy ps:c0
+	float4 g_MaskTransformV; // @legacy ps:c1
+	float4 g_SceneOffset; // @legacy ps:c2
+};
+struct LensInput
+{
+	float4 position : SV_Position;
+	float fog : FOG;
+	float4 uv : TEXCOORD0;
+};
+float4 main( LensInput input ) : SV_Target0
+{
+	uint width, height;
+	SceneTexture.GetDimensions( width, height );
+	float3 scene = SceneTexture.Sample( SceneSampler, input.position.xy / float2( width, height ) + g_SceneOffset.xy ).rgb;
+	float2 maskUV = float2( dot( float3( input.uv.xy, 1 ), g_MaskTransformU.xyw ), dot( float3( input.uv.xy, 1 ), g_MaskTransformV.xyw ) );
+	float4 mask = MaskTexture.Sample( MaskSampler, maskUV );
+	float3 color = lerp( scene, mask.rgb, mask.a );
+	return DX12FinishPixel( FinalOutput( float4( color, 1 ), 0, PIXEL_FOG_TYPE_NONE, TONEMAP_SCALE_NONE ), input.fog );
+}

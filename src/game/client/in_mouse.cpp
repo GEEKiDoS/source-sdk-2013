@@ -32,6 +32,9 @@
 #if defined( _X360 )
 #include "xbox/xbox_win32stubs.h"
 #endif
+#if defined( INSURGENCY2 )
+#include "ins2/ins_input.h"
+#endif
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -615,6 +618,9 @@ void CInput::ScaleMouse( float *x, float *y )
 //-----------------------------------------------------------------------------
 void CInput::ApplyMouse( QAngle& viewangles, CUserCmd *cmd, float mouse_x, float mouse_y )
 {
+#if defined( INSURGENCY2 )
+	INS2_ApplyFreeAimMouse( viewangles, mouse_x, mouse_y, m_yaw.GetFloat(), m_pitch->GetFloat() );
+#endif
 	if ( !((in_strafe.state & 1) || lookstrafe.GetInt()) )
 	{
 #ifdef PORTAL

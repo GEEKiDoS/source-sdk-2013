@@ -115,7 +115,13 @@ protected:
 	void			WaterJump( void );
 
 	// Handles both ground friction and water friction
+#if defined( INSURGENCY2 )
+	virtual void	Friction( void );
+	// CGameMovement is the player's friend; derived INS2 movement reads the surface factor here.
+	float			GetPlayerSurfaceFriction() const { return player->m_surfaceFriction; }
+#else
 	void			Friction( void );
+#endif
 
 	virtual void	AirAccelerate( Vector& wishdir, float wishspeed, float accel );
 

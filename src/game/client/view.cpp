@@ -67,6 +67,9 @@
 #if defined( L4D2 )
 #include "l4d2/effects/terror_view_frustum.h"
 #endif // L4D2
+#if defined( INSURGENCY2 )
+#include "ins2/ins_weapon_entity.h"
+#endif
 #include "tier0/memdbgon.h"
 		  
 void ToolFramework_AdjustEngineViewport( int& x, int& y, int& width, int& height );
@@ -853,6 +856,15 @@ void CViewRender::SetUpViews()
 #if defined( L4D2 )
 	float flFOVOffset;
 	viewEye.fovViewmodel = Terror_CalcViewModelFOV( pPlayer, viewEye.fov, flFOVOffset );
+#if defined( INSURGENCY2 )
+	// C:0x1802C29F0: an INS weapon's viewmodel FOV comes from its own default/ironsight/focus
+	// FOVs, not from viewmodel_fov minus the player's FOV change (ADS would shrink it).
+	if ( pPlayer && pPlayer->IsAlive() )
+	{
+		if ( C_WeaponINSBase *pINSWeapon = ToINSWeapon( pPlayer->GetActiveWeapon() ) )
+			viewEye.fovViewmodel = pINSWeapon->GetViewModelFOVForView( (float)pPlayer->GetFOV() );
+	}
+#endif
 #else
 	//Find the offset our current FOV is from the default value
 	float fDefaultFov = default_fov.GetFloat();

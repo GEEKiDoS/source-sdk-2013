@@ -20,6 +20,11 @@ extern ConVar NextBotPlayerStop;
 extern ConVar NextBotPlayerWalk;
 extern ConVar NextBotPlayerCrouch;
 extern ConVar NextBotPlayerMove;
+#if defined( INSURGENCY2 )
+class CUserCmd;
+// ins2/ins_bot_locomotion.cpp: a survivor bot's shove becomes the INS2 quick melee.
+void INS2_ApplyBotShoveToUserCmd( CBasePlayer *pPlayer, CUserCmd *pCmd );
+#endif
 
 
 
@@ -708,6 +713,9 @@ inline void NextBotPlayer< PlayerType >::PhysicsSimulate( void )
 	CUserCmd command;
 	_NextBot_BuildUserCommand( &command, this->EyeAngles(), forward, side, vertical, inputButtons, 0 );
 	this->AvoidPlayers( &command );
+#if defined( INSURGENCY2 )
+	INS2_ApplyBotShoveToUserCmd( this, &command );
+#endif
 	this->ProcessUsercmds( &command, 1, 1, 0, false );
 	m_inputButtons = 0;
 	PlayerType::PhysicsSimulate();

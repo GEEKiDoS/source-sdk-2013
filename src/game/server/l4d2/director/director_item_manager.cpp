@@ -21,6 +21,10 @@
 #include <time.h>
 #include <emmintrin.h>
 #include "tier1/KeyValues.h"
+#if defined( INSURGENCY2 )
+#include "ins2/ins_spawn_mapping.h"
+#include "ins2/ins_weapon_entity.h"
+#endif
 #include "tier0/memdbgon.h"
 
 extern ConVar director_item_cluster_range;
@@ -252,6 +256,13 @@ int CDirectorItemManager::CompareHealingFlow( const HealingItem *a, const Healin
 #pragma float_control( pop )
 void CDirectorItemManager::CollectHealingItems()
 {
+#if defined( INSURGENCY2 )
+	// L4I2 §4 M6: medical items are removed.
+	m_healingItems.RemoveAll();
+	m_healingItemsCollected = true;
+	m_firstHealingItem = 0;
+	return;
+#endif
 	if ( m_healingItemsCollected )
 		return;
 	MDLCACHE_CRITICAL_SECTION();
@@ -284,6 +295,9 @@ void CDirectorItemManager::CollectHealingItems()
 #pragma float_control( precise, on, push )
 void CDirectorItemManager::OnHealthCabinetOpened( CPropHealthCabinet *cabinet )
 {
+#if defined( INSURGENCY2 )
+	return;
+#endif
 	Vector cabinetMins, cabinetMaxs;
 	cabinet->CollisionProp()->WorldSpaceAABB( &cabinetMins, &cabinetMaxs );
 	for ( int i = m_firstHealingItem; i < m_healingItems.Count(); ++i )
@@ -306,6 +320,9 @@ void CDirectorItemManager::OnHealthCabinetOpened( CPropHealthCabinet *cabinet )
 #pragma float_control( pop )
 bool CDirectorItemManager::ReplaceHealingItem( CWeaponSpawn *old, const char *classname, EHANDLE &replacement )
 {
+#if defined( INSURGENCY2 )
+	return false;
+#endif
 	EHANDLE previous = old;
 	CWeaponSpawn *spawn = dynamic_cast< CWeaponSpawn * >( CreateEntityByName( classname ) );
 	if ( !spawn )
@@ -325,6 +342,9 @@ bool CDirectorItemManager::ReplaceHealingItem( CWeaponSpawn *old, const char *cl
 #pragma float_control( precise, on, push )
 void CDirectorItemManager::UpdateHealingItems()
 {
+#if defined( INSURGENCY2 )
+	return;
+#endif
 	CollectHealingItems();
 	int kitsNeeded = 0;
 	bool hasDyingSurvivor = false;
@@ -419,6 +439,9 @@ void CDirectorItemManager::UpdateHealingItems()
 #pragma float_control( precise, on, push )
 void CDirectorItemManager::ConvertPillsToKits( float ratio )
 {
+#if defined( INSURGENCY2 )
+	return;
+#endif
 	CollectHealingItems();
 	int pills = 0;
 	for ( int i = 0; i < m_healingItems.Count(); ++i )
@@ -568,15 +591,21 @@ void CDirectorItemManager::CollectItems()
 	CollectItemSet( m_itemSets[MOLOTOV], "weapon_molotov_spawn", false, false, true );
 	CollectItemSet( m_itemSets[PIPE_BOMB], "weapon_pipe_bomb_spawn", false, false, true );
 	CollectItemSet( m_itemSets[VOMITJAR], "weapon_vomitjar_spawn", false, false, true );
+#if !defined( INSURGENCY2 )
 	CollectItemSet( m_itemSets[PILLS], "weapon_pain_pills_spawn", false, skipFinale, true );
+#endif
 	CollectItemSet( m_itemSets[PISTOL], "weapon_pistol_spawn", false, skipFinale, true );
 	CollectItemSet( m_itemSets[MAGNUM], "weapon_pistol_magnum_spawn", false, skipFinale, true );
 	CollectItemSet( m_itemSets[MELEE], "weapon_melee_spawn", false, skipFinale, true );
+#if !defined( INSURGENCY2 )
 	CollectItemSet( m_itemSets[ADRENALINE], "weapon_adrenaline_spawn", false, skipFinale, true );
 	CollectItemSet( m_itemSets[DEFIBRILLATOR], "weapon_defibrillator_spawn", false, skipFinale, true );
+#endif
 	CollectItemSet( m_itemSets[AMMO], "weapon_ammo_spawn", false, false, false );
+#if !defined( INSURGENCY2 )
 	CollectItemSet( m_itemSets[UPGRADEPACK], "weapon_upgradepack_*", false, false, false );
 	CollectItemSet( m_itemSets[UPGRADE], "upgrade_*", false, false, false );
+#endif
 	CollectItemSet( m_itemSets[CHAINSAW], "weapon_chainsaw_spawn", false, false, false );
 	CollectItemSet( m_itemSets[GRENADE_LAUNCHER], "weapon_grenade_launcher_spawn", false, false, false );
 	CollectItemSet( m_itemSets[M60], "weapon_rifle_m60_spawn", false, false, false );
@@ -1002,7 +1031,42 @@ void CDirectorItemManager::RestoreRevisit( RevisitMap *map )
 				}
 				continue;
 			}
+#if defined( INSURGENCY2 )
+			const char *pszRestoreName = name;
+			const char *pszForcedUpgrade = NULL;
+			{
+				INSSpawnMappingResult_t insMapping;
+				if ( INS2_MapL4D2Classname( name, insMapping ) )
+				{
+					if ( insMapping.bRemoved )
+						continue;
+					const size_t nNameLen = Q_strlen( name );
+					const bool bIsSpawnerClass = ( nNameLen > 6 && !Q_stricmp( name + nNameLen - 6, "_spawn" ) );
+					if ( !bIsSpawnerClass && insMapping.bMapped && insMapping.pszINSWeaponClass )
+					{
+						pszRestoreName = insMapping.pszINSWeaponClass;
+						pszForcedUpgrade = insMapping.pszForcedUpgrade;
+					}
+				}
+			}
+			CBaseEntity *pCreated = CreateEntityByName( pszRestoreName );
+			CWeaponSpawn *spawn = dynamic_cast< CWeaponSpawn * >( pCreated );
+			if ( !spawn )
+			{
+				CWeaponINSBase *pINSWeapon = pCreated ? ToINSWeapon( pCreated ) : NULL;
+				if ( pINSWeapon )
+				{
+					pINSWeapon->SetAbsOrigin( item.origin );
+					pINSWeapon->SetAbsAngles( item.angles );
+					DispatchSpawn( pINSWeapon );
+					if ( pszForcedUpgrade && pszForcedUpgrade[0] )
+						pINSWeapon->ForceUpgrade( pszForcedUpgrade );
+				}
+				continue;
+			}
+#else
 			CWeaponSpawn *spawn = dynamic_cast< CWeaponSpawn * >( CreateEntityByName( name ) );
+#endif
 			if ( !spawn )
 				continue;
 			if ( director_debug_revisit.GetBool() )
@@ -1068,14 +1132,20 @@ void CDirectorItemManager::PopulateMap()
 	// the native campaign endpoint/flow producer has been integrated.
 	if ( walkableArea <= 0.0f )
 		walkableArea = 1.0f;
+#if !defined( INSURGENCY2 )
 	int desired = CountFromDensity( map->GetParameter( CMapInfo::DEFIBRILLATOR_DENSITY ), walkableArea );
 	if ( ( TerrorGameRules()->IsVersusMode() || TerrorGameRules()->IsScavengeMode() ) && desired >= 1 )
 		desired = 1;
 	int healthItems = PopulateItems( m_itemSets[DEFIBRILLATOR].encounters, desired, 1 );
 	healthItems += PopulateItems( m_itemSets[PILLS].encounters, CountFromDensity( map->GetParameter( CMapInfo::PAIN_PILL_DENSITY ), walkableArea ), 1 );
+#else
+	int healthItems = 0;
+#endif
 	healthItems += PopulateItems( m_itemSets[MOLOTOV].encounters, CountFromDensity( map->GetParameter( CMapInfo::MOLOTOV_DENSITY ), walkableArea ), 1 );
 	healthItems += PopulateItems( m_itemSets[PIPE_BOMB].encounters, CountFromDensity( map->GetParameter( CMapInfo::PIPE_BOMB_DENSITY ), walkableArea ), 1 );
+#if !defined( INSURGENCY2 )
 	healthItems += PopulateItems( m_itemSets[ADRENALINE].encounters, CountFromDensity( map->GetParameter( CMapInfo::ADRENALINE_DENSITY ), walkableArea ), 1 );
+#endif
 	healthItems += PopulateItems( m_itemSets[VOMITJAR].encounters, CountFromDensity( map->GetParameter( CMapInfo::VOMITJAR_DENSITY ), walkableArea ), 1 );
 	PopulateItems( m_itemSets[MELEE].encounters, CountFromDensity( map->GetParameter( CMapInfo::MELEE_WEAPON_DENSITY ), walkableArea ), 1 );
 	PopulateItems( m_itemSets[AMMO].encounters, CountFromDensity( map->GetParameter( CMapInfo::AMMO_DENSITY ), walkableArea ), 1 );
@@ -1083,7 +1153,9 @@ void CDirectorItemManager::PopulateMap()
 	PopulateItems( m_itemSets[GAS_CAN].encounters, CountFromDensity( map->GetParameter( CMapInfo::GAS_CAN_DENSITY ), walkableArea ), 1 );
 	PopulateItems( m_itemSets[PROPANE_TANK].encounters, CountFromDensity( map->GetParameter( CMapInfo::PROPANE_TANK_DENSITY ), walkableArea ), 1 );
 	PopulateItems( m_itemSets[OXYGEN_TANK].encounters, CountFromDensity( map->GetParameter( CMapInfo::OXYGEN_TANK_DENSITY ), walkableArea ), 1 );
+#if !defined( INSURGENCY2 )
 	PopulateItems( m_itemSets[UPGRADEPACK].encounters, CountFromDensity( map->GetParameter( CMapInfo::UPGRADEPACK_DENSITY ), walkableArea ), 1 );
+#endif
 	if ( map->GetParameter( CMapInfo::CONFIGURABLE_WEAPON_DENSITY ) >= 0.0f )
 		PopulateItems( m_itemSets[CONFIGURABLE].encounters, CountFromDensity( map->GetParameter( CMapInfo::CONFIGURABLE_WEAPON_DENSITY ), walkableArea ), 1 );
 	if ( map->GetParameter( CMapInfo::MAGNUM_DENSITY ) >= 0.0f )
@@ -1108,7 +1180,9 @@ void CDirectorItemManager::PopulateMap()
 	PopulateItems( m_itemSets[CHAINSAW].encounters, counts[0], 0 );
 	PopulateItems( m_itemSets[GRENADE_LAUNCHER].encounters, counts[1], 0 );
 	PopulateItems( m_itemSets[M60].encounters, counts[2], 0 );
+#if !defined( INSURGENCY2 )
 	PopulateItems( m_itemSets[UPGRADE].encounters, director_per_map_weapon_upgrade_chance.GetFloat() > RandomFloat( 0.0f, 1.0f ), 0 );
+#endif
 	healthItems += PopulateItems( m_finaleEncounters, map->GetFinaleItemClusterCount(), 0 );
 	L4DGameStats().SetInitialHealthItemCount( healthItems );
 	if ( TerrorGameRules()->IsScavengeMode() || TerrorGameRules()->IsSurvivalMode() )
@@ -1121,6 +1195,7 @@ void CDirectorItemManager::PopulateMap()
 				UTIL_Remove( entity );
 		}
 	}
+#if !defined( INSURGENCY2 )
 	float ratio;
 	if ( !TerrorGameRules()->IsPlayerControlledZombies() &&
 		TheDirector->GetScriptedMode()->QueryOptionBool( "cm_AllowPillConversion", true ) &&
@@ -1129,6 +1204,7 @@ void CDirectorItemManager::PopulateMap()
 		ConvertPillsToKits( ratio );
 		m_healingUpdateTimer.Invalidate();
 	}
+#endif
 }
 #pragma float_control( pop )
 void CDirectorItemManager::FireGameEvent( IGameEvent *event )

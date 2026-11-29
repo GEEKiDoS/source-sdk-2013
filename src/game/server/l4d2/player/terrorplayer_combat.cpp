@@ -151,7 +151,388 @@ private:
 	const CUtlVectorFixed< EHANDLE, 128 > &m_Affected;
 };
 
+#if defined( INSURGENCY2 )
 #pragma float_control( precise, on, push )
+bool CTerrorPlayer::TraceTerrorShove( CBaseCombatWeapon *pWeapon, float flSwingRange, CUtlVectorFixed< EHANDLE, 128 > &affected, int nShoveTargetCount, CountdownTimer &hitSoundTimer, const Vector &direction )
+{
+	CTerrorWeapon *pTerrorWeapon = dynamic_cast< CTerrorWeapon * >( pWeapon );
+	if ( pTerrorWeapon && pTerrorWeapon->m_bStompTarget )
+		return false;
+	CTerrorShoveTraceFilter filter( this, affected );
+	const Vector vecStart = Weapon_ShootPosition();
+	const Vector vecEnd = Weapon_ShootPosition() + direction * flSwingRange;
+	trace_t trace;
+	UTIL_TraceHull( vecStart, vecEnd, Vector( -3.0f, -3.0f, -3.0f ), Vector( 3.0f, 3.0f, 3.0f ),
+		0x4600400B, &filter, &trace );
+	const int showSwings = z_show_swings.GetInt();
+	if ( showSwings != 0 )
+	{
+		if ( showSwings > 1 )
+			NDebugOverlay::SweptBox( vecStart, vecEnd, Vector( -3.0f, -3.0f, -3.0f ), Vector( 3.0f, 3.0f, 3.0f ),
+				vec3_angle, 255, 255, 0, 255, 3.0f );
+		else
+			NDebugOverlay::Line( vecStart, vecEnd, 255, 255, 0, true, 1.0f );
+	}
+	CBaseEntity *pTarget = trace.m_pEnt;
+	if ( !trace.DidHit() || !pTarget )
+		return false;
+	CDisablePredictionFiltering disablePredictionFiltering;
+	CTerrorPlayer *pVictim = pTarget->IsPlayer() ? static_cast< CTerrorPlayer * >( pTarget ) : NULL;
+	if ( pVictim && ( GetTeamNumber() == TEAM_SURVIVOR || GetTeamNumber() == TEAM_L4D1_SURVIVOR ) &&
+		( pTarget->GetTeamNumber() == TEAM_SURVIVOR || pTarget->GetTeamNumber() == TEAM_L4D1_SURVIVOR ) )
+	{
+		bool reject = nShoveTargetCount > 0 && !pVictim->IsTongueVictim() &&
+			!pVictim->IsBeingPounced() && !pVictim->IsPummelVictim() && !pVictim->IsJockeyVictim();
+		if ( !reject && !pTarget->GetGroundEntity() && !pVictim->IsTongueVictim() )
+			reject = true;
+		if ( !reject && pVictim->CanBeRevived() )
+			reject = true;
+		if ( !reject )
+		{
+			Vector toVictim = pTarget->GetAbsOrigin() - GetAbsOrigin();
+			toVictim.z = 0.0f;
+			VectorNormalize( toVictim );
+			Vector forward;
+			EyeVectors( &forward );
+			forward.z = 0.0f;
+			VectorNormalize( forward );
+			if ( z_gun_survivor_shove_dot.GetFloat() > DotProduct( forward, toVictim ) && !pVictim->IsTongueVictim() )
+				reject = true;
+		}
+		if ( reject )
+		{
+			if ( affected.Count() < 128 )
+				affected.AddToTail( pTarget );
+			return false;
+		}
+	}
+	FOR_EACH_VEC( affected, i )
+	{
+		if ( affected[i].Get() == pTarget )
+			return pTerrorWeapon ? pTerrorWeapon->OnSwingHit( trace, direction, false )
+				: OnTerrorShoveHit( pWeapon, affected, hitSoundTimer, trace, direction, false );
+	}
+	if ( affected.Count() < 128 )
+		affected.AddToTail( pTarget );
+	return pTerrorWeapon ? pTerrorWeapon->OnSwingHit( trace, direction, true )
+		: OnTerrorShoveHit( pWeapon, affected, hitSoundTimer, trace, direction, true );
+}
+
+bool CTerrorPlayer::OnTerrorShoveHit( CBaseCombatWeapon *pWeapon, CUtlVectorFixed< EHANDLE, 128 > &affected, CountdownTimer &hitSoundTimer, trace_t &trace, const Vector &direction, bool bNewHit )
+{
+	if ( !bNewHit )
+		return false;
+	CBaseEntity *pTarget = trace.m_pEnt;
+	if ( !pTarget )
+		return false;
+	CTerrorPlayer *pPlayer = this;
+	CTerrorPlayer *pVictim = pTarget->IsPlayer() ? static_cast< CTerrorPlayer * >( pTarget ) : NULL;
+
+	const int allowBash = TheDirector->GetScriptedMode()->AllowBash( pPlayer, pTarget );
+	if ( allowBash == 2 )
+		return false;
+	const bool bashHandled = allowBash == 1;
+
+	if ( pVictim && ( pPlayer->GetTeamNumber() == TEAM_SURVIVOR || pPlayer->GetTeamNumber() == TEAM_L4D1_SURVIVOR ) &&
+		pPlayer->GetTeamNumber() == pTarget->GetTeamNumber() )
+	{
+		if ( pVictim->IsTongueVictim() && pVictim->GetTongueOwner() )
+		{
+			if ( ( !TerrorGameRules()->IsPlayerControlledZombies() && !TerrorGameRules()->IsSurvivalMode() ) ||
+				( pVictim->m_tongueOwner.Get() && !pVictim->m_isHangingFromTongue &&
+					static_cast< double >( gpGlobals->curtime ) - static_cast< double >( pVictim->m_tongueVictimTimer.GetStartTime() ) > 1.0 ) ||
+				pVictim->m_isHangingFromTongue )
+			{
+				IGameEvent *event = gameeventmanager->CreateEvent( pVictim->m_isHangingFromTongue ? "choke_stopped" : "tongue_pull_stopped" );
+				if ( event )
+				{
+					event->SetInt( "userid", pPlayer->GetUserID() );
+					event->SetInt( "victim", pVictim->GetUserID() );
+					CTerrorPlayer *eventTongueOwner = pVictim->GetTongueOwner();
+					event->SetInt( "smoker", eventTongueOwner ? eventTongueOwner->GetUserID() : 0 );
+					event->SetInt( "release_type", 2 );
+					gameeventmanager->FireEvent( event );
+				}
+				CTerrorPlayer *debugTongueOwner = pVictim->GetTongueOwner();
+				if ( debugTongueOwner )
+				{
+					CTongue *tongue = dynamic_cast< CTongue * >( debugTongueOwner->GetCustomAbility() );
+					if ( tongue )
+						static_cast< CBaseAbility * >( tongue )->DebugVictim( pVictim, "Tongue letting go for a melee." );
+				}
+				CTerrorPlayer *releaseTongueOwner = pVictim->GetTongueOwner();
+				if ( releaseTongueOwner )
+					releaseTongueOwner->ReleaseTongue( false );
+			}
+		}
+		else
+		{
+			CTerrorPlayer *pinner;
+			bool recursiveHit = true;
+			if ( pVictim->IsBeingPounced() )
+				pinner = pVictim->GetPounceAttacker();
+			else if ( pVictim->IsPummelVictim() )
+				pinner = static_cast< CTerrorPlayer * >( pVictim->m_pummelAttacker.Get() );
+			else
+			{
+				pinner = NULL;
+				recursiveHit = false;
+			}
+			if ( recursiveHit )
+			{
+				if ( affected.Count() < 128 )
+					affected.AddToTail( pinner );
+				CBaseEntity *originalTarget = pTarget;
+				trace.m_pEnt = pinner;
+				OnTerrorShoveHit( pWeapon, affected, hitSoundTimer, trace, direction, true );
+				trace.m_pEnt = originalTarget;
+				pTarget = originalTarget;
+			}
+		}
+	}
+
+	if ( !z_gun_survivor_friend_push.GetBool() && pPlayer->GetTeamNumber() == TEAM_SURVIVOR &&
+		pPlayer->GetTeamNumber() == pTarget->GetTeamNumber() )
+		return false;
+	if ( pVictim && ( pVictim->IsInvulnerable() || pVictim->IsPerformingUseAction( 0 ) || pVictim->m_reviveTarget.Get() ) )
+		return false;
+	if ( TerrorGameRules()->IsPlayerControlledZombies() &&
+		( pPlayer->GetTeamNumber() == TEAM_SURVIVOR || pPlayer->GetTeamNumber() == TEAM_L4D1_SURVIVOR ) &&
+		pVictim && pVictim->GetTeamNumber() == TEAM_INFECTED && pVictim->GetZombieClass() == 3 )
+	{
+		bool lookingTowards;
+		if ( pVictim->m_isAttemptingToPounce )
+		{
+			const float cosine = static_cast< float >( cos( static_cast< double >( versus_shove_hunter_fov_pouncing.GetFloat() ) * static_cast< double >( 0.5f ) *
+				static_cast< double >( 0.017453292f ) ) );
+			lookingTowards = pPlayer->IsLookingTowards( pVictim, cosine );
+		}
+		else
+		{
+			const float cosine = static_cast< float >( cos( static_cast< double >( versus_shove_hunter_fov.GetFloat() ) * static_cast< double >( 0.5f ) *
+				static_cast< double >( 0.017453292f ) ) );
+			lookingTowards = pPlayer->IsLookingTowards( pVictim->WorldSpaceCenter(), cosine );
+		}
+		if ( !lookingTowards )
+			return false;
+	}
+
+	Vector normalizedDirection( direction.x, direction.y, direction.z > 0.1f ? direction.z : 0.1f );
+	VectorNormalize( normalizedDirection );
+	Vector shoveForce = normalizedDirection * z_gun_force.GetFloat();
+	bool applyShoveForce = true;
+	if ( pVictim )
+	{
+		if ( pVictim->GetTeamNumber() == TEAM_INFECTED &&
+			( pVictim->GetZombieClass() == 8 || pVictim->GetZombieClass() == 7 || !pVictim->CanBeShoved( pPlayer ) ) )
+		{
+			shoveForce = vec3_origin;
+			applyShoveForce = false;
+		}
+		IGameEvent *event = gameeventmanager->CreateEvent( "player_shoved" );
+		if ( event )
+		{
+			event->SetInt( "userid", pVictim->GetUserID() );
+			event->SetInt( "attacker", pPlayer->GetUserID() );
+			gameeventmanager->FireEvent( event );
+		}
+	}
+	else
+	{
+		IGameEvent *event = gameeventmanager->CreateEvent( "entity_shoved" );
+		if ( event )
+		{
+			event->SetInt( "entityid", pTarget->entindex() );
+			event->SetInt( "attacker", pPlayer->GetUserID() );
+			gameeventmanager->FireEvent( event );
+		}
+	}
+
+	const Vector hitPosition = trace.endpos;
+	if ( pVictim )
+	{
+		if ( !pVictim->IsStaggering() )
+			pTarget->SetAbsVelocity( vec3_origin );
+		Vector hitDirection = direction;
+		if ( ( pPlayer->GetTeamNumber() == TEAM_SURVIVOR || pPlayer->GetTeamNumber() == TEAM_L4D1_SURVIVOR ) &&
+			( pTarget->GetTeamNumber() == TEAM_SURVIVOR || pTarget->GetTeamNumber() == TEAM_L4D1_SURVIVOR ) )
+		{
+			pPlayer->EyeVectors( &hitDirection );
+			VectorNormalize( hitDirection );
+			const float force = z_gun_survivor_force.GetFloat();
+			shoveForce.Init( force * hitDirection.x, force * hitDirection.y,
+				force * ( hitDirection.z > 0.1f ? hitDirection.z : 0.1f ) );
+			if ( hitSoundTimer.IsElapsed() )
+			{
+				pPlayer->EmitSound( "Weapon.HitSurvivor" );
+				hitSoundTimer.Start( survivor_hitsound_interval_timer.GetFloat() );
+			}
+		}
+		else if ( ( pPlayer->GetTeamNumber() == TEAM_SURVIVOR || pPlayer->GetTeamNumber() == TEAM_L4D1_SURVIVOR ) &&
+			pVictim->GetTeamNumber() == TEAM_INFECTED && pVictim->GetZombieClass() == 2 )
+		{
+			pPlayer->EyeVectors( &hitDirection );
+			VectorNormalize( hitDirection );
+			const float force = z_gun_force.GetFloat();
+			shoveForce.Init( force * hitDirection.x, force * hitDirection.y,
+				force * ( hitDirection.z > 0.1f ? hitDirection.z : 0.1f ) );
+			if ( hitSoundTimer.IsElapsed() )
+			{
+				pPlayer->EmitSound( "Weapon.HitBoomer" );
+				hitSoundTimer.Start( survivor_hitsound_interval_timer.GetFloat() );
+			}
+		}
+		else if ( hitSoundTimer.IsElapsed() )
+		{
+			pPlayer->EmitSound( "Weapon.HitInfected" );
+			hitSoundTimer.Start( survivor_hitsound_interval_timer.GetFloat() );
+		}
+
+		const Vector initialForce = shoveForce * 3.0f;
+		CTakeDamageInfo damage( pPlayer, pPlayer, initialForce, hitPosition, 0.0f, 0x80 );
+		CalculateMeleeDamageForce( &damage, hitDirection, pPlayer->Weapon_ShootPosition(), 1.0f );
+		if ( applyShoveForce && pPlayer->GetTeamNumber() != pTarget->GetTeamNumber() )
+		{
+			if ( pVictim->GetTeamNumber() == TEAM_INFECTED && pVictim->GetZombieClass() == 3 && pVictim->IsPouncing() )
+			{
+				IGameEvent *event = gameeventmanager->CreateEvent( "pounce_stopped" );
+				if ( event )
+				{
+					event->SetInt( "userid", pPlayer->GetUserID() );
+					event->SetInt( "victim", pVictim->GetPounceVictim()->GetUserID() );
+					gameeventmanager->FireEvent( event );
+				}
+				if ( z_zombie_knockoff_death.GetBool() )
+				{
+					damage.SetDamage( 500.0f );
+					CalculateMeleeDamageForce( &damage, hitDirection, pPlayer->Weapon_ShootPosition(), 1.0f );
+				}
+			}
+			else
+			{
+				CTerrorPlayer *tongueVictim = static_cast< CTerrorPlayer * >( pVictim->m_tongueVictim.Get() );
+				if ( tongueVictim )
+				{
+					IGameEvent *event = gameeventmanager->CreateEvent( tongueVictim->m_isHangingFromTongue ? "choke_stopped" : "tongue_pull_stopped" );
+					if ( event )
+					{
+						event->SetInt( "userid", pPlayer->GetUserID() );
+						event->SetInt( "victim", tongueVictim->GetUserID() );
+						event->SetInt( "smoker", pVictim->GetUserID() );
+						event->SetInt( "release_type", 1 );
+						gameeventmanager->FireEvent( event );
+					}
+				}
+				pVictim->Bash( z_gun_stun_duration.GetFloat() );
+			}
+		}
+		if ( damage.GetDamage() >= 1.0f && !bashHandled )
+		{
+			ClearMultiDamage();
+			pTarget->DispatchTraceAttack( damage, hitDirection, &trace );
+			ApplyMultiDamage();
+		}
+		const bool nearlyZero = shoveForce.x > -0.01f && shoveForce.x < 0.01f &&
+			shoveForce.y > -0.01f && shoveForce.y < 0.01f && shoveForce.z > -0.01f && shoveForce.z < 0.01f;
+		if ( !nearlyZero )
+		{
+			if ( pVictim->GetTeamNumber() == TEAM_INFECTED )
+				pVictim->MeleeRepel( pPlayer, shoveForce );
+			else if ( !pVictim->IsBeingPounced() && !pVictim->IsPummelVictim() && !pVictim->IsInvulnerable() &&
+				!pVictim->CanBeRevived() && !pVictim->IsKnockedDown() )
+			{
+				if ( pVictim->IsJockeyVictim() )
+					static_cast< CTerrorPlayer * >( pVictim->m_jockeyAttacker.Get() )->MeleeRepel( pPlayer, shoveForce );
+				else
+				{
+					const float pitch = RandomFloat( survivor_team_hit_pitch_min.GetFloat(), survivor_team_hit_pitch_max.GetFloat() );
+					const float yaw = RandomFloat( survivor_team_hit_yaw_min.GetFloat(), survivor_team_hit_yaw_max.GetFloat() );
+					pVictim->SetPunchAngle( QAngle( pitch, yaw, 0.0f ) );
+					pVictim->DoTerrorAnimationEvent( pVictim->GetDamageAnimationEvent( damage ), 0 );
+					if ( survivor_shove_teammates.GetBool() )
+					{
+						pVictim->SetShoveForce( shoveForce );
+						pVictim->SetLaunchSource( pPlayer );
+					}
+				}
+			}
+		}
+		INextBot *bot = dynamic_cast< INextBot * >( pTarget );
+		if ( bot )
+			bot->OnShoved( pPlayer );
+		return false;
+	}
+
+	INextBot *bot = dynamic_cast< INextBot * >( pTarget );
+	if ( bot )
+	{
+		Infected *infected = pTarget->MyInfectedPointer();
+		if ( infected )
+			infected->SetShoveImmune( bashHandled );
+		bot->OnShoved( pPlayer );
+		if ( infected )
+			infected->SetShoveImmune( false );
+		if ( !hitSoundTimer.IsElapsed() )
+			return false;
+		CBaseCombatCharacter *botEntity = bot->GetEntity();
+		if ( botEntity->GetGender() == 16 )
+		{
+			pPlayer->EmitSound( "Weapon.HitClown" );
+			IGameEvent *event = gameeventmanager->CreateEvent( "punched_clown" );
+			if ( event )
+			{
+				event->SetInt( "userid", pPlayer->GetUserID() );
+				gameeventmanager->FireEvent( event );
+				hitSoundTimer.Start( survivor_hitsound_interval_timer.GetFloat() );
+				return false;
+			}
+		}
+		else
+			pPlayer->EmitSound( "Weapon.HitInfected" );
+		hitSoundTimer.Start( survivor_hitsound_interval_timer.GetFloat() );
+		return false;
+	}
+
+	const Vector initialForce = shoveForce * 3.0f;
+	CTakeDamageInfo damage( pPlayer, pPlayer, initialForce, hitPosition, z_gun_damage.GetFloat(), 0x80 );
+	CalculateMeleeDamageForce( &damage, direction, pPlayer->Weapon_ShootPosition(), 1.0f );
+	if ( pTarget->IsWorld() )
+	{
+		if ( hitSoundTimer.IsElapsed() )
+		{
+			pPlayer->EmitSound( "Weapon.HitWorld" );
+			hitSoundTimer.Start( survivor_hitsound_interval_timer.GetFloat() );
+		}
+		return false;
+	}
+	if ( pTarget->GetNonShadowMass() > 400.0f ||
+		( !TerrorGameRules()->IsRoundInProgress() && TerrorGameRules()->IsSurvivalMode() ) )
+	{
+		damage.AddDamageType( 0x800 );
+		damage.SetDamageForce( damage.GetDamageForce() * 0.0f );
+		normalizedDirection = vec3_origin;
+	}
+	if ( !bashHandled )
+	{
+		ClearMultiDamage();
+		pTarget->DispatchTraceAttack( damage, direction, &trace );
+		ApplyMultiDamage();
+	}
+	if ( pTarget->GetMoveType() != MOVETYPE_NONE && pTarget->GetMoveType() != MOVETYPE_PUSH &&
+		!pTarget->ClassMatches( "func_*" ) && !pTarget->ClassMatches( "prop_door*" ) )
+		pTarget->ApplyAbsVelocityImpulse( normalizedDirection * z_gun_physics_force.GetFloat() );
+	return false;
+}
+#pragma float_control( pop )
+#endif
+
+#pragma float_control( precise, on, push )
+#if defined( INSURGENCY2 )
+bool CTerrorPlayer::TraceTerrorShove( CTerrorWeapon *pWeapon, const Vector &direction )
+{
+	return TraceTerrorShove( pWeapon, pWeapon->m_flSwingRange, pWeapon->m_swingAffectedEntities, pWeapon->m_nShoveTargetCount, pWeapon->m_hitSoundTimer, direction );
+}
+#else
 bool CTerrorPlayer::TraceTerrorShove( CTerrorWeapon *pWeapon, const Vector &direction )
 {
 	if ( pWeapon->m_bStompTarget )
@@ -213,6 +594,7 @@ bool CTerrorPlayer::TraceTerrorShove( CTerrorWeapon *pWeapon, const Vector &dire
 		pWeapon->m_swingAffectedEntities.AddToTail( pTarget );
 	return pWeapon->OnSwingHit( trace, direction, true );
 }
+#endif
 #pragma float_control( pop )
 
 void CTerrorWeapon::OnSwingEnd( bool bHitAny )
@@ -559,7 +941,11 @@ bool CTerrorWeapon::OnSwingHit( trace_t &trace, const Vector &direction, bool bN
 void CTerrorPlayer::InputRemoveWeaponUpgrades( inputdata_t &inputdata )
 {
 	// S2FD390: one primary-slot query and the genuine weapon virtual.
+#if defined( INSURGENCY2 )
+	CTerrorWeapon *weapon = dynamic_cast< CTerrorWeapon * >( Weapon_GetSlot( 0 ) );
+#else
 	CTerrorWeapon *weapon = static_cast< CTerrorWeapon * >( Weapon_GetSlot( 0 ) );
+#endif
 	if ( weapon )
 		weapon->RemoveAllUpgrades();
 }

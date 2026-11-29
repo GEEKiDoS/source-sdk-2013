@@ -17,6 +17,9 @@
 #include "l4d2/weapons/terror_gun.h"
 #include "l4d2/weapons/upgrade_item.h"
 #include "ammodef.h"
+#if defined( INSURGENCY2 )
+#include "ins2/ins_weapon_entity.h"
+#endif
 #include "tier0/memdbgon.h"
 
 extern ConVar sb_perf_crawl;
@@ -222,6 +225,63 @@ ActionResult< SurvivorBot > SurvivorBot::TryReviveFriends()
 	return ActionResult< SurvivorBot >();
 }
 
+#if defined( INSURGENCY2 )
+static int GetINSWeaponScavengeID( CWeaponINSBase *ins )
+{
+	const INSWeaponDef_t *def = ins ? ins->GetINSDef() : NULL;
+	if ( !def )
+		return TERROR_WEAPON_NONE;
+	const char *cls = def->weaponClass.Get();
+	if ( !Q_stricmp( cls, "rifle_automatic_fire" ) || !Q_stricmp( cls, "rifle_controlled_fire" ) ) return TERROR_WEAPON_RIFLE;
+	if ( !Q_stricmp( cls, "lmg" ) ) return TERROR_WEAPON_RIFLE_M60;
+	if ( !Q_stricmp( cls, "smg" ) ) return TERROR_WEAPON_SMG;
+	if ( !Q_stricmp( cls, "shotgun" ) ) return TERROR_WEAPON_PUMPSHOTGUN;
+	if ( !Q_stricmp( cls, "sniper_rifle" ) ) return TERROR_WEAPON_HUNTING_RIFLE;
+	if ( !Q_stricmp( cls, "pistol" ) ) return TERROR_WEAPON_PISTOL;
+	if ( !Q_stricmp( cls, "melee" ) ) return TERROR_WEAPON_MELEE;
+	if ( !Q_stricmp( cls, "launcher" ) ) return TERROR_WEAPON_GRENADE_LAUNCHER;
+	if ( !Q_stricmp( cls, "grenade_incendiary" ) ) return TERROR_WEAPON_MOLOTOV;
+	if ( !Q_stricmp( cls, "grenade_frag" ) ) return TERROR_WEAPON_PIPE_BOMB;
+	if ( !Q_stricmp( cls, "grenade_smoke" ) ) return TERROR_WEAPON_VOMITJAR;
+	return TERROR_WEAPON_NONE;
+}
+
+static bool HasPrimaryTier( SurvivorBot *me, int tier )
+{
+	CBaseCombatWeapon *slot0 = me->Weapon_GetSlot( 0 );
+	if ( CWeaponINSBase *ins = ToINSWeapon( slot0 ) )
+	{
+		const INSWeaponDef_t *def = ins->GetINSDef();
+		if ( !def )
+			return false;
+		const char *cls = def->weaponClass.Get();
+		const bool isTier2 = !Q_stricmp( cls, "rifle_automatic_fire" ) || !Q_stricmp( cls, "rifle_controlled_fire" ) ||
+			!Q_stricmp( cls, "lmg" ) || !Q_stricmp( cls, "sniper_rifle" );
+		return ( tier == 2 ) ? isTier2 : !isTier2;
+	}
+	CWeaponCSBase *weapon = dynamic_cast< CWeaponCSBase * >( slot0 );
+	return weapon && weapon->GetTerrorWpnData().m_iTier == tier;
+}
+
+static bool HasPrimaryType( SurvivorBot *me, TerrorWeaponType_t type )
+{
+	CBaseCombatWeapon *slot0 = me->Weapon_GetSlot( 0 );
+	if ( CWeaponINSBase *ins = ToINSWeapon( slot0 ) )
+	{
+		const INSWeaponDef_t *def = ins->GetINSDef();
+		if ( !def )
+			return false;
+		const char *cls = def->weaponClass.Get();
+		if ( type == TERROR_WEAPONTYPE_SHOTGUN ) return !Q_stricmp( cls, "shotgun" );
+		if ( type == TERROR_WEAPONTYPE_SNIPER_RIFLE ) return !Q_stricmp( cls, "sniper_rifle" );
+		if ( type == TERROR_WEAPONTYPE_RIFLE ) return !Q_stricmp( cls, "rifle_automatic_fire" ) || !Q_stricmp( cls, "rifle_controlled_fire" ) || !Q_stricmp( cls, "lmg" );
+		if ( type == TERROR_WEAPONTYPE_SMG ) return !Q_stricmp( cls, "smg" );
+		return false;
+	}
+	CWeaponCSBase *weapon = dynamic_cast< CWeaponCSBase * >( slot0 );
+	return weapon && weapon->GetTerrorWpnData().m_WeaponType == type;
+}
+#else
 static bool HasPrimaryTier( SurvivorBot *me, int tier )
 {
 	CWeaponCSBase *weapon = dynamic_cast< CWeaponCSBase * >( me->Weapon_GetSlot( 0 ) );
@@ -233,6 +293,7 @@ static bool HasPrimaryType( SurvivorBot *me, TerrorWeaponType_t type )
 	CWeaponCSBase *weapon = dynamic_cast< CWeaponCSBase * >( me->Weapon_GetSlot( 0 ) );
 	return weapon && weapon->GetTerrorWpnData().m_WeaponType == type;
 }
+#endif
 
 // S:3A4660. The preference is a survivor-character rule, not a weapon score.
 static bool IsPreferredPrimary( SurvivorBot *me, const CTerrorWeaponInfo &info )
@@ -347,6 +408,11 @@ static bool WantsScavengeItem( SurvivorBot *me, CBaseEntity *entity, int weaponI
 	}
 	else if ( info && info->m_WeaponType == TERROR_WEAPONTYPE_PISTOL )
 	{
+#if defined( INSURGENCY2 )
+		// INS2 sidearms do not dual-wield; skip pistol pickups if secondary slot already holds an INS2 weapon.
+		if ( ToINSWeapon( me->Weapon_GetSlot( 1 ) ) )
+			return false;
+#endif
 		CTerrorGun *secondary = dynamic_cast< CTerrorGun * >( me->Weapon_GetSlot( 1 ) );
 		if ( secondary && ( secondary->IsDualWielding() || !secondary->CanDualWield() ) )
 			return false;
@@ -358,12 +424,42 @@ static bool WantsScavengeItem( SurvivorBot *me, CBaseEntity *entity, int weaponI
 	}
 	else if ( weaponID == 54 )
 	{
+#if defined( INSURGENCY2 )
+		bool bNeedsRefill = me->GetHealth() < (int)( (float)me->GetMaxHealth() * 0.75f );
+		if ( !bNeedsRefill )
+		{
+			for ( int i = 0; i < MAX_WEAPONS; ++i )
+			{
+				CWeaponINSBase *ins = ToINSWeapon( me->GetWeapon( i ) );
+				if ( !ins ) continue;
+				const INSWeaponDef_t *def = ins->GetINSDef();
+				if ( !def || def->nClipMaxRounds <= 0 ) continue;
+				const int maxRounds = def->nClipMaxRounds * MAX( def->nClipDefault, 1 );
+				const int curRounds = ins->GetClipRounds() + ins->GetReserveMagCount() * def->nClipMaxRounds;
+				if ( (float)curRounds <= (float)maxRounds * 0.8f )
+				{
+					bNeedsRefill = true;
+					break;
+				}
+			}
+		}
+		if ( !bNeedsRefill )
+		{
+			CBaseCombatWeapon *primary = me->Weapon_GetSlot( 0 );
+			if ( !primary || ToINSWeapon( primary ) || !primary->UsesPrimaryAmmo() )
+				return false;
+			int maxCarry = GetAmmoDef()->MaxCarry( primary->GetPrimaryAmmoType(), me );
+			if ( (float)me->GetAmmoCount( primary->GetPrimaryAmmoType() ) > (float)maxCarry * 0.8f || maxCarry <= 0 )
+				return false;
+		}
+#else
 		CBaseCombatWeapon *primary = me->Weapon_GetSlot( 0 );
 		if ( !primary || !primary->UsesPrimaryAmmo() )
 			return false;
 		int maxCarry = GetAmmoDef()->MaxCarry( primary->GetPrimaryAmmoType(), me );
 		if ( (float)me->GetAmmoCount( primary->GetPrimaryAmmoType() ) > (float)maxCarry * 0.8f || maxCarry <= 0 )
 			return false;
+#endif
 	}
 	else if ( weaponID == 55 )
 	{
@@ -389,6 +485,29 @@ static bool WantsScavengeItem( SurvivorBot *me, CBaseEntity *entity, int weaponI
 		if ( weapon->GetPreviousOwner() )
 			return false;
 	}
+#if defined( INSURGENCY2 )
+	if ( CWeaponINSBase *insCand = ToINSWeapon( entity->MyCombatWeaponPointer() ) )
+	{
+		if ( !insCand->HasAnyAmmo() )
+			return false;
+		const int candSlot = insCand->GetSlot();
+		if ( candSlot == 0 && me->Weapon_GetSlot( 0 ) )
+		{
+			const INSWeaponDef_t *def = insCand->GetINSDef();
+			if ( def && def->nClipMaxRounds > 0 )
+			{
+				const int maxRounds = def->nClipMaxRounds * MAX( def->nClipDefault, 1 );
+				const int curRounds = insCand->GetClipRounds() + insCand->GetReserveMagCount() * def->nClipMaxRounds;
+				if ( curRounds < maxRounds / 4 )
+					return false;
+			}
+		}
+		else if ( ( candSlot == 1 || candSlot == 2 ) && me->Weapon_GetSlot( candSlot ) )
+		{
+			return false;
+		}
+	}
+#endif
 	CNavArea *area = TheNavMesh->GetNearestNavArea( entity, GETNAVAREA_CHECK_LOS, 250.0f );
 	return ( !area || ( !area->IsDamaging() && !area->IsBlocked( TEAM_SURVIVOR, false ) ) ) && me->IsReachable( entity );
 }
@@ -421,11 +540,25 @@ CBaseEntity *FindScavengeItem( SurvivorBot *me, float range )
 	candidates.EnsureCapacity( candidates.Count() + weaponCount );
 	for ( int i = 0; i < weaponCount; ++i )
 	{
+#if defined( INSURGENCY2 )
+		int candWeaponID = TERROR_WEAPON_NONE;
+		if ( CWeaponINSBase *ins = ToINSWeapon( weapons[i] ) )
+			candWeaponID = GetINSWeaponScavengeID( ins );
+		else if ( CTerrorWeapon *weapon = dynamic_cast< CTerrorWeapon * >( weapons[i] ) )
+			candWeaponID = weapon->GetWeaponID();
+		if ( candWeaponID == TERROR_WEAPON_NONE )
+			continue;
+		SurvivorScavengeCandidate candidate = { weapons[i], candWeaponID };
+		candidates.AddToTail( candidate );
+		if ( candidate.weaponID == 12 || candidate.weaponID == 23 || candidate.weaponID == 15 )
+			TheDirector->GetItemManager()->GetItemNavArea( weapons[i] );
+#else
 		CTerrorWeapon *weapon = static_cast< CTerrorWeapon * >( weapons[i] );
 		SurvivorScavengeCandidate candidate = { weapon, weapon->GetWeaponID() };
 		candidates.AddToTail( candidate );
 		if ( candidate.weaponID == 12 || candidate.weaponID == 23 || candidate.weaponID == 15 )
 			TheDirector->GetItemManager()->GetItemNavArea( weapon );
+#endif
 	}
 
 	CBaseEntity *best = NULL;

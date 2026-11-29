@@ -13,6 +13,9 @@
 #include "functorutils.h"
 #include "team.h"
 #include <xmmintrin.h>
+#if defined( INSURGENCY2 )
+#include "ins2/ins_weapon_entity.h"
+#endif
 #include "tier0/memdbgon.h"
 
 static ConVar survivor_fog_vocalize_percent( "survivor_fog_vocalize_percent", ".23", 0x00004004,
@@ -127,6 +130,10 @@ void CTerrorPlayer::ModifyOrAppendCriteria( AI_CriteriaSet &criteria )
 		CTerrorWeapon *weapon = dynamic_cast< CTerrorWeapon * >( GetActiveWeapon() );
 		if ( weapon )
 			criteria.AppendCriteria( "ActiveWeapon", GetTerrorWeaponInfo( weapon->GetWeaponID() )->m_szResponseRulesName );
+#if defined( INSURGENCY2 )
+		else if ( CWeaponINSBase *insWeapon = ToINSWeapon( GetActiveWeapon() ) )
+			criteria.AppendCriteria( "ActiveWeapon", insWeapon->GetINSDef() ? insWeapon->GetINSDef()->name.Get() : insWeapon->GetClassname() );
+#endif
 
 		TerrorNavArea *area = ToTerrorNavArea( GetLastKnownArea() );
 		bool battlefield = area && area->HasSpawnAttributes( TERROR_NAV_BATTLEFIELD );

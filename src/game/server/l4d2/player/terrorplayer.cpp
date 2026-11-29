@@ -68,6 +68,10 @@
 #endif
 #include "l4d2/player/terrorplayer_console_server_cvars.inc"
 #include "tier0/icommandline.h"
+#if defined( INSURGENCY2 )
+#include "ins2/ins_player_shared.h"
+#include "ins2/ins_spawn_mapping.h"
+#endif
 #include "tier0/memdbgon.h"
 
 namespace
@@ -375,6 +379,19 @@ IMPLEMENT_SERVERCLASS_ST( CTerrorPlayer, DT_TerrorPlayer )
 	SendPropEHandle( SENDINFO( m_lookatPlayer ) ),
 	SendPropBool( SENDINFO( m_bSurvivorGlowEnabled ) ),
 	SendPropBool( SENDINFO( m_bSurvivorPositionHidingWeapons ) ),
+#if defined( INSURGENCY2 )
+	SendPropInt( SENDINFO( m_iINSStance ), 2, SPROP_UNSIGNED ),
+	SendPropInt( SENDINFO( m_iINSPlayerFlags ), 16, SPROP_UNSIGNED ),
+	SendPropInt( SENDINFO( m_nINSButtonsLast ), 32, SPROP_UNSIGNED ),
+	SendPropFloat( SENDINFO( m_flINSCarryWeight ), 0, SPROP_NOSCALE ),
+	SendPropFloat( SENDINFO( m_flINSStamina ), 0, SPROP_NOSCALE ),
+	SendPropFloat( SENDINFO( m_flINSLean ), 0, SPROP_NOSCALE ),
+	SendPropFloat( SENDINFO( m_flINSSprintTime ), 0, SPROP_NOSCALE ),
+	SendPropFloat( SENDINFO( m_flINSFinishSprintTime ), 0, SPROP_NOSCALE ),
+	SendPropFloat( SENDINFO( m_flINSSlideTime ), 0, SPROP_NOSCALE ),
+	SendPropInt( SENDINFO( m_nINSVictimActivity ), 12, 0 ),
+	SendPropFloat( SENDINFO( m_flINSVictimActivityStart ), 0, SPROP_NOSCALE ),
+#endif
 END_SEND_TABLE()
 
 BEGIN_DATADESC( CTerrorPlayer )
@@ -405,7 +422,23 @@ CTerrorPlayer::CTerrorPlayer()
 	CTerrorPlayerAnimState *state;
 	{
 		CMDLCacheCriticalSection cacheLock( mdlcache );
+#if defined( INSURGENCY2 )
+		extern CTerrorPlayerAnimState *CreateINS2PlayerAnimState( CTerrorPlayer *pPlayer );
+		state = CreateINS2PlayerAnimState( this );
+		m_iINSStance = 0;
+		m_iINSPlayerFlags = 0;
+		m_nINSButtonsLast = 0;
+		m_flINSCarryWeight = 0.0f;
+		m_flINSStamina = 0.0f;
+		m_flINSLean = 0.0f;
+		m_flINSSprintTime = 0.0f;
+		m_flINSFinishSprintTime = 0.0f;
+		m_flINSSlideTime = 0.0f;
+		m_nINSVictimActivity = -1;
+		m_flINSVictimActivityStart = 0.0f;
+#else
 		state = new CTerrorPlayerAnimState( this );
+#endif
 	}
 	m_PlayerAnimState = state;
 	m_vecSpeechEyeVelocity.Init( 0.0f, 0.0f, 0.0f );
@@ -1296,6 +1329,23 @@ void CTerrorPlayer::Spawn()
 	CTerrorExpresser *expresser = static_cast< CTerrorExpresser * >( GetMultiplayerExpresser() );
 	if ( expresser )
 		expresser->GetSurvivorSpeech()->ResetScenarioJoin(); // Final S3290A8, same nullable owner.
+#if defined( INSURGENCY2 )
+	// L4I2 §4 M3/M6: reset shared INS2 state and equip default Security coop gear for survivor spawns
+	// (CINSPlayer::Spawn S:0x180349A70 -> GiveGear S:0x18033F1D0 -> SetCarryWeight S:0x180349500).
+	if ( GetTeamNumber() == TEAM_SURVIVOR || GetTeamNumber() == TEAM_L4D1_SURVIVOR )
+	{
+		INS2_ResetPlayerShared( this );
+		if ( CINSPlayerShared *pINSShared = INS2_GetPlayerShared( this ) )
+		{
+			const char *pszDefaultGear[4] = {};
+			int nGearCount = 0;
+			INS2_GetDefaultGearForSurvivor( GetSurvivorCharacter(), pszDefaultGear, ARRAYSIZE( pszDefaultGear ), nGearCount );
+			for ( int g = 0; g < nGearCount; ++g )
+				pINSShared->EquipGear( pszDefaultGear[g] );
+			pINSShared->SetStamina( pINSShared->GetMaxStamina() );
+		}
+	}
+#endif
 	// VProf closes first, then the captured-pointer MDLCache lock.
 }
 
@@ -1973,7 +2023,11 @@ bool CTerrorPlayer::ClientCommand( const CCommand &args )
 	{
 		if ( sv_cheats->GetBool() && GetActiveWeapon() )
 		{
+#if defined( INSURGENCY2 )
+			CTerrorWeapon *weapon = dynamic_cast< CTerrorWeapon * >( GetActiveWeapon() );
+#else
 			CTerrorWeapon *weapon = static_cast< CTerrorWeapon * >( GetActiveWeapon() );
+#endif
 			if ( weapon ) weapon->SuppressHelpingHand( 0.0f );
 		}
 		return true;
@@ -2489,7 +2543,17 @@ void CTerrorPlayer::UpdateAddonBits()
 			continue;
 		}
 
+#if defined( INSURGENCY2 )
+		CWeaponCSBase *csWeapon = dynamic_cast< CWeaponCSBase * >( weapon );
+		if ( !csWeapon )
+		{
+			m_AddonModelWeaponIDs.Set( slot, 0 );
+			continue;
+		}
+		const int weaponID = csWeapon->GetWeaponID();
+#else
 		const int weaponID = static_cast< CWeaponCSBase * >( weapon )->GetWeaponID();
+#endif
 		if ( weaponID == TERROR_WEAPON_MELEE )
 		{
 			CTerrorMeleeWeapon *melee = dynamic_cast< CTerrorMeleeWeapon * >( weapon );
@@ -2511,8 +2575,14 @@ void CTerrorPlayer::UpdateAddonBits()
 		m_AddonModelWeaponIDs.Set( 3, 0 );
 	}
 
+#if defined( INSURGENCY2 )
+	CWeaponCSBase *activeCS = dynamic_cast< CWeaponCSBase * >( active );
+	if ( activeCS && activeCS->GetWeaponID() == TERROR_WEAPON_DEFIBRILLATOR )
+		addonBits |= 0x40;
+#else
 	if ( active && static_cast< CWeaponCSBase * >( active )->GetWeaponID() == TERROR_WEAPON_DEFIBRILLATOR )
 		addonBits |= 0x40;
+#endif
 	m_iAddonBits = static_cast< int >( addonBits );
 }
 
@@ -2709,7 +2779,11 @@ void CTerrorPlayer::UpdateTankBump()
 	if ( velocity.x > -0.01f && velocity.x < 0.01f && velocity.y > -0.01f && velocity.y < 0.01f &&
 		velocity.z > -0.01f && velocity.z < 0.01f ) return;
 	if ( !CanAttack() ) return;
+#if defined( INSURGENCY2 )
+	CTerrorWeapon *weapon = dynamic_cast< CTerrorWeapon * >( GetActiveWeapon() );
+#else
 	CTerrorWeapon *weapon = static_cast< CTerrorWeapon * >( GetActiveWeapon() );
+#endif
 	if ( !weapon || weapon->IsAttacking() || weapon->m_bSwingInProgress ) return;
 	CBaseAbility *ability = GetCustomAbility();
 	if ( !ability || ability->IsActive() ) return;
@@ -3316,7 +3390,11 @@ void CTerrorPlayer::UpdateInfectedVocalizations()
 	if ( ( GetTeamNumber() != TEAM_INFECTED || GetZombieClass() != 8 ) &&
 		static_cast< double >( gpGlobals->curtime ) >= m_vocalizeTimer.m_timestamp.Get() )
 	{
+#if defined( INSURGENCY2 )
+		CWeaponCSBase *weapon = dynamic_cast< CWeaponCSBase * >( GetActiveWeapon() );
+#else
 		CWeaponCSBase *weapon = static_cast< CWeaponCSBase * >( GetActiveWeapon() );
+#endif
 		if ( weapon && weapon->IsAttacking() )
 		{
 			switch ( GetZombieClass() )
@@ -3448,7 +3526,12 @@ void CTerrorPlayer::UpdateWeaponVisibility()
 		{
 			active->Holster( NULL );
 		}
+#if defined( INSURGENCY2 )
+		else if ( !active->IsWeaponVisible() &&
+			( !dynamic_cast< CWeaponCSBase * >( active ) || dynamic_cast< CWeaponCSBase * >( active )->GetWeaponID() != 1 ) )
+#else
 		else if ( !active->IsWeaponVisible() && static_cast< CWeaponCSBase * >( active )->GetWeaponID() != 1 )
+#endif
 		{
 			if ( !IsIncapacitated() )
 			{
@@ -4064,9 +4147,17 @@ void CTerrorPlayer::RestorePreviousWeapons()
 			SetAmmoCount( m_lastPrimaryWeaponAmmo, ammoType );
 		// Death's primary-slot producer guarantees the original TerrorGun owner.
 		// This is DT_TerrorGun+6110, not BaseCombatWeapon's reload state.
+#if defined( INSURGENCY2 )
+		if ( CTerrorGun *gun = dynamic_cast< CTerrorGun * >( weapon ) )
+		{
+			if ( gun->m_inInitialPickup )
+				gun->m_inInitialPickup = false;
+		}
+#else
 		CTerrorGun *gun = static_cast< CTerrorGun * >( weapon );
 		if ( gun->m_inInitialPickup )
 			gun->m_inInitialPickup = false;
+#endif
 	}
 }
 

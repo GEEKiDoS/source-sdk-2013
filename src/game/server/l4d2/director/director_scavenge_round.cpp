@@ -50,7 +50,11 @@ bool CDirectorScavengeMode::AreNoScavengeItemsHeld()
 	{
 		CTerrorPlayer *player = ScavengePlayer( i );
 		if ( !player || player->GetTeamNumber() != TEAM_SURVIVOR || !player->IsAlive() ) continue;
+#if defined( INSURGENCY2 )
+		CWeaponCSBase *weapon = dynamic_cast< CWeaponCSBase * >( player->GetActiveWeapon() );
+#else
 		CWeaponCSBase *weapon = static_cast< CWeaponCSBase * >( player->GetActiveWeapon() );
+#endif
 		if ( weapon && weapon->GetWeaponID() == 16 ) return false;
 	}
 	return true;

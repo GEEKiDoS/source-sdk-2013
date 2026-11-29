@@ -6,3 +6,7 @@ nekotoon_model_ps51.fxc ps nekotoon_model_ps51 native -
 # noparity nekotoon_model_ps51 - native-only
 l4n_digits_ps51.fxc ps l4n_digits_ps51 native -
 # noparity l4n_digits_ps51 - native-only
+l4i2_scopelens_ps51.fxc ps l4i2_scopelens_ps51 native -
+# noparity l4i2_scopelens_ps51 - native-only
+l4i2_smaa_cs51.fxc cs l4i2_smaa_cs51 native -
+# noparity l4i2_smaa_cs51 - native-only

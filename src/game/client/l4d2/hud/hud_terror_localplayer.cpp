@@ -339,6 +339,10 @@ void CHudLocalPlayerDisplay::ApplySchemeSettings( vgui::IScheme *scheme )
 }
 bool CHudLocalPlayerDisplay::ShouldDraw()
 {
+#if defined( INSURGENCY2 )
+	// Deviation (user request, 2026-11-28): the L4I2 minimal HUD (CINS2HudSquad) replaces it.
+	return false;
+#endif
 	C_TerrorPlayer *local = ToTerrorPlayer( C_BasePlayer::GetLocalPlayer() );
 	C_TerrorPlayer *view = CinematicViewPlayer();
 	if ( !local || !view || !CHudElement::ShouldDraw() ) return false;
@@ -458,6 +462,10 @@ void CHudTeamDisplay::OnTick()
 }
 bool CHudTeamDisplay::ShouldDraw()
 {
+#if defined( INSURGENCY2 )
+	// Deviation (user request, 2026-11-28): the L4I2 minimal HUD (CINS2HudSquad) replaces it.
+	return false;
+#endif
 	if ( !CHudElement::ShouldDraw() ) return false;
 	C_BasePlayer *local = C_BasePlayer::GetLocalPlayer();
 	static ConVarRef menu( "gameui_ingame_menu_active" );

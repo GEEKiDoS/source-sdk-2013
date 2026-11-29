@@ -1646,7 +1646,11 @@ ActionResult< Infected > ChaseVictim::Update( Infected *me, float interval )
 	CBaseEntity *victim = m_attack->GetVictim();
 	// S4129D7: bile overrides the chase destination, not the containing
 	// attack's handle. An active pipe bomb retains priority over IT.
+#if defined( INSURGENCY2 )
+	if ( !victim || ( !FClassnameIs( victim, "pipe_bomb*" ) && !FClassnameIs( victim, "grenade_m67" ) ) )
+#else
 	if ( !victim || !FClassnameIs( victim, "pipe_bomb*" ) )
+#endif
 	{
 		CBaseCombatCharacter *itVictim = FindClosestCharacterWhoIsIT( me );
 		if ( itVictim )

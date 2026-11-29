@@ -76,12 +76,22 @@ public:
 	virtual bool ShouldCastShadowWhileHidden() OVERRIDE;
 	virtual int DrawModel( int flags ) OVERRIDE;
 	virtual ShadowType_t ShadowCastType() OVERRIDE { return SHADOWS_NONE; }
+#if defined( INSURGENCY2 )
+	virtual void Release() OVERRIDE;
+#endif
 
 private:
 	explicit C_TerrorFirstPersonShadowWeapon( C_TerrorPlayer *player ) : m_hPlayer( player ), m_nWorldModelIndex( -1 ) {}
 
 	CHandle< C_TerrorPlayer > m_hPlayer;
 	int m_nWorldModelIndex; // world model index it was created for
+#if defined( INSURGENCY2 )
+	// INS2 world attachments (optics, rails, suppressors, ...) as shadow-only copies bone-merged onto this weapon.
+	void SyncINSAttachments( C_BaseCombatWeapon *weapon );
+	void ReleaseINSAttachments();
+	CUtlVector< CHandle< C_TerrorFirstPersonShadowWeapon > > m_INSAttachments;
+	unsigned int m_nINSAttachmentSignature = 0;
+#endif
 };
 
 #endif // C_TERROR_FP_LEGS_H

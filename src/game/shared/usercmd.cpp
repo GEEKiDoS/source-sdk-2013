@@ -187,6 +187,63 @@ void WriteUsercmd( bf_write *buf, const CUserCmd *to, const CUserCmd *from )
 		buf->WriteOneBit( 0 );
 	}
 #endif
+#if defined( INSURGENCY2 )
+	if ( to->m_nINSButtons != from->m_nINSButtons )
+	{
+		buf->WriteOneBit( 1 );
+		buf->WriteUBitLong( to->m_nINSButtons, 32 );
+	}
+	else
+	{
+		buf->WriteOneBit( 0 );
+	}
+
+	if ( to->m_angINSFreeAim[ 0 ] != from->m_angINSFreeAim[ 0 ] )
+	{
+		buf->WriteOneBit( 1 );
+		buf->WriteFloat( to->m_angINSFreeAim[ 0 ] );
+	}
+	else
+	{
+		buf->WriteOneBit( 0 );
+	}
+
+	if ( to->m_angINSFreeAim[ 1 ] != from->m_angINSFreeAim[ 1 ] )
+	{
+		buf->WriteOneBit( 1 );
+		buf->WriteFloat( to->m_angINSFreeAim[ 1 ] );
+	}
+	else
+	{
+		buf->WriteOneBit( 0 );
+	}
+
+	// C:0x180210540: muzzleangles[0..2] and muzzleposition.
+	for ( int i = 0; i < 3; ++i )
+	{
+		if ( to->m_angINSMuzzle[ i ] != from->m_angINSMuzzle[ i ] )
+		{
+			buf->WriteOneBit( 1 );
+			buf->WriteFloat( to->m_angINSMuzzle[ i ] );
+		}
+		else
+		{
+			buf->WriteOneBit( 0 );
+		}
+	}
+	for ( int i = 0; i < 3; ++i )
+	{
+		if ( to->m_vecINSMuzzle[ i ] != from->m_vecINSMuzzle[ i ] )
+		{
+			buf->WriteOneBit( 1 );
+			buf->WriteFloat( to->m_vecINSMuzzle[ i ] );
+		}
+		else
+		{
+			buf->WriteOneBit( 0 );
+		}
+	}
+#endif
 }
 
 //-----------------------------------------------------------------------------
@@ -301,6 +358,33 @@ void ReadUsercmd( bf_read *buf, CUserCmd *move, CUserCmd *from )
 			move->entitygroundcontact[i].minheight = buf->ReadBitCoord( );
 			move->entitygroundcontact[i].maxheight = buf->ReadBitCoord( );
 		}
+	}
+#endif
+#if defined( INSURGENCY2 )
+	if ( buf->ReadOneBit() )
+	{
+		move->m_nINSButtons = buf->ReadUBitLong( 32 );
+	}
+
+	if ( buf->ReadOneBit() )
+	{
+		move->m_angINSFreeAim[ 0 ] = buf->ReadFloat();
+	}
+
+	if ( buf->ReadOneBit() )
+	{
+		move->m_angINSFreeAim[ 1 ] = buf->ReadFloat();
+	}
+
+	for ( int i = 0; i < 3; ++i )
+	{
+		if ( buf->ReadOneBit() )
+			move->m_angINSMuzzle[ i ] = buf->ReadFloat();
+	}
+	for ( int i = 0; i < 3; ++i )
+	{
+		if ( buf->ReadOneBit() )
+			move->m_vecINSMuzzle[ i ] = buf->ReadFloat();
 	}
 #endif
 }

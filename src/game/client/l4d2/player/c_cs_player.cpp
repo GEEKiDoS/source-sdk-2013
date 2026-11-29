@@ -836,7 +836,11 @@ void C_CSPlayer::UpdateShadowWeapon()
 		return;
 	}
 
+#if defined( INSURGENCY2 )
+	CWeaponCSBase *weapon = dynamic_cast< CWeaponCSBase * >( GetActiveWeapon() );
+#else
 	CWeaponCSBase *weapon = static_cast< CWeaponCSBase * >( GetActiveWeapon() );
+#endif
 	if ( !weapon || !weapon->IsWeaponVisible() )
 	{
 		ClientEntityList().AddToDeleteList( m_hShadowWeapon.Get() );
@@ -1067,7 +1071,11 @@ static float s_flCSMuzzleFlashLightScale = 1.0f;
 void C_CSPlayer::ProcessMuzzleFlashEvent()
 {
 	const bool recording = ToolsEnabled() && clienttools->IsInRecordingMode();
+#if defined( INSURGENCY2 )
+	CWeaponCSBase *weapon = dynamic_cast< CWeaponCSBase * >( GetActiveWeapon() );
+#else
 	CWeaponCSBase *weapon = static_cast< CWeaponCSBase * >( GetActiveWeapon() );
+#endif
 	if ( !weapon )
 		return;
 	// Main's real-user0 projection of original rendered-user iteration. This

@@ -7,6 +7,9 @@
 #include "view.h"
 #include "collisionproperty.h"
 #include "model_types.h"
+#if defined( INSURGENCY2 )
+#include "ins2/ins_weapon_entity.h"
+#endif
 #include "tier0/memdbgon.h"
 
 static ConVar vm_draw_addon( "vm_draw_addon", "1", 0x0000000A ); // Native107C6478.
@@ -62,6 +65,12 @@ void CTerrorViewModel::UpdateTerrorArms()
 		RemoveTerrorArms();
 		return;
 	}
+#if defined( INSURGENCY2 )
+	// Deviation (user request, 2026-11-28): L4I2 survivors never show the L4D2 survivor arms;
+	// L4D2 viewmodels (carried items such as the gas can or cola) show only the item.
+	RemoveTerrorArms();
+	return;
+#else
 	CTerrorWeapon *weapon = static_cast< CTerrorWeapon * >( GetOwningWeapon() );
 	if ( !weapon )
 	{
@@ -95,6 +104,7 @@ void CTerrorViewModel::UpdateTerrorArms()
 	arms->CollisionProp()->MarkPartitionHandleDirty(); // NativeD78B0.
 	arms->UpdateVisibility(); // Native488F0.
 	arms->SetViewModel( this );
+#endif
 }
 
 #if defined( _MSC_VER )
@@ -118,9 +128,22 @@ int CTerrorViewModel::DrawModel( int flags )
 				return 0; // Proven native GPU-stencil128 leak; do NOT repair.
 			TerrorModel_DrawModel( m_hTerrorArms.Get(), flags | 0x800 );
 		}
+#if defined( INSURGENCY2 )
+		// INS2 hands + upgrade attachments (C:0x1803A5C40 children of C_INSViewModel).
+		if ( C_WeaponINSBase *insWeapon = ToINSWeapon( GetOwningWeapon() ) )
+			insWeapon->DrawViewAttachments( flags | 0x800 );
+#endif
 		baseFlags = flags | 0x800;
 	}
 	const int result = BaseClass::DrawModel( baseFlags );
+#if defined( INSURGENCY2 )
+	// C:0x1803A6BF0: the holographic reticle follows the viewmodel and its attachments.
+	if ( stencil )
+	{
+		if ( C_WeaponINSBase *insWeapon = ToINSWeapon( GetOwningWeapon() ) )
+			insWeapon->DrawHolographicReticle();
+	}
+#endif
 	if ( stencil )
 		TerrorGlow_EndStencilMask();
 	return result;

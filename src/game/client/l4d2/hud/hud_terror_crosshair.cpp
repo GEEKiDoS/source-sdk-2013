@@ -9,6 +9,9 @@
 #include "l4d2/gamerules/terror_mode.h"
 #include <vgui/ISurface.h>
 #include <vgui_controls/CircularProgressBar.h>
+#if defined( INSURGENCY2 )
+#include "ins2/hud/ins_hud_common.h"
+#endif
 
 #include "tier0/memdbgon.h"
 
@@ -67,6 +70,9 @@ void CHudTerrorCrosshair::SetCrosshairState( int state )
 
 bool CHudTerrorCrosshair::ShouldDraw()
 {
+#if defined( INSURGENCY2 )
+	if ( INS2_IsLocalPlayerINSControlled() ) return false;
+#endif
 	const bool nativeVisible = BaseClass::ShouldDraw(); //120D00, native first
 	C_TerrorPlayer *pPlayer = static_cast< C_TerrorPlayer * >( C_BasePlayer::GetLocalPlayer() );
 

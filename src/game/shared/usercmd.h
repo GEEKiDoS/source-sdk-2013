@@ -61,6 +61,12 @@ public:
 #if defined( HL2_DLL ) || defined( HL2_CLIENT_DLL )
 		entitygroundcontact.RemoveAll();
 #endif
+#if defined( INSURGENCY2 )
+		m_nINSButtons = 0;
+		m_angINSFreeAim.Init();
+		m_angINSMuzzle.Init();
+		m_vecINSMuzzle.Init();
+#endif
 	}
 
 	CUserCmd& operator =( const CUserCmd& src )
@@ -90,6 +96,12 @@ public:
 #if defined( HL2_DLL ) || defined( HL2_CLIENT_DLL )
 		entitygroundcontact			= src.entitygroundcontact;
 #endif
+#if defined( INSURGENCY2 )
+		m_nINSButtons		= src.m_nINSButtons;
+		m_angINSFreeAim		= src.m_angINSFreeAim;
+		m_angINSMuzzle		= src.m_angINSMuzzle;
+		m_vecINSMuzzle		= src.m_vecINSMuzzle;
+#endif
 
 		return *this;
 	}
@@ -117,6 +129,12 @@ public:
 		CRC32_ProcessBuffer( &crc, &random_seed, sizeof( random_seed ) );
 		CRC32_ProcessBuffer( &crc, &mousedx, sizeof( mousedx ) );
 		CRC32_ProcessBuffer( &crc, &mousedy, sizeof( mousedy ) );
+#if defined( INSURGENCY2 )
+		CRC32_ProcessBuffer( &crc, &m_nINSButtons, sizeof( m_nINSButtons ) );
+		CRC32_ProcessBuffer( &crc, &m_angINSFreeAim, sizeof( m_angINSFreeAim ) );
+		CRC32_ProcessBuffer( &crc, &m_angINSMuzzle, sizeof( m_angINSMuzzle ) );
+		CRC32_ProcessBuffer( &crc, &m_vecINSMuzzle, sizeof( m_vecINSMuzzle ) );
+#endif
 		CRC32_Final( &crc );
 
 		return crc;
@@ -131,6 +149,12 @@ public:
 		upmove = 0.f;
 		buttons = 0;
 		impulse = 0;
+#if defined( INSURGENCY2 )
+		m_nINSButtons = 0;
+		m_angINSFreeAim.Init();
+		m_angINSMuzzle.Init();
+		m_vecINSMuzzle.Init();
+#endif
 	}
 
 	// For matching server and client commands for debugging
@@ -170,6 +194,19 @@ public:
 	// Back channel to communicate IK state
 #if defined( HL2_DLL ) || defined( HL2_CLIENT_DLL )
 	CUtlVector< CEntityGroundContact > entitygroundcontact;
+#endif
+#if defined( INSURGENCY2 )
+	// INS2 extended input bits (C:0x18019fb00) kept separate from L4D2 buttons
+	// so INS2 commands (+sprint/+prone/+lean*/+firemode/+special1/+special2/+toggle_* etc.)
+	// never collide with L4D2 IN_* bits (IN_SPEED, IN_BACK, IN_RUN, IN_RELOAD, IN_ALT1, IN_LOOKSPIN, IN_RESETCAMERA).
+	int		m_nINSButtons;
+	// INS2 freeaim angles (C:0x180210540 WriteUsercmd freeaimangles[0..1]).
+	QAngle	m_angINSFreeAim;
+	// INS2 client-computed weapon aim (C:0x180210540 muzzleangles / muzzleposition), copied
+	// from the local player's aim cache in CreateMove (C:0x1802C11D0) and stored per command
+	// on the server (S:0x1801B9DF0) for the shot origin/direction (S:0x1803A5010).
+	QAngle	m_angINSMuzzle;
+	Vector	m_vecINSMuzzle;
 #endif
 
 };

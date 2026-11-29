@@ -3,9 +3,10 @@
 //-----------------------------------------------------------------------------
 $Macro SRCDIR "..\.."
 $Macro OUTBINNAME "game_shader_generic_l4d2"
-$Macro GAMENAME "mod_l4d2"
+$Macro GAMENAME "mod_l4d2" [!$L4I2]
+$Macro GAMENAME "left4insurgency2" [$L4I2]
 $Macro OUTBINDIR "$SRCDIR\..\game\$GAMENAME\bin"
-$Macro L4D2_SHADER_GAME_DIR "$([MSBuild]::ValueOrDefault(`$(L4D2ShaderGameDir)`, `$(ProjectDir)..\..\..\game\mod_l4d2`))"
+$Macro L4D2_SHADER_GAME_DIR "$([MSBuild]::ValueOrDefault(`$(L4D2ShaderGameDir)`, `$(ProjectDir)..\..\..\game\$GAMENAME`))"
 
 $Include "$SRCDIR\vpc_scripts\source_dll_base.vpc"
 

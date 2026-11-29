@@ -19,6 +19,7 @@ $Group "game"
 	"client"
 	"launcher_main"
 	"gameui_mod"
+	"game_shader_l4d2" [$L4I2]
 	"binkdec"
 	"mathlib"
 	"matsys_controls"
@@ -32,7 +33,7 @@ $Group "shaders"
 {
 	"game_shader_generic_example"
 	//"game_shader_generic_std"
-	"game_shader_l4d2" [$L4D2]
+	"game_shader_l4d2"
 }
 
 $Group "dx12"
@@ -74,7 +75,7 @@ $Group "everything"
 {
 	"client"
 	"server"
-	"game_shader_l4d2" [$L4D2]
+	"game_shader_l4d2"
 
 	"dx12_shaderconv"
 	"unicode"

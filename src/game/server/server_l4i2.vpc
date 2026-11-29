@@ -1,0 +1,72 @@
+//-----------------------------------------------------------------------------
+//	SERVER_L4I2.VPC
+//
+//	Project Script
+//-----------------------------------------------------------------------------
+
+$Macro SRCDIR		"..\.."
+$Macro GAMENAME 	"left4insurgency2"
+
+$Include "$SRCDIR\game\server\server_base.vpc"
+$Include "$SRCDIR\game\server\nav_mesh.vpc"
+
+$Configuration
+{
+	$Compiler
+	{
+		$PreprocessorDefinitions		"$BASE;L4D2;INSURGENCY2;NEXT_BOT;SERVER_USES_VGUI"
+	}
+
+	$Linker
+	{
+		$AdditionalDependencies			"$BASE ws2_32.lib" [$WINDOWS]
+	}
+}
+
+$Project "Server (L4I2)"
+{
+	$Include "$SRCDIR\game\server\server_l4d2_files.vpci"
+
+	$Folder	"Source Files"
+	{
+		$Folder	"INS2"
+		{
+			$File	"$SRCDIR\game\shared\ins2\ins_theater.h"
+			$File	"$SRCDIR\game\shared\ins2\ins_theater.cpp"
+			$File	"$SRCDIR\game\shared\ins2\ins_player_shared.h"
+			$File	"$SRCDIR\game\shared\ins2\ins_player_shared.cpp"
+			$File	"$SRCDIR\game\shared\ins2\ins_activities.h"
+			$File	"$SRCDIR\game\shared\ins2\ins_activities.cpp"
+			$File	"$SRCDIR\game\shared\ins2\ins_playeranimstate.h"
+			$File	"$SRCDIR\game\shared\ins2\ins_playeranimstate.cpp"
+			$File	"$SRCDIR\game\shared\ins2\ins_input.h"
+			$File	"$SRCDIR\game\shared\ins2\ins_input.cpp"
+			$File	"$SRCDIR\game\shared\ins2\ins_weapon.h"
+			$File	"$SRCDIR\game\shared\ins2\ins_weapon.cpp"
+			$File	"$SRCDIR\game\shared\ins2\ins_gamemovement.h"
+			$File	"$SRCDIR\game\shared\ins2\ins_gamemovement.cpp"
+			$File	"$SRCDIR\game\shared\ins2\ins_weapon_entity.h"
+			$File	"$SRCDIR\game\shared\ins2\ins_weapon_entity.cpp"
+			$File	"ins2\ins_bot_locomotion.h"
+			$File	"ins2\ins_bot_locomotion.cpp"
+			$File	"ins2\ins_bot_body.h"
+			$File	"ins2\ins_bot_body.cpp"
+			$File	"$SRCDIR\game\shared\ins2\ins_spawn_mapping.h"
+			$File	"$SRCDIR\game\shared\ins2\ins_spawn_mapping.cpp"
+			$File	"ins2\ins_l4d2_hooks.h"
+			$File	"ins2\ins_l4d2_hooks.cpp"
+			$File	"$SRCDIR\game\shared\ins2\ins_weapon_ballistic.h"
+			$File	"$SRCDIR\game\shared\ins2\ins_weapon_ballistic.cpp"
+			$File	"$SRCDIR\game\shared\ins2\ins_weapon_melee.h"
+			$File	"$SRCDIR\game\shared\ins2\ins_weapon_melee.cpp"
+			$File	"$SRCDIR\game\shared\ins2\ins_weapon_rocket.h"
+			$File	"$SRCDIR\game\shared\ins2\ins_weapon_rocket.cpp"
+			$File	"$SRCDIR\game\shared\ins2\ins_weapon_grenade.h"
+			$File	"$SRCDIR\game\shared\ins2\ins_weapon_grenade.cpp"
+			$File	"$SRCDIR\game\shared\ins2\ins_viewmodel.h"
+			$File	"$SRCDIR\game\shared\ins2\ins_viewmodel.cpp"
+			$File	"ins2\ins_projectiles.h"
+			$File	"ins2\ins_projectiles.cpp"
+		}
+	}
+}

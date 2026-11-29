@@ -16,6 +16,9 @@
 #include "soundent.h"
 #include "team.h"
 #include "in_buttons.h"
+#if defined( INSURGENCY2 )
+#include "ins2/ins_weapon_entity.h"
+#endif
 #include "tier0/memdbgon.h"
 
 
@@ -447,8 +450,21 @@ bool CSurvivorSpeech::TryUseSpeech()
 	if ( !target || target->GetAbsOrigin().DistToSqr( m_Player->GetAbsOrigin() ) >= 250000.0f )
 		return false;
 	CTerrorWeapon *weapon = dynamic_cast< CTerrorWeapon * >( m_Player->GetActiveWeapon() );
+#if defined( INSURGENCY2 )
+	if ( !weapon )
+	{
+		CWeaponINSBase *insWeapon = ToINSWeapon( m_Player->GetActiveWeapon() );
+		if ( insWeapon && insWeapon->GetSlot() == 2 && !target->Weapon_SlotOccupied( insWeapon ) )
+		{
+			Speak( "PlayerItemForYou" );
+			return true;
+		}
+		return false;
+	}
+#else
 	if ( !weapon )
 		return false;
+#endif
 	int id = weapon->GetWeaponID();
 	if ( id != 12 && id != 15 && id != 14 && id != 13 && id != 25 )
 		return false;

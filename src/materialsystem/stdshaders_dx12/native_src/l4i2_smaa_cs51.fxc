@@ -1,0 +1,57 @@
+// Native SM5.1 SMAA 1x (iryoku/smaa reference, l4i2_smaa_reference.hlsli) for L4I2 HUD textures: the three
+// reference passes as compute. PASS 0 luma edge detection (gSrc colour -> gDst edges), 1 blending weights (gSrc
+// edges, gSrc2 areaTex, gSrc3 searchTex -> gDst weights), 2 neighbourhood blending (gSrc colour, gSrc2 weights ->
+// gDst). gMetrics = (1 / width, 1 / height, width, height) of the textures; gExtent.xy = the processed rectangle at
+// the texture origin (the dispatch covers only it).
+// STATIC: "PASS" "0..2"
+cbuffer L4I2SmaaConstants : register( b0, space1 )
+{
+	float4 gMetrics;
+	float4 gExtent;
+};
+
+Texture2D<float4> gSrc : register( t0, space0 );
+Texture2D<float4> gSrc2 : register( t1, space0 );
+Texture2D<float4> gSrc3 : register( t2, space0 );
+RWTexture2D<float4> gDst : register( u0, space0 );
+SamplerState gLinearClamp : register( s1, space0 );
+
+#define SMAA_RT_METRICS gMetrics
+#define SMAA_CUSTOM_SL
+#define SMAA_PRESET_HIGH
+#define SMAATexture2D( tex ) Texture2D<float4> tex
+#define SMAATexturePass2D( tex ) tex
+#define SMAASampleLevelZero( tex, coord ) tex.SampleLevel( gLinearClamp, coord, 0 )
+#define SMAASampleLevelZeroPoint( tex, coord ) tex.SampleLevel( gLinearClamp, coord, 0 )
+#define SMAASampleLevelZeroOffset( tex, coord, offset ) tex.SampleLevel( gLinearClamp, coord, 0, offset )
+#define SMAASample( tex, coord ) tex.SampleLevel( gLinearClamp, coord, 0 )
+#define SMAASamplePoint( tex, coord ) tex.SampleLevel( gLinearClamp, coord, 0 )
+#define SMAASampleOffset( tex, coord, offset ) tex.SampleLevel( gLinearClamp, coord, 0, offset )
+#define SMAA_FLATTEN [flatten]
+#define SMAA_BRANCH [branch]
+// Compute has no discard: the edge-detection functions return "no edge" instead.
+#define discard return float2( 0, 0 )
+#include "l4i2_smaa_reference.hlsli"
+#undef discard
+
+[numthreads( 8, 8, 1 )]
+void main( uint3 id : SV_DispatchThreadID )
+{
+	if ( any( id.xy >= uint2( gExtent.xy ) ) )
+		return;
+	float2 uv = ( id.xy + 0.5 ) * gMetrics.xy;
+#if PASS == 0
+	float4 offsets[3];
+	SMAAEdgeDetectionVS( uv, offsets );
+	gDst[id.xy] = float4( SMAALumaEdgeDetectionPS( uv, offsets, gSrc ), 0, 0 );
+#elif PASS == 1
+	float2 pixel;
+	float4 offsets[3];
+	SMAABlendingWeightCalculationVS( uv, pixel, offsets );
+	gDst[id.xy] = SMAABlendingWeightCalculationPS( uv, pixel, offsets, gSrc, gSrc2, gSrc3, float4( 0, 0, 0, 0 ) );
+#else
+	float4 offset;
+	SMAANeighborhoodBlendingVS( uv, offset );
+	gDst[id.xy] = SMAANeighborhoodBlendingPS( uv, offset, gSrc, gSrc2 );
+#endif
+}

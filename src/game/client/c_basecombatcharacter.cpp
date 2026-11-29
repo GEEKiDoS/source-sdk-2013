@@ -111,8 +111,15 @@ void C_BaseCombatCharacter::PostDataUpdate( DataUpdateType_t updateType )
 			{
 				// Every registered original inventory weapon is CS-derived; native
 				// calls its ID virtual directly. Never add a fake ID to the engine base.
+#if defined( INSURGENCY2 )
+				// INS2 weapons are not CS-derived and have no L4D2 weapon ID.
+				CWeaponCSBase *csWeapon = dynamic_cast< CWeaponCSBase * >( weapon );
+				if ( csWeapon )
+					m_weaponIndexByID[csWeapon->GetWeaponID()] = static_cast< unsigned char >( slot + 1 );
+#else
 				CWeaponCSBase *csWeapon = static_cast< CWeaponCSBase * >( weapon );
 				m_weaponIndexByID[csWeapon->GetWeaponID()] = static_cast< unsigned char >( slot + 1 );
+#endif
 			}
 		}
 	}

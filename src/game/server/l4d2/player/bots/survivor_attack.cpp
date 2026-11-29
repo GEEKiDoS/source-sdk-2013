@@ -20,6 +20,9 @@
 #include "NextBot/NextBotUtil.h"
 #include "NextBot/Player/NextBotPlayerBody.h"
 #include "tier0/vprof.h"
+#if defined( INSURGENCY2 )
+#include "ins2/ins_weapon_entity.h"
+#endif
 #include "tier0/memdbgon.h"
 
 ConVar sb_dont_shoot( "sb_dont_shoot", "0", 0x00004004, "Force SurvivorBots to not fire their weapons" );
@@ -28,6 +31,17 @@ ConVar sb_vomit_blind_time( "sb_vomit_blind_time", "5", 0x00004004, "How long Bo
 ConVar sb_allow_shoot_through_survivors( "sb_allow_shoot_through_survivors", "1", 0x00004004, "Allow survivorbots to shoot through fellow survivors" );
 ConVar sb_melee_approach_victim( "sb_melee_approach_victim", "0", FCVAR_DEVELOPMENTONLY | FCVAR_GAMEDLL );
 ConVar sb_close_threat_range( "sb_close_threat_range", "200", 0x00004004 );
+#if defined( INSURGENCY2 )
+// INS2 bot burst ConVars (S:0x180027fb0, S:0x180027ed0, S:0x180028020, S:0x180027f40; flags 0x04002000 = FCVAR_REPLICATED | FCVAR_AVAILABLE(1<<26); used in CINSNextBot::FireActiveWeapon S:0x180307890).
+ConVar bot_attack_burst_mintime( "bot_attack_burst_mintime", "0.2", FCVAR_REPLICATED,
+	"The minimum amount of time the bot pulls the trigger for automatic weapons", true, 0.1f, true, 10.0f );
+ConVar bot_attack_burst_maxtime( "bot_attack_burst_maxtime", "0.8", FCVAR_REPLICATED,
+	"The maximum amount of time the bot pulls the trigger for automatic weapons", true, 0.1f, true, 10.0f );
+ConVar bot_attack_burst_mintime_solo( "bot_attack_burst_mintime_solo", "0.3", FCVAR_REPLICATED,
+	"The minimum amount of time the bot pulls the trigger for automatic weapons (solo)", true, 0.1f, true, 10.0f );
+ConVar bot_attack_burst_maxtime_solo( "bot_attack_burst_maxtime_solo", "0.7", FCVAR_REPLICATED,
+	"The maximum amount of time the bot pulls the trigger for automatic weapons (solo)", true, 0.1f, true, 10.0f );
+#endif
 
 extern ConVar z_exploding_outer_radius;
 extern ConVar z_witch_wander_hear_radius;
@@ -60,6 +74,33 @@ namespace
 	{
 		return me->IsUsingWeaponType( TERROR_WEAPONTYPE_MELEE ) || me->IsUsingWeaponType( TERROR_WEAPONTYPE_CHAINSAW );
 	}
+#if defined( INSURGENCY2 )
+	TerrorWeaponType_t GetBotWeaponType( CBaseCombatWeapon *weapon )
+	{
+		if ( !weapon )
+			return TERROR_WEAPONTYPE_UNKNOWN;
+		if ( CWeaponINSBase *ins = ToINSWeapon( weapon ) )
+		{
+			const INSWeaponDef_t *def = ins->GetINSDef();
+			if ( !def )
+				return TERROR_WEAPONTYPE_UNKNOWN;
+			const char *cls = def->weaponClass.Get();
+			if ( !Q_stricmp( cls, "pistol" ) ) return TERROR_WEAPONTYPE_PISTOL;
+			if ( !Q_stricmp( cls, "smg" ) ) return TERROR_WEAPONTYPE_SMG;
+			if ( !Q_stricmp( cls, "rifle_automatic_fire" ) || !Q_stricmp( cls, "rifle_controlled_fire" ) ) return TERROR_WEAPONTYPE_RIFLE;
+			if ( !Q_stricmp( cls, "shotgun" ) ) return TERROR_WEAPONTYPE_SHOTGUN;
+			if ( !Q_stricmp( cls, "sniper_rifle" ) ) return TERROR_WEAPONTYPE_SNIPER_RIFLE;
+			if ( !Q_stricmp( cls, "lmg" ) ) return TERROR_WEAPONTYPE_MACHINEGUN;
+			if ( !Q_stricmp( cls, "melee" ) ) return TERROR_WEAPONTYPE_MELEE;
+			if ( !Q_stricmp( cls, "launcher" ) ) return TERROR_WEAPONTYPE_GRENADE_LAUNCHER;
+			if ( !Q_strnicmp( cls, "grenade_", 8 ) ) return TERROR_WEAPONTYPE_GRENADE;
+			return TERROR_WEAPONTYPE_UNKNOWN;
+		}
+		if ( CWeaponCSBase *cs = dynamic_cast< CWeaponCSBase * >( weapon ) )
+			return cs->GetCSWpnData().m_WeaponType;
+		return TERROR_WEAPONTYPE_UNKNOWN;
+	}
+#endif
 
 	bool IsVomitBlinded( SurvivorBot *me )
 	{
@@ -105,6 +146,10 @@ ActionResult< SurvivorBot > SurvivorAttack::OnStart( SurvivorBot *me, Action< Su
 	m_triggerDown = false;
 	m_target = NULL;
 	m_targetFrame = 0;
+#if defined( INSURGENCY2 )
+	m_insPistolFireTimer.Invalidate();
+	m_insSemiFireTimer.Invalidate();
+#endif
 	return Continue();
 }
 
@@ -219,7 +264,11 @@ void SurvivorAttack::SelectWeapon( SurvivorBot *me )
 	CBaseCombatWeapon *melee = NULL;
 	if ( secondary )
 	{
+#if defined( INSURGENCY2 )
+		TerrorWeaponType_t type = GetBotWeaponType( secondary );
+#else
 		TerrorWeaponType_t type = static_cast< CWeaponCSBase * >( secondary )->GetCSWpnData().m_WeaponType;
+#endif
 		if ( type == TERROR_WEAPONTYPE_PISTOL )
 			pistol = secondary;
 		else if ( type == TERROR_WEAPONTYPE_MELEE || type == TERROR_WEAPONTYPE_CHAINSAW )
@@ -236,7 +285,11 @@ void SurvivorAttack::SelectWeapon( SurvivorBot *me )
 	if ( target )
 	{
 		float range = me->GetRangeTo( target );
+#if defined( INSURGENCY2 )
+		TerrorWeaponType_t type = GetBotWeaponType( primary );
+#else
 		TerrorWeaponType_t type = static_cast< CWeaponCSBase * >( primary )->GetCSWpnData().m_WeaponType;
+#endif
 		if ( type == TERROR_WEAPONTYPE_SHOTGUN )
 		{
 			if ( GetTerrorEntityZombieClass( target ) != 8 && GetTerrorEntityZombieClass( target ) != 7 )
@@ -439,6 +492,66 @@ bool SurvivorAttack::FireWeapon( SurvivorBot *me )
 		Sidestep( me );
 		return false;
 	}
+#if defined( INSURGENCY2 )
+	if ( CWeaponINSBase *insWeapon = ToINSWeapon( me->GetActiveWeapon() ) )
+	{
+		// Ported from CINSNextBot::FireActiveWeapon (S:0x180307890).
+		// Recoil scaling for bots (bot_recoil_multiplier = 0.8, S:0x180356d00) runs in CWeaponINSBase::CalculateRecoil.
+		const INSWeaponDef_t *def = insWeapon->GetINSDef();
+		const char *cls = def ? def->weaponClass.Get() : "";
+		if ( !Q_stricmp( cls, "launcher" ) )
+		{
+			if ( range < 300.0f )
+				return false;
+			me->PressFireButton( RandomFloat( 0.1f, 0.3f ) );
+			return true;
+		}
+		if ( !Q_stricmp( cls, "melee" ) )
+		{
+			me->PressFireButton();
+			return true;
+		}
+		if ( !Q_stricmp( cls, "pistol" ) )
+		{
+			if ( m_insPistolFireTimer.IsElapsed() )
+			{
+				me->PressFireButton( RandomFloat( 0.1f, 0.3f ) );
+				m_insPistolFireTimer.Start( RandomFloat( 0.3f, 0.6f ) );
+			}
+			return true;
+		}
+		const bool bControlled = !Q_stricmp( cls, "rifle_controlled_fire" ) || !Q_stricmp( cls, "shotgun" ) ||
+			!Q_stricmp( cls, "sniper_rifle" ) || insWeapon->GetFireMode() == INS_FIREMODE_SEMI;
+		if ( bControlled )
+		{
+			if ( m_insSemiFireTimer.IsElapsed() )
+			{
+				me->PressFireButton( RandomFloat( 0.1f, 0.3f ) );
+				const int diff = TerrorGameRules()->GetDifficultyLevel();
+				// S:0x180307a5f..0x180307ac6: diff 0 (easy) -> 2.0f, diff 1 (normal) -> Random(1.0, 2.0), diff 2 (hard) -> Random(0.7, 1.5), diff 3 (impossible) -> Random(0.3, 1.0); solo overrides to Random(0.3, 1.0).
+				float cooldown = 2.0f;
+				if ( diff == 1 )
+					cooldown = RandomFloat( 1.0f, 2.0f );
+				else if ( diff == 2 )
+					cooldown = RandomFloat( 0.7f, 1.5f );
+				else if ( diff >= 3 )
+					cooldown = RandomFloat( 0.3f, 1.0f );
+				if ( team.AreAllTeammatesBots() )
+					cooldown = RandomFloat( 0.3f, 1.0f );
+				m_insSemiFireTimer.Start( cooldown );
+			}
+			return true;
+		}
+		// Automatic weapons (smg, rifle_automatic_fire, lmg): burst duration from bot_attack_burst_* (S:0x180307890).
+		const bool bSolo = team.AreAllTeammatesBots();
+		const float minBurst = bSolo ? bot_attack_burst_mintime_solo.GetFloat() : bot_attack_burst_mintime.GetFloat();
+		const float maxBurst = bSolo ? bot_attack_burst_maxtime_solo.GetFloat() : bot_attack_burst_maxtime.GetFloat();
+		me->PressFireButton( RandomFloat( minBurst, maxBurst ) );
+		if ( me->IsDebugging( NEXTBOT_BEHAVIOR ) )
+			DevMsg( "%3.2f: %s: INS2 BURST FIRE!\n", gpGlobals->curtime, me->GetDebugIdentifier() );
+		return true;
+	}
+#endif
 	if ( me->IsUsingWeaponType( TERROR_WEAPONTYPE_SMG ) || me->IsUsingWeaponType( TERROR_WEAPONTYPE_RIFLE ) || me->IsUsingWeaponType( TERROR_WEAPONTYPE_CHAINSAW ) )
 	{
 		me->PressFireButton( RandomFloat( 0.1f, 0.15f ) );
@@ -557,10 +670,24 @@ ActionResult< SurvivorBot > SurvivorAttack::Update( SurvivorBot *me, float inter
 	}
 	if ( considerShove && canShove && ( me->GetAbsOrigin() - target->GetAbsOrigin() ).LengthSqr() < 50.0f * 50.0f )
 	{
+#if defined( INSURGENCY2 )
+		CWeaponINSBase *insActive = ToINSWeapon( me->GetActiveWeapon() );
+		if ( insActive )
+		{
+			// Plan §1: INS2 has no gun shove (+attack2 is ironsight); only INS2 melee weapons shove via swing.
+			if ( IsMeleeWeapon( me ) && zombieClass != 2 )
+				me->PressFireButton();
+		}
+		else if ( zombieClass != 2 && IsMeleeWeapon( me ) )
+			me->PressFireButton();
+		else
+			me->PressAltFireButton();
+#else
 		if ( zombieClass != 2 && IsMeleeWeapon( me ) )
 			me->PressFireButton();
 		else
 			me->PressAltFireButton();
+#endif
 		me->GetBodyInterface()->AimHeadTowards( target, IBody::CRITICAL, 0.5f, NULL, "Looking at melee shove target", true, 0.25f );
 		m_shoveTimer.Start( RandomFloat( 1.0f, 2.0f ) );
 		if ( m_enemyInjuryCount > 2 && team.GetTeammateCount() && me->GetVisionInterface()->GetKnownCount( TEAM_INFECTED, -1.0f ) > 3 )

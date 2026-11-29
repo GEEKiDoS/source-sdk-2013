@@ -487,3 +487,12 @@ void FileWeaponInfo_t::Parse( KeyValues *pKeyValuesData, const char *szWeaponNam
 	}
 }
 
+
+#if defined( INSURGENCY2 )
+// INS2 weapons are defined by the theater, not scripts/<classname>.txt.
+// Returns the (possibly new) slot so the weapon can fill it from theater data.
+WEAPON_FILE_INFO_HANDLE INS2_FindOrCreateWeaponInfoSlot( const char *name )
+{
+	return FindWeaponInfoSlot( name );
+}
+#endif

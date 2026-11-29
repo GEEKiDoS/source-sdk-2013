@@ -10,6 +10,11 @@
 #include "studio.h"
 #include "datacache/imdlcache.h"
 #include "tier1/KeyValues.h"
+#if defined( INSURGENCY2 )
+#include "ins2/ins_theater.h"
+#include "ins2/ins_weapon_entity.h"
+#include "ins2/ins_spawn_mapping.h"
+#endif
 
 #include "l4d2/content/terror_model_precache_console_server_cvars.inc"
 #include "tier0/memdbgon.h"
@@ -198,6 +203,10 @@ const char *GetSurvivorBotName( int character )
 
 const char *GetTerrorSurvivorModelForCharacter( int character )
 {
+#if defined( INSURGENCY2 )
+	// Deviation (user request, 2026-11-28): a fixed INS2 soldier per survivor (ins_spawn_mapping).
+	return INS2_GetSurvivorPlayerModel( character );
+#endif
 	// S305530's light-model override only applies to actual L4D1 identities.
 	if ( (unsigned int)( character - 4 ) <= 3 )
 	{
@@ -241,6 +250,32 @@ void PrecacheTerrorPlayerModels( CTerrorPlayer *actor )
 	if ( precache_all_survivors.GetBool() ) { first = 0; end = 8; }
 	for ( int i = first; i < end; ++i )
 		PrecachePlayerModelAndMaterials( actor, s_SurvivorModels[i], "null" );
+#if defined( INSURGENCY2 )
+	static const char *const s_Ins2PrecacheModels[] =
+	{
+		"models/characters/security_light.mdl",
+		"models/characters/security_standard.mdl",
+		"models/characters/security_heavy.mdl",
+		"models/characters/insurgent_light.mdl",
+		"models/characters/insurgent_standard.mdl",
+		"models/characters/insurgent_heavy.mdl",
+	};
+	for ( int i = 0; i < ARRAYSIZE( s_Ins2PrecacheModels ); ++i )
+		PrecachePlayerModelAndMaterials( actor, s_Ins2PrecacheModels[i], "null" );
+	// CINSPlayerAnimState times L4D2-only main activities (getting up, ...) by the L4D2 survivor
+	// sequence durations of this model.
+	CBaseEntity::PrecacheModel( "models/survivors/anim_gambler.mdl" );
+	// Mapped L4D2 spawns (weapon_spawn.cpp) and give/pickups can select any theater
+	// weapon after the precache window closes, so every theater weapon entity
+	// (world/view/attachment models) is precached here.
+	INS2_RegisterTheaterWeaponFactories();
+	for ( int i = 0; i < INSTheater()->GetWeaponCount(); ++i )
+	{
+		const INSWeaponDef_t *pDef = INSTheater()->GetWeapon( i );
+		if ( pDef && !pDef->name.IsEmpty() && EntityFactoryDictionary()->FindFactory( pDef->name.Get() ) )
+			UTIL_PrecacheOther( pDef->name.Get() );
+	}
+#endif
 
 	// S30EDD0 restores the population default, then reads ONLY the actual NAV
 	// header/custom pre-area data before consulting the canonical population KV.

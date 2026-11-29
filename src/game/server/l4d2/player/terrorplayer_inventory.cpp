@@ -22,6 +22,10 @@
 #include "vphysics/friction.h"
 #include "datacache/imdlcache.h"
 #include "props.h"
+#if defined( INSURGENCY2 )
+#include "ins2/ins_weapon_entity.h"
+#include "ins2/ins_spawn_mapping.h"
+#endif
 #include "l4d2/player/terrorplayer_inventory_console_server_cvars.inc"
 #include "tier0/memdbgon.h"
 
@@ -36,7 +40,31 @@ static bool IsSurvivorTeam( const CTerrorPlayer *pPlayer )
 // S2FCBC0: only the active weapon, not HasWeaponOfType's inventory scan.
 bool CTerrorPlayer::IsUsingWeaponType( int weaponType ) const
 {
+#if defined( INSURGENCY2 )
+	if ( const CWeaponINSBase *pINS = ToINSWeapon( GetActiveWeapon() ) )
+	{
+		const INSWeaponDef_t *pDef = pINS->GetINSDef();
+		if ( !pDef )
+			return false;
+		const char *pszClass = pDef->weaponClass.Get();
+		if ( weaponType == TERROR_WEAPONTYPE_PISTOL )
+			return Q_stristr( pszClass, "pistol" ) != NULL;
+		if ( weaponType == TERROR_WEAPONTYPE_RIFLE )
+			return Q_stristr( pszClass, "rifle" ) != NULL || Q_stristr( pszClass, "lmg" ) != NULL || Q_stristr( pszClass, "smg" ) != NULL;
+		if ( weaponType == TERROR_WEAPONTYPE_SHOTGUN )
+			return Q_stristr( pszClass, "shotgun" ) != NULL;
+		if ( weaponType == TERROR_WEAPONTYPE_SNIPER_RIFLE )
+			return Q_stristr( pszClass, "sniper" ) != NULL;
+		if ( weaponType == TERROR_WEAPONTYPE_MELEE )
+			return Q_stricmp( pDef->weaponSlot.Get(), "melee" ) == 0;
+		if ( weaponType == TERROR_WEAPONTYPE_GRENADE )
+			return Q_stricmp( pDef->weaponSlot.Get(), "explosive" ) == 0;
+		return false;
+	}
+	CWeaponCSBase *weapon = dynamic_cast< CWeaponCSBase * >( GetActiveWeapon() );
+#else
 	CWeaponCSBase *weapon = static_cast< CWeaponCSBase * >( GetActiveWeapon() );
+#endif
 	return weapon && weapon->GetTerrorWpnData().m_WeaponType == weaponType;
 }
 
@@ -76,7 +104,28 @@ bool CTerrorPlayer::HasWeaponOfType( int nWeaponType ) const
 {
 	for ( int i = 0; i < MAX_WEAPONS; ++i )
 	{
+#if defined( INSURGENCY2 )
+		CBaseCombatWeapon *pCombat = GetWeapon( i );
+		if ( const CWeaponINSBase *pINS = ToINSWeapon( pCombat ) )
+		{
+			const INSWeaponDef_t *pDef = pINS->GetINSDef();
+			if ( pDef )
+			{
+				const char *pszClass = pDef->weaponClass.Get();
+				if ( ( nWeaponType == TERROR_WEAPONTYPE_PISTOL && Q_stristr( pszClass, "pistol" ) ) ||
+					( nWeaponType == TERROR_WEAPONTYPE_RIFLE && ( Q_stristr( pszClass, "rifle" ) || Q_stristr( pszClass, "lmg" ) || Q_stristr( pszClass, "smg" ) ) ) ||
+					( nWeaponType == TERROR_WEAPONTYPE_SHOTGUN && Q_stristr( pszClass, "shotgun" ) ) ||
+					( nWeaponType == TERROR_WEAPONTYPE_SNIPER_RIFLE && Q_stristr( pszClass, "sniper" ) ) ||
+					( nWeaponType == TERROR_WEAPONTYPE_MELEE && Q_stricmp( pDef->weaponSlot.Get(), "melee" ) == 0 ) ||
+					( nWeaponType == TERROR_WEAPONTYPE_GRENADE && Q_stricmp( pDef->weaponSlot.Get(), "explosive" ) == 0 ) )
+					return true;
+			}
+			continue;
+		}
+		CWeaponCSBase *pWeapon = dynamic_cast< CWeaponCSBase * >( pCombat );
+#else
 		CWeaponCSBase *pWeapon = dynamic_cast< CWeaponCSBase * >( GetWeapon( i ) );
+#endif
 		if ( pWeapon && pWeapon->GetTerrorWpnData().m_WeaponType == nWeaponType )
 			return true;
 	}
@@ -322,12 +371,45 @@ CBaseEntity *CTerrorPlayer::GiveNamedItemInternal( const char *pszName, int nSub
 	if ( !Q_stricmp( szClassname, "weapon_melee" ) && nMelee == INVALID_MELEE_WEAPON_INFO_HANDLE )
 		return NULL;
 
+#if defined( INSURGENCY2 )
+	INS2_RegisterTheaterWeaponFactories();
+	// Plan §4 'Spawn mapping': L4D2 weapons handed out by name (GiveDefaultItems' starting
+	// pistol, give) become their INS2 counterparts; removed L4D2 items are not given.
+	const char *pszINSForcedUpgrade = NULL;
+	{
+		INSSpawnMappingResult_t insMapping;
+		if ( INS2_MapL4D2Classname( nMelee != INVALID_MELEE_WEAPON_INFO_HANDLE ? pszName : szClassname, insMapping ) )
+		{
+			if ( insMapping.bRemoved )
+				return NULL;
+			if ( insMapping.bMapped && insMapping.pszINSWeaponClass )
+			{
+				Q_strncpy( szClassname, insMapping.pszINSWeaponClass, sizeof( szClassname ) );
+				pszINSForcedUpgrade = insMapping.pszForcedUpgrade;
+			}
+		}
+	}
+#endif
 	EHANDLE hEntity = CreateEntityByName( szClassname );
 	if ( !hEntity )
 	{
 		Msg( "NULL Ent '%s' in GiveNamedItem!\n", szClassname );
 		return NULL;
 	}
+#if defined( INSURGENCY2 )
+	if ( CWeaponINSBase *pINSWeapon = dynamic_cast< CWeaponINSBase * >( hEntity.Get() ) )
+	{
+		pINSWeapon->SetAbsOrigin( GetAbsOrigin() );
+		DispatchSpawn( pINSWeapon );
+		pINSWeapon->Activate();
+		if ( pszINSForcedUpgrade )
+			pINSWeapon->ForceUpgrade( pszINSForcedUpgrade );
+		Weapon_Equip( pINSWeapon );
+		if ( bForcePickup )
+			Weapon_Switch( pINSWeapon );
+		return pINSWeapon;
+	}
+#endif
 	hEntity->SetLocalOrigin( EyePosition() );
 	hEntity->AddSpawnFlags( SF_NORESPAWN );
 	if ( pAppearanceSource )
@@ -523,6 +605,21 @@ bool CTerrorPlayer::DropWeaponInternal( CBaseCombatWeapon *pWeapon, CBaseCombatW
 	if ( !pWeapon )
 		return false;
 	CWeaponCSBase *pCSWeapon = dynamic_cast< CWeaponCSBase * >( pWeapon );
+#if defined( INSURGENCY2 )
+	if ( !pCSWeapon )
+	{
+		if ( CWeaponINSBase *pINSWeapon = ToINSWeapon( pWeapon ) )
+		{
+			Vector forward;
+			AngleVectors( EyeAngles(), &forward );
+			Vector target = pPosition ? *pPosition : ( WorldSpaceCenter() + forward * ( bThrow ? 48.0f : -48.0f ) );
+			Weapon_Drop( pINSWeapon, &target, NULL );
+			pINSWeapon->SetSolidFlags( FSOLID_TRIGGER | FSOLID_NOT_STANDABLE | FSOLID_USE_TRIGGER_BOUNDS );
+			return true;
+		}
+		return false;
+	}
+#endif
 	if ( pCSWeapon && !pCSWeapon->CanBeDropped() )
 		return false;
 
@@ -783,6 +880,10 @@ void CTerrorPlayer::OnPickedUpWeapon( CBaseCombatWeapon *pCombatWeapon )
 	if ( m_stateEnterTimer.GetStartTime() > 0.0f && m_stateEnterTimer.GetElapsedTime() < 1.0f )
 		return;
 	CTerrorWeapon *pWeapon = dynamic_cast< CTerrorWeapon * >( pCombatWeapon );
+#if defined( INSURGENCY2 )
+	if ( !pWeapon )
+		return;
+#endif
 	CTerrorPlayer *pDonor = ToTerrorPlayer( pWeapon->GetPreviousOwner() );
 	char modifiers[256] = "";
 	if ( pDonor )
@@ -1396,8 +1497,13 @@ void CTerrorPlayer::PickupObject( CBaseEntity *pObject, bool bLimitMassAndSize )
 		return;
 	if ( bLimitMassAndSize && !CBasePlayer::CanPickupObject( pObject, 35.0f, 128.0f ) )
 		return;
+#if defined( INSURGENCY2 )
+	if ( pObject->HasNPCsOnIt() || dynamic_cast< CWeaponCSBase * >( pObject ) || dynamic_cast< CWeaponINSBase * >( pObject ) )
+		return;
+#else
 	if ( pObject->HasNPCsOnIt() || dynamic_cast< CWeaponCSBase * >( pObject ) )
 		return;
+#endif
 	PlayerPickupObject( this, pObject );
 }
 
@@ -1415,6 +1521,15 @@ void CTerrorPlayer::GiveDefaultItems()
 		return;
 
 	GiveNamedItemInternal( "weapon_pistol", 0, true, NULL );
+#if defined( INSURGENCY2 )
+	// Deviation (user request, 2026-11-28): no melee weapons spawn in the world; every survivor
+	// starts with an INS2 melee (an L4D2 melee name maps to weapon_kabar / weapon_gurkha). The
+	// pickup switches to it; the pistol stays the drawn weapon.
+	CBaseCombatWeapon *pSpawnPistol = Weapon_GetSlot( 1 );
+	GiveNamedItemInternal( "machete", 0, true, NULL );
+	if ( pSpawnPistol && GetActiveWeapon() != pSpawnPistol )
+		Weapon_Switch( pSpawnPistol, 0 );
+#endif
 	if ( ( TerrorGameRules()->IsSurvivalMode() || TerrorGameRules()->IsScavengeMode() ) &&
 		!m_bRespawningFromDefibrillator )
 	{

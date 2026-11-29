@@ -16,6 +16,11 @@
 #include "in_buttons.h"
 #include "gamemovement.h"
 #include "bone_setup.h"
+#if defined( INSURGENCY2 )
+#include "ins2/ins_theater.h"
+#include "ins2/ins_input.h"
+#include "ins2/ins_player_shared.h"
+#endif
 #include "l4d2/player/terrorplayer_shared_console_server_cvars.inc"
 #include "tier0/memdbgon.h"
 extern IGameMovement *g_pGameMovement;
@@ -562,6 +567,57 @@ float CTerrorPlayer::GetPlayerMaxSpeed()
 			const float currentRatio = currentHealth / static_cast< float >( GetMaxHealth() );
 			return static_cast< double >( currentRatio ) * 220.0f;
 		}
+#if defined( INSURGENCY2 )
+		{
+			// Matches INS2 GetStanceSpeed (S:0x180333570) + CINSGameMovement::CheckParameters (S:0x1803315a0):
+			// Uses CINSPlayerShared stance/flags/stamina when populated, with CUserCmd::m_nINSButtons
+			// fallback so sprint/walk/prone work identically on client prediction, server, and bots.
+			const INSPlayerSettings_t &ps = INSTheater()->GetPlayerSettings();
+			const CINSPlayerShared *pShared = INS2_GetPlayerShared( this );
+			const int nInsButtons = INS2_GetPlayerINSButtons( this );
+			const bool bProne = ( pShared && pShared->IsProne() ) || ( nInsButtons & IN_INS_PRONE ) != 0;
+			const bool bCrouched = !bProne && ( ( pShared && pShared->IsCrouched() ) || ( GetFlags() & FL_DUCKING ) != 0 );
+			const bool bWalking = ( pShared && pShared->IsWalking() ) ||
+				( nInsButtons & IN_INS_WALK ) != 0 ||
+				( m_nButtons & ( IN_WALK | IN_SPEED ) ) != 0;
+			const bool bForwardHeld = ( m_nButtons & IN_FORWARD ) != 0;
+			const bool bBackHeld = ( m_nButtons & IN_BACK ) != 0;
+			const bool bWantSprint = ( pShared && pShared->IsSprinting() ) ||
+				( ( ( nInsButtons & IN_INS_SPRINT ) != 0 || ( m_nButtons & IN_INS_SPRINT_CMD_BIT ) != 0 ) &&
+				  bForwardHeld && !bBackHeld );
+			const bool bSprinting = bWantSprint && !bProne && !bCrouched && !bWalking;
+
+			float flInsSpeed = ps.flSpeedRun;
+			if ( bProne )
+			{
+				flInsSpeed = ps.flSpeedProne;
+			}
+			else if ( bCrouched )
+			{
+				flInsSpeed = ( bWalking || waterSlowsMovement ) ? ps.flSpeedCrouchWalk : ps.flSpeedCrouchRun;
+			}
+			else if ( bSprinting )
+			{
+				// S:0x180355ea0: theater flSpeedSprint scaled by stamina factor (1.0 at full stamina)
+				flInsSpeed = ps.flSpeedSprint;
+				if ( waterSlowsMovement )
+					flInsSpeed *= ps.flFracSpeedWater;
+			}
+			else if ( bWalking )
+			{
+				flInsSpeed = ps.flSpeedWalk;
+			}
+			else if ( waterSlowsMovement )
+			{
+				flInsSpeed *= ps.flFracSpeedWater;
+			}
+
+			if ( pShared && pShared->IsIronsighted() )
+				flInsSpeed *= ps.flFracSpeedSights;
+
+			return flInsSpeed;
+		}
+#endif
 
 		const float limpHealth = survivor_limp_health.GetFloat();
 #ifdef CLIENT_DLL
@@ -874,8 +930,16 @@ bool CTerrorPlayer::IsBusy() const
 	if ( ability && !ability->CanJump() )
 		return true;
 	CBaseCombatWeapon *weapon = GetActiveWeapon();
+#if defined( INSURGENCY2 )
+	if ( CTerrorWeapon *terrorWeapon = dynamic_cast< CTerrorWeapon * >( weapon ) )
+	{
+		if ( !terrorWeapon->CanPerformUseAction() )
+			return true;
+	}
+#else
 	if ( weapon && !static_cast< CTerrorWeapon * >( weapon )->CanPerformUseAction() )
 		return true;
+#endif
 	if ( m_usingMountedWeapon || m_positionEntity.Get() )
 		return true;
 #ifdef CLIENT_DLL
@@ -1345,3 +1409,15 @@ bool CTerrorPlayer::IsZoomed()
 #endif
 }
 #pragma float_control( pop )
+
+#if defined( INSURGENCY2 )
+// S:0x18033C950: the base shoot position, then (unless prone) the eye lean S:0x1803518C0
+// along the aim angles, eye angles + punch (S:0x18034F1A0 adds vfuncs +3720/+3728; L4D2 has
+// one punch angle).
+Vector CTerrorPlayer::Weapon_ShootPosition()
+{
+	Vector vecShoot = BaseClass::Weapon_ShootPosition();
+	INS2_ApplyPlayerLeanEyeOffset( this, vecShoot, EyeAngles() + GetPunchAngle() );
+	return vecShoot;
+}
+#endif

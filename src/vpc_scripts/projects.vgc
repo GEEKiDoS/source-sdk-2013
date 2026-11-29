@@ -67,6 +67,7 @@ $Project "client"
 	"game\client\client_tf.vpc"			[$TF]
 	"game\client\client_hl2mp.vpc"		[$HL2MP]
 	"game\client\client_l4d2.vpc"		[$L4D2]
+	"game\client\client_l4i2.vpc"		[$L4I2]
 	"game\client\client_episodic.vpc"	[$EPISODIC]
 }
 
@@ -93,7 +94,7 @@ $Project "game_shader_generic_std"
 
 $Project "game_shader_l4d2"
 {
-	"materialsystem\stdshaders\game_shader_l4d2.vpc" [$L4D2]
+	"materialsystem\stdshaders\game_shader_l4d2.vpc" [$L4D2 || $L4I2]
 }
 
 $Project "glview"
@@ -111,6 +112,7 @@ $Project "server"
 	"game\server\server_tf.vpc"			[$TF]
 	"game\server\server_hl2mp.vpc"		[$HL2MP]
 	"game\server\server_l4d2.vpc"		[$L4D2]
+	"game\server\server_l4i2.vpc"		[$L4I2]
 	"game\server\server_episodic.vpc"	[$EPISODIC]
 }
 
@@ -119,12 +121,13 @@ $Project "launcher_main"
 	"launcher_main\launcher_main_mod_hl2mp.vpc" [$HL2MP]
 	"launcher_main\launcher_main_mod_tf.vpc" [$TF]
 	"launcher_main\launcher_main_mod_l4d2.vpc" [$L4D2]
+	"launcher_main\launcher_main_mod_l4i2.vpc" [$L4I2]
 	"launcher_main\launcher_main_mod_episodic.vpc" [$EPISODIC]
 }
 
 $Project "gameui_mod"
 {
-	"gameui_mod\gameui_mod.vpc" [$L4D2]
+	"gameui_mod\gameui_mod.vpc" [$L4D2 || $L4I2]
 }
 
 $Project "mathlib"

@@ -1,0 +1,4 @@
+logical=l4i2_smaa_cs51 stage=cs source=l4i2_smaa_cs51.fxc legacy=- legacyName=- profile=native static=3 dynamic=1 present=3
+  cbuffer=L4I2SmaaConstants space=1 register=b0 size=32 layoutHash=0x791b79735afa7733 material
+    member=gMetrics type=3 class=1 offset=0 size=16 elements=0 arrayStride=0 legacy=
+    member=gExtent type=3 class=1 offset=16 size=16 elements=0 arrayStride=0 legacy=

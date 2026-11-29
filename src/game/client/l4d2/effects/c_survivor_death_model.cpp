@@ -7,11 +7,18 @@
 #include "c_playerresource.h"
 #include "activitylist.h"
 
+#if defined( INSURGENCY2 )
+#include "ins2/ins_victim_retarget.h"
+#endif
 #include "tier0/memdbgon.h"
 
 // C:0x250E10, table0x7B9E10: DT_BaseFlex plus this one signed Int32.
 IMPLEMENT_CLIENTCLASS_DT( C_SurvivorDeathModel, DT_SurvivorDeathModel, CSurvivorDeathModel )
 	RecvPropInt( RECVINFO( m_nCharacterType ) ),
+#if defined( INSURGENCY2 )
+	RecvPropInt( RECVINFO( m_nINSDeathActivity ) ),
+	RecvPropFloat( RECVINFO( m_flINSDeathStart ) ),
+#endif
 END_RECV_TABLE()
 
 static CUtlVector< C_SurvivorDeathModel * > s_SurvivorDeathModels;
@@ -32,6 +39,10 @@ C_SurvivorDeathModel::C_SurvivorDeathModel()
 {
 	SurvivorDeathActivity( "ACT_TERROR_DEFIBRILLATOR_SHOCK" );
 	s_SurvivorDeathModels.AddToTail( this );
+#if defined( INSURGENCY2 )
+	m_nINSDeathActivity = -1;
+	m_flINSDeathStart = 0.0f;
+#endif
 }
 
 C_SurvivorDeathModel::~C_SurvivorDeathModel()
@@ -44,6 +55,19 @@ int C_SurvivorDeathModel::ObjectCaps()
 {
 	return BaseClass::ObjectCaps() | FCAP_DONT_SAVE;
 }
+
+#if defined( INSURGENCY2 )
+void C_SurvivorDeathModel::AccumulateLayers( IBoneSetup &boneSetup, Vector pos[], Quaternion q[], float currentTime )
+{
+	BaseClass::AccumulateLayers( boneSetup, pos, q, currentTime );
+	if ( m_nINSDeathActivity >= 0 )
+	{
+		const Activity activity = TerrorActivityFromOriginal( m_nINSDeathActivity );
+		if ( activity != ACT_INVALID )
+			INS2_ApplyL4D2PoseRetarget( boneSetup, pos, q, activity, m_flINSDeathStart, 1.0f );
+	}
+}
+#endif
 
 C_TerrorPlayer *C_SurvivorDeathModel::GetSurvivor() const
 {

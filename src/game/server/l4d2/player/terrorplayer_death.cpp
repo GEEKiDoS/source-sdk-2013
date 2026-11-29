@@ -35,6 +35,9 @@
 #include "precache_register.h"
 #endif
 #include "l4d2/player/terrorplayer_death_console_server_cvars.inc"
+#if defined( INSURGENCY2 )
+#include "ins2/ins_weapon_entity.h"
+#endif
 #include "tier0/memdbgon.h"
 
 #ifdef _MSC_VER
@@ -780,7 +783,13 @@ bool CTerrorPlayer::DispatchSpecialDeathEffects( const CTakeDamageInfo &info, bo
 			event->SetInt( "userid", GetUserID() );
 			event->SetInt( "attacker", attacker ? attacker->GetUserID() : 0 );
 			CTerrorWeapon *weapon = DeathWeapon( info );
+#if defined( INSURGENCY2 )
+			CWeaponINSBase *insWeapon = ToINSWeapon( info.GetWeapon() );
+			const bool bInsMelee = insWeapon && insWeapon->GetINSDef() && !Q_stricmp( insWeapon->GetINSDef()->weaponClass.Get(), "melee" );
+			event->SetBool( "melee", ( weapon && weapon->GetWeaponID() == 19 ) || bInsMelee );
+#else
 			event->SetBool( "melee", weapon && weapon->GetWeaponID() == 19 );
+#endif
 			event->SetBool( "charging", wasAbilityActive );
 			gameeventmanager->FireEvent( event );
 		}
@@ -812,6 +821,10 @@ bool CTerrorPlayer::DispatchSpecialDeathEffects( const CTakeDamageInfo &info, bo
 			event->SetInt( "attacker", attacker ? attacker->GetUserID() : 0 );
 			if ( CTerrorWeapon *weapon = DeathWeapon( info ) )
 				event->SetString( "weapon", weapon->GetResponseRulesName() );
+#if defined( INSURGENCY2 )
+			else if ( CWeaponINSBase *insWeapon = ToINSWeapon( info.GetWeapon() ) )
+				event->SetString( "weapon", insWeapon->GetClassname() );
+#endif
 			gameeventmanager->FireEvent( event );
 		}
 		EmitSound( "JockeyZombie.Death" );

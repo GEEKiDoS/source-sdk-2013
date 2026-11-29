@@ -8,6 +8,9 @@
 #ifdef L4D2
 #include "precache_register.h"
 #endif
+#if defined( INSURGENCY2 )
+#include "ins2/ins_weapon_entity.h"
+#endif
 #include "tier0/memdbgon.h"
 
 IMPLEMENT_SERVERCLASS_ST( CBaseUpgradeItem, DT_BaseUpgradeItem )
@@ -158,8 +161,16 @@ bool CTerrorPlayer::GiveUpgrade( int upgrade )
 	if ( upgrade < 0 || upgrade >= ARRAYSIZE( s_pNames ) )
 		return false;
 
+#if defined( INSURGENCY2 )
+	// Deviation (user request, 2026-11-28): an INS2 primary takes only the laser sight, which turns
+	// on its INS2 laser accessory (CWeaponINSBase::AddL4D2LaserSight); the flashlight stays.
+	CWeaponINSBase *pINSPrimary = ToINSWeapon( Weapon_GetSlot( 0 ) );
+	CTerrorWeapon *pPrimary = pINSPrimary ? NULL : dynamic_cast< CTerrorWeapon * >( Weapon_GetSlot( 0 ) );
+	if ( !pPrimary && !pINSPrimary )
+#else
 	CTerrorWeapon *pPrimary = dynamic_cast< CTerrorWeapon * >( Weapon_GetSlot( 0 ) );
 	if ( !pPrimary )
+#endif
 	{
 		IGameEvent *pEvent = gameeventmanager->CreateEvent( "upgrade_failed_no_primary" );
 		if ( pEvent )
@@ -170,7 +181,11 @@ bool CTerrorPlayer::GiveUpgrade( int upgrade )
 		}
 		return false;
 	}
+#if defined( INSURGENCY2 )
+	if ( pINSPrimary ? ( upgrade != TERROR_UPGRADE_LASER_SIGHT || !pINSPrimary->AddL4D2LaserSight() ) : !pPrimary->AddUpgrade( upgrade ) )
+#else
 	if ( !pPrimary->AddUpgrade( upgrade ) )
+#endif
 		return false;
 
 	// S:0x2418D0 is a single-user script-sound emitter, not PAS audio.

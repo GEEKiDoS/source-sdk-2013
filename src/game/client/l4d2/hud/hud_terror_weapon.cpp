@@ -16,6 +16,9 @@
 #include <stdlib.h>
 #include <emmintrin.h>
 #include "l4d2/terror_native_qsort.h"
+#if defined( INSURGENCY2 )
+#include "ins2/hud/ins_hud_common.h"
+#endif
 #include "tier0/memdbgon.h"
 #if defined( _MSC_VER )
 #pragma float_control( precise, on, push )
@@ -44,6 +47,9 @@ protected:
 	{
 		C_BasePlayer *player = C_BasePlayer::GetLocalPlayer();
 		if ( !player ) return;
+#if defined( INSURGENCY2 )
+		if ( INS2_IsLocalPlayerINSControlled() ) return;
+#endif
 		MDLCACHE_CRITICAL_SECTION();
 		if ( player->GetActiveWeapon() ) player->GetActiveWeapon()->Redraw();
 		else
@@ -124,6 +130,9 @@ void CHudWeaponSelection::OnThink()
 
 bool CHudWeaponSelection::ShouldDraw()
 {
+#if defined( INSURGENCY2 )
+	if ( INS2_IsLocalPlayerINSControlled() ) return false;
+#endif
 	C_TerrorPlayer *player = ToTerrorPlayer( C_BasePlayer::GetLocalPlayer() );
 	if ( !player )
 	{
@@ -220,6 +229,48 @@ C_BaseCombatWeapon *CHudWeaponSelection::GetFirstInventoryWeapon( int slot )
 	}
 	return first;
 }
+
+#if defined( INSURGENCY2 )
+// INS2-controlled survivors carry C_WeaponINSBase, which the CTerrorWeapon lists above skip.
+// Their selection buckets are the INS2 weapon_slot (INS2_GetWeaponSlotIndex), ordered by
+// bucket then inventory index; nSlot < 0 collects every selectable weapon.
+static void INS2_CollectSelectableWeapons( CUtlVector< C_BaseCombatWeapon * > &weapons, int nSlot )
+{
+	weapons.RemoveAll();
+	C_BasePlayer *player = C_BasePlayer::GetLocalPlayer();
+	if ( !player )
+		return;
+	for ( int bucket = 0; bucket <= 3; ++bucket )
+	{
+		if ( nSlot >= 0 && bucket != nSlot )
+			continue;
+		for ( int i = 0; i < MAX_WEAPONS; ++i )
+		{
+			C_BaseCombatWeapon *weapon = player->GetWeapon( i );
+			if ( !weapon || !weapon->CanBeSelected() )
+				continue;
+			const C_WeaponINSBase *ins = ToINSWeapon( weapon );
+			const int weaponBucket = ins ? INS2_GetWeaponSlotIndex( ins ) : clamp( weapon->GetSlot(), 0, 3 );
+			if ( weaponBucket == bucket )
+				weapons.AddToTail( weapon );
+		}
+	}
+}
+
+// Select the weapon after the active one in the list (wrapping), or the first.
+static void INS2_SelectAfterActive( const CUtlVector< C_BaseCombatWeapon * > &weapons, bool bForward )
+{
+	C_BasePlayer *player = C_BasePlayer::GetLocalPlayer();
+	if ( !player || weapons.Count() == 0 )
+		return;
+	const int active = weapons.Find( player->GetActiveWeapon() );
+	int index = 0;
+	if ( active >= 0 )
+		index = ( active + ( bForward ? 1 : weapons.Count() - 1 ) ) % weapons.Count();
+	if ( weapons[index] != player->GetActiveWeapon() )
+		::input->MakeWeaponSelection( weapons[index] );
+}
+#endif
 C_BaseCombatWeapon *CHudWeaponSelection::GetFirstPos( int slot )
 {
 	// C1DC8A0, the inherited virtual, retains <= and visibility filtering.
@@ -312,6 +363,15 @@ void CHudWeaponSelection::CycleWeapon( bool next )
 	C_BasePlayer *player = C_BasePlayer::GetLocalPlayer();
 	// C2D20C0 lacks the LIFE_DYING check present in C2D21B0. Preserve asymmetry.
 	if ( !player || ( !next && player->m_lifeState == LIFE_DYING ) ) return;
+#if defined( INSURGENCY2 )
+	if ( INS2_IsLocalPlayerINSControlled() )
+	{
+		CUtlVector< C_BaseCombatWeapon * > weapons;
+		INS2_CollectSelectableWeapons( weapons, -1 );
+		INS2_SelectAfterActive( weapons, next );
+		return;
+	}
+#endif
 	C_BaseCombatWeapon *selected = IsInSelectionMode() ? GetSelectedWeapon() : player->GetActiveWeapon();
 	if ( IsInSelectionMode() && !selected ) return;
 	WeaponList_t entries;
@@ -354,6 +414,15 @@ void CHudWeaponSelection::SwitchToLastWeapon()
 {
 	C_BasePlayer *player = C_BasePlayer::GetLocalPlayer();
 	if ( !player || player->m_lifeState == LIFE_DYING ) return;
+#if defined( INSURGENCY2 )
+	if ( INS2_IsLocalPlayerINSControlled() )
+	{
+		C_BaseCombatWeapon *last = player->GetLastWeapon();
+		if ( last && last != player->GetActiveWeapon() && last->CanBeSelected() )
+			::input->MakeWeaponSelection( last );
+		return;
+	}
+#endif
 	WeaponList_t entries;
 	CollectWeapons( entries, 2 );
 	SelectPreviousEntry( entries );
@@ -362,6 +431,16 @@ void CHudWeaponSelection::SelectWeaponSlot( int slot )
 {
 	C_BasePlayer *player = C_BasePlayer::GetLocalPlayer();
 	if ( !player || player->m_lifeState == LIFE_DYING ) return;
+#if defined( INSURGENCY2 )
+	if ( INS2_IsLocalPlayerINSControlled() )
+	{
+		// Key n selects INS2 bucket n - 1; repeated presses cycle within the bucket.
+		CUtlVector< C_BaseCombatWeapon * > weapons;
+		INS2_CollectSelectableWeapons( weapons, slot - 1 );
+		INS2_SelectAfterActive( weapons, true );
+		return;
+	}
+#endif
 	WeaponList_t entries;
 	CollectWeapons( entries, 3, slot - 1 );
 	SelectPreviousEntry( entries );

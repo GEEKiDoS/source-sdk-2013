@@ -32,6 +32,9 @@
 #include "activitylist.h"
 #include "l4d2/terror_message_text.h"
 #include "l4d2/infected/common/infected_console_server_cvars.inc"
+#if defined( INSURGENCY2 )
+#include "ins2/ins_weapon_entity.h"
+#endif
 #if defined( L4D2 ) && !defined( CLIENT_DLL )
 #include "l4d2/infected/common/infected_path_cost.h"
 #include "world.h"
@@ -1193,12 +1196,28 @@ void Infected::DropUncommonItems( const CTakeDamageInfo &info )
             EmitSound( "CEDA.suit.deflate" );
         if ( m_nFallenFlags & 1 )
         {
+#if defined( INSURGENCY2 )
+            CBaseEntity *dropEnt = CreateEntityByName( "weapon_m18" );
+            if ( CWeaponINSBase *insWeapon = ToINSWeapon( dropEnt ) )
+            {
+                DispatchSpawn( insWeapon );
+                insWeapon->SetAbsOrigin( WorldSpaceCenter() );
+                Vector velocity( RandomFloat( -50.0f, 50.0f ), RandomFloat( -50.0f, 50.0f ), 100.0f );
+                insWeapon->Drop( velocity );
+            }
+            else if ( CTerrorWeapon *weapon = dynamic_cast< CTerrorWeapon * >( dropEnt ) )
+            {
+                DispatchSpawn( weapon );
+                LaunchUncommonItem( this, weapon, true );
+            }
+#else
             CTerrorWeapon *weapon = static_cast< CTerrorWeapon * >( CreateEntityByName( "weapon_vomitjar" ) );
             if ( weapon )
             {
                 DispatchSpawn( weapon );
                 LaunchUncommonItem( this, weapon, true );
             }
+#endif
         }
     }
     else if ( ( GetGender() == 15 || GetGender() == 20 ) && ( m_nFallenFlags & 1 ) )
@@ -1217,6 +1236,28 @@ void Infected::DropUncommonItems( const CTakeDamageInfo &info )
     }
     if ( m_nInfectedFlags & 0x10 )
     {
+#if defined( INSURGENCY2 )
+        // Plan §1: medical items (pain_pills, first_aid_kit) removed; throwables map to INS2 equivalents.
+        static const char *const classname[] = { "weapon_molotov", "weapon_m67", NULL, NULL };
+        for ( int i = 0; i < ARRAYSIZE( classname ); ++i )
+        {
+            if ( !( m_nFallenFlags & ( 1 << i ) ) || !classname[i] )
+                continue;
+            CBaseEntity *dropEnt = CreateEntityByName( classname[i] );
+            if ( CWeaponINSBase *insWeapon = ToINSWeapon( dropEnt ) )
+            {
+                DispatchSpawn( insWeapon );
+                insWeapon->SetAbsOrigin( WorldSpaceCenter() );
+                Vector velocity( RandomFloat( -50.0f, 50.0f ), RandomFloat( -50.0f, 50.0f ), 100.0f );
+                insWeapon->Drop( velocity );
+            }
+            else if ( CTerrorWeapon *weapon = dynamic_cast< CTerrorWeapon * >( dropEnt ) )
+            {
+                DispatchSpawn( weapon );
+                LaunchUncommonItem( this, weapon, true );
+            }
+        }
+#else
         static const char *const classname[] = { "weapon_molotov", "weapon_pipe_bomb", "weapon_pain_pills", "weapon_first_aid_kit" };
         for ( int i = 0; i < ARRAYSIZE( classname ); ++i )
         {
@@ -1229,6 +1270,7 @@ void Infected::DropUncommonItems( const CTakeDamageInfo &info )
                 LaunchUncommonItem( this, weapon, true );
             }
         }
+#endif
     }
 }
 

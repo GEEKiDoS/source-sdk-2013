@@ -28,6 +28,12 @@
 #include "usermessages.h"
 #include "datacache/imdlcache.h"
 #include "tier0/icommandline.h"
+#if defined( INSURGENCY2 )
+#include "ins2/ins_weapon_entity.h"
+#include "ins2/ins_spawn_mapping.h"
+#include "ins2/ins_theater.h"
+#include "ins2/ins_player_shared.h"
+#endif
 #include "tier0/memdbgon.h"
 
 extern bool g_bTerrorPressDemo; // Same native107F7735 DLLInit-owned cache.
@@ -128,6 +134,10 @@ void ChangeSavedTeam( KeyValues *data, int team )
 	data->SetInt( "incapacitated", 0 );
 	KeyValues *weapon;
 	while ( ( weapon = data->FindKey( "weapon" ) ) != NULL ) { data->RemoveSubKey( weapon ); weapon->deleteThis(); }
+#if defined( INSURGENCY2 )
+	while ( ( weapon = data->FindKey( "ins_weapon" ) ) != NULL ) { data->RemoveSubKey( weapon ); weapon->deleteThis(); }
+	while ( ( weapon = data->FindKey( "ins_gear" ) ) != NULL ) { data->RemoveSubKey( weapon ); weapon->deleteThis(); }
+#endif
 }
 void FirePlayerEvent( const char *name, CTerrorPlayer *player )
 {
@@ -335,6 +345,61 @@ KeyValues *CTerrorPlayer::SaveTransitionData( const char *recordName )
 	}
 	CWeaponCSBase *active = dynamic_cast< CWeaponCSBase * >( GetActiveWeapon() );
 	data->SetString( "activeWeapon", WeaponIDToAlias( active ? active->GetWeaponID() : 0 ) );
+#if defined( INSURGENCY2 )
+	// L4I2 §4 M6: serialize carried INS2 weapons (classname, clip, reserve magazines,
+	// firemode, upgrades), active INS2 weapon, and survivor gear set.
+	for ( int i = 0; i < WeaponCount(); ++i )
+	{
+		CBaseCombatWeapon *pCarried = GetWeapon( i );
+		CWeaponINSBase *pINSWeapon = pCarried ? ToINSWeapon( pCarried ) : NULL;
+		if ( !pINSWeapon )
+			continue;
+		KeyValues *pSavedINS = new KeyValues( "ins_weapon" );
+		data->AddSubKey( pSavedINS );
+		pSavedINS->SetString( "classname", pINSWeapon->GetClassname() );
+		pSavedINS->SetInt( "clip", pINSWeapon->GetClipRounds() );
+		pSavedINS->SetInt( "chambered", pINSWeapon->IsChamberedINS() ? 1 : 0 );
+		pSavedINS->SetInt( "firemode", pINSWeapon->GetFireMode() );
+		pSavedINS->SetInt( "l4d2_laser", pINSWeapon->HasL4D2LaserSight() ? 1 : 0 );
+		pSavedINS->SetInt( "laser_on", pINSWeapon->IsINSLaserOn() ? 1 : 0 );
+
+		CUtlVector< int > reserveMags;
+		pINSWeapon->GetReserveMagazines( reserveMags );
+		pSavedINS->SetInt( "reserve_mag_count", reserveMags.Count() );
+		for ( int m = 0; m < reserveMags.Count(); ++m )
+			pSavedINS->SetInt( CFmtStr( "mag_%d", m ), reserveMags[m] );
+
+		CUtlVector< CUtlString > upgradeNames;
+		pINSWeapon->GetUpgradeNames( upgradeNames );
+		pSavedINS->SetInt( "upgrade_count", upgradeNames.Count() );
+		for ( int u = 0; u < upgradeNames.Count(); ++u )
+			pSavedINS->SetString( CFmtStr( "upgrade_%d", u ), upgradeNames[u].Get() );
+	}
+	if ( CWeaponINSBase *pActiveINS = ToINSWeapon( GetActiveWeapon() ) )
+		data->SetString( "activeINSWeapon", pActiveINS->GetClassname() );
+	if ( IsSurvivorTeam( GetTeamNumber() ) )
+	{
+		CUtlVector< CUtlString > gearNames;
+		if ( CINSPlayerShared *pINSShared = INS2_GetPlayerShared( this ) )
+			pINSShared->GetEquippedGearNames( gearNames );
+		if ( gearNames.Count() == 0 )
+		{
+			const char *pszGear[4] = {};
+			int nGearCount = 0;
+			INS2_GetDefaultGearForSurvivor( GetSurvivorCharacter(), pszGear, ARRAYSIZE( pszGear ), nGearCount );
+			for ( int g = 0; g < nGearCount; ++g )
+				gearNames.AddToTail( CUtlString( pszGear[g] ) );
+		}
+		if ( gearNames.Count() > 0 )
+		{
+			KeyValues *pGearKV = new KeyValues( "ins_gear" );
+			data->AddSubKey( pGearKV );
+			pGearKV->SetInt( "count", gearNames.Count() );
+			for ( int g = 0; g < gearNames.Count(); ++g )
+				pGearKV->SetString( CFmtStr( "gear_%d", g ), gearNames[g].Get() );
+		}
+	}
+#endif
 	data->SetInt( "lastPrimaryWeaponId", m_lastPrimaryWeaponId );
 	data->SetInt( "lastPrimaryWeaponAmmo", m_lastPrimaryWeaponAmmo );
 	data->SetInt( "lastSecondaryWeaponId", m_lastSecondaryWeaponId );
@@ -513,6 +578,68 @@ void CTerrorPlayer::RestoreTransitionData( KeyValues *data )
 		}
 		CTerrorWeapon *active = GetWeaponOfType( AliasToWeaponID( data->GetString( "activeWeapon", "" ) ) );
 		if ( active ) { Weapon_Switch( active, 0 ); if ( data->GetInt( "incapacitated", 0 ) ) active->Holster( NULL ); }
+#if defined( INSURGENCY2 )
+		for ( KeyValues *pSub = data->GetFirstSubKey(); pSub; pSub = pSub->GetNextKey() )
+		{
+			if ( Q_stricmp( pSub->GetName(), "ins_weapon" ) != 0 )
+				continue;
+			const char *pszINSClass = pSub->GetString( "classname", "" );
+			if ( !pszINSClass || !pszINSClass[0] )
+				continue;
+			CBaseEntity *pGiven = GiveNamedItemInternal( pszINSClass, 0, true, NULL );
+			CWeaponINSBase *pINSWeapon = pGiven ? ToINSWeapon( pGiven ) : NULL;
+			if ( !pINSWeapon )
+				continue;
+
+			CUtlVector< CUtlString > upgradeNames;
+			const int nUpgrades = pSub->GetInt( "upgrade_count", 0 );
+			for ( int u = 0; u < nUpgrades; ++u )
+			{
+				const char *pszUpg = pSub->GetString( CFmtStr( "upgrade_%d", u ), "" );
+				if ( pszUpg && pszUpg[0] )
+					upgradeNames.AddToTail( CUtlString( pszUpg ) );
+			}
+			pINSWeapon->ApplyUpgradeNames( upgradeNames );
+
+			CUtlVector< int > reserveMags;
+			const int nMags = pSub->GetInt( "reserve_mag_count", 0 );
+			for ( int m = 0; m < nMags; ++m )
+				reserveMags.AddToTail( pSub->GetInt( CFmtStr( "mag_%d", m ), 0 ) );
+			pINSWeapon->SetReserveMagazines( reserveMags );
+			pINSWeapon->SetClipRounds( pSub->GetInt( "clip", 0 ) );
+			pINSWeapon->SetChamberedRound( pSub->GetInt( "chambered", 0 ) != 0 );
+			pINSWeapon->SetFireMode( pSub->GetInt( "firemode", 0 ) );
+			pINSWeapon->SetL4D2LaserSight( pSub->GetInt( "l4d2_laser", 0 ) != 0 );
+			pINSWeapon->SetINSLaser( pSub->GetInt( "laser_on", 0 ) != 0 );
+		}
+		const char *pszActiveINS = data->GetString( "activeINSWeapon", "" );
+		if ( pszActiveINS && pszActiveINS[0] )
+		{
+			CBaseCombatWeapon *pActiveINS = Weapon_OwnsThisType( pszActiveINS, 0 );
+			if ( pActiveINS )
+			{
+				Weapon_Switch( pActiveINS, 0 );
+				if ( data->GetInt( "incapacitated", 0 ) )
+					pActiveINS->Holster( NULL );
+			}
+		}
+		if ( KeyValues *pGearKV = data->FindKey( "ins_gear" ) )
+		{
+			CUtlVector< CUtlString > gearNames;
+			const int nGearCount = pGearKV->GetInt( "count", 0 );
+			for ( int g = 0; g < nGearCount; ++g )
+			{
+				const char *pszGearName = pGearKV->GetString( CFmtStr( "gear_%d", g ), "" );
+				if ( pszGearName && pszGearName[0] )
+					gearNames.AddToTail( CUtlString( pszGearName ) );
+			}
+			if ( CINSPlayerShared *pINSShared = INS2_GetPlayerShared( this ) )
+			{
+				pINSShared->ApplyGearNames( gearNames );
+				pINSShared->SetStamina( pINSShared->GetMaxStamina() );
+			}
+		}
+#endif
 		if ( data->GetInt( "flashlight", 0 ) ) FlashlightTurnOn(); else FlashlightTurnOff();
 	}
 	m_hasUsedFlashlightOutsideSafeArea = data->GetInt( "hasUsedFlashlight", 0 ) != 0;

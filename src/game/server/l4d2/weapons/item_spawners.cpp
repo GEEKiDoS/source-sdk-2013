@@ -2,6 +2,10 @@
 #include "cbase.h"
 #include "l4d2/weapons/weapon_spawn.h"
 #include "l4d2/gamerules/terror_gamerules.h"
+#if defined( INSURGENCY2 )
+#include "ins2/ins_spawn_mapping.h"
+#include "ins2/ins_weapon_entity.h"
+#endif
 #include "tier0/memdbgon.h"
 
 // S7A9190. The holes are native; index zero is admitted only by melee_weapon.
@@ -71,8 +75,13 @@ bool CMultiSpawner::KeyValue( const char *key, const char *value )
 	if ( Q_strncmp( key, "item", 4 ) != 0 || atoi( value ) == 0 )
 		return BaseClass::KeyValue( key, value );
 	const unsigned int index = static_cast< unsigned int >( atoi( key + 4 ) );
+#if defined( INSURGENCY2 )
+	if ( index > 0 && index < ARRAYSIZE( s_itemClasses ) && s_itemClasses[index] && !INS2_IsRemovedL4D2Classname( s_itemClasses[index] ) )
+		m_items.AddToTail( s_itemClasses[index] );
+#else
 	if ( index > 0 && index < ARRAYSIZE( s_itemClasses ) && s_itemClasses[index] )
 		m_items.AddToTail( s_itemClasses[index] );
+#endif
 	return true;
 }
 
@@ -122,6 +131,30 @@ void CMultiSpawner::Spawn()
 		{
 			char classname[256] = {};
 			Q_strcpy( classname, Q_strncmp( selection, "models/", 7 ) == 0 ? "prop_physics" : selection );
+#if defined( INSURGENCY2 )
+			const char *pszForcedUpgrade = NULL;
+			if ( Q_strcmp( classname, "prop_physics" ) != 0 )
+			{
+				INSSpawnMappingResult_t insMapping;
+				if ( INS2_MapL4D2Classname( classname, insMapping, entindex() ) )
+				{
+					if ( insMapping.bRemoved )
+					{
+						UTIL_Remove( this );
+						return;
+					}
+					// Preserve *_spawn spawners (they apply ins_spawn_mapping on model & GiveToPlayer);
+					// map direct weapon classnames to their INS2 weapon entity.
+					const size_t nClsLen = Q_strlen( classname );
+					const bool bIsSpawnerClass = ( nClsLen > 6 && !Q_stricmp( classname + nClsLen - 6, "_spawn" ) );
+					if ( !bIsSpawnerClass && insMapping.bMapped && insMapping.pszINSWeaponClass )
+					{
+						Q_strncpy( classname, insMapping.pszINSWeaponClass, sizeof( classname ) );
+						pszForcedUpgrade = insMapping.pszForcedUpgrade;
+					}
+				}
+			}
+#endif
 			CBaseEntity *item = CreateEntityByName( classname );
 			if ( !item )
 			{
@@ -161,6 +194,14 @@ void CMultiSpawner::Spawn()
 			}
 			item->Precache();
 			DispatchSpawn( item, true );
+#if defined( INSURGENCY2 )
+			if ( pszForcedUpgrade && pszForcedUpgrade[0] )
+			{
+				CWeaponINSBase *pINSWeapon = ToINSWeapon( item );
+				if ( pINSWeapon )
+					pINSWeapon->ForceUpgrade( pszForcedUpgrade );
+			}
+#endif
 			LiftSpawnedItem( item, true );
 		}
 	}
@@ -169,11 +210,17 @@ void CMultiSpawner::Spawn()
 
 void CUpgradeSpawner::Spawn()
 {
+#if defined( INSURGENCY2 )
+	// Deviation (user request, 2026-11-28): the laser sight survives and turns on the INS2 laser
+	// accessory; the L4D2 ammo upgrade packs stay removed (L4I2 §4 M6).
+	if ( m_bLaserSight ) m_items.AddToTail( "upgrade_laser_sight" );
+#else
 	// S2A12E0: the vector is not cleared on another explicit Spawn call.
 	if ( m_bLaserSight ) m_items.AddToTail( "upgrade_laser_sight" );
 	if ( m_bUpgradePackIncendiary ) m_items.AddToTail( "weapon_upgradepack_incendiary_spawn" );
 	if ( m_bUpgradePackExplosive && !TerrorGameRules()->IsVersusMode() && !TerrorGameRules()->IsScavengeMode() )
 		m_items.AddToTail( "weapon_upgradepack_explosive_spawn" );
+#endif
 	if ( m_items.Count() > 0 )
 	{
 		BaseClass::Spawn();

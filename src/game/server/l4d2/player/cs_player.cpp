@@ -1047,7 +1047,11 @@ void CCSPlayer::SetModelFromClass()
 // equipment reader; its constructor writes zero. No unsupported VIP label.
 void CCSPlayer::RecalculateMaxSpeed()
 {
+#if defined( INSURGENCY2 )
+	CWeaponCSBase *weapon = dynamic_cast< CWeaponCSBase * >( GetActiveWeapon() );
+#else
 	CWeaponCSBase *weapon = static_cast< CWeaponCSBase * >( GetActiveWeapon() );
+#endif
 	float speed;
 	if ( GetFlags() & FL_ONTRAIN )
 		speed = 900.0f;
