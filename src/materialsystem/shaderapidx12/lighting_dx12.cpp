@@ -219,7 +219,7 @@ bool ValidateReceiverSpans( const DX12LightingMapDesc &map )
 		if ( ( f.lightingOffset & 3u ) || f.lightingOffset < f.numStyles * 4u ||
 		     f.lightingOffset - f.numStyles * 4u < previousLightingEnd ) return false;
 		previousLightingEnd = uint64_t( f.lightingOffset ) + uint64_t( f.luxelW ) * f.luxelH * f.numChannels * f.numStyles * 4;
-		if ( previousLightingEnd > MAX_MAP_LIGHTING ) return false;
+		if ( previousLightingEnd > INT_MAX ) return false;
 		scalar += uint64_t( f.luxelW ) * f.luxelH; triangle += f.triangleCount;
 		if ( scalar > map.sunVisibilityCount || triangle > map.receiverTriangleCount ) return false;
 		double norm = 0;
@@ -1304,6 +1304,9 @@ struct LightingViewStateDX12
 	ID3D12Resource *structured[4]{};
 	uint64_t structuredOffsets[4]{};
 	bool highresScope = false, cheapAuxiliary = false, receiverVisibility = false;
+	// The packet failed validation: the view keeps its stack slot, and its draws take the neutral packet (no selected
+	// sun/local irradiance, as outside any receiver view) instead of being skipped.
+	bool neutralized = false;
 };
 
 struct CLightingDX12::Impl
@@ -1534,7 +1537,7 @@ struct CLightingDX12::Impl
 		constants.entriesAndTriangles[3] = proof.count;
 		memcpy( constants.modelToWorld, modelToWorld, sizeof(constants.modelToWorld) );
 		memcpy( constants.direct, proof.direct.direct, sizeof(constants.direct) );
-		const auto &view = views.Tail()->packet->view;
+		const auto &view = Scope()->packet->view;
 		for ( uint32 style = 0; style < proof.direct.styleCount; ++style )
 			constants.styles[style] = view.styles[proof.direct.styles[style]];
 		if ( proof.constantsFence != fence || memcmp( &proof.constants, &constants, sizeof(constants) ) )
@@ -1646,7 +1649,7 @@ struct CLightingDX12::Impl
 	void Fail( const char *error, uint32 map = 0, uint32 view = 0 )
 	{
 		if ( device && device->Highres().EnhancedMap() )
-			device->Highres().OnNativeFailure( error );
+			device->Highres().DisableMap( error );
 		if ( !map ) map = activeMap.load() ? activeMap.load() : receiverGeneration.load();
 		if ( !view && views.Count() && views.Tail()->packet->view.mapGeneration == map ) view = views.Tail()->packet->view.viewGeneration;
 		Status( map, view, DX12_LIGHTING_STATUS_FAILED, error );
@@ -1654,6 +1657,13 @@ struct CLightingDX12::Impl
 		const uint32 active = activeMap.load();
 		if ( active && active != map ) Status( active, 0, DX12_LIGHTING_STATUS_FAILED, error );
 	}
+	// One view's packet failed validation: only that view's status fails; the map and its enhanced lighting continue.
+	void FailView( const char *error, uint32 map, uint32 view )
+	{
+		Status( map, view, DX12_LIGHTING_STATUS_FAILED, error );
+	}
+	// The innermost view that draws with its own packet; null inside a neutralized view or outside any view.
+	ViewState *Scope() { return views.Count() && !views.Tail()->neutralized ? views.Tail() : nullptr; }
 	bool Failed( uint32 map, uint32 view = 0 )
 	{
 		AUTO_LOCK( mutex );
@@ -1977,7 +1987,7 @@ void CLightingDX12::RejectUnsupportedLitShader( const char *name )
 	V_snprintf( error, sizeof( error ), "%s: %s", SHADOWMAP_ERR_SHADER_UNAVAILABLE, name ? name : "<unknown>" );
 	if ( m_Impl->device && m_Impl->device->Highres().EnhancedMap() )
 	{
-		m_Impl->device->Highres().OnNativeFailure( error );
+		m_Impl->device->Highres().DisableMap( error );
 		return;
 	}
 	const uint32 generation = ReceiverFeatureGeneration();
@@ -2157,6 +2167,7 @@ void CLightingDX12::Enqueue( LightingPacketDX12 *packet )
 }
 void CLightingDX12::PrepareMap( const DX12LightingMapDesc &map )
 {
+	HlightEngineBridge::EnsureStudioShadowCutouts();
 	// t1026 is uploaded from each view's RuntimeShadowLightGpu packet. Admission needs only CPU
 	// descriptors and immutable selected records: no GPU submission, shared recorder access or fence wait.
 	Impl &s = *m_Impl;
@@ -2256,13 +2267,59 @@ void CLightingDX12::PrepareMap( const DX12LightingMapDesc &map )
 bool CLightingDX12::GetSunContactDirection( float out[4] )
 {
 	Impl &s = *m_Impl;
-	if ( !s.views.Count() ) return false;
-	const LightingPacketDX12 &packet = *s.views.Tail()->packet;
+	const Impl::ViewState *scope = s.Scope();
+	if ( !scope ) return false;
+	const LightingPacketDX12 &packet = *scope->packet;
 	if ( s.Failed( packet.view.mapGeneration, packet.view.viewGeneration ) ) return false;
 	const uint32 flags = packet.view.constants.cShadowView1[3];
 	if ( !( flags & DX12_SHADOW_VIEW_HAS_SUN ) || ( flags & DX12_SHADOW_VIEW_UNSHADOWED ) ) return false;
 	memcpy( out, packet.view.constants.cSunTravel, sizeof( packet.view.constants.cSunTravel ) );
 	return true;
+}
+int CLightingDX12::GetContactLights( const float eye[3], int limit, float origins[][4], uint32 *lightIds )
+{
+	Impl &s = *m_Impl;
+	const Impl::ViewState *scope = s.Scope();
+	if ( limit <= 0 || !scope ) return 0;
+	const LightingPacketDX12 &packet = *scope->packet;
+	if ( s.Failed( packet.view.mapGeneration, packet.view.viewGeneration ) ) return 0;
+	if ( packet.view.constants.cShadowView1[3] & DX12_SHADOW_VIEW_UNSHADOWED ) return 0;
+	// The shader applies a mask only to a charted light, so only those are candidates.
+	struct Candidate { float score; int light; };
+	CUtlVectorFixedGrowable<Candidate, 16> candidates;
+	for ( int i = 0; i < packet.lights.Count(); ++i )
+	{
+		const RuntimeShadowLightGpu &light = packet.lights[i];
+		if ( !( light.realtimeWeight > 0.f ) || ( light.visibilityFlags & DX12_SHADOW_VISIBILITY_UNSHADOWED ) || !light.faceCount )
+			continue;
+		const float dx = light.origin[0] - eye[0], dy = light.origin[1] - eye[1], dz = light.origin[2] - eye[2];
+		const float distance = sqrtf( dx * dx + dy * dy + dz * dz );
+		// Unbounded lights rank by distance alone, as if 4096 units wide.
+		const float radius = light.attenuationRadius > 0.f ? light.attenuationRadius : 4096.f;
+		if ( distance > radius + 2048.f ) continue; // its light cannot reach anything near the camera
+		candidates.AddToTail( Candidate{ distance / radius, i } );
+	}
+	candidates.Sort( []( const Candidate *a, const Candidate *b ) { return a->score < b->score ? -1 : a->score > b->score ? 1 : 0; } );
+	const int count = MIN( limit, candidates.Count() );
+	for ( int k = 0; k < count; ++k )
+	{
+		const RuntimeShadowLightGpu &light = packet.lights[candidates[k].light];
+		origins[k][0] = light.origin[0]; origins[k][1] = light.origin[1]; origins[k][2] = light.origin[2]; origins[k][3] = 1.f;
+		lightIds[k] = light.lightId;
+	}
+	return count;
+}
+float CLightingDX12::GetLocalShadowNear()
+{
+	Impl &s = *m_Impl;
+	const Impl::ViewState *scope = s.Scope();
+	if ( !scope ) return 0.f;
+	const LightingPacketDX12 &packet = *scope->packet;
+	if ( s.Failed( packet.view.mapGeneration, packet.view.viewGeneration ) ) return 0.f;
+	float nearest = 0.f;
+	for ( const RuntimeShadowLightGpu &light : packet.lights )
+		if ( light.realtimeWeight > 0.f && light.shadowNear > nearest ) nearest = light.shadowNear;
+	return nearest;
 }
 
 // Query immutable structural BSP leaves, not live engine collision from the
@@ -2312,8 +2369,8 @@ int CLightingDX12::CaptureModelRows( int limit, std::shared_ptr<DrawModelRowsDX1
 {
 	Impl &s = *m_Impl;
 	static const auto neutral = std::make_shared<Impl::ModelJob>();
-	if ( !s.views.Count() ) { out = neutral; return 4; }
-	auto &scope = *s.views.Tail();
+	if ( !s.Scope() ) { out = neutral; return 4; }
+	auto &scope = *s.Scope();
 	const LightingPacketDX12 &packet = *scope.packet;
 	const auto &lights = packet.lights;
 	// Every prop is lit by the same carriers: probes (or the ambient cube) plus the runtime light table, which holds
@@ -2980,7 +3037,11 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 		// CSR and resident tail entries are view light indices; the canonical map (index + 1) was validated above.
 		for ( uint32 i = 0, checked = v.tileIndexCount - ( residentTail ? v.canonicalMapCount : 0 ); !failure && i < checked; ++i )
 			if ( packet->indices[i] >= v.lightCount ) failure = kPacketError;
-		if ( failure ) s.Fail( failure, v.mapGeneration, v.viewGeneration );
+		if ( failure )
+		{
+			s.FailView( failure, v.mapGeneration, v.viewGeneration );
+			scope->neutralized = true;
+		}
 		else
 		{
 			CPipelineCacheDX12::BindingInputDX12 input( s.api->m_Pipeline.NullShaderResourceView() );
@@ -3716,7 +3777,7 @@ bool CLightingDX12::PrepareStaticPropDraw( uint64 meshToken, const SunReceiverDr
 	const float modelToWorld[12], CPipelineCacheDX12::BindingInputDX12 &input )
 {
 	Impl &s = *m_Impl;
-	if ( !input.lightingAbi || !s.views.Count() || !s.views.Tail()->receiverVisibility )
+	if ( !input.lightingAbi || !s.Scope() || !s.Scope()->receiverVisibility )
 		return true; // PrepareReceiverDraw installed disabled constants and a legal SRV.
 	const bool memoize = !s.propScopes.Count() && meshToken && !input.geometryStage && draw.layout && draw.indices && !r_shadowmap_prop_details.GetBool();
 	Impl::PropDrawMemo *memo = memoize ? &Impl::PropDrawMemoSlot( s.propDrawMemos, meshToken, draw.firstIndex, modelToWorld ) : nullptr;
@@ -4058,13 +4119,13 @@ bool CLightingDX12::PrepareReceiverDraw( bool lightingAbi, CPipelineCacheDX12::B
 	Impl &s = *m_Impl;
 	input.lightingAbi = lightingAbi;
 	if ( !lightingAbi ) return true;
-	Impl::ViewState &scope = s.views.Count() ? *s.views.Tail() : s.neutral;
-	if ( !s.views.Count() && !scope.nullTable )
+	Impl::ViewState &scope = s.Scope() ? *s.Scope() : s.neutral;
+	if ( &scope == &s.neutral && !scope.nullTable )
 	{
 		if ( !LightingNullTable( s.device->NativeDevice(), scope.nullTable ) ) { s.Fail( SHADOWMAP_ERR_RESIDENCY ); return false; }
 	}
 	const DX12LightingViewPacket &view = scope.packet->view;
-	if ( s.views.Count() && s.Failed( view.mapGeneration, view.viewGeneration ) ) return false;
+	if ( &scope != &s.neutral && s.Failed( view.mapGeneration, view.viewGeneration ) ) return false;
 	if ( !PrepareViewTables( scope, !cheapAuxiliary, cheapAuxiliary, input ) ) return false;
 	if ( s.highresMap ) return !s.device->Highres().Rejected();
 	ID3D12Device *device = s.device->NativeDevice();
@@ -4185,7 +4246,7 @@ void CLightingDX12::CaptureVolumetricView()
 	s.ReleaseVolumetricView();
 	s.volume.valid = true;
 	// No lighting view (no map snapshot / shadow maps off): the volume draws projected lights over neutral space 2.
-	if ( s.views.Count() ) s.volume.pending = s.views.Tail();
+	s.volume.pending = s.Scope();
 }
 bool CLightingDX12::PrepareVolumetricDraw( CPipelineCacheDX12::BindingInputDX12 &input )
 {

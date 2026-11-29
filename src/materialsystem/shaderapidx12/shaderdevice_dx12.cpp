@@ -1164,7 +1164,11 @@ bool CShaderDeviceDX12::ResizeView( View &view, int nWidth, int nHeight, bool bF
 	}
 	if ( view.swap && !view.suspended && !bForceBuffers && nWidth == view.width && nHeight == view.height )
 		return true;
-	if ( !m_bChangingMode && g_pShaderDeviceDX12 == this && view.swap && ( nWidth != view.width || nHeight != view.height ) )
+	// Engine listeners resize the window (SetWindowLong), which blocks until the window's thread pumps messages. Present
+	// resizes from the queued material thread while that main thread waits on it, so listeners run only on the
+	// window's own thread; the engine already handles a resize it sees there.
+	if ( !m_bChangingMode && g_pShaderDeviceDX12 == this && view.swap && ( nWidth != view.width || nHeight != view.height ) &&
+		GetWindowThreadProcessId( view.hwnd, NULL ) == GetCurrentThreadId() )
 	{
 		m_bChangingMode = true;
 		if ( g_pShaderDeviceMgrDX12 )
@@ -1225,7 +1229,6 @@ bool CShaderDeviceDX12::ChangeMode( const ShaderDeviceInfo_t &info )
 	const int nNewHeight = info.m_DisplayMode.m_nHeight > 0 ? info.m_DisplayMode.m_nHeight : newRect.bottom - newRect.top;
 	const bool bResize = m_pCurrentView && ( nNewWidth != m_nWidth || nNewHeight != m_nHeight );
 	const bool bDropFrameGen = !info.m_bWindowed && m_FrameGen.Kind() != FrameGenKindDX12::None;
-	const bool bChangesResources = bDropFrameGen || info.m_bWindowed != m_bWindowed || MAX( 1, info.m_nAASamples ) != m_nSampleCount || info.m_nAAQuality != m_nSampleQuality || ( m_pCurrentView && ( nNewWidth != m_pCurrentView->width || nNewHeight != m_pCurrentView->height ) );
 	m_bChangingMode = true;
 
 	struct ChangeScope
@@ -1306,7 +1309,9 @@ bool CShaderDeviceDX12::ChangeMode( const ShaderDeviceInfo_t &info )
 		pShaderUtil->ReleaseShaderObjects();
 		pShaderUtil->RestoreShaderObjects( Sys_GetFactoryThis() );
 	}
-	if ( bChangesResources && g_pShaderDeviceMgrDX12 )
+	// The engine's listener applies the window style and placement, so a change that touches no D3D resource
+	// (only the window border) still needs it, as every DX9 mode change reset the device and notified.
+	if ( g_pShaderDeviceMgrDX12 )
 		g_pShaderDeviceMgrDX12->NotifyModeChange();
 	return true;
 }
@@ -1613,8 +1618,8 @@ void CCommandRecorderDX12::Replay( ID3D12GraphicsCommandList *list, ID3D12Device
 			RecordedPipelineDX12 *request;
 			UINT stencil, indexed, count, instances, first;
 			get( request ); get( stencil ); get( indexed ); get( count ); get( instances ); get( first );
-			ID3D12PipelineState *pso = request->Resolve();
-			if ( !pso ) break; // A refusal drops this draw, never uses the preceding PSO.
+			ID3D12PipelineState *pso = request->ResolveForDraw();
+			if ( !pso ) break; // A refusal, or a pipeline still compiling without a fallback, drops this draw.
 			if ( drawPipeline != pso ) { list->SetPipelineState( pso ); ++binds[Pipelines]; }
 			if ( drawStencil != stencil ) list->OMSetStencilRef( stencil );
 			drawPipeline = pso; drawStencil = stencil;

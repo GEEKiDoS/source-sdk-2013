@@ -82,6 +82,16 @@ Native DX12 SpriteCard uses retail's zero alpha-test reference; the SDK's
 0.01 reference cuts faint particle glow falloff into a visible hard-edged disc.
 The renderer's fast pipeline memo renews each reused PSO's retirement fence, so
 cache reclamation cannot release it while recorded or GPU work still references it.
+Material pipelines that are neither in the pipeline library nor warmed by the
+recipe cache are created on background threads (1, 2 or 4 by core count) instead
+of stalling replay, in the style of dxvk-gplasync. Until a pipeline is ready, its
+opaque depth-writing draws use their own vertex shader with the flat middle-grey
+`pso_fallback_ps51`; blended, alpha-to-coverage and depth-less draws (particles,
+glass, foliage cards, post effects) are skipped for those frames. `buildcubemaps`
+and the renderer's own passes (lighting, motion vectors, screen-space effects)
+always create synchronously. `-dx12syncpso` restores synchronous creation for
+every draw; `-dx12psoasyncdelay <ms>` holds each background creation, to test the
+fallback on a warm driver cache.
 On DX12 the L4D2 client routes its remaining SpriteCard materials to the
 renderer's `L4D2_SpriteCard`, which draws the retail shader's colour paths
 rather than the SDK's. `$addself` adds `$addself` times the premultiplied
@@ -296,6 +306,13 @@ independently of the main sequence's playback rate. In particular, a stopped
 main idle sequence must not freeze the chainsaw startup layer and prevent its
 normal transition to continuous contact damage and fuel consumption.
 
+In first person the local survivor's weapon sounds come only from the viewmodel's sequence events: the hidden
+third-person model's sound events and the first-person body copies (legs, self-shadow) stay silent, and a viewmodel
+layer masked to weight 0 (a shove over the pump shotgun's fire layer) consumes the events it passes, so the shove
+skips that pump. `cl_anim_event_debug 1` traces viewmodel events, viewmodel layer starts/restarts/fade copies,
+masked events skipped and every client sound with its source entity; `2` adds every entity's model events and the
+player's FireEvent (first-person skips marked). Lines start with `AnimEvent <tick>`.
+
 L4D2 ladder movement uses the native shared climb-speed virtual: ghosts climb at
 200 units per second; every non-ghost, including survivors, climbs at 100.
 Both prediction and the server use this policy instead of the SDK's fixed 200.
@@ -503,6 +520,8 @@ The client sets `cl_localnetworkbackdoor 0` on x64 because the engine crashes wi
 **Save compatibility:** 64-bit physics saves now use format 7. Older format-5/6 saves contain truncated pointer identities and, for pointer lists/arrays, missing entries; they cannot be safely recovered. Loading rejects them before restoring entities. Start a map and create a new save with this build; 32-bit saves retain format 5.
 
 The full-width save/restore bridge is certified for the Windows x64 SDK Base 2013 Multiplayer `vphysics.dll` with PE timestamp `0x67b40ef3` and image size `0x15d000`. It uses game-side serialization and the provider's existing object helpers; it does not patch Steam files, executable code, or vtables. An uncertified 64-bit provider visibly refuses saving/loading rather than writing or restoring truncated pointers. Engine updates require recertifying the profile in `src/game/shared/physics_saverestore.cpp`.
+
+**Physics provider (L4D2 launcher):** `mod_l4d2_win64.exe` redirects `vphysics` to the EXE-local `bin\x64\vphysics_rubikon.dll` (Valve's Rubikon-backed vphysics, copied unmodified from Team Fortress 2's `bin\x64`); `-ivpphysics` skips the redirect and the engine loads the SDK Base IVP `vphysics.dll`. A missing `vphysics_rubikon.dll` stops the launch with a message naming `-ivpphysics`. Rubikon is not a certified save/restore provider, so `save`/`load` are refused under it; L4D2 chapter transitions do not use the physics save block and work (c1m1 to c1m2 checked). Rubikon prints one console warning at map load about a missing `sv_wallbugs` cvar: that name is a typo for TF2's `sv_wallbug`, whose value 1 selects the original SDK `ClipVelocity`, which is what this game code already uses.
 
 DX12 rebinding no longer calls the previous borrowed material during shutdown or level changes. It caches page identity from the live incoming material, advances the selected material on same-page binds, and clears both caches on device reset/shutdown.
 

@@ -17,7 +17,11 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 #include <cstdint>
+#include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <mutex>
+#include <thread>
 #include <memory>
 #include <string>
 #include <vector>
@@ -26,18 +30,21 @@ class IFileSystem;
 namespace shaderapidx12
 {
 // Register space 6: backend-owned screen-space inputs (ishaderapidx12screenspace.h, native_src/screenspace_view.hlsli).
-// t0 Texture2D<float> sun contact visibility, t1 reserved, t2 / t3 final scene depth; b0 DX12ScreenSpaceView (256 B),
+// t0 Texture2D<float> sun contact visibility, t1 reserved, t2 / t3 final scene depth; b0 DX12ScreenSpaceView (272 B),
 // b1 DX12Volumetric (80 B). The sun shadow-chart sky clip (ishaderapidx12lighting.h, native_src/shadow_sky_clip.hlsli)
 // adds t4 Texture2D<float> sky entry depth and b2 DX12ShadowSkyClip (16 B). Forward screen-space effects of the draws
 // after the opaque bracket (screenspace_dx12.cpp, native_src/pbr_forward_screenspace.hlsli) add t5 Texture2D<float4>
 // SSR scene colour (from its mip 1), t6 Texture2D<float> SSR view depth and t7 Texture2D<float> GTAO term, with the
 // DX12_SCREENSPACE_FORWARD_* flags in the view block's control.z. No sampler.
 constexpr UINT DX12_SCREENSPACE_REGISTER_SPACE = 6;
-constexpr UINT DX12_SCREENSPACE_TABLE_COUNT = 8;
+constexpr UINT DX12_SCREENSPACE_TABLE_COUNT = 12;
 constexpr UINT DX12_SCREENSPACE_T_SHADOW_SKY_CLIP = 4;
 constexpr UINT DX12_SCREENSPACE_T_SSR_SCENE = 5;
 constexpr UINT DX12_SCREENSPACE_T_SSR_DEPTH = 6;
 constexpr UINT DX12_SCREENSPACE_T_AO = 7;
+// t8..t11 Texture2D<float>: Bend contact masks of up to four local lights (screenspace_contact.hlsli).
+constexpr UINT DX12_SCREENSPACE_T_LOCAL_CONTACT = 8;
+constexpr UINT DX12_SCREENSPACE_LOCAL_CONTACTS = 4;
 constexpr uint32_t DX12_SCREENSPACE_FORWARD_SSR = 0x10000u, DX12_SCREENSPACE_FORWARD_AO = 0x20000u, DX12_SCREENSPACE_FORWARD_AO_PACKED = 0x40000u;
 constexpr UINT DX12_SCREENSPACE_B_VIEW = 0;
 constexpr UINT DX12_SCREENSPACE_B_VOLUMETRIC = 1;
@@ -189,8 +196,9 @@ public:
 	bool PrepareBindings( CCommandRecorderDX12 *pList, const BindingInputDX12 &input );
 	void BeginNativeCapture() { m_bLastSrvTableIsPrevious = false; m_nCaptureRemaining = 0; memset( m_LastNativeSlots, 0, sizeof( m_LastNativeSlots ) ); memset( m_NativeTableCache, 0, sizeof( m_NativeTableCache ) ); }
 
-	// Typed null view matching the space-6 declaration of slot t0..t7: Texture2D<float> even slots below the SSR pair,
-	// Texture2DMS<float> odd ones, Texture2D<float4> SSR scene colour, Texture2D<float> SSR depth and AO term.
+	// Typed null view matching the space-6 declaration of slot t0..t11: Texture2D<float> even slots below the SSR pair,
+	// Texture2DMS<float> odd ones, Texture2D<float4> SSR scene colour, Texture2D<float> SSR depth, AO term and the four
+	// local-light contact masks.
 	static D3D12_SHADER_RESOURCE_VIEW_DESC ScreenSpaceNullSrvDesc( UINT nSlot )
 	{
 		D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
@@ -368,7 +376,10 @@ public:
 	}
 
 private:
-	struct PipelineRequest final : RecordedPipelineDX12
+	// Resolve() creates the pipeline, blocking. ResolveForDraw() never blocks on a creation: a pipeline already in the
+	// resident recipes or the disk library is taken at once; otherwise a worker creates it while the draw replays with
+	// the fallback pipeline (the draw's own vertex stage, pso_fallback_ps51) or is dropped (dxvk-gplasync style).
+	struct PipelineRequest final : RecordedPipelineDX12, std::enable_shared_from_this<PipelineRequest>
 	{
 		CPipelineCacheDX12 *owner;
 		PipelineKeyDX12 key;
@@ -378,13 +389,43 @@ private:
 			std::vector<D3D12_INPUT_ELEMENT_DESC> elements;
 			std::vector<std::string> semantics;
 		};
-		std::unique_ptr<Source> source;
-		std::once_flag once;
-		Microsoft::WRL::ComPtr<ID3D12PipelineState> pso;
+		std::unique_ptr<Source> source; // Guarded by resolveMutex; released once the pipeline is resolved.
+		std::mutex resolveMutex;
+		std::atomic<bool> ready{ false }, queued{ false };
+		std::atomic<ID3D12PipelineState *> fallback{ nullptr }; // Owned by the cache's fallback list.
+		Microsoft::WRL::ComPtr<ID3D12PipelineState> pso; // Written once under resolveMutex before ready.
 		ID3D12PipelineState *Resolve() override;
+		ID3D12PipelineState *ResolveForDraw() override;
 	};
+	void DescribePipeline( const PipelineKeyDX12 &key, const D3D12_SHADER_BYTECODE &vs, const D3D12_SHADER_BYTECODE &ps,
+		const D3D12_SHADER_BYTECODE &gs, const D3D12_INPUT_LAYOUT_DESC &layout, D3D12_GRAPHICS_PIPELINE_STATE_DESC &desc ) const;
+	// create=false: only the resident recipes or the disk library, and only if the recipe lock is free; NULL otherwise.
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> ResolvePipeline( const PipelineKeyDX12 &key, const D3D12_SHADER_BYTECODE &vs,
-		const D3D12_SHADER_BYTECODE &ps, const D3D12_SHADER_BYTECODE &gs, const D3D12_INPUT_LAYOUT_DESC &layout );
+		const D3D12_SHADER_BYTECODE &ps, const D3D12_SHADER_BYTECODE &gs, const D3D12_INPUT_LAYOUT_DESC &layout, bool create = true );
+	bool EnqueueAsync( std::shared_ptr<PipelineRequest> request );
+	void AsyncWorker();
+	void StopAsync();
+	ID3D12PipelineState *FallbackPipeline( const PipelineKeyDX12 &key, const D3D12_SHADER_BYTECODE &vs, const D3D12_SHADER_BYTECODE &gs,
+		const D3D12_INPUT_LAYOUT_DESC &layout );
+	bool m_bSyncPipelines = false; // -dx12syncpso: draws wait for their pipeline, as before.
+	std::mutex m_AsyncMutex;
+	std::condition_variable m_AsyncWake;
+	std::deque<std::shared_ptr<PipelineRequest>> m_AsyncQueue;
+	std::vector<std::thread> m_AsyncWorkers;
+	bool m_bAsyncStop = false;
+	struct FallbackEntry { PipelineKeyDX12 key; Microsoft::WRL::ComPtr<ID3D12PipelineState> pso; };
+	std::mutex m_FallbackMutex;
+	std::vector<FallbackEntry> m_Fallbacks;
+	std::vector<unsigned char> m_FallbackPixelShader;
+public:
+	// pso_fallback_ps51 from the shader pack; without it, draws whose pipeline is still compiling are dropped.
+	void SetFallbackPixelShader( const D3D12_SHADER_BYTECODE &ps )
+	{
+		std::lock_guard<std::mutex> lock( m_FallbackMutex );
+		const auto *bytes = static_cast<const unsigned char *>( ps.pShaderBytecode );
+		m_FallbackPixelShader.assign( bytes, bytes + ps.BytecodeLength );
+	}
+private:
 	mutable std::mutex m_RecipeMutex; // Portable recipe/library publication; never taken on a realized draw.
 	std::atomic<uint64_t> m_ReplayCreates{0};
 public:

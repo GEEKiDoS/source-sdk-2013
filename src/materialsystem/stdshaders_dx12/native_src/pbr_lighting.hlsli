@@ -382,7 +382,7 @@ ShadowMapDirect PBR_GatherDirect( ShadowMapReceiver r, PBRSurface s, inout PBRSp
 				// The precomputed sun contact mask affects runtime direct visibility before the baked cap.
 				bool charted;
 				sunResult = ShadowMap_SunResultCharted( r, 1.0, charted, csmWeight );
-				[branch] if ( charted && sunResult.x > 0.0 )
+				[branch] if ( charted && sunResult.x > 0.0 && r.noScreenMasks == 0 )
 					sunResult.x *= DX12_SunContactVisibility( r.screenPos );
 			}
 		}
@@ -564,8 +564,13 @@ ShadowMapDirect PBR_GatherDirect( ShadowMapReceiver r, PBRSurface s, inout PBRSp
 					light.attenuationRadius = lightRange.attenuationRadius;
 					light.fadeStart = lightRange.fade.x;
 					light.fadeEnd = lightRange.fade.y;
-					ShadowMapLocalChart chart = ShadowMap_MakeLocalChart( index, light, r.positionWS, r.planeNormalWS );
+					ShadowMapLocalChart chart = ShadowMap_MakeLocalChart( index, light, ShadowMap_LocalTerminatorPosition( light, r.positionWS, r.vertexNormalWS ), r.vertexNormalWS );
 					realtimeVisibility = ShadowMap_LocalPCFChart( light, chart );
+					// Like the sun's, this light's contact mask (when it has one) scales the map result before the bake cap.
+					// Not within twice the shadow camera's near distance: that is the light's own fixture, which the map
+					// ignores too; its trace toward an emitter inside the housing always reads occluded.
+					[branch] if ( realtimeVisibility > 0.0 && r.noScreenMasks == 0 && lightRange.distance > 2.0 * light.shadowNear )
+						realtimeVisibility *= DX12_LocalContactVisibility( r.screenPos, lightId );
 					realtimeVisibility = min( realtimeVisibility, bakedVisibility );
 				}
 #if defined( PBR_MODEL_LOCAL_SELECTION )
@@ -574,10 +579,18 @@ ShadowMapDirect PBR_GatherDirect( ShadowMapReceiver r, PBRSurface s, inout PBRSp
 				if ( modelFallbackBlocked ) bakedVisibility = 0.0;
 #endif
 				specularVisibility = lerp( bakedVisibility, realtimeVisibility, realtimeWeight );
+				// Normal-mapping self-shadowing (nms.hlsli) scales this light's whole term, like the sun's. A baked delta
+				// has its baked endpoint in the lightmap, so the delta also removes that endpoint's shadowed share.
+				float nmsVisibility = 1.0;
+#if NMS
+				[branch] if ( nmsInput.enabled != 0.0 && dot( s.N, L ) > 0.0 )
+					nmsVisibility = PBR_NMSVisibility( bumpTexture, bumpSampler, nmsInput, L );
+#endif
+				specularVisibility *= nmsVisibility;
 				if ( bakedDelta )
 				{
-					diffuseVisibility = ( realtimeVisibility - bakedVisibility ) * realtimeWeight;
-					visibility = realtimeVisibility * realtimeWeight;
+					diffuseVisibility = nmsVisibility * ( bakedVisibility + ( realtimeVisibility - bakedVisibility ) * realtimeWeight ) - bakedVisibility;
+					visibility = realtimeVisibility * realtimeWeight * nmsVisibility;
 				}
 				else
 				{
@@ -631,6 +644,10 @@ ShadowMapDirect PBR_GatherDirect( ShadowMapReceiver r, PBRSurface s, inout PBRSp
 				[branch] if ( any( radiance != 0.0 ) )
 				{
 					float3 lightSpecular = radiance * PBR_Specular( s, L ) * bakedVisibility;
+#if NMS
+					[branch] if ( nmsInput.enabled != 0.0 && dot( s.N, L ) > 0.0 )
+						lightSpecular *= PBR_NMSVisibility( bumpTexture, bumpSampler, nmsInput, L );
+#endif
 					d.specular += lightSpecular;
 					PBR_AddSpecular( specularSum, lightSpecular, lightDistance );
 				}

@@ -526,7 +526,15 @@ struct CHighresLightmapsDX12::Impl
     {
         draws[drawCount++ % kDrawRing] = {draw.vertexShader, draw.pixelShader, fence, draw.meshToken, page, draw.firstIndex, draw.indexCount};
     }
+    // Anything wrong with the .light or a runtime step only drops the enhanced lighting: the map keeps its native lighting.
     void Fail(const char *reason)
+    {
+        // A map already on its own lighting (no enhanced asset) has nothing left to drop.
+        if (status.state == DX12_HIGHRES_REJECTED || (status.state == DX12_HIGHRES_ORDINARY && !enhancedRequired && !mode)) return;
+        Disable(reason && *reason ? reason : "Highres lightmaps: native boundary failed");
+    }
+    // The native engine bridge broke its contract: nothing of this map can be drawn safely.
+    void Reject(const char *reason)
     {
         if (status.state != DX12_HIGHRES_REJECTED)
         {
@@ -537,8 +545,8 @@ struct CHighresLightmapsDX12::Impl
     }
     void Disable(const char *reason)
     {
-        V_strncpy(error, reason && *reason ? reason : "Highres lightmaps: enhanced sidecar is incompatible with native materials", sizeof(error));
-        Warning("Highres lightmaps: enhanced sidecar disabled; continuing with native lighting: %s\n", error);
+        if (reason != error) V_strncpy(error, reason && *reason ? reason : "Highres lightmaps: enhanced sidecar is incompatible with native materials", sizeof(error));
+        Warning("Highres lightmaps: enhanced lighting disabled; continuing with the map's own lighting: %s\n", error);
         ClearGpu();
         ClearProbes();
         atlas.reset();
@@ -1206,7 +1214,7 @@ bool CHighresLightmapsDX12::OnNativeDomain(std::shared_ptr<const HlightNativeDom
         std::vector<uint8> manifest(bytes);
         if (!BspFile::Read(&bsp,offset,bytes,manifest.data())) { s.Fail("Highres lightmaps: cannot read manifest"); return false; }
         hlight::ManifestView manifestView{};
-        if (!hlight::ValidateManifest(manifest.data(),bytes,flags,manifestView,s.error,sizeof(s.error))) { s.status.state=DX12_HIGHRES_REJECTED; return false; }
+        if (!hlight::ValidateManifest(manifest.data(),bytes,flags,manifestView,s.error,sizeof(s.error))) { s.Fail(s.error); return false; }
         const uint32 nativeMode=s.domain->lightingLump==LUMP_LIGHTING?SHADOWMAP_MODE_LDR:
             s.domain->lightingLump==LUMP_LIGHTING_HDR?SHADOWMAP_MODE_HDR:SHADOWMAP_MODE_COUNT;
         if (nativeMode==SHADOWMAP_MODE_COUNT) { s.Fail("Highres lightmaps: unknown selected native lighting lump"); return false; }
@@ -1230,9 +1238,9 @@ bool CHighresLightmapsDX12::OnNativeDomain(std::shared_ptr<const HlightNativeDom
         else if (prefetched && prefetched->Matches(members)) s.assets=std::move(prefetched);
         else { held.reset(); prefetched.reset(); s.assets=BuildAssets(bsp,members,probePath); }
         COM_TimestampedLog("Highres lightmaps: assets - end");
-        if (!s.assets->valid) { V_strncpy(s.error,s.assets->error,sizeof(s.error)); s.status.state=DX12_HIGHRES_REJECTED; s.assets.reset(); return false; }
+        if (!s.assets->valid) { V_strncpy(s.error,s.assets->error,sizeof(s.error)); s.assets.reset(); s.Fail(s.error); return false; }
         s.file=s.assets->file;
-        if (!hlight::ValidateManifestAsset(s.file,manifestView,s.error,sizeof(s.error))) { s.status.state=DX12_HIGHRES_REJECTED; return false; }
+        if (!hlight::ValidateManifestAsset(s.file,manifestView,s.error,sizeof(s.error))) { s.Fail(s.error); return false; }
         COM_TimestampedLog("Highres lightmaps: native domain - start");
         s.mode=hlight::FindMode(s.file,s.domain->faceLump,s.domain->lightingLump);
         if (!s.mode || s.mode->record->faceCount!=s.domain->faces.size()) { s.Fail("Highres lightmaps: effective face/lighting domain mismatch"); return false; }
@@ -1271,17 +1279,27 @@ bool CHighresLightmapsDX12::OnNativeDomain(std::shared_ptr<const HlightNativeDom
         for (uint32 f=0;f<s.domain->faces.size();++f)
         {
             const auto &native=s.domain->faces[f]; const auto &face=s.mode->faces[f];
-            bool matchingExtents=true;
+            bool matchingExtents=true, matchingMins=true;
             for (uint32 axis=0;axis<2;++axis)
             {
                 // The file canonicalizes the native -1 unlit sentinel to a one-sample
                 // zero-extent domain. Actual eligibility is checked against the atlas.
                 const uint32 extent=!face.styleCount && native.extents[axis]==hlight::kMissing?0:native.extents[axis];
                 matchingExtents=matchingExtents && face.nativeExtents[axis]==extent;
+                // dface_t stores 32-bit luxel mins; the engine keeps them as int16, so a face whose
+                // lightmap vectors place it beyond +-32767 luxels arrives wrapped. Its native UVs
+                // come from that wrapped value, which is the one the replacement follows.
+                matchingMins=matchingMins && int16(face.nativeMins[axis])==native.mins[axis];
             }
-            if (face.faceOrdinal!=f || memcmp(face.nativeMins,native.mins,sizeof(native.mins)) || !matchingExtents ||
+            if (face.faceOrdinal!=f || !matchingMins || !matchingExtents ||
                 (face.styleCount && ((face.flags^native.flags)&hlight::kFaceDisplacement)))
-            { s.Fail("Highres lightmaps: immutable face metadata mismatch"); return false; }
+            {
+                char message[256];
+                V_snprintf(message,sizeof(message),"Highres lightmaps: immutable face metadata mismatch at face %u (.light ordinal %u mins %d,%d extents %u,%u styles %u flags 0x%x; map mins %d,%d extents %d,%d flags 0x%x)",
+                    f,face.faceOrdinal,face.nativeMins[0],face.nativeMins[1],face.nativeExtents[0],face.nativeExtents[1],face.styleCount,face.flags,
+                    native.mins[0],native.mins[1],int32(native.extents[0]),int32(native.extents[1]),native.flags);
+                s.Fail(message); return false;
+            }
             // Every native style must be one of the asset's authored styles. Their order may differ: a .light can sit
             // beside a BSP compiled by another VRAD, and only the asset's style list drives the high-resolution page.
             for (uint32 n=0;face.styleCount && n<4 && native.styles[n]!=255;++n)
@@ -1642,7 +1660,8 @@ void CHighresLightmapsDX12::OnNativeResourceRelease(uint64 generation)
     s.ClearGpu(); if (!rejected) s.status.state=DX12_HIGHRES_PENDING;
     s.status.layoutGeneration=0; s.status.pageCount=0;
 }
-void CHighresLightmapsDX12::OnNativeFailure(const char *reason) { HighresStateLock lock(m_Impl->mutex); m_Impl->Fail(reason); }
+void CHighresLightmapsDX12::OnNativeFailure(const char *reason) { HighresStateLock lock(m_Impl->mutex); m_Impl->Reject(reason); }
+void CHighresLightmapsDX12::DisableMap(const char *reason) { HighresStateLock lock(m_Impl->mutex); m_Impl->Fail(reason); }
 bool CHighresLightmapsDX12::EnhancedMap() const { return m_Impl->mutex.enhancedPublished.load(std::memory_order_relaxed); }
 bool CHighresLightmapsDX12::Rejected() const { return m_Impl->mutex.rejectedPublished.load(std::memory_order_relaxed); }
 DX12HighresMapState CHighresLightmapsDX12::PublishedState(uint64 *nativeMapGeneration) const

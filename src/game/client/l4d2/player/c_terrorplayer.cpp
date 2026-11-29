@@ -10,6 +10,7 @@
 #include "collisionutils.h"
 #include "debugoverlay_shared.h"
 #include "in_buttons.h"
+#include "cl_animevent.h"
 #include "gamerules.h"
 #include "l4d2/weapons/c_base_mounted_weapon.h"
 #include "l4d2/infected/special/ability_tongue.h"
@@ -522,6 +523,17 @@ void C_TerrorPlayer::FireEvent( const Vector &origin, const QAngle &angles, int 
 {
 	// C252390: ghost suppresses BOTH receivers; model handler precedes CS.
 	if ( IsGhost() )
+		return;
+	// Seen in first person, the local survivor's first-person sounds are the viewmodel's sequence events (the
+	// remote reload sound skips the owner for that reason, and ReloadEffect skips the local player). The hidden
+	// third-person gestures repeated them at their own timing: a second Shotgun.Pump 0.23 s after each shot, a pump
+	// after every reload, a second Shotgun.LoadShell per shell. Footstep (50/51/7001/7002) and presentation events
+	// still run.
+	const bool skipFirstPersonSound = ( event == AE_CL_PLAYSOUND || event == CL_EVENT_SOUND ) && IsFirstPersonLocalBody();
+	if ( cl_anim_event_debug.GetInt() >= 2 )
+		Msg( "AnimEvent %d PLAYER-FE %s#%d ev=%d opt=%s%s\n", gpGlobals->tickcount, GetClassname(), entindex(), event,
+			options ? options : "", skipFirstPersonSound ? " (skipped: first-person body sound)" : "" );
+	if ( skipFirstPersonSound )
 		return;
 	GetTerrorAnimState()->FireEvent( origin, angles, event, options );
 	BaseClass::FireEvent( origin, angles, event, options );
@@ -1706,6 +1718,8 @@ C_TerrorPlayer::~C_TerrorPlayer()
 		m_hFirstPersonShadowWeapon->Release();
 	if ( m_hFirstPersonShadow.Get() )
 		m_hFirstPersonShadow->Release();
+	if ( m_hFirstPersonViewModelShadow.Get() )
+		m_hFirstPersonViewModelShadow->Release();
 	if ( m_hFirstPersonLegs.Get() )
 		m_hFirstPersonLegs->Release();
 	StopSpeechVoiceParticle();
@@ -5331,6 +5345,8 @@ bool C_TerrorPlayer::Simulate()
 			m_hFirstPersonLegs = C_TerrorFirstPersonBody::Create( this, C_TerrorFirstPersonBody::ROLE_LEGS );
 		if ( !m_hFirstPersonShadow.Get() && cl_fp_self_shadow.GetBool() )
 			m_hFirstPersonShadow = C_TerrorFirstPersonBody::Create( this, C_TerrorFirstPersonBody::ROLE_SHADOW );
+		if ( !m_hFirstPersonViewModelShadow.Get() && cl_fp_self_shadow.GetBool() )
+			m_hFirstPersonViewModelShadow = C_TerrorFirstPersonBody::Create( this, C_TerrorFirstPersonBody::ROLE_VIEWMODEL_SHADOW );
 		C_TerrorFirstPersonShadowWeapon::Maintain( m_hFirstPersonShadowWeapon, this, m_hFirstPersonShadow.Get() );
 	}
 	BaseClass::Simulate();

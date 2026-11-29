@@ -222,12 +222,48 @@ and props. They stay outside the main view's PBR G-buffer/two-pass bracket, and 
 volumetrics run only in the main scene bracket, so SSR never replaces a water surface's planar reflection.
 Refraction views keep the full-quality path because they are seen almost directly through shallow water.
 
-The game-owned L4D2 water pixel shader (`l4d2_water_ps20b`, `stdshaders/l4d2_water.cpp`) now has an explicit
-native high-resolution twin (`l4d2_water_highres_{vs,ps}51`). Its sampler 3 remains the lightmap role, while the
-three reflection-with-base samples join the enhanced atlas and selected direct-light receiver. Cheap, refraction-only,
-flashlight and `LIGHTMAPWATERFOG` branches retain their original policy. The DX12 backend aliases the legacy
-`l4d2_water_{vs20,ps20b}` names to these native twins on enhanced maps; no legacy water exemption or retail-lightmap
-fallback remains.
+The game-owned L4D2 water pixel shader (`l4d2_water_ps20b`, `stdshaders/l4d2_water.cpp`) has an explicit native
+high-resolution twin (`l4d2_water_highres_{vs,ps}51`). On enhanced maps the backend routes **every** combo of the
+legacy `l4d2_water_{vs20,ps20b}` names to these twins (`ResolveActiveNamedShader`), not only the lightmap-reading
+cells; reflection views and shadow passes keep the legacy program. Sampler 3 remains the lightmap role, and the
+three reflection-with-base samples join the enhanced atlas and selected direct-light receiver.
+
+### Physically based L4D2 water
+
+The twin's shading is `native_src/water_pbr.hlsli`: `genhighres.py` replaces the generated `main` with
+`return WaterPBR_Main( dx12In );` and includes the file right before it, so it reads the twin's generated samplers,
+game registers, `PS_INPUT` and `WaterNormal` (flowmap, multitexture and single normal-map decoding stay generated
+from the retail source). The game DLL, its combos, sampler bindings, registers and every `$parameter` are unchanged;
+regenerate with `genmat.py water_refract` after generator changes. The model:
+
+- **Surface**: the rippled normal goes to world space through the vertex tangent frame. Exact dielectric Fresnel of
+  water (IOR 1.333, F0 0.0204), including total internal reflection when the camera is below the surface: Snell's
+  window shows the world above, the rest of the underside reflects the water body. `$nofresnel` cheap water keeps
+  `$reflectblendfactor`.
+- **Energy**: what is reflected is not transmitted (`lerp( transmitted, reflected, F )`, not retail's add), and
+  reflection no longer fades with water depth; only the first 5% of the fog range at the shore fades the surface.
+- **Reflection**: the planar reflection is read along the physically reflected ray. A ray R from the surface reads the
+  main camera's projection of its mirror image at infinity (`cViewProj` direction rows, three constant VS outputs
+  `waterClip*`); the flat mirror lands on the pixel itself, as retail. Ripple slopes follow the normal map times
+  `2 * $reflectamount` (retail's screen offset matches a true reflection only looking straight down at 0.5), and the
+  unresolved ripples (GGX roughness 0.08 plus pixel-footprint normal variance) are integrated over a 9-tap slope lobe.
+  The projection turns that isotropic lobe into vertical streaks at grazing angles, so reflections stretch as on real
+  water. `$reflecttint` still scales the result.
+- **Direct light**: the reflection target carries neither the sun nor local lights, so the surface adds their GGX
+  specular through the generic gather (`ShadowMap_WithGGXSpecular`), shadow-mapped: a low sun draws a glitter path
+  cut by pier and piling shadows. Physically that glint is tens of times the irradiance of sunlit ground (about 25x
+  at c5m1's 12-degree sun), which the post bloom turned into screen-wide glare and lens ghosts; `WaterPBR_LimitGlint`
+  soft-caps the direct specular luminance at 4 sun irradiances (at least 1 scene unit for sunless local lights), so
+  the glitter still saturates to white with bounded bloom. Water receivers set `noScreenMasks`: screen-space contact
+  masks at a water pixel were traced for the underwater scene behind it and printed its outlines onto the surface.
+- **Volume**: Beer-Lambert. `$refracttint` is the transmittance of the first 1/3.5 of the fog range (retail's ramp end
+  point), exponential in between; extinction toward `$fogcolor` is exponential with optical depth 3 renormalized to
+  be opaque at `$fogend`. Seen from below, the fog applies to everything on the surface. `$lightmapwaterfog` lights the
+  body wherever it is visible, not only behind refraction.
+- **Flashlight pass**: the light refracted into the body (both Fresnel transmissions, retail's `$fogcolor *
+  $flashlighttint` scattering) plus the GGX glint.
+- **`$basetexture` film**: the lit base is attenuated by `1 - F * alpha`, and reflection and direct specular are added
+  times the base alpha.
 
 The above-water refraction shader uses the opaque framebuffer copy's alpha as
 normalized water depth. Sky/background pixels can carry alpha above one in the
@@ -423,26 +459,49 @@ its bilinear neighbors). The independent half-texel axial bias and the
 geometric slope used by plane-corrected taps are unchanged. Neither change
 affects the world cascades or static sun map.
 
-Client-local archived `r_shadowmap_force_physics_shadows` defaults to zero.
-At one, native enhanced-map caster queries override authored `EF_NOSHADOW`
-only for ordinary non-gib solid physics props. Hidden/nonsolid entities,
-specialized subclasses, static-prop flags and material/translucency policy
-remain excluded. Effects and save flags never change; live policy/eligibility
-changes invalidate caster registration without requiring movement or respawn.
-The computed ordinary-physics identity adds a `DT_PhysicsProp` bit, requiring
-matching client/server DLLs. The user waived additional board-shadow fixtures;
-no independent visible board-shadow proof is claimed.
+Native DX12 shadow maps ignore authored `disableshadows` for props. Every
+engine static prop is eligible regardless of `STATIC_PROP_NO_SHADOW`, including
+opaque props; the `sprp` data still registers and validates static receivers.
+For entities, only a `C_BreakableProp` (or subclass) drawing a studio model
+can bypass `EF_NOSHADOW`. That includes dynamic props, rotating and checkpoint
+prop doors, and physics props, irrespective of solidity or gib status.
+Brush models such as `func_brush` or `func_door` and non-prop entities still
+honor authored `EF_NOSHADOW`. Hidden props remain excluded; the depth pass
+continues to use the normal opaque/alpha-tested material paths.
+One exception keeps a light fixture from shadowing its own light: a prop
+authored without shadows whose world bounds, grown by 8 units, contain a local
+light's emitter is left out of that light's casters (`ShadowCasterHousesLight`
+in `shadowmaps_dx12.cpp`). It still casts for every other light. c8m1's
+rooftop door lamp (`cs_office/Light_security.mdl`, `disableshadows`) houses the
+`light_spot` above the door; its opaque housing otherwise threw a ring-shaped
+shadow over the wall and door; it extends about 15 units below the emitter.
+Props larger than 64 units on any axis (facades, skybox geometry) are never
+fixtures. This policy has no separate controls and does not alter entity
+effects, save data, or baked lighting.
 
-Archived `r_shadowmap_cutout_noshadow_props` (default 1, read when the map's static-prop caster policy is built, so it
-applies at the next map load) lets static props authored with `disableshadows` (`STATIC_PROP_NO_SHADOW`) still cast
-native shadowmaps when one of their drawn materials is alpha-tested. Retail L4D2 maps flag every chain-link fence,
-razor wire and vine that way (c1m2: 790 of 2193 static props are NO_SHADOW, ~150 of them cutout models), which left
-fences shadowless under the sun. Opaque NO_SHADOW props keep the authored policy.
+Local-light shadow cameras, spot and point alike, start at
+`r_shadowmap_local_near` (archived, default 16 units, clamped .1-64; replaces
+`r_shadowmap_spot_near`, which covered spots only, default 4). Anything closer
+to the emitter casts no shadow from that light, which clips fixtures that are
+not authored without shadows: the bulb socket over the c8m1 corridor at
+(2880 3264) threw a disc over the floor until 16 units (8 left a smaller disc).
+Receivers inside that distance get no shadow from the light (an invalid chart
+samples as lit). Influence volumes, illumination and caster transmission keep
+the .1-unit `DX12_SHADOW_CUBE_NEAR`.
 
-Archived `r_shadowmap_force_door_shadows` (default 1) lets doors (`C_BasePropDoor`: `prop_door_rotating` and the
-checkpoint doors) cast native shadowmaps despite an authored `disableshadows` (EF_NOSHADOW). Retail maps disable door
-shadows (c1m3's `metal_door_112` doors), so a closed door let the realtime light of the room behind it through. The bake
-never sees doors (they are entities), so the light behind a closed door is the bake's minus its direct: dark.
+Shadow terminator: every shadow map holds the receiver's own mesh as flat facets
+while shading follows the interpolated vertex normal, so near the terminator of a
+low-poly smooth-shaded mesh neighbouring facets shadowed the receiver in triangles
+(c5m1's intro tug hull under the low sun). Every sun lookup starts two texels of
+the sampled map out along the vertex normal projected perpendicular to the sun
+(`ShadowMap_SunResultCharted`), and every local-light lookup two texels at the
+receiver's distance perpendicular to the light (`ShadowMap_LocalTerminatorPosition`).
+No caster is removed; the private viewmodel cascade already used the sun offset.
+Local-light charts take the receiver's smooth vertex normal for the half-texel offset and the PCF receiver-plane
+depth gradient (`ShadowMap_MakeLocalChart`), not the per-triangle derivative plane: that plane jumps at every edge of
+a low-poly mesh and nearly vanishes toward grazing facets, so taps near an occluder's shadow edge fell in or out of it
+triangle by triangle (lit triangles inside the shotgun's shadow on the hand under c8m1's door lamp). World faces are
+unchanged: both normals are the face normal there.
 
 Alpha-cutout casters: the engine renders prop/model shadow depth (and the flashlight depth texture) with its
 `DepthWrite` override materials, whose cutout is the pixel shader's `clip` against `$alphatestreference`. The backend
@@ -451,6 +510,18 @@ declares `EnableAlphaTest(true)` with `AlphaFunc(ALWAYS)` when it clips (the emu
 everything and the shader's threshold stays the only one). Before this, every alpha-tested static prop and model
 (chain-link fences, grates, foliage) was a solid shadow caster: `-dx12shaderlog` listed `depthwrite_vs51` but never
 `depthwrite_ps51` on `d1_trainstation_02`. Brush `$alphatest` casters already carried the flag through their own wrappers.
+
+The SDK model-info material count can be zero for studio props whose materials
+are all translucent, so the native caster query checks the actual studio body
+and skin in that case. Separately, the SDK's studio depth override rejects
+translucent materials before checking alpha testing. On the verified SDK x64
+build, the DX12 native bridge admits materials with both flags at that one
+depth-admission call while native shadow charts are rendering. The c1m2
+fortification gates' frame and mesh then use the same `DepthWrite` cutout draw,
+with the original alpha threshold. Pure translucency is still excluded from
+depth; ordinary material flags, draw order and flashlight/legacy depth are
+unchanged. An unsupported signature logs once and keeps the SDK's original
+depth admission.
 
 Queued caster submission: the SDK's render-call arenas hold both queued commands and their list nodes. At quiescent
 DX12 startup the pinned native bridge increases both built-in arenas from 8 MiB to 32 MiB, retaining the 256 KiB
@@ -563,9 +634,11 @@ it rises above the ray (which climbs `dot(L, geometric normal) / |L.xy|` per uni
 0.25 units above it. UV derivatives turn the world trace length into transformed UV, so the result does not depend on
 texture resolution or `$basetexturetransform`. Samples read the normal prefiltered to the step footprint, and the step
 positions carry a texture-space interleaved-gradient offset, so long traces resolve to a soft edge instead of speckle or
-stairs. It multiplies only the runtime sun's direct term after CSM/baked visibility (on enhanced maps the world sun is
-runtime, so it reaches brushes too); ambient probes, lightmaps, local lights and projected flashlight lights are
-unchanged. SSBump materials are skipped: their texture already carries baked self-shadowing. `r_pbr_nms_length`
+stairs. It multiplies the runtime sun's direct term after CSM/baked visibility (on enhanced maps the world sun is
+runtime, so it reaches brushes too) and every local light the pixel evaluates: realtime-weighted and unbaked lights
+(a baked delta also removes the shadowed share of its lightmap endpoint) and the baked-only specular terms. Baked-only
+diffuse stays in the lightmap, and ambient probes and projected flashlight lights are unchanged. Each light costs one
+trace. SSBump materials are skipped: their texture already carries baked self-shadowing. `r_pbr_nms_length`
 (default 4 world units) and `r_pbr_nms_steps` (default 8, capped at 16) control the trace; the cvars live in the client
 (`shadowmaps_dx12.cpp`) and `pbr_helper.cpp` binds them on first use, since the client registers them after the shader
 DLL loads. Cost on the c1m1 rooftop with a fully normal-mapped floor (RTX 4070 SUPER, 1080p): about +0.08-0.10 ms GPU
@@ -612,10 +685,20 @@ does). `r_shadowmap_viewmodel_self` (archived, default 1) gives it sun self-shad
 viewmodel view renders its own targets with a single cascade over `[zNear, maxReceiverDepth / 0.9]`. That set and
 the `shadow_cascade_viewmodel_self` copy are one cascade square (`csm`), not the four-cascade atlas: 4 x 16 instead of
 4 x 64 MiB at High, 4 x 64 instead of 4 x 256 MiB at Ultra. A frame without viewmodel casters samples the main
-cascades. After that chart, `AddViewModelSelfShadow` copies the texels the viewmodel receivers can read (their
-bounds' footprint plus twice the chart guard, which holds the PCSS reach) into the private copy, draws the opaque
-studio viewmodels (weapon, arms) over it with the chart's committed light view, and points only the viewmodel
-packet at it. No cached chart ever holds viewmodel depth. Local lights and the flashlight keep their world-only maps.
+cascades. After that chart, `AddViewModelSelfShadow` builds a private copy of the texels the viewmodel receivers can
+read (their bounds' footprint plus twice the chart guard, which holds the PCSS reach) and points only the viewmodel
+packet at it. `AddViewModelSelfLocals` does the same for every realtime local-light chart face the viewmodel receivers
+project into: one `local` slot each in `shadow_local_viewmodel_self` (four slots wide, grown by whole rows), appended
+to the packet as one more local page, with the face record re-pointed at the slot. A private chart
+(`DrawViewModelChart`) starts from the chart's clean depth (world and static props), redraws the dynamic casters near
+the viewmodel (sun: the column through it along the sun; local: the box spanned by the emitter and the receivers,
+both widened by the filter reach) in the viewmodel depth view (`ShadowMapsDX12_InViewModelDepthView`), then draws the
+opaque studio viewmodels (weapon, arms) with the chart's committed light view. In that view the first-person shadow
+body is replaced by a copy with the arms collapsed and no world weapon (`C_TerrorFirstPersonBody::ROLE_VIEWMODEL_SHADOW`,
+bones in `cl_fp_self_shadow_viewmodel_hide_bones`): the shared charts' low-poly third-person arms and weapon, posed
+differently from the viewmodel, cut it into triangles under a wall lamp (c8m1). Head, torso, other players, props and
+the viewmodel itself still shadow it. No cached chart ever holds viewmodel depth, and the flashlight keeps its
+world-only map.
 
 Video memory. Every committed render, depth and UAV target is created with `D3D12_RESIDENCY_PRIORITY_HIGH`
 (`CreateCommittedResourceDX12`); textures and buffers keep the default NORMAL. Over the OS budget Windows moves this
@@ -785,8 +868,8 @@ When that attachment is live without the full SSR payload, the unused slots belo
 their pipeline formats are UNKNOWN because there is no resource in those slots.
 The opaque viewmodel colour draw writes the same attachment with its own projection; it participates only
 as a receiver. Translucents never write or receive the effect.
-A softened hit-plane test and six depth taps towards the measured light reduce through-wall leaks.
-The trace samples the world projection even for hands. Off-screen or hidden blockers cannot be inferred.
+A softened hit-plane test (8 units behind the measured hit plane) limits through-wall leaks. There is no
+screen-space occlusion trace toward the measured light: its depth taps carved foreground silhouettes into the bounce.
 
 `volumetric_ps51` runtime contract (screen-space volumetric march): the low-quality profile (`r_volumetric_quality 0`,
 8 light-segment samples) runs the march at quarter resolution (one texel per 4x4 full-resolution footprint), while
@@ -1256,12 +1339,13 @@ selects the legacy per-vertex fog evaluation, so those models take the PBR path 
 Conversion of legacy inputs: dielectric F0 0.04; roughness from explicit PBR inputs, else the Phong exponent
 (`exp = 1 + 149 * R` in `l4d2_phong_ps20b.fxc` / `skin_ps20b.fxc`, unless a nonzero `$phongexponent` overrides it,
 converted as `(2/(exp+2))^0.25`), else an authored `$envmap`'s mask as gloss (roughness = 1 - mask, the mask no longer
-scales the reflection; `$envmaptint` does), else the `$surfaceprop` class default below. A legacy material without an
-authored `$envmap` still receives the adapter's fallback `env_cubemap`, but does not treat that synthetic cubemap as a
-gloss mask. The class comes from the engine's physics surface table (`IPhysicsSurfaceProps`, which resolves `base`
-inheritance and mod entries), read once at `SHADER_INIT_PARAMS` into the internal `$pbr_legacy_roughness`: masonry and
-ground (concrete, asphalt, brick, plaster, sheetrock, rock, dirt/gravel/sand/snow, mud) 0.85; grass, foliage, carpet,
-upholstery, cardboard/paper 0.95; rubber 0.8; wood 0.7; flesh 0.6; plastic, computer and every metal class 0.45; tile,
+scales the reflection; `$envmaptint` does), else the `$surfaceprop` class default below. Opaque world adapters fall back
+to the engine's local `env_cubemap` when `$envmap` is absent or still the unpatched literal. That fallback does not use
+envmap masks to derive gloss, and named or BSP-patched cubemaps take precedence. The engine's `IPhysicsSurfaceProps`
+table resolves `base` inheritance and mod entries. The class is read once at `SHADER_INIT_PARAMS` into the internal
+`$pbr_legacy_roughness`: masonry and ground (concrete, asphalt, brick, plaster, sheetrock, rock, dirt/gravel/sand/snow,
+mud) 0.85; grass, foliage, carpet, upholstery, cardboard/paper 0.95; rubber 0.8; wood 0.7; flesh 0.6; plastic, computer
+and every metal class 0.45; tile,
 porcelain (by name: retail files it under rock), clay 0.3; glass 0.1; water, wet, slime, puddle 0.15. Absent, unknown and
 `default` surface props keep 0.6. Metalness stays 0 for every class: most legacy "metal" textures are painted, with
 lighting baked into the albedo. Blends use `$surfaceprop` for both layers, and model materials rarely carry one (a
@@ -1367,10 +1451,16 @@ come from `public/shaderapi/projected_light_limits.h`. Space 4 carries the v3 pr
 the exact hardware-filtered path when all eight corners can see the biased sample point. If any corner is blocked, it
 manually filters only visible corners, multiplying trilinear weights by validity and renormalizing before SH decode.
 The hardware path retains the 0.25 coverage gate.
-On models a resident brick with no admissible corner contributes no indirect light. Falling back there to the engine
-ambient cube or vertex lighting would undo the occlusion: on c1m1 thin pipes the result looked like dashed white highlights
-where the normal-biased lookup approaches the wall. The engine cube and vertex stream remain the fallback when the brick is
-absent or no grid is bound. The detail-sprite vertex shader still uses its authored color wherever probe decode fails.
+On models, when the free-distance test rejects every corner of a resident cell, `Probe_DecodeQuad` retries once with the
+lookup moved toward the eye by one probe spacing (at most half the eye distance). A pocket thinner than the spacing has
+every surrounding probe behind a surface: on c1m1 the strip of a table's lower shelf against the wall, under the table
+top, sampled a cell whose corners were under the shelf, above the table top or in the wall, and drew black with the cell
+boundary as a 2-pixel staircase. The line of sight leaves through the pocket's open side, where the probes see the light
+that enters it. A resident brick that still has no admissible corner contributes no indirect light. Falling back there
+to the engine ambient cube or vertex lighting would undo the occlusion: on c1m1 thin pipes the result looked like dashed
+white highlights where the normal-biased lookup approaches the wall. The engine cube and vertex stream remain the
+fallback when the brick is absent or no grid is bound. The detail-sprite vertex shader still uses its authored color
+wherever probe decode fails.
 `shaderapidx12_smoke -case pbrgpu` checks energy, workflow equivalence, the isotropic/Lambert limits and
 parallax; `-case probegpu` the probe decode.
 
@@ -1565,7 +1655,7 @@ unchanged, and a zero cutoff disables the approximation.
 
 The opaque main view (`VIEW_MAIN`, mono, not cubemap capture; `INT_RENDERPARM_DX12_PBR_GBUFFER_PASS` BEGIN/END around
 `DrawWorld` + `DrawOpaqueRenderables`) keeps two scene-sized, scene-multisampled targets next to scene color.
-When bounce is enabled the opaque viewmodel colour pass reuses the base targets and albedo. The 3D sky,
+When bounce or DLSS Ray Reconstruction is enabled the opaque viewmodel colour pass reuses the base targets and albedo. The 3D sky,
 water, monitors and cubemap captures do not participate. PBR pixel shaders (`PBR_Output`) write the targets. Consumers
 read sample 0 through `DX12MaterialPbrNormals()` / `DX12MaterialPbrSpecular()`, and validity through
 `DX12MaterialSceneStencil()`:
@@ -1574,11 +1664,11 @@ read sample 0 through `DX12MaterialPbrNormals()` / `DX12MaterialPbrSpecular()`, 
 |---|---|---|
 | normals | `R16G16_UNORM` | world-space shading normal, `PBR_PackNormal( N )` (octahedral coordinates in [0,1], `pbr_oct.hlsli`) |
 | specular | `R8G8B8A8_UNORM` | `F0.rgb`, roughness in alpha |
-| albedo (bounce brackets only) | `R8G8B8A8_UNORM_SRGB` | tinted base RGB, alpha 1 for a fresh material writer; RT7 is independent of the SSR payload |
+| albedo (bounce / RR brackets only) | `R8G8B8A8_UNORM_SRGB` | tinted base RGB; zero alpha is invalid, 1..255 encodes the nonmetal diffuse share (255 for specular workflow). Bounce uses only RGB and the nonzero validity test. |
 | stencil | scene `D24S8`, bit `0x80` | set on a PBR depth write, cleared by any other depth-writing draw in the pass |
 | environment (SSR brackets only) | `R16G16B16A16_FLOAT` (`R11G11B10_FLOAT` at `r_color_precision 1`) | `E.rgb`, the cubemap term in final scene units; FP16 alpha `D`, the specular-luminance-weighted light distance of the direct specular (sun 60000, 0 when it is zero) |
 | response (SSR brackets only) | as environment | `K.rgb`, what a sampled scene radiance is multiplied by to replace `E`, zero unless a fresh eligible writer; FP16 alpha 1 for such a writer |
-| direct specular (SSR brackets only) | as environment | `S.rgb`, the direct GGX specular (sun, shadowmap locals, projected spots, draw-local lights) in final scene units; `ssr_composite_cs51` subtracts `O * S`, `O` the confidence-weighted soft `[hitDistance < D]` |
+| direct specular (SSR brackets only) | as environment | `S.rgb`, the direct GGX specular (sun, shadowmap locals, projected spots, draw-local lights) in final scene units; `ssr_composite_cs51` subtracts `O * S`, `O` the confidence-weighted soft `[hitDistance < D - margin]`. `margin` (`gSSRForward.w`) is twice the view's largest local shadow-camera near (`CLightingDX12::GetLocalShadowNear`): hits that close to the light are its own fixture, which the shadow map ignores. c8m1's fridge spot sits inside the cabinet, and its shelves removed the highlight the map lets onto the floor, leaving black |
 | distance (SSR brackets at `r_color_precision 1` only) | `R16_FLOAT` | `D`, which the alpha-less environment target cannot hold; `ssr_resolve_cs51` reads `D` through `PBR_SSR_DISTANCE` (a red-to-alpha view here, the environment alpha at FP16) |
 
 - **A pixel holds PBR data only while stencil bit `0x80` is set.** The backend forces that bit on every depth-writing draw
@@ -1588,6 +1678,45 @@ read sample 0 through `DX12MaterialPbrNormals()` / `DX12MaterialPbrSpecular()`, 
   it. `pbr_gbuffer_debug_cs51` is the reference consumer.
 - The pass does not clear the colour targets, and `specular.a == 0` is not a validity test.
 - Translucent draws are outside the pass. Outside the main view the targets are not attached.
+
+### DLSS Ray Reconstruction prototype
+
+`r_upscaler 7` replaces DLSS SR with NGX Ray Reconstruction (DLAA at `r_upscaler_scale 1`).
+Compare with `r_upscaler 2` at the **same** render scale. Enable `r_ssr 1`. This is one reconstruction of
+the entire noisy HDR frame, not a denoiser applied to an isolated SSR texture. No new ray-tracing backend is involved.
+
+| DLSS-RR input (Integration Guide §§3.4–3.8) | DX12 source |
+|---|---|
+| Noisy HDR colour / reconstructed output | Scene FP16 before velocity blur, tone mapping, bloom, grades and HUD → full-output-size FP16 UAV. |
+| Linear diffuse / specular reflectance | `rr_guides_cs51` reads RT7 through its sRGB SRV, applies its diffuse share and `(1 − max(F0))`; the specular guide is the material's split-sum `PBR_EnvBRDF(F0, roughness, N·V)`, not lit radiance. Both NGX inputs are linear RGBA16F. |
+| Shading normal / roughness | RT1 octahedral world normal decoded to signed unit XYZ; RT2 material roughness in W of the same RGBA16F. Packed-roughness creation mode. Sky and missing opaque material data get diffuse 0.5 and zero specular, normal and roughness; stencil and RT7 validity reject stale writers. |
+| Depth / dense motion / jitter | Hardware D24 → typed R32F, and resolved camera/object motion XY → RG16F, at render size. NGX receives previous-minus-current in render pixels and the existing 32-phase DLSS pixel jitter/reset. |
+| Secondary motion | Rather than fabricated reflection motion vectors, use `length(worldHit − primarySurface)` from the raw SSR trace, in Source units, plus unjittered row-vector world-to-view and view-to-clip matrices. Miss/sky is 65504. The G-buffer **light** distance D is not this guide. |
+
+At `r_ssr_resolution 1` the raw SSR trace uses one independently hashed GGX ray per **render pixel**,
+mip-zero hit radiance, the ordinary confidence/cubemap fallback and direct-specular occlusion. It writes
+the signed correction and world hit distance directly. At `0.5` it traces one ray per 2×2 render-pixel quad;
+the frame index rotates through all four receiver positions in four frames. The raw expansion chooses a
+single ray (hits **and** misses count), rejecting mismatched depth planes, normals and roughness. An edge
+can use the nearest compatible adjacent cell; without one it keeps the cubemap. It reapplies the target
+pixel's own material response and recomputes distance from that pixel to the chosen world hit. RR always
+receives render-size colour and guides. No spatial averaging or SSR history runs. This intentionally
+correlated input is an experimental cost/quality tradeoff against NVIDIA's independent-sample guidance.
+`r_ssr_quality` sets march/refinement counts; for a matched dense ray budget use `r_ssr_quality 2;
+r_ssr_resolution 1` in both SR and RR. Forward translucent/viewmodel reflections are separate.
+
+`r_upscaler_rr_raw_gtao 1` additionally applies the full-render-size raw GTAO horizon term, independently sampled
+per pixel/frame, with no spatial filter, upsample or temporal accumulation. Default `0` keeps ordinary GTAO.
+Use `r_upscaler_status` to distinguish an active RR feature from SR fallback. For noise comparisons set
+`mat_grain_scale_override 0` (L4D2's post grain is **after** reconstruction) and turn off camera sensor noise.
+
+This is a screen-space approximation: missing off-screen/occluded reflected geometry falls back to the
+cubemap. Legacy and blended materials have no complete material guides; the first-person model uses its
+own projection/depth range. No reflection object velocities, transparency overlay/pre-transparency colour,
+SSS, DoF, responsivity mask or separate alpha guide is supplied. L4D2 views with pre-viewmodel DoF and
+non-origin viewports select SR rather than passing unsupported input to RR. No dynamic-resolution history,
+sharpness or auto-exposure feature is requested; a fixed-size change recreates the feature. Missing RR
+support or creation failure selects SR **before** switching off engine SSR denoising.
 
 ### GTAO temporal accumulation
 
@@ -1627,8 +1756,9 @@ offset before rounding to their working grid. The shared default
 ### Screen-space reflections
 
 `shaderapidx12/screenspace_ssr_dx12.cpp` runs stochastic SSR on single-sample scenes (MSAA scenes skip it) over the
-receivers above, every roughness included. A miss keeps the cubemap term `E`; partial confidence interpolates
-between `E` and the reflected scene radiance.
+receivers above, every roughness included. Opaque PBR brush surfaces with a named, BSP-patched or local fallback cubemap
+can receive SSR on both native and enhanced lightmap paths. A miss keeps the cubemap term `E`; partial confidence
+interpolates between `E` and the reflected scene radiance.
 
 `r_ssr_debug 1` (`sv_cheats 1`, SSR must be enabled) shows the resolved replacement confidence on both paths:
 black means no eligible PBR receiver, red is a miss, and green means full replacement. Later passes such as
@@ -1689,22 +1819,29 @@ The view block keeps the bracket's camera, `cScreenControl.z` carries `DX12_SCRE
 with the march steps (`r_ssr_forward_steps`, archived, default 16, at most 32; 0 turns the forward reflections off) and
 the refinements (the profile's plus three), `cScreenEyeLength.w` / `cScreenForwardThickness.w` `r_ssr_max_distance` /
 `r_ssr_thickness`; payload capture stays off. Translucent draws reuse the SSR camera but not the opaque
-sun contact mask. Only a viewmodel draw with its own mask bound at t0 enables contacts after the opaque pass.
+contact masks. Only a viewmodel draw with its own masks bound enables contacts after the opaque pass.
 
-**Sun contact shadows** (`r_contactshadows 1`, off by default) supplement a valid sun shadow chart.
-The backend projects the direction toward the sun with the current raster camera and runs Bend Studio's
-`BuildDispatchList` over the viewport. Each 64-thread group loads depth along a shared light ray and
-compares the samples in group-shared memory. The result is a visibility mask; material shaders read it
-once for the sun, before applying the baked visibility cap. It does not affect ambient light, local lights,
-projected lights or flashlights. Screen-space shadows cannot see offscreen casters.
+**Contact shadows** (`r_contactshadows 1`, off by default) supplement a valid sun shadow chart and the charts of up to
+`r_contactshadows_local` (default 4, max 4) realtime-shadowed local lights, picked per receiver scope nearest relative
+to their radius first (`CLightingDX12::GetContactLights`). For each light the backend projects the direction toward the
+sun (w 0) or the light's position (w 1) with the current raster camera and runs Bend Studio's `BuildDispatchList` over
+the viewport. Each 64-thread group loads depth along a shared light ray and compares the samples in group-shared memory.
+The result is one R32F visibility mask per light: the sun's at t0, local lights' at t8..t11, with `cScreenContactLights`
+naming each slot's light (1 + lightId) and `cScreenContactParams.w` whether the sun's is valid. Material shaders read a
+light's mask once, before applying its baked visibility cap; a light without one is unoccluded. It does not affect
+ambient light, unshadowed or baked-only lights, projected lights or flashlights. Each mask is one full-screen pass.
+A local light's mask is not applied within twice its shadow camera's near distance: that is its own fixture, which
+the map ignores too, and a trace toward an emitter inside the housing always reads occluded (c8m1's door lamp
+darkened its own underside, and the baked delta went negative there).
+Screen-space shadows cannot see offscreen casters.
 
 World and viewmodels use their respective projection and depth layer. `r_contactshadows_quality` selects
 16, 32 or 60 screen-pixel samples (0/1/2). The old length and thickness in Source units no longer apply.
 `r_contactshadows_surface_thickness` (0.005) and `r_contactshadows_edge_threshold` (0.02) are fractions
 of the remaining device-depth range, and `r_contactshadows_contrast` defaults to 4.
 
-`r_contactshadows_debug 1` (`sv_cheats 1`) displays the sun contact visibility on supported receivers:
-white is neutral, darker is more occluded. It does not enable the effect.
+`r_contactshadows_debug 1` (`sv_cheats 1`) displays the minimum contact visibility over the masked lights on supported
+receivers: white is neutral, darker is more occluded. It does not enable the effect.
 The debug view uses single-pass PBR lighting and bypasses SSR, GTAO, and volumetrics. Sky and HUD are not receivers.
 
 - Reflection (`PBR_ForwardSSR`, envmapped materials with nonzero response, LIGHTPASS 0/1): one mirror ray per pixel
@@ -1764,7 +1901,7 @@ AgX, LUT, noise and output arithmetic are unchanged. Client demand/consumer gate
 ## Layered bloom (MagicBloom on the compute pyramid)
 
 `postfx_downsample_cs51` `THRESHOLD 2` builds the first bloom level from the exposed scene with MagicBloom's soft
-threshold per tap, `c * clamp( luma601( c ) - t, 0, b )` with `t = mat_postfx_bloom_threshold` (default 1.25; MagicBloom uses 1) and the extraction boost cap `b = mat_postfx_bloom_boost` (default 0.015; MagicBloom uses 10, passed as `p2`), and writes the plain exposed level to `u1` for the lens
+threshold per tap, `c * clamp( luma601( c ) - t, 0, b )` with `t = mat_postfx_bloom_threshold * 2^mat_postfx_exposure` (default 1.25; MagicBloom uses 1; the EV bias raises it with the exposure so the same surfaces bloom at any bias and a brighter exposure cannot screen a white veil over diffuse whites) and the extraction boost cap `b = mat_postfx_bloom_boost` (default 0.015; MagicBloom uses 10, passed as `p2`), and writes the plain exposed level to `u1` for the lens
 flare (one pass feeds both chains). `postfx_upsample_cs51` sums layers instead of lerping: `up[last] = down[last]`,
 `up[n] = down[n] + tent3x3( up[n + 1] )`, so bloom mip 1 holds every layer; a dropped fine mip (lower
 `mat_postfx_bloom_quality`) passes `p0 = 0` and only carries the sum up. The client divides

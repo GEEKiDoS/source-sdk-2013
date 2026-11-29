@@ -72,6 +72,8 @@ bool s_Prepared = false;
 // against these records, and the manifest binds to the CRC of the lump bytes exactly as the engine loads them.
 CUtlVector<dworldlight_t> s_InputWorldlights;
 uint32 s_InputWorldlightsCRC32 = 0;
+// -restir_sunscale: the selected sun carries the scaled intensity, its BSP worldlight the authored one.
+float s_SunScale = 1.0f;
 bool Fail(const char *why)
 {
     Warning("Hlight: %s\n",why); return false;
@@ -440,7 +442,8 @@ bool CapturePropVisibility(ModeStorage &m)
     return true;
 }
 // One lump of a v19-v21 BSP file exactly as the engine's lump loader hands it to its consumers: the stored bytes,
-// LZMA-decoded when the lump is compressed. Version-21 worldlights stay 100-byte records here.
+// LZMA-decoded when the lump is compressed, from the LDR stand-in on a map without HDR lighting (kShadowMapLdrStandIns).
+// Version-21 worldlights stay 100-byte records here.
 bool ReadEngineLump(const char *path, int lump, CUtlVector<byte> &out)
 {
     out.RemoveAll();
@@ -450,11 +453,17 @@ bool ReadEngineLump(const char *path, int lump, CUtlVector<byte> &out)
     uint32 offset = 0, stored = 0, length = 0;
     if (read && header.ident == BSP21_IDENT && header.version == BSP21_VERSION)
     {
-        offset = header.lumps[lump].offset; stored = header.lumps[lump].length; length = header.lumps[lump].uncompressedLength;
+        const Bsp21Lump *lumps = header.lumps;
+        if (ShadowMap_NeedsLdrStandIns(lumps[LUMP_FACES_HDR].length,lumps[LUMP_LIGHTING_HDR].length,lumps[LUMP_LIGHTING].length))
+            lump = int(ShadowMap_LdrStandInSource(uint32(lump)));
+        offset = lumps[lump].offset; stored = lumps[lump].length; length = lumps[lump].uncompressedLength;
     }
     else if (read && header.ident == BSP21_IDENT && header.version >= 19 && header.version <= 20)
     {
-        const lump_t &l = reinterpret_cast<const dheader_t &>(header).lumps[lump];
+        const lump_t *lumps = reinterpret_cast<const dheader_t &>(header).lumps;
+        if (ShadowMap_NeedsLdrStandIns(uint32(lumps[LUMP_FACES_HDR].filelen),uint32(lumps[LUMP_LIGHTING_HDR].filelen),uint32(lumps[LUMP_LIGHTING].filelen)))
+            lump = int(ShadowMap_LdrStandInSource(uint32(lump)));
+        const lump_t &l = lumps[lump];
         offset = uint32(l.fileofs); stored = uint32(l.filelen); length = uint32(l.uncompressedSize);
     }
     else read = false;
@@ -480,15 +489,16 @@ void MatchRemovedWorldlights(const CUtlVector<ShadowMapLightDisk> &lights, CUtlV
     for (int li = 0; li < lights.Count(); ++li)
     {
         const dworldlight_t &want = lights[li].light;
+        const Vector wantIntensity = want.type == emit_skylight && s_SunScale > 0.0f ? want.intensity / s_SunScale : want.intensity;
         int match = -1;
         for (int i = 0; i < s_InputWorldlights.Count() && match < 0; ++i)
         {
             const dworldlight_t &have = s_InputWorldlights[i];
             if (used[i] || have.type != want.type || have.style != want.style) continue;
-            const float intensityScale = MAX(1.0f, want.intensity.LengthSqr());
+            const float intensityScale = MAX(1.0f, wantIntensity.LengthSqr());
             if (have.origin.DistToSqr(want.origin) <= 0.25f &&
                 have.normal.DistToSqr(want.normal) <= 1e-6f &&
-                have.intensity.DistToSqr(want.intensity) <= 1e-8f * intensityScale)
+                have.intensity.DistToSqr(wantIntensity) <= 1e-8f * intensityScale)
                 match = i;
         }
         if (match < 0)
@@ -564,7 +574,7 @@ bool ReSTIR_BakedLocalDirectFace(const ReSTIRScene &scene, const ReSTIRLightmapR
 bool ReSTIR_PrepareShadowMapStorage(const ReSTIROptions &options)
 {
     s_Prepared = false; s_Density = 0; memset(s_AssetPath,0,sizeof(s_AssetPath));
-    s_Storage.Clear(); s_InputWorldlights.Purge(); s_InputWorldlightsCRC32 = 0;
+    s_Storage.Clear(); s_InputWorldlights.Purge(); s_InputWorldlightsCRC32 = 0; s_SunScale = options.sunScale;
     // Enhanced lighting lives only in <map>.light; a BSP rewritten by an older vrad_restir is not a valid input.
     if (g_GameLumps.GetGameLumpHandle(GAMELUMP_RESTIR_SHADOWMAPS) != g_GameLumps.InvalidGameLump() ||
         (g_LevelFlags & (LVLFLAGS_RUNTIME_SHADOWMAP_DIRECT_HDR|LVLFLAGS_RUNTIME_SHADOWMAP_DIRECT_NONHDR)))
