@@ -6,9 +6,10 @@ rem mod_l4d2\maps\<map>.light (-restir_shadowmaps, always passed). The wrapper-o
 rem rewrites a v21 input as a standard BSP v20 map whose v21 static-prop RGBA tints ride the v20 ptnt game lump.
 rem GPU submissions adapt toward about 250 ms per fence wait to avoid Windows TDR on slow GPUs.
 rem   vrad_restir_l4d2.bat [vrad_restir options] <map.bsp | map name under mod_l4d2\maps or the retail maps>
-rem Defaults (-final -restir_skyibl -restir_skyambientscale 1 -restir_bouncescale 1.5 -restir_maxbounces 8
-rem -restir_hlight_density 2 -restir_ambientgrid 28) apply to every option not given; an option you give overrides
-rem the matching default (-fast or -final replaces -final) and the rest stay. Examples:
+rem Defaults (-final -restir_iterations 1024 -restir_candidates 32 -restir_skyibl -restir_sunscale 1.5
+rem -restir_skyambientscale 2.5 -restir_bouncescale 1.6 -restir_maxbounces 3 -restir_hlight_density 2
+rem -restir_ambientgrid 28) apply to every option not given; an option you give overrides the matching default
+rem (-fast replaces -final, -restir_iterations and -restir_candidates) and the rest stay. Examples:
 rem   vrad_restir_l4d2.bat c1m1_hotel
 rem   vrad_restir_l4d2.bat -fast -restir_skyambientscale 3 c1m2_streets
 rem
@@ -131,10 +132,13 @@ if "!PADDED: -restir_bsp =!"=="!PADDED!" (
     set "PADDED= !ARGS! "
 )
 if "!PADDED: -final =!"=="!PADDED!" if "!PADDED: -fast =!"=="!PADDED!" set "DEFAULTS=!DEFAULTS! -final"
+if "!PADDED: -fast =!"=="!PADDED!" if "!PADDED: -restir_iterations =!"=="!PADDED!" set "DEFAULTS=!DEFAULTS! -restir_iterations 1024"
+if "!PADDED: -fast =!"=="!PADDED!" if "!PADDED: -restir_candidates =!"=="!PADDED!" set "DEFAULTS=!DEFAULTS! -restir_candidates 32"
 if "!PADDED: -restir_skyibl =!"=="!PADDED!" set "DEFAULTS=!DEFAULTS! -restir_skyibl"
-if "!PADDED: -restir_skyambientscale =!"=="!PADDED!" set "DEFAULTS=!DEFAULTS! -restir_skyambientscale 1"
-if "!PADDED: -restir_bouncescale =!"=="!PADDED!" set "DEFAULTS=!DEFAULTS! -restir_bouncescale 1.5"
-if "!PADDED: -restir_maxbounces =!"=="!PADDED!" set "DEFAULTS=!DEFAULTS! -restir_maxbounces 8"
+if "!PADDED: -restir_sunscale =!"=="!PADDED!" set "DEFAULTS=!DEFAULTS! -restir_sunscale 1.5"
+if "!PADDED: -restir_skyambientscale =!"=="!PADDED!" set "DEFAULTS=!DEFAULTS! -restir_skyambientscale 2.5"
+if "!PADDED: -restir_bouncescale =!"=="!PADDED!" set "DEFAULTS=!DEFAULTS! -restir_bouncescale 1.6"
+if "!PADDED: -restir_maxbounces =!"=="!PADDED!" set "DEFAULTS=!DEFAULTS! -restir_maxbounces 3"
 if "!PADDED: -restir_hlight_density =!"=="!PADDED!" set "DEFAULTS=!DEFAULTS! -restir_hlight_density 2"
 if "!PADDED: -restir_ambientgrid =!"=="!PADDED!" set "DEFAULTS=!DEFAULTS! -restir_ambientgrid 28"
 set "ARGS=!DEFAULTS!!ARGS!"
