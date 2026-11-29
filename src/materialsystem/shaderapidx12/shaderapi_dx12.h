@@ -12,6 +12,7 @@
 #include "materialsystem/shaderapidx12/native_engine_cbuffers_dx12.h"
 #include "shaderapi/ishaderapi.h"
 #include "shaderapi/ishaderapidx12.h"
+#include "shaderapi/ishaderapidx12lighting.h"
 #include "shaderapi/ishaderapidx12screenspace.h"
 #include "materialsystem/idebugtextureinfo.h"
 #include "shaderapi/ishadershadow.h"
@@ -33,6 +34,9 @@
 #include "tier1/utlvector.h"
 #include <d3d12.h>
 #include <climits>
+#include <atomic>
+#include <string>
+#include <vector>
 
 class IShaderUtil;
 class ConVar;
@@ -522,6 +526,8 @@ public:
 	friend bool PrepareRenderTargetsDX12( CShaderAPIDX12 &, RenderTargetBindingDX12 &, bool );
 	friend class CLightingDX12;
 	friend class CHighresLightmapsDX12;
+	// DestroyStaticMesh, any thread: every retained shadow caster list names meshes that may be gone.
+	void DropRetainedCasters();
 
 	struct TextureRecord
 	{
@@ -693,7 +699,10 @@ public:
 
 	struct DrawStatsDX12
 	{
-		uint64_t draws = 0, memoHits = 0, shadowDraws = 0, casterInstances = 0, casterInstancedDraws = 0;
+		uint64_t draws = 0, memoHits = 0, shadowDraws = 0, casterInstances = 0, casterInstancedDraws = 0, casterRunDraws = 0;
+		// Shadow caster reuse: recorded draws added to a batch without the engine draw, and replays of a caster with
+		// no complete recording this frame (its shadow is missing from that chart).
+		uint64_t casterReplays = 0, casterReplayMisses = 0;
 		// Draws and triangles submitted by pass kind: 0 shadow maps, 1 depth prepass, 2 colour, 3 additive relight
 		// (the second pass of two-pass lighting), 4 motion vectors and the contact-depth replay.
 		uint64_t passDraws[5]{}, passTriangles[5]{};
@@ -801,7 +810,13 @@ private:
 		uint32_t first;                       // staging offset assigned at flush (rows: rigid; palettes: skinned)
 		uint16_t head, tail, count;           // singly linked instance list (indices into rows[]/palette[]/next[])
 		bool skyClipExempt;                   // key: per-draw playable-region exemption
+		// key: alpha-tested retained strip (template >= 0): its base texture and alpha reference; the emission binds
+		// them with the template's pixel index and block (ApplyRetainedAlphaState).
+		int alphaTemplate;
+		ShaderAPITextureHandle_t alphaTexture;
+		float alphaRef;
 	};
+	struct CasterAlphaDX12 { int alphaTemplate = -1; ShaderAPITextureHandle_t texture = INVALID_SHADERAPI_TEXTURE_HANDLE; float alphaRef = 0.f; };
 	static constexpr uint32_t kCasterGroups = 512, kCasterGroupSlots = 1024 /* 2x groups, open addressing */, kCasterInstances = 4096;
 	// Skinned casters carry the whole cModel palette (DX12VSBones.cModel[53]); depthwrite_instanced_vs51 SKINNING
 	// indexes it with the same stride.
@@ -829,7 +844,13 @@ private:
 		bool active = false;
 		UINT instances = 1;
 		D3D12_GPU_VIRTUAL_ADDRESS transforms = 0;
+		// What the last DrawBuffers of this emission resolved (set when it drew): the next group of the same run
+		// (CasterRunKeyLess) reuses it and its bindings with its own geometry and transforms (ContinueCasterRun).
+		bool runReady = false;
+		DrawEmitDX12 run;
 	} m_CasterEmit;
+	static bool CasterRunKeyLess( const CasterGroupDX12 &a, const CasterGroupDX12 &b );
+	bool ContinueCasterRun( const VertexBindingDX12 ( &streams )[16], const CasterGroupDX12 &group );
 	// Prop replay, depth prepass (r_dx12_prop_replay_instanced): the draw in progress covers `instances` props; their
 	// model rows are at `transforms` for the INSTANCED variant of pbr_model_vs51. 0: an ordinary draw.
 	struct
@@ -839,7 +860,93 @@ private:
 	} m_PropInstances;
 	bool BeginShadowCasterBatch();            // resolves instancedVS[0..1]; false when either is missing
 	void CaptureShadowCaster( uint64 meshToken, const CMeshDX12 *mesh, const VertexBindingDX12 &stream0, CIndexBufferDX12 *indices, int firstIndex, int indexCount );
+	// Links one instance (cModel rows; rowFloats is 12 when rigid, bones*12 when skinned) onto its batch group.
+	void AddShadowCasterInstance( uint64 meshToken, const CMeshDX12 *mesh, const VertexBindingDX12 &stream0, CIndexBufferDX12 *indices,
+		int firstIndex, int indexCount, StateSnapshot_t snapshot, int vsDynamicIndex, const float *rows, int rowFloats,
+		const CasterAlphaDX12 &alpha = CasterAlphaDX12() );
 	void FlushShadowCasterBatch( bool close ); // emits every group; close=false keeps the scope open (capacity overflow)
+	// Shadow caster reuse within a frame (IShaderAPIDX12Lighting::BeginShadowCasterCapture): the batched draws of the
+	// caster between Begin and End are recorded under its key; Replay adds them to the open batch of another chart.
+	// Keys of an earlier frame are dropped when the first capture of a new frame begins.
+	struct TaggedCasterDrawDX12
+	{
+		uint64 meshToken;
+		const CMeshDX12 *mesh;
+		VertexBindingDX12 stream0;
+		CIndexBufferDX12 *indices;
+		int firstIndex, indexCount;
+		StateSnapshot_t snapshot;
+		int vsDynamicIndex;
+		uint32 rowFirst, rowFloats;
+		uint32 retainedList;                  // nonzero: a retained caster (mesh unused); rows hold its pose-to-world
+	};
+	struct TaggedCasterDX12 { uint32 first = 0, count = 0; bool complete = true; };
+	struct TaggedCasterStateDX12
+	{
+		bool active = false;
+		int frame = INT_MIN;
+		uint64 key = 0;
+		TaggedCasterDX12 current;
+		CUtlHashtable<uint64, TaggedCasterDX12> casters;
+		CUtlVector<TaggedCasterDrawDX12> draws;
+		CUtlVector<float> rows;
+	} m_TaggedCasters;
+	void BeginTaggedCaster( uint64 key, int frame );
+	bool EndTaggedCaster();                   // true when every shadow draw of the caster went into the batch
+	void ReplayTaggedCaster( uint64 key );
+	// Retained shadow casters (retained_casters_dx12.cpp; IShaderAPIDX12Lighting::RegisterRetainedCaster).
+	struct RetainedCasterDrawDX12
+	{
+		CMeshDX12 *mesh;
+		uint64 meshToken;
+		int firstIndex, indexCount;
+		uint32 boneFirst, boneCount, flags;
+		float alphaRef;
+		int texture;                          // index into the list's textures, -1 when opaque
+	};
+	struct RetainedCasterListDX12
+	{
+		CUtlVector<RetainedCasterDrawDX12> draws;
+		CUtlVector<int16> bones;
+		CUtlVector<CUtlString> textureNames;
+		CUtlVector<ShaderAPITextureHandle_t> textures;
+		CUtlVector<int> textureScans;         // m_Textures.Count() at a lookup that found nothing (-1: none yet)
+		uint32 boneCount = 0;
+	};
+	// What the material system set for a __DepthWrite<alphaTest><noCull> draw, learned from engine draws.
+	struct DepthWriteTemplateDX12
+	{
+		StateSnapshot_t snapshot = -1;
+		int pixelIndex = 0;
+		CUtlVector<unsigned char> psBlock;    // material pixel block (b1): alpha threshold and depth parameters
+		const dx12native::NativeCBufferLegacyMapDX12 *legacyMap = nullptr;
+		uint64_t layoutHash = 0;
+		int alphaOffset = -1, alphaBytes = 0; // the alpha threshold (c0.x) bytes in psBlock
+	};
+	struct RetainedCastersDX12
+	{
+		CUtlHashtable<uint32, RetainedCasterListDX12 *> lists;
+		uint32 generation = 1;                // the lists' generation (recording owner)
+		std::atomic<uint32> published{ 1 };   // advanced by DestroyStaticMesh
+		std::atomic<uint32> templateBits{ 0 };
+		DepthWriteTemplateDX12 templates[4];
+		struct { IMaterial *material; int variant; } known[16] = {}; // depth-write materials seen (variant -1: tree sway)
+		int knownCount = 0;
+		CUtlVector<float> palette;            // scratch palette of one strip
+		CUtlVector<unsigned char> alphaBlock; // scratch pixel block of one alpha-tested group
+		IMaterial *lastRejected = nullptr;    // the last other material LearnDepthWriteTemplate checked by name
+		uint64_t drawn = 0, triangles = 0, misses = 0; // -dx12stats
+	} m_Retained;
+	void SyncRetainedGeneration();            // drops the lists once DropRetainedCasters advanced the generation
+	ShaderAPITextureHandle_t RetainedTexture( RetainedCasterListDX12 &list, int index );
+	void RegisterRetainedCaster( uint32 id, uint32 generation, uint32 boneCount, const CUtlVector<DX12RetainedCasterDraw> &draws,
+		const CUtlVector<int16> &bones, const std::vector<std::string> &textures );
+	// Adds the caster's strips to the open batch; inside a tagged capture also records it for ReplayTaggedCaster.
+	void DrawRetainedCaster( uint32 id, const float *poseToWorld, uint32 boneCount );
+	uint32 RetainedCasterGeneration() const { return m_Retained.published.load( std::memory_order_acquire ); }
+	uint32 RetainedCasterTemplates() const { return m_Retained.templateBits.load( std::memory_order_acquire ); }
+	void LearnDepthWriteTemplate();           // DrawBuffers, shadow pass: the bound material is one of __DepthWrite00..11
+	bool ApplyRetainedAlphaState( const CasterGroupDX12 &group );
 	void SetMotionPass( int nMode );
 	bool EnsureMotionShaders();
 	bool EnsureMotionResources( int nMode );

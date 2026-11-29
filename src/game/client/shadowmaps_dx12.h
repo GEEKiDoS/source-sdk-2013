@@ -237,6 +237,19 @@ void ShadowMapsDX12_SetInFeatureDepthView( bool inView );
 // True while a native depth view draws one of the first-person viewmodel's private charts (sun or local light). The
 // first-person shadow body draws its arm-less copy there and its weapon copy not at all; the viewmodel stands in.
 bool ShadowMapsDX12_InViewModelDepthView();
+// Retained shadow casters: while a native depth view's caster batch is open (SetRetainedCasterScope), a moving studio
+// model is drawn from a strip list the client builds once per model, LOD, body and skin and registers with the
+// backend (IShaderAPIDX12Lighting::RegisterRetainedCaster), instead of through studiorender and the material system.
+// DrawRetainedCaster is C_BaseAnimating::DoInternalDrawModel's hook: true when it drew the model (or the model draws
+// nothing there), false when the engine must draw it.
+struct ModelRenderInfo_t;
+struct DrawModelState_t;
+void ShadowMapsDX12_SetRetainedCasterScope( bool open );
+bool ShadowMapsDX12_DrawRetainedCaster( const ModelRenderInfo_t &info, const DrawModelState_t &state, const matrix3x4_t *boneToWorld );
+// A static prop caster of the open scope's view, at the LOD the engine's static prop path picks in it.
+class IClientRenderable;
+class IMatRenderContext;
+bool ShadowMapsDX12_DrawRetainedStaticProp( IClientRenderable *prop, IMatRenderContext *context );
 // Latched admission/runtime error (empty when none).
 const char *ShadowMapsDX12_LastError();
 // Client-system validation after shadow admission (CHLClient admits before LevelInitPreEntityAllSystems).

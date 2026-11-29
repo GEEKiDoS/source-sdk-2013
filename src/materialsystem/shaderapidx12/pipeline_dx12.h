@@ -194,6 +194,9 @@ public:
 	};
 
 	bool PrepareBindings( CCommandRecorderDX12 *pList, const BindingInputDX12 &input );
+	// A caster batch run (CShaderAPIDX12::FlushShadowCasterBatch): the bindings of the previous PrepareBindings with only
+	// the instance-transform root SRV moved. False when there was no previous packet in this fence and heap generation.
+	bool RebindInstanceTransforms( CCommandRecorderDX12 *pList, D3D12_GPU_VIRTUAL_ADDRESS transforms, uint64_t nRetireFence );
 	void BeginNativeCapture() { m_bLastSrvTableIsPrevious = false; m_nCaptureRemaining = 0; memset( m_LastNativeSlots, 0, sizeof( m_LastNativeSlots ) ); memset( m_NativeTableCache, 0, sizeof( m_NativeTableCache ) ); }
 
 	// Typed null view matching the space-6 declaration of slot t0..t11: Texture2D<float> even slots below the SSR pair,
@@ -585,6 +588,13 @@ private:
 	uint32_t m_PipelineHints[256] = {};
 	// m_LastSrvTable was produced or matched by the most recent PrepareBindings call.
 	bool m_bLastSrvTableIsPrevious = false;
+	// The root signature and heaps of the last captured bindings packet (RebindInstanceTransforms).
+	struct
+	{
+		CCommandRecorderDX12::DrawBindings packet;
+		uint64_t fence = 0, heapGeneration = 0;
+		bool valid = false;
+	} m_LastBindings;
 };
 } // namespace shaderapidx12
 

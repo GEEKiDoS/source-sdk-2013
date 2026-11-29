@@ -9,6 +9,7 @@
 #include "l4d2/entities/c_terror_func_brush.h"
 #endif
 #include <typeinfo>
+#include <algorithm>
 #include "shadowmaps_dx12.h"
 #include "deferred/deferred_lights.h"
 #include "shaderapi/ishaderapidx12highres.h"
@@ -19,6 +20,7 @@
 #include "detailobjectsystem.h"
 #include "materialsystem/imaterial.h"
 #include "materialsystem/imaterialvar.h"
+#include "materialsystem/itexture.h"
 #include "materialsystem/imaterialsystemhardwareconfig.h"
 #include "tier1/utlbuffer.h"
 #include "tier1/smartptr.h"
@@ -39,6 +41,7 @@
 #include "tier1/checksum_crc.h"
 #include "tier1/utlmap.h"
 #include "tier1/utlhashtable.h"
+#include "tier1/generichash.h"
 #include "shaderapi/dx12staticpropvisibility.h"
 #include "tier0/vprof.h"
 #include "shadowmaps_dx12_selection.h"
@@ -86,9 +89,12 @@ ConVar r_shadowmap_instancing( "r_shadowmap_instancing", "1", FCVAR_ARCHIVE, "Ba
 ConVar r_shadowmap_sky_clip( "r_shadowmap_sky_clip", "1", FCVAR_ARCHIVE, "Clip world and model casters on the sun side of the nearest sky entry; static props, detail props and model casters whose origin is in the receiver's playable sealed region are exempt, 0 keeps every caster for A/B comparison", true, 0, true, 1 );
 ConVar r_shadowmap_dither( "r_shadowmap_dither", "1", FCVAR_ARCHIVE, "Rotate the sun PCF/PCSS, local PCF and projected-light PCF tap patterns per pixel (the local cubic filter is offset half a texel instead): 0 fixed patterns, 1 dithered (animated in the main view under a temporal upscaler)", true, 0, true, 1 );
 ConVar r_shadowmap_viewmodel_cascade( "r_shadowmap_viewmodel_cascade", "0", FCVAR_ARCHIVE, "First-person viewmodel sun shadows with r_shadowmap_viewmodel_self 0: 0 samples the main view's sun cascades, 1 renders one more cascade fitted to the viewmodel every frame (sharper sun shadows on the weapon)", true, 0, true, 1 );
-ConVar r_shadowmap_viewmodel_self( "r_shadowmap_viewmodel_self", "1", FCVAR_ARCHIVE, "First-person viewmodel sun self-shadowing: the viewmodel gets one sun cascade of its own fitted to its depth range, and is drawn into a private copy of it, so it shadows itself but never the world (overrides r_shadowmap_viewmodel_cascade)", true, 0, true, 1 );
+ConVar r_shadowmap_viewmodel_self( "r_shadowmap_viewmodel_self", "1", FCVAR_ARCHIVE, "First-person viewmodel self-shadowing: the sun gets one cascade fitted to the viewmodel's depth range and every shadowed local light one chart fitted to the viewmodel (r_shadowmap_viewmodel_resolution), drawn with the world, props, characters and the viewmodel; only the viewmodel samples them (overrides r_shadowmap_viewmodel_cascade)", true, 0, true, 1 );
+ConVar r_shadowmap_viewmodel_resolution( "r_shadowmap_viewmodel_resolution", "1024", FCVAR_ARCHIVE, "Side in texels of each local light's viewmodel chart (r_shadowmap_viewmodel_self); rounded down to a power of two", true, 256, true, 1024 );
+ConVar r_shadowmap_viewmodel_lights( "r_shadowmap_viewmodel_lights", "4", FCVAR_ARCHIVE, "Shadowed local lights, brightest at the viewmodel first, that get a viewmodel chart (r_shadowmap_viewmodel_self); the viewmodel samples the others' shared charts", true, 1, true, 16 );
 ConVar r_editor_lights_max_shadowed( "r_editor_lights_max_shadowed", "8", FCVAR_ARCHIVE, "Nearest editor lights that receive shadow maps; the rest are unshadowed" );
 extern ConVar building_cubemaps;
+static void ResetRetainedCasters();	// retained shadow casters (below ShadowMapsDX12_SetInFeatureDepthView)
 
 namespace
 {
@@ -295,12 +301,24 @@ DX12ShadowTarget_t g_StaticSunClean=0, g_StaticSunWork=0;
 // Per-frame private copy of the viewmodel's one self-shadow cascade, with the viewmodel drawn over it
 // (r_shadowmap_viewmodel_self); one csm square.
 DX12ShadowTarget_t g_ViewModelSelfSun=0;
-// Per-frame private copies of the local charts the viewmodel reads (r_shadowmap_viewmodel_self, AddViewModelSelfLocals):
-// one local slot each in grids kViewModelLocalColumns wide. The backend accepts only power-of-two local pages no larger
-// than DX12_SHADOW_LOCAL_PAGE_SIZE, so a target grows by doubling its rows and charts past a full one go to the next.
-struct ViewModelLocalTarget_t { DX12ShadowTarget_t target; int rows; };
-CUtlVector<ViewModelLocalTarget_t> g_ViewModelSelfLocals;
-int g_ViewModelSelfLocalSize=0;
+// Viewmodel charts of the local lights (r_shadowmap_viewmodel_self, AddViewModelSelfLocals), one square slot each in two
+// grids kViewModelLocalColumns wide: clean holds the world, static props and fixed detail and is kept across frames
+// while the viewmodel stays inside the slot's fitted sphere; work is clean plus this frame's moving casters and the
+// viewmodel, and is what the packet samples. The backend accepts only power-of-two local pages.
+struct ViewModelLocalChart_t
+{
+	bool valid = false;
+	int usedFrame = -1;
+	uint32 lightId = 0, mapGeneration = 0, staticGeneration = 0;
+	Vector origin, center;
+	float radius = 0, zNear = 0, zFar = 0, lightFar = 0, nominalTan = 0;
+	VMatrix clip;
+	CViewSetup view;
+	ShadowCasterVolume_t volume;
+};
+struct ViewModelLocalTargets_t { DX12ShadowTarget_t clean = 0, work = 0; int size = 0, rows = 0; };
+ViewModelLocalTargets_t g_ViewModelLocal;
+CUtlVector<ViewModelLocalChart_t> g_ViewModelLocalCharts;
 const int kViewModelLocalColumns=4;
 // What the main view published for its dynamic sun cascades this frame. The viewmodel receiver view that follows
 // it has the same eye and forward and a projection inside the main one, so its receivers lie inside these charts.
@@ -1226,6 +1244,7 @@ public:
 	ShadowMapDetailOrientation_t detail;
 	bool hasDetails;
 	bool shadowsEnabled;
+	bool staticSunOnly = false;	// Realtime shadows off: the sun samples only its static map (BuildSun).
 	Vector detailMins,detailMaxs;
 	float localShadowNear;
 	float receiverMaxDepth; // Camera-forward distance bound of every receiver pixel (FLT_MAX: unbounded).
@@ -2060,7 +2079,7 @@ bool ShadowResolutionTargetsIdle()
 		if ( !TargetIdle(sun.clean) || !TargetIdle(sun.work) || !TargetIdle(sun.rigid) ) return false;
 	}
 	if ( !TargetIdle(g_StaticSunWork) || !TargetIdle(g_StaticSunClean) || !TargetIdle(g_ViewModelSelfSun) ) return false;
-	for ( int t=0;t<g_ViewModelSelfLocals.Count();++t ) if ( !TargetIdle(g_ViewModelSelfLocals[t].target) ) return false;
+	if ( !TargetIdle(g_ViewModelLocal.clean) || !TargetIdle(g_ViewModelLocal.work) ) return false;
 	for ( int s=0;s<g_SunSpares.Count();++s ) if ( !TargetIdle(g_SunSpares[s].target) ) return false;
 	if ( !TargetIdle(g_SunSkyTarget) ) return false;
 	return true;
@@ -2074,8 +2093,8 @@ void ResetSunTargets()
 {
 	for ( int v=0;v<ARRAYSIZE(g_CascadeTargets);++v ) ResetCascadeTargets(g_CascadeTargets[v]);
 	DestroyTarget(g_StaticSunClean); DestroyTarget(g_StaticSunWork); DestroyTarget(g_ViewModelSelfSun);
-	for ( int t=0;t<g_ViewModelSelfLocals.Count();++t ) DestroyTarget(g_ViewModelSelfLocals[t].target);
-	g_ViewModelSelfLocals.RemoveAll(); g_ViewModelSelfLocalSize=0;
+	DestroyTarget(g_ViewModelLocal.clean); DestroyTarget(g_ViewModelLocal.work);
+	g_ViewModelLocal=ViewModelLocalTargets_t(); g_ViewModelLocalCharts.RemoveAll();
 	g_StaticSunCache=ShadowCache_t();
 	for ( int s=0;s<g_SunSpares.Count();++s ) DestroyTarget(g_SunSpares[s].target);
 	g_SunSpares.RemoveAll();
@@ -2384,7 +2403,9 @@ void CollectFaceJob( ShadowFaceJob_t &job )
 		if ( out.keys.Count() && ChartCasterCompare(&out.keys.Tail(),&entry)>0 ) ordered=false;
 		out.keys.AddToTail(entry);
 	}
-	if ( !ordered ) out.keys.Sort(ChartCasterCompare);
+	if ( !ordered )
+		std::sort( out.keys.Base(), out.keys.Base()+out.keys.Count(),
+			[]( const ShadowChartCaster_t &a, const ShadowChartCaster_t &b ) { return ChartCasterCompare(&a,&b)<0; } );
 }
 
 void UseFaceCandidates( CShadowViewData &data, ShadowFaceCandidates_t &face )
@@ -3235,8 +3256,31 @@ void DrawViewModelChart( CShadowViewData &data, DX12ShadowTarget_t target, int x
 		ViewRender_DrawShadowMapScene(scene);
 	}
 	scene.casters=&data.selfCasters; scene.candidateIndices=NULL; scene.candidateFirst=0; scene.candidateCount=0;
-	scene.drawDetail=false; scene.instanceCasters=false;
+	scene.drawDetail=false; scene.instanceCasters=r_shadowmap_instancing.GetBool();
 	++g_FrameDepthRenders; ++data.stats.depthRenders; ++data.stats.dynamicRedraws;
+	ViewRender_DrawShadowMapScene(scene);
+	s_bInViewModelDepthView=false;
+}
+// Clean layer of a viewmodel chart of a local light (AddViewModelSelfLocals): the world, the static props in
+// data.viewModelCasters and fixed detail, in the viewmodel depth view.
+void DrawViewModelLocalClean( CShadowViewData &data, DX12ShadowTarget_t target, int x, int y, int size, const CViewSetup &lightView,
+	const ShadowCasterVolume_t &volume )
+{
+	ShadowMapDepthScene_t scene;
+	scene.lightView=lightView; scene.receiverView=data.receiver; scene.volume=volume;
+	scene.detail=data.detail; scene.detail.m_nShadowSkyRegion=-1;
+	scene.lighting=g_Lighting; scene.target=target;
+	scene.x=x; scene.y=y; scene.size=size; scene.clear=true;
+	scene.drawWorld=true; scene.drawStatic=true; scene.drawDynamic=false;
+	scene.drawDetail=DetailObjectSystem()->HasShadowCasters(volume,false); scene.orientedDetail=false;
+	scene.instanceCasters=r_shadowmap_instancing.GetBool();
+	scene.dynamicLayer=SHADOWMAP_DYNAMIC_ALL;
+	scene.overlayCasterDraws=NULL; scene.overlayFootprint=NULL; scene.overlayRopeFootprint=NULL;
+	scene.skyClip=NULL; scene.skyRegion=-1;
+	scene.casters=&data.casters; scene.candidateIndices=&data.viewModelCasters;
+	scene.candidateFirst=0; scene.candidateCount=data.viewModelCasters.Count();
+	s_bInViewModelDepthView=true;
+	++g_FrameDepthRenders; ++data.stats.depthRenders; ++data.stats.staticRedraws;
 	ViewRender_DrawShadowMapScene(scene);
 	s_bInViewModelDepthView=false;
 }
@@ -3300,99 +3344,163 @@ bool AddViewModelSelfShadow( CShadowViewData &data, const SunCascadeTargets_t &s
 	data.packet.cascadeAtlasTarget=g_ViewModelSelfSun;
 	return true;
 }
-// Local lights: every realtime chart face the viewmodel receivers project into gets a private copy in
-// g_ViewModelSelfLocal (DrawViewModelChart), and the packet's face record points at it. Runs after the page leases;
-// the private target is appended as one more packet page.
+// Local lights, as CS:GO fits its viewmodel cascade (c_env_cascade_light.cpp: one cascade a few units deep around the
+// camera, holding the world, renderables and the viewmodel): the r_shadowmap_viewmodel_lights brightest shadowed lights
+// at the viewmodel each get a perspective chart from the emitter enclosing a sphere around the eye that holds every
+// viewmodel receiver plus a margin, r_shadowmap_viewmodel_resolution texels across. Turning the camera keeps the
+// receivers inside that sphere, so its clean layer (world, static props, fixed detail) is redrawn only when the eye
+// walks out of the margin, the light moves or static content changes; every frame the work slot is the clean layer
+// plus the moving casters and the viewmodel. The packet's record of that light becomes this one face, so the viewmodel
+// does not read the shared charts: their texels are far coarser than the weapon, and the first-person body's low-poly
+// proxy in them would cut the viewmodel into facets. The other lights, and one whose emitter is inside the sphere, keep
+// the shared charts. Runs after the page leases; the work target is appended as one more packet page.
+const float kViewModelLocalMargin=1.25f, kViewModelLocalMarginUnits=4.0f;
+int ViewModelLocalChartSize()
+{
+	int size=256;
+	while ( size*2<=r_shadowmap_viewmodel_resolution.GetInt() ) size*=2;
+	return size;
+}
+// Unshadowed direct light of a record at a point, for ranking only: falloff, hard cutoffs and the spot cone.
+float ViewModelLightImportance( const RuntimeShadowLightGpu &gpu, const Vector &point )
+{
+	Vector delta=point-Vector(gpu.origin[0],gpu.origin[1],gpu.origin[2]);
+	const float distance=delta.Length();
+	if ( !(distance>0) ) return 0;
+	if ( gpu.attenuationRadius>0 && distance>gpu.attenuationRadius ) return 0;
+	if ( gpu.fadeEnd>gpu.fadeStart && distance>=gpu.fadeEnd ) return 0;
+	const float falloff=gpu.constantAttn+gpu.linearAttn*distance+gpu.quadraticAttn*distance*distance;
+	float attenuation=falloff>0 ? 1.0f/falloff : 1.0f/MAX(distance*distance,1.0f);
+	if ( gpu.type==DX12_SHADOW_LIGHT_SPOT )
+	{
+		const float cosine=DotProduct(delta,Vector(gpu.travelDirection[0],gpu.travelDirection[1],gpu.travelDirection[2]))/distance;
+		if ( cosine<=gpu.outerConeCos ) return 0;
+		if ( cosine<gpu.innerConeCos && gpu.innerConeCos>gpu.outerConeCos ) attenuation*=(cosine-gpu.outerConeCos)/(gpu.innerConeCos-gpu.outerConeCos);
+	}
+	return MAX(gpu.radiance[0],MAX(gpu.radiance[1],gpu.radiance[2]))*attenuation*gpu.realtimeWeight;
+}
+// Fits a slot's perspective chart from the emitter around the sphere (center, radius); false when the emitter is too
+// close to it for a frustum.
+bool FitViewModelLocalChart( ViewModelLocalChart_t &chart, const RuntimeShadowLightGpu &gpu, const Vector &center, float radius, int size )
+{
+	const Vector origin(gpu.origin[0],gpu.origin[1],gpu.origin[2]);
+	Vector forward=center-origin;
+	const float distance=VectorNormalize(forward);
+	// Past about 76 degrees from the axis the emitter is practically among the receivers.
+	if ( !(distance>radius*1.02f) ) return false;
+	const float nominalTan=radius/sqrtf(distance*distance-radius*radius);
+	const float zNear=gpu.shadowNear, zFar=MIN(distance+radius+1.0f,gpu.shadowFar);
+	if ( !(nominalTan<=4.0f) || !(zFar>zNear*1.01f) ) return false;
+	const float tanRendered=nominalTan*float(size)/float(size-2*DX12_SHADOW_GUARD_TEXELS);
+	Vector right,up; ShadowMapScene_SunBasis(forward,right,up);
+	VMatrix view,projection;
+	ShadowMapScene_BuildViewMatrix(origin,forward,up,view);
+	ShadowMapScene_BuildPerspective(tanRendered,zNear,zFar,projection);
+	MatrixMultiply(projection,view,chart.clip);
+	if ( !ExtractVolume(chart.clip,chart.volume) ) return false;
+	SetupLightView(chart.view,origin,forward,up,projection,zNear,zFar,size,false,0,tanRendered);
+	chart.origin=origin; chart.center=center; chart.radius=radius;
+	chart.zNear=zNear; chart.zFar=zFar; chart.lightFar=gpu.shadowFar; chart.nominalTan=nominalTan;
+	return true;
+}
 bool AddViewModelSelfLocals( CShadowViewData &data )
 {
 	VPROF_BUDGET( "ShadowMapsDX12::ViewModelSelfLocals", "Shadowmaps" );
 	if ( data.kind!=SHADOWMAP_VIEW_VIEWMODEL || !data.shadowsEnabled || !data.selfCasters.Count() || !r_shadowmap_viewmodel_self.GetBool() ) return true;
-	const int size=g_ShadowRes.local, margin=2*DX12_SHADOW_GUARD_TEXELS;
-	struct ViewModelLocalChart_t { int light, face, x0, y0, x1, y1; };
-	CUtlVectorFixedGrowable<ViewModelLocalChart_t,8> charts;
+	const Vector eye=data.receiver.origin;
+	float eyeRadius=0;
+	for ( int i=0;i<8;++i )
+		eyeRadius=MAX(eyeRadius,(BoxCorner(data.selfReceiverMins,data.selfReceiverMaxs,i)-eye).Length());
+	const Vector receiverCenter=(data.selfReceiverMins+data.selfReceiverMaxs)*0.5f;
+	if ( !eye.IsValid() || !receiverCenter.IsValid() || !ShadowMap_IsFiniteFloat(eyeRadius) || eyeRadius<=0 ) return true;
+	const float fitRadius=eyeRadius*kViewModelLocalMargin+kViewModelLocalMarginUnits;
+	struct Candidate_t { float score; int light; };
+	CUtlVectorFixedGrowable<Candidate_t,16> ranked;
 	for ( int l=0;l<data.relevant.Count();++l )
 	{
 		const RuntimeShadowLightGpu &gpu=data.lights[l];
-		for ( int f=0;f<(int)gpu.faceCount;++f )
-		{
-			if ( !gpu.faces[f][3] ) continue;
-			ShadowMapDepthFootprint_t footprint;
-			footprint.Reset(gpu.worldToClip[f],size);
-			footprint.AddBounds(data.selfReceiverMins,data.selfReceiverMaxs);
-			ViewModelLocalChart_t chart={l,f,0,0,size,size};
-			if ( !footprint.full )
-			{
-				// Receivers outside this face's frustum read another face: nothing to copy here.
-				if ( footprint.x1<=footprint.x0 || footprint.y1<=footprint.y0 ) continue;
-				chart.x0=MAX(footprint.x0-margin,0); chart.y0=MAX(footprint.y0-margin,0);
-				chart.x1=MIN(footprint.x1+margin,size); chart.y1=MIN(footprint.y1+margin,size);
-				if ( chart.x1<=chart.x0 || chart.y1<=chart.y0 ) continue;
-			}
-			charts.AddToTail(chart);
-		}
+		if ( !gpu.faceCount || !gpu.faces[0][3] || !(gpu.realtimeWeight>0) || (gpu.visibilityFlags&DX12_SHADOW_VISIBILITY_UNSHADOWED) ) continue;
+		const Candidate_t candidate={ ViewModelLightImportance(gpu,receiverCenter), l };
+		if ( candidate.score>0 ) ranked.AddToTail(candidate);
 	}
-	if ( !charts.Count() ) return true;
-	const int perTarget=kViewModelLocalColumns*(DX12_SHADOW_LOCAL_PAGE_SIZE/size);
-	const int targetCount=(charts.Count()+perTarget-1)/perTarget;
-	if ( data.targets.Count()>DX12_SHADOW_MAX_LOCAL_PAGES-targetCount ) return Fail(SHADOWMAP_ERR_RESIDENCY);
-	if ( g_ViewModelSelfLocalSize!=size )
+	if ( !ranked.Count() ) return true;
+	ranked.Sort( []( const Candidate_t *a, const Candidate_t *b ) { return a->score>b->score ? -1 : a->score<b->score ? 1 : a->light-b->light; } );
+	const int slots=r_shadowmap_viewmodel_lights.GetInt(), size=ViewModelLocalChartSize();
+	int rows=1; while ( rows*kViewModelLocalColumns<slots ) rows*=2;
+	if ( data.targets.Count()>=DX12_SHADOW_MAX_LOCAL_PAGES ) return Fail(SHADOWMAP_ERR_RESIDENCY);
+	ViewModelLocalTargets_t &targets=g_ViewModelLocal;
+	if ( targets.size!=size || targets.rows!=rows || !targets.clean || !targets.work )
 	{
 		// Packets that still sample the old targets hold backend leases on them.
-		for ( int t=0;t<g_ViewModelSelfLocals.Count();++t ) DestroyTarget(g_ViewModelSelfLocals[t].target);
-		g_ViewModelSelfLocals.RemoveAll();
-		g_ViewModelSelfLocalSize=size;
+		DestroyTarget(targets.clean); DestroyTarget(targets.work);
+		targets=ViewModelLocalTargets_t();
+		targets.clean=g_Lighting->CreateShadowDepthTarget("shadow_local_viewmodel_clean",kViewModelLocalColumns*size,rows*size);
+		targets.work=g_Lighting->CreateShadowDepthTarget("shadow_local_viewmodel_work",kViewModelLocalColumns*size,rows*size);
+		if ( !targets.clean || !targets.work ) return Fail(SHADOWMAP_ERR_RESIDENCY);
+		targets.size=size; targets.rows=rows;
+		g_ViewModelLocalCharts.RemoveAll();
 	}
-	while ( g_ViewModelSelfLocals.Count()<targetCount ) { ViewModelLocalTarget_t empty={0,0}; g_ViewModelSelfLocals.AddToTail(empty); }
-	CUtlVectorFixedGrowable<int,4> privatePages;
-	for ( int t=0;t<targetCount;++t )
-	{
-		const int slots=MIN(charts.Count()-t*perTarget,perTarget);
-		int rows=1; while ( rows*kViewModelLocalColumns<slots ) rows*=2;
-		ViewModelLocalTarget_t &vm=g_ViewModelSelfLocals[t];
-		if ( vm.rows<rows )
-		{
-			DestroyTarget(vm.target);
-			vm.rows=0;
-			vm.target=g_Lighting->CreateShadowDepthTarget("shadow_local_viewmodel_self",kViewModelLocalColumns*size,rows*size);
-			if ( !vm.target ) return Fail(SHADOWMAP_ERR_RESIDENCY);
-			vm.rows=rows;
-		}
-		if ( !data.Lease(vm.target) ) return Fail(SHADOWMAP_ERR_RESIDENCY);
-		privatePages.AddToTail(data.targets.AddToTail(vm.target));
-	}
-	const Vector receiverCenter=(data.selfReceiverMins+data.selfReceiverMaxs)*0.5f;
-	const float receiverRadius=(data.selfReceiverMaxs-data.selfReceiverMins).Length()*0.5f;
+	g_ViewModelLocalCharts.SetCount(slots);
+	if ( !data.Lease(targets.work) ) return Fail(SHADOWMAP_ERR_RESIDENCY);
+	const int page=data.targets.AddToTail(targets.work);
+	const int frame=gpGlobals->framecount, useful=size-2*DX12_SHADOW_GUARD_TEXELS;
 	CMatRenderContextPtr pRenderContext( materials );
 	PIXEVENT( pRenderContext, "Viewmodel self shadow (local)" );
-	for ( int k=0;k<charts.Count();++k )
+	for ( int k=0;k<MIN(slots,ranked.Count());++k )
 	{
-		const ViewModelLocalChart_t &chart=charts[k];
-		RuntimeShadowLightGpu &gpu=data.lights[chart.light];
-		const LocalLight_t &local=LightByOwner(data.relevant[chart.light]);
-		const ShadowCache_t &cache=local.cache[chart.face];
-		const int t=k/perTarget, slot=k%perTarget;
-		const DX12ShadowTarget_t target=g_ViewModelSelfLocals[t].target;
-		const int px=(slot%kViewModelLocalColumns)*size, py=(slot/kViewModelLocalColumns)*size;
-		const int sx=(int)gpu.faces[chart.face][1], sy=(int)gpu.faces[chart.face][2];
-		CopyDepthRectTo(data,target,px+chart.x0,py+chart.y0,g_Pages[gpu.faces[chart.face][0]].clean,
-			sx+chart.x0,sy+chart.y0,chart.x1-chart.x0,chart.y1-chart.y0);
-		if ( ShadowWorkFailed() ) return false;
-		// This light's dynamic casters inside the box spanned by the emitter and the receivers, widened by the filter
-		// reach at the receivers' distance.
-		const Vector origin(gpu.origin[0],gpu.origin[1],gpu.origin[2]);
-		const float reach=receiverRadius+margin*((origin-receiverCenter).Length()+receiverRadius)/gpu.planeToTexel;
-		Vector mins=receiverCenter-Vector(reach,reach,reach), maxs=receiverCenter+Vector(reach,reach,reach);
-		AddPointToBounds(origin,mins,maxs);
-		data.viewModelCasters.RemoveAll();
-		const int first=(int)data.casterRanges[chart.light*2], count=(int)data.casterRanges[chart.light*2+1];
-		for ( int c=0;c<count;++c )
+		RuntimeShadowLightGpu &gpu=data.lights[ranked[k].light];
+		// The light's slot from an earlier frame, else one no light of this frame holds.
+		int slot=-1;
+		for ( int s=0;s<slots && slot<0;++s )
 		{
-			const int index=data.casterIndices[first+c];
-			const ShadowMapSceneCaster_t &caster=data.casters[index];
-			if ( !caster.immutable && QuickBoxIntersectTest(caster.mins,caster.maxs,mins,maxs) ) data.viewModelCasters.AddToTail(index);
+			const ViewModelLocalChart_t &chart=g_ViewModelLocalCharts[s];
+			if ( chart.valid && chart.lightId==gpu.lightId && chart.mapGeneration==g_MapGeneration && chart.usedFrame!=frame ) slot=s;
 		}
-		DrawViewModelChart(data,target,px,py,size,cache.view,local.faceVolumes[chart.face]);
-		gpu.faces[chart.face][0]=privatePages[t]; gpu.faces[chart.face][1]=px; gpu.faces[chart.face][2]=py;
+		for ( int s=0;s<slots && slot<0;++s ) if ( !g_ViewModelLocalCharts[s].valid ) slot=s;
+		for ( int s=0;s<slots && slot<0;++s ) if ( g_ViewModelLocalCharts[s].usedFrame!=frame ) slot=s;
+		if ( slot<0 ) break;
+		ViewModelLocalChart_t &chart=g_ViewModelLocalCharts[slot];
+		chart.usedFrame=frame;
+		const Vector origin(gpu.origin[0],gpu.origin[1],gpu.origin[2]);
+		const bool keep=chart.valid && chart.lightId==gpu.lightId && chart.mapGeneration==g_MapGeneration &&
+			chart.staticGeneration==g_StaticGeneration && chart.origin==origin && chart.zNear==gpu.shadowNear && chart.lightFar==gpu.shadowFar &&
+			(eye-chart.center).Length()+eyeRadius<=chart.radius && chart.radius<=fitRadius*kViewModelLocalMargin;
+		const int px=(slot%kViewModelLocalColumns)*size, py=(slot/kViewModelLocalColumns)*size;
+		if ( !keep )
+		{
+			chart.valid=false;
+			if ( !FitViewModelLocalChart(chart,gpu,eye,fitRadius,size) ) continue;
+			// Static casters in the chart's box except the fixture housing the emitter (its clean depth leaves it out
+			// too); the scene tests each against the frustum planes.
+			data.viewModelCasters.RemoveAll();
+			for ( int c=0;c<data.casters.Count();++c )
+			{
+				const ShadowMapSceneCaster_t &caster=data.casters[c];
+				if ( caster.immutable && QuickBoxIntersectTest(caster.mins,caster.maxs,chart.volume.m_vecMins,chart.volume.m_vecMaxs) &&
+					!ShadowCasterHousesLight(caster,origin) ) data.viewModelCasters.AddToTail(c);
+			}
+			if ( !data.Lease(targets.clean) ) return Fail(SHADOWMAP_ERR_RESIDENCY);
+			DrawViewModelLocalClean(data,targets.clean,px,py,size,chart.view,chart.volume);
+			if ( ShadowWorkFailed() ) return false;
+			chart.valid=true; chart.lightId=gpu.lightId; chart.mapGeneration=g_MapGeneration; chart.staticGeneration=g_StaticGeneration;
+		}
+		CopyDepthRectTo(data,targets.work,px,py,targets.clean,px,py,size,size);
+		data.viewModelCasters.RemoveAll();
+		for ( int c=0;c<data.casters.Count();++c )
+		{
+			const ShadowMapSceneCaster_t &caster=data.casters[c];
+			if ( !caster.immutable && QuickBoxIntersectTest(caster.mins,caster.maxs,chart.volume.m_vecMins,chart.volume.m_vecMaxs) )
+				data.viewModelCasters.AddToTail(c);
+		}
+		DrawViewModelChart(data,targets.work,px,py,size,chart.view,chart.volume);
+		if ( ShadowWorkFailed() ) return false;
+		gpu.faceCount=1;
+		memset(gpu.faces,0,sizeof(gpu.faces)); memset(gpu.worldToClip,0,sizeof(gpu.worldToClip));
+		CopyMatrix(chart.clip,gpu.worldToClip[0]);
+		gpu.faces[0][0]=page; gpu.faces[0][1]=px; gpu.faces[0][2]=py; gpu.faces[0][3]=size;
+		gpu.shadowNear=chart.zNear; gpu.shadowFar=chart.zFar;
+		gpu.tanRenderedHalfFov=chart.nominalTan*float(size)/float(useful);
+		gpu.planeToTexel=float(useful)/(2*chart.nominalTan);
 	}
 	return true;
 }
@@ -3414,7 +3522,7 @@ bool BuildSun( CShadowViewData &data, const VMatrix &receiverClip, const Vector 
 	constants.cSunRadiance[3]=tanf(DEG2RAD(MAX(sun.shadowSunAngularRadius,r_shadowmap_sun_angle.GetFloat())));
 	CopyVector3(travel,constants.cSunTravel); CopyVector3(basisX,constants.cSunBasisX); CopyVector3(basisY,constants.cSunBasisY);
 	constants.cSunIdentity[0]=sun.lightId; constants.cSunIdentity[1]=sun.style;
-	if ( !data.shadowsEnabled ) return true;
+	if ( !data.shadowsEnabled && !data.staticSunOnly ) return true;
 	SelectSunSkyEntryFaces(travel);
 	data.sunSkyRegion=r_shadowmap_sky_clip.GetBool() ? SunSkyRegionForPoint(data.receiver.origin) : kSunSkyClipOff;
 	Vector staticMins=map.worldMins,staticMaxs=map.worldMaxs;
@@ -3479,6 +3587,7 @@ bool BuildSun( CShadowViewData &data, const VMatrix &receiverClip, const Vector 
 		if ( !data.Lease(g_StaticSunWork) ) return Fail(SHADOWMAP_ERR_RESIDENCY);
 		data.packet.staticSunTarget=g_StaticSunWork; constants.cShadowView1[3]|=DX12_SHADOW_VIEW_STATIC_SUN_VALID;
 	}
+	if ( data.staticSunOnly ) return true;
 	// Self-shadowing needs texels of a fraction of a unit; the main charts give the whole weapon a few texels.
 	const bool viewModelSelf=data.kind==SHADOWMAP_VIEW_VIEWMODEL && data.selfCasters.Count() && r_shadowmap_viewmodel_self.GetBool();
 	// r_shadowmap_viewmodel_self overrides r_shadowmap_viewmodel_cascade: its own set holds one cascade, so a frame
@@ -4603,6 +4712,9 @@ void ShadowMapsDX12_LevelShutdown()
 	// Prop prepass captures name this level's materials and meshes.
 	if ( IShaderAPIDX12ScreenSpace *screen = ScreenSpaceDX12_DepthPrepass() ) screen->PrepassPropFlush();
 	if ( g_Lighting && g_MapGeneration ) g_Lighting->UnloadMap(g_MapGeneration);
+	// Caster reuse signatures and retained caster lists name this level's model pointers.
+	if ( g_Lighting ) g_Lighting->ResetShadowCasterReplay();
+	ResetRetainedCasters();
 	g_MapGeneration=0; ShadowMapsDX12_InvalidateStatic(); g_Error[0]='\0'; ResetMapState();
 	g_MapName[0]='\0'; g_DeviceResetPending=false; g_DeviceRestoreComplete=false;
 }
@@ -5033,6 +5145,308 @@ static bool s_bInFeatureDepthView = false;
 bool ShadowMapsDX12_InFeatureDepthView() { return s_bInFeatureDepthView; }
 bool ShadowMapsDX12_InViewModelDepthView() { return s_bInViewModelDepthView; }
 void ShadowMapsDX12_SetInFeatureDepthView( bool inView ) { s_bInFeatureDepthView = inView; }
+
+//-----------------------------------------------------------------------------
+// Retained shadow casters. The strip list mirrors what studiorender draws for a model under the depth-write override
+// (r_studiodraw.cpp R_StudioRenderFinal -> R_StudioDrawPoints -> R_StudioDrawMesh -> R_StudioDrawGroupHWSkin): per
+// body part the submodel the body selects, per mesh its skin's material (none: skipped; translucent: skipped;
+// eyeballs: not drawn here), per hardware-skinned mesh group every strip, with the hardware bone slots each strip's
+// state changes leave loaded (they carry over across the whole model, as LoadBoneMatrix does). Flexed groups draw
+// their unflexed base mesh. A model with a software-skinned group, a triangle strip or a slot outside the palette
+// stays on the engine path.
+//-----------------------------------------------------------------------------
+static ConVar r_shadowmap_retained_casters( "r_shadowmap_retained_casters", "1", FCVAR_NONE, "Draw moving studio model shadow casters from a strip list built once per model, LOD, body and skin instead of through studiorender and the material system (flexes and eyeballs are not drawn)" );
+static bool s_bRetainedCasterScope = false;
+void ShadowMapsDX12_SetRetainedCasterScope( bool open ) { s_bRetainedCasterScope = open; }
+
+struct RetainedCasterKey_t
+{
+	const studiohwdata_t *hw;
+	int lod, skin, body;
+};
+struct RetainedCasterEntry_t
+{
+	RetainedCasterKey_t key;
+	uint32 id = 0;
+	uint32 generation = 0;			// backend generation the list was registered under; 0: not built
+	uint32 variants = 0;			// depth-write variants (bit alphaTest*2 + noCull) the strips use
+	bool usable = false;			// false: the engine draws the model
+	bool empty = false;				// no strip: the engine would draw nothing either
+	CUtlVector<int16> bones;		// model bones the strips use, in DrawRetainedCaster matrix order
+};
+static CUtlHashtable<uint64, RetainedCasterEntry_t *> s_RetainedCasters;
+static uint32 s_RetainedCasterNextId = 0;
+static CUtlVector<matrix3x4_t> s_RetainedCasterPose;
+struct RetainedStaticModel_t
+{
+	const studiohdr_t *hdr = NULL;
+	const studiohwdata_t *hw = NULL;
+	uint32 generation = 0;			// RetainedCasterGeneration the pointers were read under
+};
+static CUtlHashtable<const model_t *, RetainedStaticModel_t> s_RetainedStaticModels;
+
+static void ResetRetainedCasters()
+{
+	FOR_EACH_HASHTABLE( s_RetainedCasters, i ) delete s_RetainedCasters[i];
+	s_RetainedCasters.Purge();
+	s_RetainedStaticModels.Purge();
+}
+
+// Builds and registers the list. False when it cannot be decided now (a material translucent only through its alpha
+// modulation): the engine draws this time and the next draw retries.
+static bool BuildRetainedCaster( RetainedCasterEntry_t &entry, const studiohdr_t *hdr, uint32 generation )
+{
+	entry.usable = entry.empty = false;
+	entry.variants = 0;
+	entry.bones.RemoveAll();
+	entry.generation = generation;
+	const studioloddata_t &lod = entry.key.hw->m_pLODs[entry.key.lod];
+	if ( !lod.m_pMeshData || !lod.ppMaterials || !lod.pMaterialFlags || hdr->numbones <= 0 )
+		return true;
+	const short *skinref = hdr->pSkinref( 0 ) + entry.key.skin * hdr->numskinref;
+	const bool rigidModel = hdr->numbones == 1;
+	int16 *compact = (int16 *)stackalloc( hdr->numbones * sizeof( int16 ) );
+	for ( int i = 0; i < hdr->numbones; ++i ) compact[i] = -1;
+	const auto compactBone = [&]( int bone ) -> int16
+	{
+		if ( compact[bone] < 0 ) compact[bone] = int16( entry.bones.AddToTail( int16( bone ) ) );
+		return compact[bone];
+	};
+	int slots[DX12_RETAINED_CASTER_PALETTE_BONES];
+	for ( int i = 0; i < DX12_RETAINED_CASTER_PALETTE_BONES; ++i ) slots[i] = -1;
+	int slotCount = 0;
+	CUtlVector<DX12RetainedCasterDraw> draws;
+	CUtlVector<int16> map;
+	static unsigned baseTextureToken = 0, alphaRefToken = 0, treeSwayToken = 0;
+	for ( int part = 0; part < hdr->numbodyparts; ++part )
+	{
+		const mstudiobodyparts_t *bodyPart = hdr->pBodypart( part );
+		if ( bodyPart->nummodels <= 0 || bodyPart->base <= 0 )
+			continue;
+		const mstudiomodel_t *subModel = bodyPart->pModel( ( entry.key.body / bodyPart->base ) % bodyPart->nummodels );
+		for ( int m = 0; m < subModel->nummeshes; ++m )
+		{
+			const mstudiomesh_t *mesh = subModel->pMesh( m );
+			if ( mesh->meshid < 0 || mesh->meshid >= entry.key.hw->m_NumStudioMeshes )
+				return true;
+			const studiomeshdata_t &meshData = lod.m_pMeshData[mesh->meshid];
+			IMaterial *material = lod.ppMaterials[skinref[mesh->material]];
+			if ( !meshData.m_NumGroup || !material || mesh->materialtype == 1 )
+				continue;
+			if ( material->IsTranslucent() )
+			{
+				// studiorender resets the modulation to 1 before it asks.
+				if ( material->GetAlphaModulation() < 1.0f )
+				{
+					entry.generation = 0;
+					return false;
+				}
+				continue;
+			}
+			IMaterialVar *baseTexture = material->FindVarFast( "$basetexture", &baseTextureToken );
+			const bool alphaTest = material->IsAlphaTested() && baseTexture && baseTexture->IsTexture();
+			const bool noCull = material->IsTwoSided();
+			// studiorender's tree-sway depth-write variant bends vertices in its vertex shader: the engine draws it.
+			IMaterialVar *treeSway = material->FindVarFast( "$treesway", &treeSwayToken );
+			if ( treeSway && treeSway->GetIntValue() )
+				return true;
+			uint32 flags = ( alphaTest ? DX12_RETAINED_CASTER_ALPHATEST : 0 ) | ( noCull ? DX12_RETAINED_CASTER_NOCULL : 0 );
+			float alphaRef = 0.0f;
+			const char *texture = NULL;
+			if ( alphaTest )
+			{
+				ITexture *value = baseTexture->GetTextureValue();
+				texture = value ? value->GetName() : NULL;
+				if ( !texture || !texture[0] )
+					return true;
+				// depthwrite.cpp: a missing or non-positive reference clips at 0.7.
+				IMaterialVar *reference = material->FindVarFast( "$AlphaTestReference", &alphaRefToken );
+				alphaRef = reference && reference->GetFloatValue() > 0.0f ? reference->GetFloatValue() : 0.7f;
+			}
+			entry.variants |= 1u << ( ( alphaTest ? 2 : 0 ) + ( noCull ? 1 : 0 ) );
+			for ( int g = 0; g < meshData.m_NumGroup; ++g )
+			{
+				const studiomeshgroup_t &group = meshData.m_pMeshGroup[g];
+				const bool flexed = ( group.m_Flags & MESHGROUP_IS_FLEXED ) != 0, deltaFlexed = ( group.m_Flags & MESHGROUP_IS_DELTA_FLEXED ) != 0;
+				if ( !( group.m_Flags & MESHGROUP_IS_HWSKINNED ) || ( flexed && !deltaFlexed ) || !group.m_pMesh )
+					return true;
+				for ( int s = 0; s < group.m_NumStrips; ++s )
+				{
+					const OptimizedModel::StripHeader_t &strip = group.m_pStripData[s];
+					if ( strip.flags & OptimizedModel::STRIP_IS_TRISTRIP )
+						return true;
+					bool skinned = false;
+					if ( !rigidModel )
+					{
+						for ( int c = 0; c < strip.numBoneStateChanges; ++c )
+						{
+							const OptimizedModel::BoneStateChangeHeader_t *change = strip.pBoneStateChange( c );
+							if ( change->newBoneID < 0 )
+								break;
+							if ( change->hardwareID < 0 || change->hardwareID >= DX12_RETAINED_CASTER_PALETTE_BONES || change->newBoneID >= hdr->numbones )
+								return true;
+							slots[change->hardwareID] = change->newBoneID;
+							slotCount = MAX( slotCount, change->hardwareID + 1 );
+						}
+						skinned = strip.numBones > 0;
+					}
+					if ( strip.numIndices <= 0 )
+						continue;
+					DX12RetainedCasterDraw &draw = draws[draws.AddToTail()];
+					draw.meshToken = uint64( reinterpret_cast<uintptr_t>( group.m_pMesh ) );
+					draw.firstIndex = strip.indexOffset;
+					draw.indexCount = strip.numIndices;
+					draw.boneFirst = uint32( map.Count() );
+					draw.flags = flags | ( skinned ? DX12_RETAINED_CASTER_SKINNED : 0 );
+					draw.alphaRef = alphaRef;
+					draw.texture = texture;
+					if ( skinned )
+					{
+						draw.boneCount = uint32( MAX( slotCount, 1 ) );
+						for ( int slot = 0; slot < int( draw.boneCount ); ++slot )
+							map.AddToTail( slots[slot] >= 0 ? compactBone( slots[slot] ) : int16( -1 ) );
+					}
+					else
+					{
+						// Rigid: cModel[0]. A one-bone model loads bone 0 there; any other model, slot 0's last bone
+						// (studiorender's identity when no strip loaded it: left to the engine).
+						const int bone = rigidModel ? 0 : slots[0];
+						if ( bone < 0 )
+							return true;
+						draw.boneCount = 1;
+						map.AddToTail( compactBone( bone ) );
+					}
+				}
+			}
+		}
+	}
+	entry.usable = true;
+	entry.empty = draws.Count() == 0;
+	if ( entry.empty )
+		return true;
+	DX12RetainedCasterDesc desc;
+	desc.drawCount = uint32( draws.Count() );
+	desc.draws = draws.Base();
+	desc.boneMapCount = uint32( map.Count() );
+	desc.bones = map.Base();
+	desc.boneCount = uint32( entry.bones.Count() );
+	g_Lighting->RegisterRetainedCaster( entry.id, generation, desc );
+	return true;
+}
+
+// Draws a model at a concrete LOD from its retained list. rootPose: the model draws from boneToWorld[0] alone
+// (ComputePoseToWorld of a $staticprop model, DrawModelStaticProp's root-to-world), so its strips may use bone 0 only.
+static bool DrawRetainedModel( const studiohdr_t *hdr, const studiohwdata_t *hw, int lod, int skin, int body, const matrix3x4_t *boneToWorld, bool rootPose )
+{
+	// CModelRender::DrawModelExecute: such a model draws nothing into a shadow depth map.
+	if ( hdr->flags & STUDIOHDR_FLAGS_DO_NOT_CAST_SHADOWS )
+		return true;
+	RetainedCasterKey_t key;
+	memset( &key, 0, sizeof( key ) );
+	key.hw = hw;
+	key.lod = lod;
+	// R_StudioDrawPoints' skin family.
+	key.skin = skin > 0 && skin < hdr->numskinfamilies ? skin : 0;
+	key.body = body;
+	const uint64 hash = MurmurHash64( &key, sizeof( key ), 0 );
+	UtlHashHandle_t handle = s_RetainedCasters.Find( hash );
+	RetainedCasterEntry_t *entry;
+	if ( handle == s_RetainedCasters.InvalidHandle() )
+	{
+		entry = new RetainedCasterEntry_t;
+		entry->key = key;
+		if ( !++s_RetainedCasterNextId ) ++s_RetainedCasterNextId;
+		entry->id = s_RetainedCasterNextId;
+		s_RetainedCasters.Insert( hash, entry );
+	}
+	else
+	{
+		entry = s_RetainedCasters[handle];
+		if ( memcmp( &entry->key, &key, sizeof( key ) ) )
+			return false; // hash collision: this model keeps the engine path
+	}
+	const uint32 generation = g_Lighting->RetainedCasterGeneration();
+	if ( entry->generation != generation && !BuildRetainedCaster( *entry, hdr, generation ) )
+		return false;
+	if ( !entry->usable )
+		return false;
+	if ( entry->empty )
+		return true;
+	// The backend learns each depth-write variant from an engine draw of it.
+	if ( ( g_Lighting->RetainedCasterTemplates() & entry->variants ) != entry->variants )
+		return false;
+	const int count = entry->bones.Count();
+	rootPose |= ( hdr->flags & STUDIOHDR_FLAGS_STATIC_PROP ) != 0;
+	if ( rootPose && ( count != 1 || entry->bones[0] != 0 ) )
+		return false;
+	s_RetainedCasterPose.EnsureCount( count );
+	matrix3x4_t *pose = s_RetainedCasterPose.Base();
+	if ( rootPose )
+		MatrixCopy( boneToWorld[0], pose[0] );
+	else
+	{
+		for ( int i = 0; i < count; ++i )
+		{
+			const int bone = entry->bones[i];
+			ConcatTransforms( boneToWorld[bone], hdr->pBone( bone )->poseToBone, pose[i] );
+		}
+	}
+	g_Lighting->DrawRetainedCaster( entry->id, pose[0].Base(), uint32( count ) );
+	return true;
+}
+
+bool ShadowMapsDX12_DrawRetainedCaster( const ModelRenderInfo_t &info, const DrawModelState_t &state, const matrix3x4_t *boneToWorld )
+{
+	if ( !s_bRetainedCasterScope || !g_Lighting || !boneToWorld || !( info.flags & STUDIO_SHADOWDEPTHTEXTURE ) || !r_shadowmap_retained_casters.GetBool() )
+		return false;
+	const studiohdr_t *hdr = state.m_pStudioHdr;
+	const studiohwdata_t *hw = state.m_pStudioHWData;
+	if ( !hdr || !hw || !hw->m_pLODs || hw->m_NumLODs <= 0 )
+		return false;
+	// CStudioRenderContext::ComputeRenderLOD with an explicit LOD.
+	return DrawRetainedModel( hdr, hw, clamp( state.m_lod, hw->m_RootLOD, hw->m_NumLODs - 1 ), info.skin, info.body, boneToWorld, false );
+}
+
+bool ShadowMapsDX12_DrawRetainedStaticProp( IClientRenderable *prop, IMatRenderContext *context )
+{
+	if ( !s_bRetainedCasterScope || !g_Lighting || !r_shadowmap_retained_casters.GetBool() )
+		return false;
+	const model_t *model = prop->GetModel();
+	if ( !model )
+		return false;
+	const uint32 generation = g_Lighting->RetainedCasterGeneration();
+	UtlHashHandle_t handle = s_RetainedStaticModels.Find( model );
+	if ( handle == s_RetainedStaticModels.InvalidHandle() )
+		handle = s_RetainedStaticModels.Insert( model );
+	RetainedStaticModel_t &cached = s_RetainedStaticModels[handle];
+	if ( cached.generation != generation )
+	{
+		const MDLHandle_t mdl = modelinfo->GetCacheHandle( model );
+		cached.hdr = mdl != MDLHANDLE_INVALID ? mdlcache->GetStudioHdr( mdl ) : NULL;
+		cached.hw = mdl != MDLHANDLE_INVALID ? mdlcache->GetHardwareData( mdl ) : NULL;
+		cached.generation = generation;
+	}
+	const studiohdr_t *hdr = cached.hdr;
+	const studiohwdata_t *hw = cached.hw;
+	if ( !hdr || !hw || !hw->m_pLODs || hw->m_NumLODs <= 0 )
+		return false;
+	// CModelRender::DrawStaticPropArrayFast: a forced LOD (r_staticprop_lod, else r_lod) or the screen size of the
+	// origin's half-unit sphere in this view; never above the root LOD.
+	static ConVarRef r_lod( "r_lod" ), r_staticprop_lod( "r_staticprop_lod" );
+	const int forced = r_staticprop_lod.IsValid() && r_staticprop_lod.GetInt() >= 0 ? r_staticprop_lod.GetInt() : r_lod.IsValid() ? r_lod.GetInt() : -1;
+	const matrix3x4_t &toWorld = prop->RenderableToWorldTransform();
+	int lod;
+	if ( forced < 0 )
+	{
+		Vector origin;
+		MatrixGetColumn( toWorld, 3, origin );
+		lod = MAX( hw->GetLODForMetric( hw->LODMetric( context->ComputePixelWidthOfSphere( origin, 0.5f ) ) ), hw->m_RootLOD );
+	}
+	else
+		lod = clamp( forced, hw->m_RootLOD, hw->m_NumLODs - 1 );
+	// DrawStaticPropArrayFast draws body 0.
+	return DrawRetainedModel( hdr, hw, lod, prop->GetSkin(), 0, &toWorld, true );
+}
 const char *ShadowMapsDX12_LastError() { PollCompletedViews(); return g_Error; }
 void ShadowMapsDX12_RejectMap( const char *reason ) { Fail(reason); }
 bool ShadowMapsDX12_CanDrawReceiverViews()
@@ -5261,6 +5675,11 @@ static bool BuildReceiverView( const CViewSetup &setup, ShadowMapReceiverViewKin
 	// Their depth must not invalidate the main view's residency latch above.
 	if ( kind!=SHADOWMAP_VIEW_MAIN && kind!=SHADOWMAP_VIEW_VIEWMODEL )
 		data->shadowsEnabled=false;
+	// r_shadowmap_enable 0 keeps the sun's static map (world and static props, redrawn only when they change). Models
+	// carry no baked sun visibility, so without it one in a building's shadow would take the same full sun as one in
+	// the open.
+	data->staticSunOnly=!data->shadowsEnabled && ( kind==SHADOWMAP_VIEW_MAIN || kind==SHADOWMAP_VIEW_VIEWMODEL ) && g_Sun>=0 &&
+		!r_shadowmap_enable.GetBool() && ShadowMapsDX12_Active() && !g_ClientLevelShutdown && !g_ShadowsSuspended;
 	// Admit every authored prop, independent of PVS/occlusion and draw order.
 	if ( kind == SHADOWMAP_VIEW_MAIN )
 		ShadowMapsDX12_PrepareStaticPropReceivers();
@@ -5278,7 +5697,7 @@ static bool BuildReceiverView( const CViewSetup &setup, ShadowMapReceiverViewKin
 	constants.cShadowViewport[0]=(float)setup.x; constants.cShadowViewport[1]=(float)setup.y;
 	constants.cShadowViewport[2]=1.0f/setup.width; constants.cShadowViewport[3]=1.0f/setup.height;
 	constants.cSunIdentity[0]=0xffffffffu;
-	if ( !data->shadowsEnabled ) constants.cShadowView1[3]|=DX12_SHADOW_VIEW_UNSHADOWED;
+	if ( !data->shadowsEnabled && !data->staticSunOnly ) constants.cShadowView1[3]|=DX12_SHADOW_VIEW_UNSHADOWED;
 	if ( r_shadowmap_local_filter.GetBool() ) constants.cShadowView1[3]|=DX12_SHADOW_VIEW_LOCAL_SMOOTH;
 	Vector forward,right,up; AngleVectors(setup.angles,&forward,&right,&up);
 	CopyVector3(setup.origin,constants.cEyePosition); constants.cEyePosition[3]=setup.zNear;
@@ -5345,7 +5764,7 @@ static bool BuildReceiverView( const CViewSetup &setup, ShadowMapReceiverViewKin
 		query.m_vecMins.Init(MIN_COORD_FLOAT,MIN_COORD_FLOAT,MIN_COORD_FLOAT);
 		query.m_vecMaxs.Init(MAX_COORD_FLOAT,MAX_COORD_FLOAT,MAX_COORD_FLOAT);
 	}
-	if ( data->shadowsEnabled && needsCasters )
+	if ( ( data->shadowsEnabled || data->staticSunOnly ) && needsCasters )
 	{
 		VPROF_BUDGET( "ShadowMapsDX12::EnumerateCasters", "Shadowmaps" );
 		CollectReceiverCasters(*data,query);
@@ -5376,7 +5795,7 @@ static bool BuildReceiverView( const CViewSetup &setup, ShadowMapReceiverViewKin
 			}
 		}
 	}
-	if ( data->shadowsEnabled && !DistributeCasters(*data) ) return AbortView(*data);
+	if ( ( data->shadowsEnabled || data->staticSunOnly ) && !DistributeCasters(*data) ) return AbortView(*data);
 	{
 		VPROF_BUDGET( "ShadowMapsDX12::BuildLocals", "Shadowmaps" );
 		for ( int i=0;i<data->relevant.Count();++i ) if ( !BuildLocal(*data,data->relevant[i],i) ) return AbortView(*data);

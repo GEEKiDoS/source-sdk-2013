@@ -6,7 +6,8 @@
 // translation in .w) read through the vertex-stage root SRV t0 space7 (pipeline kRootInstanceTransforms):
 //   rigid:   three rows per instance, cModel[0];
 //   SKINNING: 53 * 3 rows per instance, the whole bone palette (only the referenced bones are read).
-// No flex, morph, tree sway, texcoord or pixel stage.
+// No flex, morph, tree sway or colour depth. TEXCOORD0 passes through as depthwrite_vs51 writes it: the alpha-tested
+// retained casters (shaderapidx12 retained_casters_dx12.cpp) bind depthwrite_ps51 ALPHACLIP=1, which reads it.
 #define DX12_LEGACY_VS30 1
 #include "dx12_preamble.h"
 //	STATIC: "ONLY_PROJECT_POSITION"	"0..0"
@@ -23,6 +24,7 @@ StructuredBuffer<float4> g_InstanceModelRows : register( t0, space7 );
 struct DX12_VS_INPUT
 {
 	float4 vPos : POSITION;
+	float2 vTexCoord : TEXCOORD0;
 #if SKINNING
 #if COMPRESSED_VERTS
 	int2 vBoneWeights : BLENDWEIGHT;
@@ -36,7 +38,8 @@ struct DX12_VS_INPUT
 struct VS_OUTPUT
 {
 	float4 vProjPos : SV_Position;
-	DX12ClipDistances dx12Clip;	// SV_ClipDistance0/1 (trailing; no pixel stage)
+	float2 texCoord : TEXCOORD0;
+	DX12ClipDistances dx12Clip;	// SV_ClipDistance0/1 (trailing; pixel inputs omit it)
 };
 
 VS_OUTPUT main( const DX12_VS_INPUT i )
@@ -65,6 +68,7 @@ VS_OUTPUT main( const DX12_VS_INPUT i )
 	const float3 vWorldPos = float3( dot( i.vPos, row0 ), dot( i.vPos, row1 ), dot( i.vPos, row2 ) );
 	VS_OUTPUT o;
 	o.vProjPos = mul( float4( vWorldPos, 1.0f ), cViewProj );
+	o.texCoord = i.vTexCoord;
 	o.dx12Clip = DX12UserClipDistances( o.vProjPos );
 	o.vProjPos = DX12Position( o.vProjPos );
 	return o;

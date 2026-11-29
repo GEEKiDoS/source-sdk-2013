@@ -183,3 +183,96 @@ At three of six points on the camera path props are lit visibly differently (a t
 
 Rebuild the shader pack: `src\devtools\bin\buildshaders_dx12.bat -game <path to game\mod_l4d2>` (about 100 s). The
 published shader files are not in git. With an old pack, instancing and the prepass leaf-lighting saving stay off.
+
+## Shadow-map CPU work (2026-11-29, Ryzen 7 7700 + RTX 4070 SUPER)
+
+Measured with `test.dem` (c1m1_hotel, 16 s), the user's settings (Ultra, 1920x1080, `mat_queue_mode -1`, SMAA T2x).
+Per-thread CPU comes from OS thread times, divided by the frames presented in the same window (9 s, `fps_max 0`).
+The other runs interleave the old and new builds, two runs each. Profiles are from a user-mode stack sampler
+(`C:/l4d2_scratch/cpuprof/sampler.cpp`; ETW needs an elevated session).
+
+Before the change, realtime shadow maps were half the CPU frame: `r_shadowmap_enable 0` took the frame from 7.8 to
+4.0 ms. The largest single item was viewmodel self-shadowing, at 1.9 ms with 4 lights and 6.8 ms with 16. For every
+light face the viewmodel touched, it copied the shared chart and redrew every nearby moving caster into the copy.
+
+| ms per frame | Frame, old | Frame, new | Render thread, old -> new | Main thread, old -> new | GPU, old -> new |
+|---|---:|---:|---:|---:|---:|
+| 4 shadowed lights | 8.04 | 6.70 | 7.30 -> 6.02 | 5.01 -> 4.50 | 3.81 -> 3.72 |
+| 16 shadowed lights | 16.33 | 10.70 | 15.28 -> 9.67 | 9.27 -> 7.26 | 7.00 -> 4.98 |
+| `r_shadowmap_enable 0` | 4.05 | 4.25 | 3.45 -> 3.70 | 2.28 -> 2.83 | 2.79 -> 2.81 |
+
+| Cvar | Saved in `config.cfg` | What it does |
+|---|---|---|
+| `r_shadowmap_viewmodel_lights 4` | yes | The brightest shadowed local lights at the viewmodel each get a chart fitted to it, CS:GO's viewmodel cascade applied per light: a frustum from the emitter around a sphere about the eye that holds the viewmodel. The chart holds the world, static props, moving casters and the viewmodel. Its clean layer is redrawn only when the eye leaves the sphere's margin. The viewmodel samples the shared charts of the other lights. |
+| `r_shadowmap_viewmodel_resolution 1024` | yes | Side of each of those charts (256-1024) |
+| `r_shadowmap_caster_reuse 1` | no | A moving caster is drawn into the first chart of the frame. Later charts add its recorded batched draws instead. Applies only to models whose every shadow draw was batched: with retained casters (below) that is every model they take; on the engine path, not alpha-tested and no flex. Worth 0.1-0.3 ms before retained casters; with them, on and off measure the same. |
+
+`r_shadowmap_enable 0` now keeps the sun's static map, which holds the world and static props and is redrawn only
+when they change. Models and props in a building's shadow no longer take full sun, at 0.2 ms per frame (caster
+collection on the main thread). Lights without a shadow map, including editor lights past their budget, take the
+model-origin trace on models, so they no longer light a model through a wall.
+
+### Retained shadow casters (2026-11-30)
+
+Every chart used to draw each moving model and each static prop through studiorender and the material system. With
+16 lights that was 4.3-4.8 ms of the render thread, against 2.2 ms with no shadows at all. Now the client lists the
+strips studiorender would draw for a model under the depth-write override, once per model, LOD, body and skin
+(`shadowmaps_dx12.cpp` `BuildRetainedCaster`, after `R_StudioDrawPoints` / `R_StudioDrawGroupHWSkin`). It registers
+them with the backend (`IShaderAPIDX12Lighting::RegisterRetainedCaster`), and per chart sends only the pose-to-world
+bones (`DrawRetainedCaster`). The backend puts the strips straight into the open caster batch
+(`shaderapidx12/retained_casters_dx12.cpp`). Hooks: `C_BaseAnimating::DoInternalDrawModel` for moving models, and the
+static batch of `CFeatureShadowDepthView::Draw` for static props, which picks the LOD as `DrawStaticPropArrayFast`
+does. The viewmodel's own charts are now batched as well. Render-thread studiorender with 16 lights:
+4.3-4.8 -> 1.5-2.3 ms.
+
+Interleaved, two runs each, `r_shadowmap_retained_casters` 0 -> 1 (ms per frame):
+
+| ms per frame | Frame | Render thread | Main thread | GPU |
+|---|---:|---:|---:|---:|
+| 4 shadowed lights | 7.47 -> 6.29 | 6.14 -> 5.19 | 4.73 -> 4.32 | 3.72 -> 3.73 |
+| 16 shadowed lights | 11.47 -> 7.88 | 9.76 -> 6.53 | 7.44 -> 5.97 | 5.99 -> 4.93 |
+
+Shadow triangles per frame are the same both ways at 16 lights (5.9-6.4 million, caster reuse off). The GPU time drops
+because of fewer, instanced draws, not coarser LODs.
+
+| Cvar | Saved in `config.cfg` | What it does |
+|---|---|---|
+| `r_shadowmap_retained_casters 1` | no | Moving models and static props go into the shadow charts from their retained strip lists. 0 draws them through the engine. |
+
+What stays on the engine path: materials with `$treesway`, software-skinned mesh groups, triangle strips, and a
+multi-bone static prop. Also a model whose depth-write variant the backend has not yet seen drawn: it learns the
+snapshot, pixel shader and alpha-threshold block of `__DepthWrite<alpha><nocull>[treesway]` from engine draws.
+Differences from the engine: flexes are not applied (faces cast their neutral pose), eyeballs cast nothing, and a
+material translucent only through its alpha modulation is rebuilt on its next draw instead. Alpha-tested casters
+(foliage, hair) sample their base texture by name at their `$AlphaTestReference`. This needs the rebuilt
+`depthwrite_instanced_vs51` (it now passes `TEXCOORD0`). In c1m1, on/off screenshots of the sun, local lights, an
+alpha-tested `flower_barrel` and the viewmodel differ no more than two shots with the same setting.
+
+### Thread overlap and the shadow submission path (2026-11-30)
+
+What already runs in parallel: the backend records into its own command stream. A submission worker and two record
+lanes replay that stream into D3D12 lists, so D3D12 calls are off the render thread. The render thread runs the
+material-system queue in order: studiorender, the material shaders and `DrawBuffers` (pipeline, bindings and
+constants per draw). That order is the engine's and cannot be split across threads without replacing studiorender
+and the material system for the main view. The main and render threads overlap one frame apart. Classifying stack
+samples by which thread waits (4 lights): both run 4.2 ms, each runs alone about 1 ms while the other waits. The
+frame is their sum, set by frame-to-frame load differences (charts rebuild on some frames only).
+
+Changes, each removing serial work from one of the two threads:
+
+| Change | Where | Effect |
+|---|---|---|
+| Caster runs (`r_dx12_caster_runs`, default 1, not saved) | `FlushShadowCasterBatch`: groups are sorted by snapshot, VS variant, vertex format, sky-clip exemption and alpha texture/reference. The first of each run goes through `DrawBuffers`; the rest reuse its pipeline and bindings, moving only the instance-transform root SRV and the geometry (`ContinueCasterRun`, `CPipelineCacheDX12::RebindInstanceTransforms`). | 98% of instanced caster draws continued; render thread flush at 16 lights 1.46 -> 0.20-0.40 ms |
+| Coalesced retained draws | `CLightingDX12::DrawRetainedCaster`: consecutive draws of the main thread share one queued packet; any other lighting packet of that thread sends it first, so queue order is kept | One packet and queue flush per run of casters instead of per caster |
+| Compute dispatches replay on any lane | `ExternalCommand(..., submitThread=false)` for `ComputeReplayThunk`, which only records list commands. Upscaler and frame-generation callbacks still drain both sides. | No render-thread drain of the replay workers per chunk holding a compute dispatch |
+| Face caster keys sorted with `std::sort` | `CollectFaceJob` (was `qsort` through a function pointer, per spot light face) | Main thread 0.42 -> 0.18-0.24 ms at 16 lights |
+
+`test.dem`, ms per frame (two runs each; before = end of the retained casters section above):
+
+| | Frame | Render thread | Main thread |
+|---|---:|---:|---:|
+| 4 shadowed lights | 6.29 -> 5.63-5.84 | 5.19 -> 4.60-4.77 | 4.32 -> 4.09-4.14 |
+| 16 shadowed lights | 7.88 -> 6.85-6.88 | 6.53 -> 5.60-5.62 | 5.97 -> 5.30-5.34 |
+
+GPU time is unchanged (3.72 and 4.93 ms). The A/B screenshots of `r_dx12_caster_runs` 0/1 differ no more than two
+shots with the same setting. They cover sun, the 16-light hallway with the viewmodel, and the alpha-tested barrel.

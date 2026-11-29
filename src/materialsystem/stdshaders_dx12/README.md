@@ -548,7 +548,10 @@ register(t0, space7)`, the vertex-stage root SRV `kRootInstanceTransforms` prese
 (`DX12_INSTANCE_*` in `ishaderapidx12lighting.h`); the packer rejects any other space-7 binding and the backend validates
 the shader by name (`ValidateInstancedCasterShaderDX12`), failing the recording with `SHADOWMAP_ERR_SHADER_UNAVAILABLE`
 when the VCS is missing. Alpha-tested, flexed (flex stream bound), morphed, tree-sway, dynamic-buffer or
-translated-fallback casters record immediately as before; depth-only output is order independent. `-dx12stats` appends
+translated-fallback casters drawn through the engine record immediately as before; depth-only output is order
+independent. Retained casters (`retained_casters_dx12.cpp`) add strips to the same batch without an engine draw,
+alpha-tested ones included: their groups bind the learned `depthwrite_ps51` `ALPHACLIP` combo, the base texture and the
+pixel block with the strip's threshold, so the instanced shader passes `TEXCOORD0` through. `-dx12stats` appends
 `rootSrvSets`, `shadowDraws` (shadow-pass `DrawBuffers` entries excluding emission), `casterInstances` (captured draws)
 and `casterInstancedDraws` (emitted instanced draws): with batching on `draws ≈ draws(off) − casterInstances +
 casterInstancedDraws`. Setting the cvar to 0 stops emitting the markers (the unbatched path). Both paths transform the

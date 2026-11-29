@@ -1066,8 +1066,27 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 			packet.Set( kRootHighresConstants, input.highresConstants );
 			packet.Set( kRootHighresFailure, input.highresFailure );
 		}
+		m_LastBindings.packet = packet;
+		m_LastBindings.fence = input.retireFence;
+		m_LastBindings.heapGeneration = ResourceHeapGeneration();
+		m_LastBindings.valid = true;
 		return true;
 	}
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: The whole last packet again with only the instance transforms moved: the replay worker sets just that
+//          root SRV when its bound state is the packet's, and everything when a chunk boundary reset that state.
+//-----------------------------------------------------------------------------
+bool CPipelineCacheDX12::RebindInstanceTransforms( CCommandRecorderDX12 *pList, D3D12_GPU_VIRTUAL_ADDRESS transforms, uint64_t nRetireFence )
+{
+	CCommandRecorderDX12::DrawBindings &last = m_LastBindings.packet;
+	if ( !pList || !m_LastBindings.valid || m_LastBindings.fence != nRetireFence || m_LastBindings.heapGeneration != ResourceHeapGeneration() ||
+		!( last.used & last.srvs & ( uint64_t( 1 ) << kRootInstanceTransforms ) ) )
+		return false;
+	last.values[kRootInstanceTransforms] = transforms;
+	pList->CaptureBindings() = last;
+	return true;
 }
 
 //-----------------------------------------------------------------------------

@@ -29,6 +29,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 static ConVar r_dx12_model_light_workers( "r_dx12_model_light_workers", "1", FCVAR_NONE, "Prepare model light visibility on CPU workers." );
@@ -39,7 +40,10 @@ namespace shaderapidx12
 {
 namespace
 {
-enum LightingOp { View, Pass, EndPass, Restore, EndScope, Unload, BeginProp, EndProp, Projected, BatchBegin, BatchEnd, SkyClipExempt };
+enum LightingOp { View, Pass, EndPass, Restore, EndScope, Unload, BeginProp, EndProp, Projected, BatchBegin, BatchEnd, SkyClipExempt, CasterCaptureBegin, CasterCaptureEnd, CasterReplay,
+	RetainedRegister, RetainedDraw };
+uint64 PacketKey( const int values[2] ) { uint64 key; memcpy( &key, values, sizeof( key ) ); return key; }
+void SetPacketKey( int values[2], uint64 key ) { memcpy( values, &key, sizeof( key ) ); }
 const char *const kPacketError = "Shadowmaps: invalid lighting packet";
 D3D12_CPU_DESCRIPTOR_HANDLE Offset( D3D12_CPU_DESCRIPTOR_HANDLE handle, UINT index, UINT stride )
 {
@@ -1280,6 +1284,11 @@ struct LightingPacketDX12 final : IRefCounted
 	CUtlVector<DX12ProjectedLightDesc> projected;
 	CUtlVector<float> skyClipPositions; // Pass: float4 clip positions of the sky entry triangles (leases[1] = sky map)
 	float skyClipBias = 0.f;
+	// RetainedRegister: the copied list; RetainedDraw: pose-to-world rows.
+	CUtlVector<DX12RetainedCasterDraw> retainedDraws;
+	CUtlVector<int16> retainedBones;
+	std::vector<std::string> retainedTextures;
+	CUtlVector<float> floats;
 	CUtlVector<ShadowTargetDX12 *> leases;
 	int AddRef() override { return ++references; }
 	int Release() override
@@ -1321,6 +1330,9 @@ struct CLightingDX12::Impl
 	CUtlVector<ShadowTargetDX12 *> targets;
 	uint32 nextTargetGeneration = 1;
 	CUtlVector<LightingPacketDX12 *> freePackets;
+	// Consecutive DrawRetainedCaster calls of the main thread share a RetainedDraw packet (ranges: id, bone count, first
+	// float per draw). It is enqueued before any other packet of the main thread, or when full. Main thread only.
+	LightingPacketDX12 *pendingRetained = nullptr;
 	CUtlMap<uint64_t, LightingStatusDX12, uint32_t> statuses{ DefLessFunc( uint64_t ) };
 	CUtlVector<DX12LightingSelectedLight> selected;
 	using ModelNodes = CUtlVector<DX12ModelLightNode>;
@@ -1613,6 +1625,11 @@ struct CLightingDX12::Impl
 		bool skyClipConstantsExempt = false;
 	};
 	bool shadowCasterSkyClipExempt = false;
+	// Shadow caster reuse: replay state per caster signature (1 every capture batched, 2 one did not). Written by the
+	// recording owner, read by the client thread.
+	CThreadFastMutex casterReplayMutex;
+	std::unordered_map<uint64, uint8> casterReplayStates;
+	uint64 casterCaptureSignature = 0;
 	CUtlVector<PassState> passes;
 	// PBR projected lights (recording owner only): the current packet, the texture handles its slots name, and the
 	// descriptor table the PBR draws bind. The table is rebuilt once per recording batch / heap generation / texture
@@ -2142,6 +2159,9 @@ void CLightingDX12::Recycle( LightingPacketDX12 *packet )
 }
 void CLightingDX12::Enqueue( LightingPacketDX12 *packet )
 {
+	Impl &s = *m_Impl;
+	if ( ThreadInMainThread() && s.pendingRetained && packet != s.pendingRetained )
+		FlushPendingRetained();
 	if ( g_pMaterialSystem )
 	{
 		CMatRenderContextPtr context( g_pMaterialSystem );
@@ -2164,6 +2184,15 @@ void CLightingDX12::Enqueue( LightingPacketDX12 *packet )
 	}
 	else packet->Replay();
 	packet->Release();
+}
+// The queue order of retained draws relative to every other packet of the thread that drew them is kept: those are
+// enqueued only after the pending packet (Enqueue).
+void CLightingDX12::FlushPendingRetained()
+{
+	Impl &s = *m_Impl;
+	LightingPacketDX12 *packet = s.pendingRetained;
+	s.pendingRetained = nullptr;
+	if ( packet ) Enqueue( packet );
 }
 void CLightingDX12::PrepareMap( const DX12LightingMapDesc &map )
 {
@@ -2525,21 +2554,26 @@ void CLightingDX12::Impl::ModelJob::Compute()
 		}
 	};
 	prepare( 0, lights.Count(), 0 );
+	// Charted: a positive realtime weight with a shadow map. An UNSHADOWED record (realtime shadows off, editor lights
+	// past their shadow budget) has no per-pixel visibility, so it takes the model-origin trace like a static-only one.
+	auto charted = []( const RuntimeShadowLightGpu &light ) {
+		return light.realtimeWeight > 0.0f && ( light.visibilityFlags & DX12_SHADOW_VISIBILITY_UNSHADOWED ) == 0;
+	};
 	for ( int i = 0; i < lights.Count(); ++i )
 	{
 		const auto &contribution = samples[i];
 		const float energy = contribution.energy;
 		if ( energy <= 0.0f ) continue;
-		// Resident realtime lights precede static-only lights, preserving moving shadow receivers.
-		const bool realtime = lights[i].realtimeWeight > 0.0f;
+		// Charted lights precede the others, preserving moving shadow receivers.
+		const bool realtime = charted( lights[i] );
 		// Charted lights retain per-pixel visibility (a large door may span a
-		// penumbra). A static-only local has no visibility endpoint on a moving
-		// model, so don't admit it through a structural wall.
+		// penumbra). A light without a map has no visibility endpoint on a
+		// moving model, so don't admit it through a structural wall.
 		if ( !realtime && contribution.blocked ) continue;
 		int slot = 0;
 		while ( slot < limit && rows[0][slot] >= 0.0f )
 		{
-			const bool previousRealtime = lights[int( rows[0][slot] )].realtimeWeight > 0.0f;
+			const bool previousRealtime = charted( lights[int( rows[0][slot] )] );
 			if ( ( realtime && !previousRealtime ) || ( realtime == previousRealtime && energy > scores[slot] ) ) break;
 			++slot;
 		}
@@ -2554,7 +2588,7 @@ void CLightingDX12::Impl::ModelJob::Compute()
 	for ( int slot = 0; slot < limit && rows[0][slot] >= 0.0f; ++slot )
 	{
 		const auto &light = lights[int( rows[0][slot] )];
-		if ( light.realtimeWeight <= 0.0f || light.realtimeWeight >= 1.0f ) continue;
+		if ( light.realtimeWeight <= 0.0f || ( charted( light ) && light.realtimeWeight >= 1.0f ) ) continue;
 		if ( samples[int( rows[0][slot] )].blocked ) blockedSlots |= 1u << slot;
 	}
 	rows[2][3] = float( blockedSlots );
@@ -2621,6 +2655,74 @@ void CLightingDX12::EndShadowPass() { Enqueue( Packet( EndPass ) ); }
 void CLightingDX12::SetShadowCasterSkyClipExempt( bool exempt ) { LightingPacketDX12 *packet = Packet( SkyClipExempt ); packet->flag = exempt; Enqueue( packet ); }
 void CLightingDX12::BeginShadowCasterBatch() { Enqueue( Packet( BatchBegin ) ); }
 void CLightingDX12::EndShadowCasterBatch() { Enqueue( Packet( BatchEnd ) ); }
+void CLightingDX12::BeginShadowCasterCapture( uint64 key, uint64 signature, int frame )
+{
+	LightingPacketDX12 *packet = Packet( CasterCaptureBegin );
+	SetPacketKey( packet->values, key ); SetPacketKey( packet->values + 2, signature ); packet->values[4] = frame;
+	Enqueue( packet );
+}
+void CLightingDX12::EndShadowCasterCapture() { Enqueue( Packet( CasterCaptureEnd ) ); }
+void CLightingDX12::ReplayShadowCaster( uint64 key )
+{
+	LightingPacketDX12 *packet = Packet( CasterReplay );
+	SetPacketKey( packet->values, key );
+	Enqueue( packet );
+}
+int CLightingDX12::ShadowCasterReplayState( uint64 signature )
+{
+	Impl &s = *m_Impl;
+	AUTO_LOCK( s.casterReplayMutex );
+	const auto found = s.casterReplayStates.find( signature );
+	return found == s.casterReplayStates.end() ? 0 : found->second;
+}
+void CLightingDX12::ResetShadowCasterReplay()
+{
+	Impl &s = *m_Impl;
+	AUTO_LOCK( s.casterReplayMutex );
+	s.casterReplayStates.clear();
+}
+void CLightingDX12::RegisterRetainedCaster( uint32 id, uint32 generation, const DX12RetainedCasterDesc &desc )
+{
+	LightingPacketDX12 *packet = Packet( RetainedRegister );
+	packet->values[0] = int( id ); packet->values[1] = int( generation ); packet->values[2] = int( desc.boneCount );
+	packet->retainedDraws.CopyArray( desc.draws, int( desc.drawCount ) );
+	packet->retainedBones.CopyArray( desc.bones, int( desc.boneMapCount ) );
+	packet->retainedTextures.clear();
+	for ( DX12RetainedCasterDraw &draw : packet->retainedDraws )
+	{
+		// The names are copied; the draw keeps an index into them (as a pointer-sized integer) instead.
+		const bool named = draw.texture && *draw.texture;
+		if ( named ) packet->retainedTextures.emplace_back( draw.texture );
+		draw.texture = named ? reinterpret_cast<const char *>( packet->retainedTextures.size() ) : nullptr;
+	}
+	Enqueue( packet );
+}
+void CLightingDX12::DrawRetainedCaster( uint32 id, const float *poseToWorld, uint32 boneCount )
+{
+	Impl &s = *m_Impl;
+	if ( !ThreadInMainThread() )
+	{
+		LightingPacketDX12 *packet = Packet( RetainedDraw );
+		packet->ranges.RemoveAll();
+		packet->ranges.AddToTail( id ); packet->ranges.AddToTail( boneCount ); packet->ranges.AddToTail( 0 );
+		packet->floats.CopyArray( poseToWorld, int( boneCount * 12 ) );
+		Enqueue( packet );
+		return;
+	}
+	if ( !s.pendingRetained )
+	{
+		s.pendingRetained = Packet( RetainedDraw );
+		s.pendingRetained->ranges.RemoveAll();
+		s.pendingRetained->floats.RemoveAll();
+	}
+	LightingPacketDX12 &packet = *s.pendingRetained;
+	packet.ranges.AddToTail( id ); packet.ranges.AddToTail( boneCount ); packet.ranges.AddToTail( uint32( packet.floats.Count() ) );
+	packet.floats.AddMultipleToTail( int( boneCount * 12 ), poseToWorld );
+	if ( packet.ranges.Count() >= 3 * 256 )
+		FlushPendingRetained();
+}
+uint32 CLightingDX12::RetainedCasterGeneration() { return m_Impl->api ? m_Impl->api->RetainedCasterGeneration() : 0; }
+uint32 CLightingDX12::RetainedCasterTemplates() { return m_Impl->api ? m_Impl->api->RetainedCasterTemplates() : 0; }
 void CLightingDX12::DrainShadowQueueIfNeeded( IMatRenderContext *context )
 {
 	HlightEngineBridge::DrainShadowQueueIfNeeded( context );
@@ -2844,6 +2946,43 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 		s.api->FlushShadowCasterBatch( true );
 		return;
 	}
+	if ( packet->operation == CasterCaptureBegin || packet->operation == CasterCaptureEnd || packet->operation == CasterReplay )
+	{
+		if ( !s.passes.Count() ) { s.Fail( kPacketError ); return; }
+		if ( packet->operation == CasterCaptureBegin )
+		{
+			s.casterCaptureSignature = PacketKey( packet->values + 2 );
+			s.api->BeginTaggedCaster( PacketKey( packet->values ), packet->values[4] );
+		}
+		else if ( packet->operation == CasterCaptureEnd )
+		{
+			const uint8 state = s.api->EndTaggedCaster() ? 1 : 2;
+			AUTO_LOCK( s.casterReplayMutex );
+			// The latest capture decides: a model drawn retained after an engine-path frame becomes reusable again.
+			s.casterReplayStates[s.casterCaptureSignature] = state;
+		}
+		else
+			s.api->ReplayTaggedCaster( PacketKey( packet->values ) );
+		return;
+	}
+	if ( packet->operation == RetainedRegister )
+	{
+		s.api->RegisterRetainedCaster( uint32( packet->values[0] ), uint32( packet->values[1] ), uint32( packet->values[2] ),
+			packet->retainedDraws, packet->retainedBones, packet->retainedTextures );
+		return;
+	}
+	if ( packet->operation == RetainedDraw )
+	{
+		if ( !s.passes.Count() ) { s.Fail( kPacketError ); return; }
+		const CUtlVector<uint32> &draws = packet->ranges;
+		for ( int i = 0; i + 2 < draws.Count(); i += 3 )
+		{
+			const uint32 floats = draws[i + 1] * 12;
+			if ( uint64( draws[i + 2] ) + floats > uint64( packet->floats.Count() ) ) { s.Fail( kPacketError ); return; }
+			s.api->DrawRetainedCaster( draws[i], packet->floats.Base() + draws[i + 2], draws[i + 1] );
+		}
+		return;
+	}
 	if ( packet->operation == View )
 	{
 		// Profile on material-queue replay, not when the caller merely enqueues the view.
@@ -2927,10 +3066,12 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 			}
 			else if ( !emptyChart ) failure = kPacketError;
 		}
+		// Local faces are power-of-two squares aligned to their own size. The viewmodel's packet adds charts fitted to
+		// it (r_shadowmap_viewmodel_resolution), so the size may differ per face; pages hold at least the smallest.
 		uint32 localSlot = 0;
-		for ( int i = 0; !failure && !localSlot && i < packet->lights.Count(); ++i )
+		for ( int i = 0; !failure && i < packet->lights.Count(); ++i )
 			for ( uint32 face = 0; face < DX12_SHADOW_MAX_FACES; ++face )
-				if ( packet->lights[i].faces[face][3] ) { localSlot = packet->lights[i].faces[face][3]; break; }
+				if ( packet->lights[i].faces[face][3] && ( !localSlot || packet->lights[i].faces[face][3] < localSlot ) ) localSlot = packet->lights[i].faces[face][3];
 		for ( int i = 0; !failure && i < packet->leases.Count(); ++i )
 		{
 			ShadowTargetDX12 *target = packet->leases[i];
@@ -2952,7 +3093,8 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 			const RuntimeShadowLightGpu &light = packet->lights[i];
 			const bool lightUnshadowed = ( light.visibilityFlags & DX12_SHADOW_VISIBILITY_UNSHADOWED ) != 0;
 			const bool bakedAvailable = ( light.visibilityFlags & DX12_SHADOW_VISIBILITY_BAKED_AVAILABLE ) != 0;
-			if ( light.type != DX12_SHADOW_LIGHT_POINT && light.type != DX12_SHADOW_LIGHT_SPOT || ( light.faceCount != 1 && light.faceCount != 6 ) || light.type == DX12_SHADOW_LIGHT_POINT && light.faceCount != 6 || !ShadowMap_IsFiniteFloat( light.shadowNear ) || !ShadowMap_IsFiniteFloat( light.shadowFar ) || light.shadowNear <= 0 || light.shadowFar <= light.shadowNear ) { failure = kPacketError; break; }
+			// A point light is a six-face cube, except in the viewmodel's packet, where it may be one fitted chart.
+			if ( light.type != DX12_SHADOW_LIGHT_POINT && light.type != DX12_SHADOW_LIGHT_SPOT || ( light.faceCount != 1 && light.faceCount != 6 ) || !ShadowMap_IsFiniteFloat( light.shadowNear ) || !ShadowMap_IsFiniteFloat( light.shadowFar ) || light.shadowNear <= 0 || light.shadowFar <= light.shadowNear ) { failure = kPacketError; break; }
 			if ( !ShadowMap_IsFiniteFloat( light.realtimeWeight ) || light.realtimeWeight < 0 || light.realtimeWeight > 1 ||
 				light.visibilityFlags & ~( DX12_SHADOW_VISIBILITY_BAKED_AVAILABLE | DX12_SHADOW_VISIBILITY_UNSHADOWED ) ||
 				light.reserved0 & ~( DX12_VOLUMETRIC_LIGHT_ENABLED | DX12_VOLUMETRIC_LIGHT_BEAM ) ||
@@ -2997,7 +3139,7 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 					if ( !ShadowValuesZero( rect, 4 ) || !ShadowValuesZero( light.worldToClip[face], 16 ) ) { failure = kPacketError; break; }
 					continue;
 				}
-				if ( !localSlot || rect[3] != localSlot || rect[1] % localSlot || rect[2] % localSlot ||
+				if ( !localSlot || rect[3] < 64 || rect[3] > DX12_SHADOW_LOCAL_PAGE_SIZE || ( rect[3] & ( rect[3] - 1 ) ) || rect[1] % rect[3] || rect[2] % rect[3] ||
 					ShadowValuesZero( light.worldToClip[face], 16 ) ) { failure = kPacketError; break; }
 				if ( rect[0] >= v.localTargetCount || !packet->leases[2 + rect[0]] ) { failure = SHADOWMAP_ERR_RESIDENCY; break; }
 				const ShadowTargetDX12 *page = packet->leases[2 + rect[0]];

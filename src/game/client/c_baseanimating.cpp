@@ -76,6 +76,7 @@
 #include "l4d2/effects/terror_glow_render.h"
 #include "glow_outline_effect.h"
 #endif // L4D2
+#include "shadowmaps_dx12.h"
 #include "tier0/memdbgon.h"
 #if defined( L4D2 )
 static ConVar r_jiggle_bones( "r_jiggle_bones", "1", 
@@ -3745,9 +3746,11 @@ void C_BaseAnimating::DoInternalDrawModel( ClientModelRenderInfo_t *pInfo, DrawM
 		return;
 #endif
 
-	if ( pState)
+	if ( pState )
 	{
-		modelrender->DrawModelExecute( *pState, *pInfo, pBoneToWorldArray );
+		// A native shadow chart's moving caster: drawn from its retained strip list into the open caster batch.
+		if ( !ShadowMapsDX12_DrawRetainedCaster( *pInfo, *pState, pBoneToWorldArray ) )
+			modelrender->DrawModelExecute( *pState, *pInfo, pBoneToWorldArray );
 	}
 
 	if ( vcollide_wireframe.GetBool() )

@@ -20,6 +20,7 @@ namespace shaderapidx12
 // native list and device; it must not call the recorder, the shader API, the pipeline cache or any
 // recording-thread container. `payload` points at the bytes copied at record time.
 typedef void ( *ExternalFnDX12 )( ID3D12GraphicsCommandList *, ID3D12Device *, const void * ) noexcept;
+// Callbacks recorded with submitThread=false must be pure: list commands from the payload only.
 
 // Fence-retained by the pipeline cache; workers never dereference shader API state.
 struct DrawModelRowsDX12
@@ -471,10 +472,12 @@ public:
 
 	// Copies exactly `bytes` of a trivially-copyable, non-owning payload; `fn` receives a pointer to the copy at replay.
 	// The recording owner must invalidate its cached graphics bindings afterwards: the callback may change any list state.
-	void ExternalCommand( ExternalFnDX12 fn, const void *payload, uint32_t bytes )
+	// submitThread: the callback needs the submission worker and the render thread drained around it (provider SDK
+	// state); false for a callback that only records list commands from its payload, which any replay lane may run.
+	void ExternalCommand( ExternalFnDX12 fn, const void *payload, uint32_t bytes, bool submitThread = true )
 	{
 		unsigned char *p = Begin( Op::ExternalCommand, sizeof( fn ) + 8 + bytes );
-		m_bExternal = true;
+		m_bExternal |= submitThread;
 		Put( p, fn );
 		Put( p, bytes );
 		Put( p, bytes );
@@ -496,10 +499,10 @@ public:
 
 
 	template <class T>
-	void ExternalCommand( ExternalFnDX12 fn, const T &payload )
+	void ExternalCommand( ExternalFnDX12 fn, const T &payload, bool submitThread = true )
 	{
 		static_assert( std::is_trivially_copyable<T>::value, "external command payloads are copied bytewise" );
-		ExternalCommand( fn, &payload, static_cast<uint32_t>( sizeof( T ) ) );
+		ExternalCommand( fn, &payload, static_cast<uint32_t>( sizeof( T ) ), submitThread );
 	}
 
 	// Replays [data, data+size) onto the native list; device performs descriptor copies.
