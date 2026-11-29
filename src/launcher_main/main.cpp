@@ -488,7 +488,7 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 #if defined( _WIN64 )
 	// Native DX12 is the default renderer. -dx9 (or another explicit legacy backend) keeps the stock shaderapi.
 	bool bLegacyRendererRequested = false;
-	bool bIVPPhysicsRequested = false;
+	bool bRubikonPhysicsRequested = false;
 	int nArgs = 0;
 	LPWSTR *pArgs = CommandLineToArgvW( GetCommandLineW(), &nArgs );
 	if ( !pArgs )
@@ -502,8 +502,10 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 		if ( wcscmp( pArg, L"-dx9" ) == 0 || wcscmp( pArg, L"-gl" ) == 0 ||
 			wcscmp( pArg, L"-vulkan" ) == 0 || wcscmp( pArg, L"-noshaderapi" ) == 0 )
 			bLegacyRendererRequested = true;
+		else if ( wcscmp( pArg, L"-rubikonphysics" ) == 0 )
+			bRubikonPhysicsRequested = true;
 		else if ( wcscmp( pArg, L"-ivpphysics" ) == 0 )
-			bIVPPhysicsRequested = true;
+			bRubikonPhysicsRequested = false; // the default; kept so existing launch options still work
 	}
 	LocalFree( pArgs );
 	const bool bDx12Requested = !bLegacyRendererRequested;
@@ -582,17 +584,17 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 				bRedirected = AddModuleRedirect( L"GameUI", sGameUIMod.c_str(), error, sizeof( error ) / sizeof( error[0] ) );
 			}
 		}
-		// Physics: Valve's Rubikon-backed vphysics (TF2's vphysics_rubikon.dll, EXE-local bin\x64) is the default;
-		// -ivpphysics skips the redirect so the engine loads the SDK's own IVP vphysics.dll. Both export VPhysics031 /
-		// VPhysicsCollision007.
-		if ( bRedirected && !bIVPPhysicsRequested )
+		// Physics: the SDK's own IVP vphysics.dll is the default (Rubikon cannot yet replace it everywhere);
+		// -rubikonphysics redirects vphysics to Valve's Rubikon-backed vphysics (TF2's vphysics_rubikon.dll, EXE-local
+		// bin\x64). Both export VPhysics031 / VPhysicsCollision007.
+		if ( bRedirected && bRubikonPhysicsRequested )
 		{
 			const wchar_t *pPhysicsFile = L"vphysics_rubikon.dll";
 			const std::wstring sExePath = GetExePath();
 			const std::wstring sPhysics = sExePath.substr( 0, sExePath.find_last_of( L"\\/" ) + 1 ) + L"bin\\x64\\" + pPhysicsFile;
 			if ( !FileExists( sPhysics.c_str() ) )
 			{
-				_snwprintf_s( error, _countof( error ), _TRUNCATE, L"The EXE-local bin\\x64\\%s is missing.\n\nLaunch with -ivpphysics to use the SDK's IVP physics.", pPhysicsFile );
+				_snwprintf_s( error, _countof( error ), _TRUNCATE, L"The EXE-local bin\\x64\\%s is missing.\n\nLaunch without -rubikonphysics to use the SDK's IVP physics.", pPhysicsFile );
 				bRedirected = false;
 			}
 			else
