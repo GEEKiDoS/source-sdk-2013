@@ -9,6 +9,7 @@
 #include "materialsystem/imaterialsystem.h"
 #include "zip_utils.h"
 #include "hprobe_bsp.h"
+#include "cubemap_lump_override.h"
 #include "tier0/icommandline.h"
 #include "tier0/platform.h"
 #include "tier1/lzmaDecoder.h"
@@ -1263,6 +1264,9 @@ bool CHighresLightmapsDX12::OnNativeDomain(std::shared_ptr<const HlightNativeDom
             }
         }
         if (!manifestMode) { s.Fail("Highres lightmaps: manifest asset-mode mismatch"); return false; }
+        cubemap_override::Directory cubemaps = {};
+        const bool haveCubemaps = cubemap_override::ReadDirectory(BspFile::Read,&bsp,lumps,cubemaps);
+        bool usingCubemaps = false;
         for (uint32 i=0;i<s.mode->record->identityCount;++i)
         {
             const auto &id=s.mode->identities[i];
@@ -1273,7 +1277,28 @@ bool CHighresLightmapsDX12::OnNativeDomain(std::shared_ptr<const HlightNativeDom
                 s.Fail(message); return false;
             }
             const auto &native=s.domain->identities[id.lump];
-            if (native.lump!=id.lump || native.version!=id.version || native.bytes!=id.bytes || native.crc32!=id.crc32) { s.Fail("Highres lightmaps: effective lump fingerprint mismatch"); return false; }
+            if (native.lump!=id.lump || native.version!=id.version || native.bytes!=id.bytes || native.crc32!=id.crc32)
+            {
+                // The sidecar's lighting identities still name the untouched BSP. Only the
+                // declared material remap may substitute a different effective fingerprint.
+                const auto *r=haveCubemaps ? cubemaps.Find(id.lump) : nullptr;
+                if (!r || native.lump!=id.lump || r->version!=id.version || native.version!=r->version ||
+                    r->originalBytes!=id.bytes || r->originalCRC32!=id.crc32 || native.bytes!=r->bytes || native.crc32!=r->crc32)
+                { s.Fail("Highres lightmaps: effective lump fingerprint mismatch"); return false; }
+                usingCubemaps=true;
+            }
+        }
+        if (usingCubemaps)
+        {
+            for (uint32 i=0;i<cubemaps.count;++i)
+            {
+                const auto &r=cubemaps.lumps[i];
+                if (r.id==LUMP_FACES && s.domain->faceLump!=LUMP_FACES) continue;
+                const auto &native=s.domain->identities[r.id];
+                if (!s.domain->identityPresent[r.id] || native.lump!=r.id || native.version!=r.version ||
+                    native.bytes!=r.bytes || native.crc32!=r.crc32)
+                { s.Fail("Highres lightmaps: incomplete cubemap lump override"); return false; }
+            }
         }
         s.dynamics.resize(s.domain->faces.size());
         for (uint32 f=0;f<s.domain->faces.size();++f)

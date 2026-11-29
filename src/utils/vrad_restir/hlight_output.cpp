@@ -12,6 +12,9 @@
 #include "vrad_restir.h"
 #include "bsplib.h"
 #include "bsp21_format.h"
+#include "cubemap_lump_override.h"
+#include "filesystem_tools.h"
+#include "tier1/utldict.h"
 #include "tier1/utlbuffer.h"
 #include "tier1/lzmaDecoder.h"
 #include "zip_utils.h"
@@ -511,10 +514,249 @@ void MatchRemovedWorldlights(const CUtlVector<ShadowMapLightDisk> &lights, CUtlV
     for (int i = 0; i < used.Count(); ++i) if (used[i]) removed.AddToTail(uint32(i));
     Msg("Hlight: %d of %d selected lights matched to BSP worldlights (dropped from the engine's lump at load)\n",removed.Count(),lights.Count());
 }
-static bool WriteLightFile(const char *path, const CUtlVector<byte> &manifest, const CUtlVector<byte> &asset,
-    const char *probePath, const CUtlVector<byte> &probes, const CUtlVector<byte> &hspotBytes)
+
+// Texture lumps are emitted as their untouched loaded prefix followed by clones.
+// Face lumps keep their original indexing and need a private copy only if modified.
+struct CubemapOverrides
+{
+    struct Payload
+    {
+        const void *head, *tail;
+        uint32 headBytes, tailBytes;
+    };
+    cubemap_override::Directory directory = {};
+    Payload payloads[cubemap_override::kMaxLumps];
+    CUtlVector<texinfo_t> infos;
+    CUtlVector<dtexdata_t> textures;
+    CUtlVector<char> strings;
+    CUtlVector<int> offsets;
+    CUtlVector<dface_t> hdrFaces, ldrFaces;
+
+    bool Build(const ReSTIROptions &options, IZip &zip);
+
+private:
+    bool BindFaces(const dface_t *source, int count, const char *map, const CUtlVector<const char *> &materials,
+        const CUtlVector<Vector> &probes, IZip &zip, CUtlVector<dface_t> &faces, int &bound);
+    int CloneTexture(int original, int probe, const char *map, const char *material, IZip &zip);
+    template<class T> void AppendLump(uint32 id, const T *original, int count, const CUtlVector<T> &clones)
+    {
+        const uint32 originalBytes = count*sizeof(T), cloneBytes = clones.Count()*sizeof(T);
+        CRC32_t crc; CRC32_Init(&crc); CRC32_ProcessBuffer(&crc,original,originalBytes);
+        CRC32_t originalCRC = crc; CRC32_Final(&originalCRC);
+        CRC32_ProcessBuffer(&crc,clones.Base(),cloneBytes); CRC32_Final(&crc);
+        payloads[directory.count] = {original,clones.Base(),originalBytes,cloneBytes};
+        directory.lumps[directory.count++] = {id,0,originalBytes,originalCRC,originalBytes+cloneBytes,crc};
+    }
+    void FaceLump(uint32 id, const dface_t *original, int count, const CUtlVector<dface_t> &replacement)
+    {
+        const uint32 bytes = count*sizeof(*original), crc = ShadowMap_CRC32(original,bytes);
+        const dface_t *effective = replacement.Count() ? replacement.Base() : original;
+        payloads[directory.count] = {effective,nullptr,bytes,0};
+        directory.lumps[directory.count++] =
+            {id,LUMP_FACES_VERSION,bytes,crc,bytes,effective == original ? crc : ShadowMap_CRC32(effective,bytes)};
+    }
+    CUtlMap<int,int> infoClones{DefLessFunc(int)}, textureClones{DefLessFunc(int)};
+};
+
+int ClosestCubemap(const dface_t &face, const CUtlVector<Vector> &probes)
+{
+    if (face.planenum >= numplanes || face.numedges < 3 || face.firstedge < 0 ||
+        face.firstedge > numsurfedges-face.numedges) return -1;
+    Vector center(0,0,0);
+    for (int e = 0; e < face.numedges; ++e)
+    {
+        const int surfedge = dsurfedges[face.firstedge+e];
+        if (surfedge <= -numedges || surfedge >= numedges) return -1;
+        const int vertex = surfedge < 0 ? dedges[-surfedge].v[1] : dedges[surfedge].v[0];
+        if (vertex >= numvertexes || !dvertexes[vertex].point.IsValid()) return -1;
+        center += dvertexes[vertex].point;
+    }
+    center *= 1.0f/face.numedges;
+    // VBSP writes the face's already-oriented planenum; side is its low bit, not another flip.
+    const Vector &normal = dplanes[face.planenum].normal;
+    if (!center.IsValid() || !normal.IsValid() || normal.LengthSqr() == 0) return -1;
+    int nearest = -1, front = -1;
+    float nearestDistance = FLT_MAX, frontDistance = FLT_MAX;
+    for (int i = 0; i < probes.Count(); ++i)
+    {
+        const Vector delta = probes[i]-center;
+        const float distance = delta.LengthSqr();
+        if (distance < nearestDistance) { nearest = i; nearestDistance = distance; }
+        if (distance < frontDistance && DotProduct(delta,normal) >= 0) { front = i; frontDistance = distance; }
+    }
+    // VBSP's nearest-overall fallback, with ties left at the first authored sample.
+    return front >= 0 ? front : nearest;
+}
+
+int CubemapOverrides::CloneTexture(int original, int probe, const char *map, const char *material, IZip &zip)
+{
+    const int key = original*MAX_MAP_CUBEMAPSAMPLES+probe;
+    const int found = textureClones.Find(key);
+    if (found != textureClones.InvalidIndex()) return textureClones[found];
+    if (numtexdata+textures.Count() >= MAX_MAP_TEXDATA ||
+        g_TexDataStringTable.Count()+offsets.Count() >= MAX_MAP_TEXDATA_STRING_TABLE)
+    {
+        Fail("cubemap clones exceed BSP texdata or texture string table limits; narrow the material set with -restir_cubemap_materials or -restir_cubemap_exclude");
+        return -1;
+    }
+    char name[TEXTURE_NAME_LENGTH];
+    const int length = V_snprintf(name,sizeof(name),"maps/%s/%s%d_%d",map,cubemap_override::kPatchPrefix,original,probe);
+    if (length >= sizeof(name))
+    {
+        Fail("cubemap patch exceeds BSP texture name length");
+        return -1;
+    }
+    if (length+1 > MAX_MAP_TEXDATA_STRING_DATA-g_TexDataStringData.Count()-strings.Count())
+    {
+        Fail("cubemap clones exceed BSP texture string data limit; narrow the material set with -restir_cubemap_materials or -restir_cubemap_exclude");
+        return -1;
+    }
+    char pakName[sizeof(name)+sizeof("materials/.vmt")];
+    V_snprintf(pakName,sizeof(pakName),"materials/%s.vmt",name);
+    if (FileExistsInPak(GetPakFile(),pakName) || (g_pFileSystem && g_pFileSystem->FileExists(pakName)))
+    {
+        Warning("Hlight: generated cubemap patch would shadow an existing material: %s\n",pakName);
+        return -1;
+    }
+    char includeName[MAX_PATH];
+    V_strncpy(includeName,material,sizeof(includeName)); V_FixSlashes(includeName,'/');
+    const int *origin = g_CubemapSamples[probe].origin;
+    char patch[2*MAX_PATH+128];
+    const int patchBytes = V_snprintf(patch,sizeof(patch),
+        "\"Patch\"\n{\n\t\"include\" \"materials/%s.vmt\"\n\t\"insert\"\n\t{\n\t\t\"$envmap\" \"maps/%s/c%d_%d_%d\"\n\t}\n}\n",
+        includeName,map,origin[0],origin[1],origin[2]);
+    if (patchBytes >= sizeof(patch)) { Fail("cubemap patch material is too long"); return -1; }
+    zip.AddBufferToZip(pakName,patch,patchBytes,false,IZip::eCompressionType_None);
+
+    dtexdata_t clone = dtexdata[original];
+    clone.nameStringTableID = g_TexDataStringTable.Count()+offsets.Count();
+    offsets.AddToTail(g_TexDataStringData.Count()+strings.Count());
+    strings.AddMultipleToTail(length+1,name);
+    const int index = numtexdata+textures.AddToTail(clone);
+    textureClones.Insert(key,index);
+    return index;
+}
+
+bool CubemapOverrides::BindFaces(const dface_t *source, int count, const char *map,
+    const CUtlVector<const char *> &materials, const CUtlVector<Vector> &probes, IZip &zip, CUtlVector<dface_t> &faces, int &bound)
+{
+    const dmodel_t &world = dmodels[0];
+    if (count > MAX_MAP_FACES || world.firstface < 0 || world.firstface > count || world.numfaces < 0 ||
+        world.numfaces > count-world.firstface) return Fail("invalid cubemap world model face range");
+    const int skipFlags = SURF_SKY | SURF_SKY2D | SURF_WARP | SURF_TRANS | SURF_NODRAW | SURF_HINT | SURF_SKIP | SURF_TRIGGER | SURF_HITBOX;
+    static_assert(MAX_MAP_TEXINFO <= SHRT_MAX+1,"texinfo must fit in a dface_t");
+    for (int f = world.firstface; f < world.firstface+world.numfaces; ++f)
+    {
+        const dface_t &face = source[f];
+        if (face.texinfo < 0) continue;
+        if (face.texinfo >= texinfo.Count()) return Fail("invalid world face texinfo for cubemap binding");
+        const texinfo_t &info = texinfo[face.texinfo];
+        if (info.flags & skipFlags) continue;
+        if (!materials.IsValidIndex(info.texdata)) return Fail("invalid world face texdata for cubemap binding");
+        const char *material = materials[info.texdata];
+        if (!material) continue;
+        const int probe = ClosestCubemap(face,probes);
+        if (probe < 0) return Fail("invalid world face winding for cubemap binding");
+        const int key = face.texinfo*MAX_MAP_CUBEMAPSAMPLES+probe;
+        const int found = infoClones.Find(key);
+        int index;
+        if (found != infoClones.InvalidIndex())
+            index = infoClones[found];
+        else
+        {
+            if (texinfo.Count()+infos.Count() >= MAX_MAP_TEXINFO)
+                return Fail("cubemap clones exceed BSP texinfo limit; narrow the material set with -restir_cubemap_materials or -restir_cubemap_exclude");
+            texinfo_t clone = info;
+            clone.texdata = CloneTexture(info.texdata,probe,map,material,zip);
+            if (clone.texdata < 0) return false;
+            index = texinfo.Count()+infos.AddToTail(clone);
+            infoClones.Insert(key,index);
+        }
+        if (!faces.Count())
+        {
+            faces.SetCount(count);
+            memcpy(faces.Base(),source,count*sizeof(*source));
+        }
+        faces[f].texinfo = short(index);
+        ++bound;
+    }
+    return true;
+}
+
+bool CubemapOverrides::Build(const ReSTIROptions &options, IZip &zip)
+{
+    if (!g_nCubemapSamples)
+    {
+        Msg("Hlight: no authored cubemap samples; no world material bindings generated\n");
+        return true;
+    }
+    if (g_nCubemapSamples < 0 || g_nCubemapSamples > MAX_MAP_CUBEMAPSAMPLES || nummodels <= 0 ||
+        numtexdata < 0 || numtexdata > MAX_MAP_TEXDATA || texinfo.Count() > MAX_MAP_TEXINFO ||
+        g_TexDataStringTable.Count() > MAX_MAP_TEXDATA_STRING_TABLE || g_TexDataStringData.Count() > MAX_MAP_TEXDATA_STRING_DATA)
+        return Fail("invalid BSP table sizes for cubemap binding");
+    const bool restrictMaterials = options.cubemapMaterials.Count() != 0;
+    CUtlDict<int> eligibility(k_eDictCompareTypeFilenames); // -1 unchecked, 0 excluded/ineligible, 1 eligible
+    for (const CUtlString &material : options.cubemapMaterials)
+        if (!eligibility.HasElement(material.String())) eligibility.Insert(material.String(),-1);
+    for (const CUtlString &material : options.cubemapExclude)
+    {
+        const int index = eligibility.Find(material.String());
+        if (index == eligibility.InvalidIndex()) eligibility.Insert(material.String(),0);
+        else eligibility[index] = 0;
+    }
+    CUtlVector<const char *> materials; materials.SetCount(numtexdata);
+    for (int i = 0; i < numtexdata; ++i)
+    {
+        materials[i] = nullptr;
+        const int id = dtexdata[i].nameStringTableID;
+        if (!g_TexDataStringTable.IsValidIndex(id) || !g_TexDataStringData.IsValidIndex(g_TexDataStringTable[id]))
+            return Fail("invalid BSP texture string offset for cubemap binding");
+        // The loader checks that the string data lump ends with NUL.
+        const char *name = g_TexDataStringData.Base()+g_TexDataStringTable[id];
+        int match = eligibility.Find(name);
+        if (match == eligibility.InvalidIndex())
+        {
+            if (restrictMaterials) continue;
+            match = eligibility.Insert(name,-1);
+        }
+        if (eligibility[match] < 0) eligibility[match] = ReSTIR_CanBindMaterialCubemap(name) ? 1 : 0;
+        if (eligibility[match]) materials[i] = name;
+    }
+    char map[MAX_PATH]; V_FileBase(options.mapPath.String(),map,sizeof(map)); V_strlower(map);
+    CUtlVector<Vector> probes; probes.SetCount(g_nCubemapSamples);
+    for (int i = 0; i < probes.Count(); ++i)
+    {
+        const int *origin = g_CubemapSamples[i].origin;
+        probes[i].Init(float(origin[0]),float(origin[1]),float(origin[2]));
+    }
+    int hdrBound = 0, ldrBound = 0;
+    // dfaces_hdr already holds the loaded LDR stand-in when the input is LDR-only.
+    if (!BindFaces(dfaces_hdr,numfaces_hdr,map,materials,probes,zip,hdrFaces,hdrBound)) return false;
+    // Reuse the binding only for byte-identical face arrays; never assume LDR indices match.
+    const bool identicalFaces = numfaces > 0 && numfaces == numfaces_hdr &&
+        !memcmp(dfaces,dfaces_hdr,numfaces*sizeof(dface_t));
+    if (identicalFaces) ldrBound = hdrBound;
+    else if (numfaces && !BindFaces(dfaces,numfaces,map,materials,probes,zip,ldrFaces,ldrBound)) return false;
+    Msg("Hlight: cubemaps bound %d HDR faces and %d LDR faces (%d material patches)\n",hdrBound,ldrBound,textures.Count());
+    if (!textures.Count()) return true;
+    AppendLump(LUMP_TEXDATA,dtexdata,numtexdata,textures);
+    AppendLump(LUMP_TEXINFO,texinfo.Base(),texinfo.Count(),infos);
+    if (numfaces) FaceLump(LUMP_FACES,dfaces,numfaces,identicalFaces ? hdrFaces : ldrFaces);
+    AppendLump(LUMP_TEXDATA_STRING_DATA,g_TexDataStringData.Base(),g_TexDataStringData.Count(),strings);
+    AppendLump(LUMP_TEXDATA_STRING_TABLE,g_TexDataStringTable.Base(),g_TexDataStringTable.Count(),offsets);
+    FaceLump(LUMP_FACES_HDR,dfaces_hdr,numfaces_hdr,hdrFaces);
+    return true;
+}
+static bool WriteLightFile(const ReSTIROptions &options, const char *path, const CUtlVector<byte> &manifest,
+    const CUtlVector<byte> &asset, const char *probePath, const CUtlVector<byte> &probes, const CUtlVector<byte> &hspotBytes)
 {
     IZip *zip = IZip::CreateZip(NULL,true);
+    CubemapOverrides overrides;
+    if (!overrides.Build(options,*zip))
+    {
+        IZip::ReleaseZip(zip);
+        return false;
+    }
     zip->AddBufferToZip(s_AssetPath,const_cast<byte *>(asset.Base()),asset.Count(),false,IZip::eCompressionType_LZMA);
     if ( hspotBytes.Count() )
     {
@@ -525,30 +767,75 @@ static bool WriteLightFile(const char *path, const CUtlVector<byte> &manifest, c
         zip->AddBufferToZip( hspotPath, const_cast<byte *>(hspotBytes.Base()), hspotBytes.Count(), false, IZip::eCompressionType_None );
     }
     zip->AddBufferToZip(probePath,const_cast<byte *>(probes.Base()),probes.Count(),false,IZip::eCompressionType_LZMA);
-    CUtlBuffer pak; zip->SaveToBuffer(pak);
-    IZip::ReleaseZip(zip);
     dheader_t header; memset(&header,0,sizeof(header));
     header.ident = IDBSPHEADER; header.version = 20; header.mapRevision = g_MapRevision;
     const uint32 flags = LVLFLAGS_RUNTIME_SHADOWMAP_DIRECT_HDR;
-    const int gameLumpBytes = int(sizeof(int)+sizeof(dgamelump_t));
+    const int count = overrides.directory.count ? 2 : 1;
+    const int gameDirectoryBytes = sizeof(count)+count*sizeof(dgamelump_t);
+    const int cuboBytes = count == 2 ? sizeof(overrides.directory) : 0;
     header.lumps[LUMP_MAP_FLAGS].fileofs = sizeof(header); header.lumps[LUMP_MAP_FLAGS].filelen = sizeof(flags);
-    header.lumps[LUMP_GAME_LUMP].fileofs = header.lumps[LUMP_MAP_FLAGS].fileofs+sizeof(flags);
-    header.lumps[LUMP_GAME_LUMP].filelen = gameLumpBytes+manifest.Count();
-    const int64 pakOffset = (int64(header.lumps[LUMP_GAME_LUMP].fileofs)+header.lumps[LUMP_GAME_LUMP].filelen+3)&~int64(3);
-    if (pakOffset+pak.TellPut() > INT_MAX) return FailSize(".light container",uint64(pakOffset)+pak.TellPut());
-    header.lumps[LUMP_PAKFILE].fileofs = int(pakOffset); header.lumps[LUMP_PAKFILE].filelen = pak.TellPut();
-    dgamelump_t entry; memset(&entry,0,sizeof(entry));
-    entry.id = GAMELUMP_RESTIR_SHADOWMAPS; entry.version = (unsigned short)hlight::kManifestVersion;
-    entry.fileofs = header.lumps[LUMP_GAME_LUMP].fileofs+gameLumpBytes; entry.filelen = manifest.Count();
+    int64 cursor = sizeof(header)+sizeof(flags);
+    for (uint32 i = 0; i < overrides.directory.count; ++i)
+    {
+        const auto &record = overrides.directory.lumps[i];
+        lump_t &lump = header.lumps[record.id];
+        cursor = (cursor+3)&~int64(3);
+        lump.fileofs = int(cursor); lump.filelen = record.bytes; lump.version = record.version;
+        cursor += record.bytes;
+    }
+    const int64 gameStart = (cursor+3)&~int64(3);
+    const int64 gameBytes = int64(gameDirectoryBytes)+manifest.Count()+cuboBytes;
+    const int64 pakOffset = (gameStart+gameBytes+3)&~int64(3);
+    // This new ZIP is unaligned, so EstimateSize is exact. Stream the terminal
+    // pak rather than allocating another buffer for all compressed members.
+    const uint32 pakBytes = zip->EstimateSize();
+    const int64 fileBytes = pakOffset+pakBytes;
+    if (fileBytes > INT_MAX)
+    {
+        IZip::ReleaseZip(zip);
+        return FailSize(".light container",uint64(fileBytes));
+    }
+    header.lumps[LUMP_GAME_LUMP].fileofs = int(gameStart); header.lumps[LUMP_GAME_LUMP].filelen = int(gameBytes);
+    header.lumps[LUMP_PAKFILE].fileofs = int(pakOffset); header.lumps[LUMP_PAKFILE].filelen = int(pakBytes);
+    dgamelump_t entries[2] = {};
+    entries[0].id = GAMELUMP_RESTIR_SHADOWMAPS; entries[0].version = (unsigned short)hlight::kManifestVersion;
+    entries[0].fileofs = int(gameStart)+gameDirectoryBytes; entries[0].filelen = manifest.Count();
+    if (cuboBytes)
+    {
+        entries[1].id = cubemap_override::kGameLump; entries[1].version = cubemap_override::kVersion;
+        entries[1].fileofs = entries[0].fileofs+entries[0].filelen; entries[1].filelen = cuboBytes;
+    }
     char temporary[MAX_PATH*2]; V_snprintf(temporary,sizeof(temporary),"%s.restir.tmp",path);
     FILE *file = fopen(temporary,"wb");
-    if (!file) return Fail("cannot create the temporary .light file");
-    const int count = 1; const uint32 zero = 0;
-    const int padding = int(pakOffset-(header.lumps[LUMP_GAME_LUMP].fileofs+header.lumps[LUMP_GAME_LUMP].filelen));
-    bool written = fwrite(&header,sizeof(header),1,file) == 1 && fwrite(&flags,sizeof(flags),1,file) == 1 &&
-        fwrite(&count,sizeof(count),1,file) == 1 && fwrite(&entry,sizeof(entry),1,file) == 1 &&
-        fwrite(manifest.Base(),manifest.Count(),1,file) == 1 && (!padding || fwrite(&zero,padding,1,file) == 1) &&
-        fwrite(pak.Base(),pak.TellPut(),1,file) == 1;
+    if (!file)
+    {
+        IZip::ReleaseZip(zip);
+        return Fail("cannot create the temporary .light file");
+    }
+    const uint32 zero = 0;
+    bool written = fwrite(&header,sizeof(header),1,file) == 1 && fwrite(&flags,sizeof(flags),1,file) == 1;
+    cursor = sizeof(header)+sizeof(flags);
+    for (uint32 i = 0; written && i < overrides.directory.count; ++i)
+    {
+        const auto &lump = header.lumps[overrides.directory.lumps[i].id];
+        const auto &data = overrides.payloads[i];
+        const int pad = int(lump.fileofs-cursor);
+        written = (!pad || fwrite(&zero,pad,1,file) == 1) && fwrite(data.head,data.headBytes,1,file) == 1 &&
+            (!data.tailBytes || fwrite(data.tail,data.tailBytes,1,file) == 1);
+        cursor = int64(lump.fileofs)+lump.filelen;
+    }
+    const int gamePadding = int(gameStart-cursor), pakPadding = int(pakOffset-gameStart-gameBytes);
+    written = written && (!gamePadding || fwrite(&zero,gamePadding,1,file) == 1) &&
+        fwrite(&count,sizeof(count),1,file) == 1 && fwrite(entries,sizeof(dgamelump_t),count,file) == count &&
+        fwrite(manifest.Base(),manifest.Count(),1,file) == 1 &&
+        (!cuboBytes || fwrite(&overrides.directory,cuboBytes,1,file) == 1) &&
+        (!pakPadding || fwrite(&zero,pakPadding,1,file) == 1);
+    if (written)
+    {
+        zip->SaveToDisk(file);
+        written = !ferror(file) && ftell(file) == fileBytes;
+    }
+    IZip::ReleaseZip(zip);
     written = !fclose(file) && written;
     if (!written || !MoveFileExA(temporary,path,MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
     {
@@ -556,7 +843,7 @@ static bool WriteLightFile(const char *path, const CUtlVector<byte> &manifest, c
         return Fail("cannot write the .light file");
     }
     Msg("Hlight: wrote %s (%s %d bytes, %s %d bytes, rshd v%u %d bytes, file %lld bytes)\n",path,s_AssetPath,asset.Count(),
-        probePath,probes.Count(),hlight::kManifestVersion,manifest.Count(),(long long)(pakOffset+pak.TellPut()));
+        probePath,probes.Count(),hlight::kManifestVersion,manifest.Count(),(long long)fileBytes);
     return true;
 }
 }
@@ -1131,5 +1418,5 @@ bool ReSTIR_WriteLightSidecar(const ReSTIROptions &options)
     if (options.lightDir.Length()) V_ComposeFileName(options.lightDir.String(),basename,lightPath,sizeof(lightPath));
     else V_strncpy(lightPath,options.mapPath.String(),sizeof(lightPath));
     V_SetExtension(lightPath,".light",sizeof(lightPath));
-    return WriteLightFile(lightPath,bytes,file,probePath,probeFile,hspotFile);
+    return WriteLightFile(options,lightPath,bytes,file,probePath,probeFile,hspotFile);
 }

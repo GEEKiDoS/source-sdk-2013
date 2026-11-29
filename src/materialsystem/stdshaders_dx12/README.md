@@ -1342,11 +1342,12 @@ selects the legacy per-vertex fog evaluation, so those models take the PBR path 
 Conversion of legacy inputs: dielectric F0 0.04; roughness from explicit PBR inputs, else the Phong exponent
 (`exp = 1 + 149 * R` in `l4d2_phong_ps20b.fxc` / `skin_ps20b.fxc`, unless a nonzero `$phongexponent` overrides it,
 converted as `(2/(exp+2))^0.25`), else an authored `$envmap`'s mask as gloss (roughness = 1 - mask, the mask no longer
-scales the reflection; `$envmaptint` does), else the `$surfaceprop` class default below. Opaque world adapters fall back
-to the engine's local `env_cubemap` when `$envmap` is absent or still the unpatched literal. That fallback does not use
-envmap masks to derive gloss, and named or BSP-patched cubemaps take precedence. The engine's `IPhysicsSurfaceProps`
-table resolves `base` inheritance and mod entries. The class is read once at `SHADER_INIT_PARAMS` into the internal
-`$pbr_legacy_roughness`: masonry and ground (concrete, asphalt, brick, plaster, sheetrock, rock, dirt/gravel/sand/snow,
+scales the reflection; `$envmaptint` does), else the `$surfaceprop` class default below. Opaque legacy world adapters
+without a named or BSP-patched cubemap receive SSR without binding the camera's local cube. SSR misses add no
+environment radiance on these surfaces. The engine's `IPhysicsSurfaceProps` table resolves `base` inheritance and
+mod entries. The class is read once at `SHADER_INIT_PARAMS` into the internal
+`$pbr_legacy_roughness`:
+masonry and ground (concrete, asphalt, brick, plaster, sheetrock, rock, dirt/gravel/sand/snow,
 mud) 0.85; grass, foliage, carpet, upholstery, cardboard/paper 0.95; rubber 0.8; wood 0.7; flesh 0.6; plastic, computer
 and every metal class 0.45; tile,
 porcelain (by name: retail files it under rock), clay 0.3; glass 0.1; water, wet, slime, puddle 0.15. Absent, unknown and
@@ -1759,9 +1760,9 @@ offset before rounding to their working grid. The shared default
 ### Screen-space reflections
 
 `shaderapidx12/screenspace_ssr_dx12.cpp` runs stochastic SSR on single-sample scenes (MSAA scenes skip it) over the
-receivers above, every roughness included. Opaque PBR brush surfaces with a named, BSP-patched or local fallback cubemap
-can receive SSR on both native and enhanced lightmap paths. A miss keeps the cubemap term `E`; partial confidence
-interpolates between `E` and the reflected scene radiance.
+receivers above, every roughness included. Opaque PBR brush surfaces can receive SSR on both native and enhanced
+lightmap paths. With a named or BSP-patched cubemap, a miss keeps the environment term `E`; partial confidence
+interpolates between `E` and the reflected scene radiance. Opaque unbound legacy brushes instead use `E = 0`.
 
 `r_ssr_debug 1` (`sv_cheats 1`, SSR must be enabled) shows the resolved replacement confidence on both paths:
 black means no eligible PBR receiver, red is a miss, and green means full replacement. Later passes such as
@@ -1771,10 +1772,10 @@ translucency, fog, volumetrics and tonemapping still run.
 R16F `D` target (12 + 2 instead of 24 bytes per capturing fragment; `PBR_Output` folds the valid flag into `K`, so
 `K = 0` rejects a pixel without the response alpha). On the GTX 1050 at c1m2 mode 1 measured about 0.1 ms, within
 noise; an R11G11B10 scene colour was tried as well and gave no gain, so scene colour stays RGBA16F (it also keeps the
-destination alpha the soft-particle depth feathering reads). While a bracket captures SSR, non-envmapped PBR materials
+destination alpha the soft-particle depth feathering reads). While a bracket captures SSR, non-reflecting PBR materials
 suppress the E+D, direct-specular and distance MRT writes but still write K+valid as zero, so retained E/D/S behind
 those pixels are unread, including the trace's hit-normal guard. This reduces their FP16 scene/G-buffer writes from
-40 to 24 bytes per shaded fragment; envmapped writers retain all outputs. Outside SSR capture (including `r_ssr 0`)
+40 to 24 bytes per shaded fragment; SSR receivers retain all outputs. Outside SSR capture (including `r_ssr 0`)
 the payload targets are not attached, so the base scene/normal/F0 writes remain 16 bytes per fragment.
 
 `r_ssr_quality 0/1/2` retains the 24/48/96-step quality profiles and their half/half/full trace sizes (default 1).

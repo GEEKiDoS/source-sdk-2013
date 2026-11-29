@@ -71,7 +71,7 @@ struct PipelineKeyDX12
 	bool lightingAbi = false, highresAbi = false;
 	// Render targets 1 and up are the backend's PBR G-buffer (no blending regardless of the material).
 	bool gbuffer = false;
-	// Non-envmapped SSR capture suppresses E/S writes; response alpha still invalidates those payloads.
+	// Non-reflecting SSR capture suppresses E/D/S writes; response alpha still invalidates those payloads.
 	bool nonEnvmapSsrPayload = false;
 	// The additive realtime pass of the two-pass PBR lighting with the SSR payload attached: of the G-buffer it writes
 	// only the direct specular S (target 5) and its distance D (target 3 alpha, target 6); see pbr_brdf.hlsli.

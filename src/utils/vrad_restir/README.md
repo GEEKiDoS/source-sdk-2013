@@ -47,6 +47,8 @@ The default options are:
 |---|---:|---|
 | `-restir_shadowmaps` | off | Bake runtime shadow-mapped lights, `.hlight` and `.hprobe` into `<map>.light`; the BSP is not modified. Implies `-TextureShadows`; `-StaticPropLighting` is ignored. The input needs HDR faces and HDR lighting (every retail L4D2 map has them), or, on a map compiled without HDR, LDR lighting, whose lumps then stand in for the HDR ones. See "The .light sidecar". |
 | `-restir_lightdir DIR` | input's folder | `-restir_shadowmaps` only: directory that receives `<map>.light`. `game\vrad_restir_l4d2.bat` passes `mod_l4d2\maps`. |
+| `-restir_cubemap_materials NAME[,NAME…]` | all eligible | `-restir_shadowmaps` only: limit automatic cubemap binding to these exact material names. |
+| `-restir_cubemap_exclude NAME[,NAME…]` | none | `-restir_shadowmaps` only: leave these exact material names unbound, even if included by `-restir_cubemap_materials`. |
 | `-fast`, `-final` | neither | Quality presets, mutually exclusive. `-fast`: 32 iterations, 4 candidates, fast denoiser. `-final`: 512 iterations, 16 candidates, high denoiser. Neither limits the bounce depth. Any explicit `-restir_iterations`, `-restir_candidates` or `-restir_denoiser_quality` overrides the preset regardless of argument order. |
 | `-restir_iterations N` | `128` | Transport iterations; `1..65535`. Without `-restir_maxbounces`, bounce light is fed back from the irradiance resolved by earlier iterations, so this also bounds the effective bounce depth; the final estimate is the mean of the iterations after a short burn-in (a quarter of them, at most 8). |
 | `-restir_candidates N` | `8` | Hemisphere rays per lightmap sample per iteration, `1..4096`. Area-light direct uses a separate whole-bake budget proportional to candidates times iterations (capped at 8192 plus per-emitter rounding), not a fresh estimate per bounce generation. The sun adds one sample per iteration; point/spot direct is evaluated exactly. |
@@ -135,7 +137,7 @@ vrad_restir.exe -StaticPropLighting -TextureShadows -game <path to gameinfo dir>
 
 ## The .light sidecar
 
-`-restir_shadowmaps` writes `<map>.light` and nothing else. It is a BSP v20 container with three non-empty lumps: `LUMP_MAP_FLAGS` (`LVLFLAGS_RUNTIME_SHADOWMAP_DIRECT_HDR`), `LUMP_GAME_LUMP` holding only the `rshd` v6 manifest, and `LUMP_PAKFILE` holding `maps/<map>.hlight` and `maps/<map>.hprobe` (LZMA). The file is written to `<map>.light.restir.tmp` and renamed over the previous one, so a failed bake leaves the old file. The bake log ends with `Hlight: wrote <path> (...)`.
+`-restir_shadowmaps` writes `<map>.light` and nothing else. By default this BSP v20 container has three non-empty lumps: `LUMP_MAP_FLAGS` (`LVLFLAGS_RUNTIME_SHADOWMAP_DIRECT_HDR`), `LUMP_GAME_LUMP` holding only the `rshd` v6 manifest, and `LUMP_PAKFILE` holding `maps/<map>.hlight` and `maps/<map>.hprobe` (LZMA). The file is written to `<map>.light.restir.tmp` and renamed over the previous one, so a failed bake leaves the old file. The bake log ends with `Hlight: wrote <path> (...)`.
 The `.light` pak may also contain an optional stored (uncompressed) `maps/<map>.hspot` member (HSPT version 1, `public/hspot_bsp.h`): the bake-time pairing of fake spotlight beams with volumetric `light_spot`s, described under "Fake spotlight beams" below. It is independent of the `rshd` v6 manifest; a `.light` without it keeps every stock beam. `buildcubemaps` copies every non-cubemap member byte for byte, so the member survives cubemap repacks.
 
 All of it is HDR: one mode, `(LUMP_FACES_HDR, LUMP_LIGHTING_HDR)`, in the manifest, the `.hlight` (v6) and the `.hprobe` (v3). Every identity binds to the map's own lumps exactly as the engine loads them: the twelve geometry lumps, the HDR faces and the HDR lighting (in the `.hlight`), and the HDR worldlights (in the manifest; on a BSP 21 map the stored 100-byte records). The bake leaves the BSP, leaf ambient, VHVs, detail lighting and entities alone.
@@ -147,6 +149,32 @@ V6 stores the flat plane and three directional irradiance planes per retained st
 On the SDK64 game, `buildcubemaps` keeps the normal capture and VTEX steps, but on a map with a valid loose `.light` it saves the generated sample VTFs (`cX_Y_Z.hdr.vtf` in HDR) and the skybox-derived `cubemapdefault.vtf` to that sidecar. Packing replaces the `.light` atomically and leaves its lighting lumps and compressed `.hlight`/`.hprobe` members intact. On map load, those cubemap VTFs override the corresponding BSP pak entries; missing VTFs still resolve normally. BSP 19/20 maps without a valid sidecar use the stock packer. Retail BSP 21 maps without a valid sidecar refuse the command instead of writing the BSP. A new ReSTIR bake replaces the sidecar; run `buildcubemaps` after the bake if you want to regenerate its cubemaps.
 
 The selected (shadow-mapped) lights are still part of the map's own worldlights and VHVs. The manifest therefore lists, after the selected-light records, the indices of the map's HDR worldlights that carry a selected light (matched by type, style, origin, normal and intensity, so a second `emit_skylight` such as c1m2_streets' sky fill is never mistaken for the sun; the log prints `Hlight: N of M selected lights matched to BSP worldlights`). While a map with a valid `.light` loads, the DX12 renderer's lump hook removes those records from the loaded worldlights and clears `LVLFLAGS_BAKED_STATIC_PROP_LIGHTING_*` in the loaded map flags, so the engine lights models and static props from the remaining worldlights and the runtime shadow-mapped lights add the selected ones once. The file on disk is never changed.
+
+### Automatic world cubemap binding
+
+Sidecar bakes bind every eligible world face without an authored cubemap by default. Only opaque world faces using
+`LightmappedGeneric` or `WorldVertexTransition` are candidates; props, sky and translucent/special-purpose surfaces are unchanged.
+Any authored `$envmap` in the VMT/patch chain, even an empty or disabled value, is left alone. Each face chooses the closest
+authored sample in front of its winding center, or the closest sample anywhere if none is in front. Ties keep the lower
+sample index. A map with no authored samples or no eligible faces gets an ordinary `.light`. In-BSP bakes do not bind cubemaps.
+
+Both material lists take exact BSP names relative to `materials/`, without `.vmt`, as one comma-separated argument.
+Exclusions take precedence. If the automatic bindings exceed the BSP texture table limits, the bake fails without
+replacing the previous sidecar; narrow the set with one of these lists.
+
+The sidecar appends texture table entries and emits replacement face lumps changing only `texinfo` indices, plus stored `materials/maps/<map>/restir_cube_<texdata>_<sample>.vmt` patches that include the original VMTs. The `cubo` v1 game lump binds the replacement lumps to the original BSP lump sizes and CRCs. `rshd`, `.hlight`, and `.hprobe` still identify the original geometry and lighting. Different LDR and HDR face arrays are matched independently; an LDR-only map uses its loaded LDR stand-in for the HDR replacement.
+
+For an integration check, set `BSP` to a lit L4D2 map with authored `env_cubemap` samples. From the repo root:
+
+```bat
+certutil -hashfile "%BSP%" SHA256
+game\vrad_restir_l4d2.bat -fast "%BSP%"
+certutil -hashfile "%BSP%" SHA256
+```
+
+Expect unchanged BSP hashes and a nonzero `Hlight: cubemaps bound ...` count. Existing cubemap images are used as-is;
+run `buildcubemaps` in the SDK64 game and reload the map to refresh them. That command changes only the sidecar's
+terminal pak, preserving the bindings and lighting. The bake itself produces no new samples or images.
 
 ### Fake spotlight beams
 

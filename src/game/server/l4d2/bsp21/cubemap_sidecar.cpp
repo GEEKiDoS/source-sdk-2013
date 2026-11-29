@@ -1,6 +1,7 @@
 //========= Copyright Valve Corporation, All rights reserved. ============//
 // Included by adapter.cpp after its filesystem helpers. The BSP is read only
 // for identity; the writable carrier is the existing, loose .light file.
+#include "cubemap_lump_override.h"
 #include "hlight_bsp.h"
 #include "tier1/lzmaDecoder.h"
 #include "tier1/utlstring.h"
@@ -197,46 +198,57 @@ bool ValidProperties( const uint8 *props )
 	return props[0] < 225 && dictionary <= kMaxDictionaryBytes;
 }
 
-bool DecodeCRC( MountedMap &map, const ShadowMapBspLumpInfo &source, uint32 decodedBytes, uint32 &crc )
+bool DecodeLump( ShadowMapBspReadFn read, void *context, const ShadowMapBspLumpInfo &source,
+	uint32 decodedBytes, uint32 *crc, uint8 *data = nullptr )
 {
 	uint8 scratch[16384];
 	if ( !source.uncompressedSize )
-		return ShadowMap_CRC32Lump( MountedMap::ReadAt, &map, source, crc, scratch, sizeof( scratch ) );
+	{
+		if ( source.filelen != decodedBytes ) return false;
+		if ( !data ) return crc && ShadowMap_CRC32Lump( read, context, source, *crc, scratch, sizeof( scratch ) );
+		if ( !read( context, source.fileofs, decodedBytes, data ) ) return false;
+		if ( crc ) *crc = ShadowMap_CRC32( data, decodedBytes );
+		return true;
+	}
 
-	// Same native-lump contract as ValidateServerManifestSources: hash the
-	// original, decoded BSP domain (not the adapter's normalized consumers).
+	// Use the decoded source domain, never the private consumer header.
 	uint8 compressed[16384];
 	uint32 input = MIN( source.filelen, uint32( sizeof( compressed ) ) );
 	lzma_header_t header;
-	if ( !Range( source.fileofs, source.filelen, map.bytes ) || input <= sizeof( header ) ||
-		!MountedMap::ReadAt( &map, source.fileofs, input, compressed ) ) return false;
+	if ( input <= sizeof( header ) || !read( context, source.fileofs, input, compressed ) ) return false;
 	memcpy( &header, compressed, sizeof( header ) );
 	if ( header.id != LZMA_ID || header.actualSize != decodedBytes || !decodedBytes ||
 		header.lzmaSize != source.filelen - sizeof( header ) || !ValidProperties( header.properties ) ) return false;
 
 	CLZMAStream stream;
 	CRC32_t c;
-	CRC32_Init( &c );
+	if ( crc ) CRC32_Init( &c );
 	uint32 fileRead = input, used = 0, output = 0;
 	while ( true )
 	{
 		unsigned int consumed = 0, produced = 0;
-		if ( !stream.Read( compressed + used, input - used, scratch, sizeof( scratch ), consumed, produced ) ||
+		const bool direct = data && output < decodedBytes;
+		uint8 *out = direct ? data + output : scratch;
+		const uint32 capacity = direct ? decodedBytes - output : sizeof( scratch );
+		if ( !stream.Read( compressed + used, input - used, out, capacity, consumed, produced ) ||
 			consumed > input - used || produced > decodedBytes - output || ( !consumed && !produced ) ) return false;
 		used += consumed;
 		output += produced;
-		CRC32_ProcessBuffer( &c, scratch, produced );
+		if ( crc ) CRC32_ProcessBuffer( &c, out, produced );
 		if ( used == input && fileRead == source.filelen && output == decodedBytes ) break;
 		if ( used == input )
 		{
 			input = MIN( source.filelen - fileRead, uint32( sizeof( compressed ) ) );
-			if ( input && !MountedMap::ReadAt( &map, source.fileofs + fileRead, input, compressed ) ) return false;
+			if ( input && !read( context, source.fileofs + fileRead, input, compressed ) ) return false;
 			used = 0;
 			fileRead += input;
 		}
 	}
-	CRC32_Final( &c );
-	crc = c;
+	if ( crc )
+	{
+		CRC32_Final( &c );
+		*crc = c;
+	}
 	return true;
 }
 
@@ -263,7 +275,7 @@ bool MatchesMap( const char *path, const hlight::ManifestModeView &view )
 	for ( int i = 0; i < ARRAYSIZE( ids ); ++i )
 	{
 		uint32 crc;
-		if ( !DecodeCRC( map, lumps[ids[i]], decoded[i], crc ) || crc != expected[i] ) return false;
+		if ( !DecodeLump( MountedMap::ReadAt, &map, lumps[ids[i]], decoded[i], &crc ) || crc != expected[i] ) return false;
 	}
 	return true;
 }
@@ -313,6 +325,8 @@ struct CubemapSidecar
 	int bspVersion = 0;
 	ZIP_EndOfCentralDirRecord end = {};
 	bool compatible = true, valid = false;
+	cubemap_override::Directory overrides = {};
+	uint32 overrideOffsets[cubemap_override::kMaxLumps] = {};
 	CUtlVector< uint8 > directory, comment;
 	CUtlVector< cubemap_sidecar::Entry > entries;
 	CUtlVector< int > byName, byLocal;
@@ -323,6 +337,7 @@ struct CubemapSidecar
 		std::swap( pakOffset, other.pakOffset ); std::swap( pakBytes, other.pakBytes ); std::swap( alignment, other.alignment );
 		std::swap( bspVersion, other.bspVersion ); std::swap( end, other.end );
 		std::swap( compatible, other.compatible ); std::swap( valid, other.valid );
+		std::swap( overrides, other.overrides ); std::swap( overrideOffsets, other.overrideOffsets );
 		directory.Swap( other.directory ); comment.Swap( other.comment ); entries.Swap( other.entries );
 		byName.Swap( other.byName ); byLocal.Swap( other.byLocal );
 	}
@@ -473,6 +488,7 @@ static bool LoadCubemapSidecar( const char *bsp, CubemapSidecar &state )
 	state.valid = false;
 	state.directory.Purge(); state.comment.Purge(); state.entries.Purge(); state.byName.Purge(); state.byLocal.Purge();
 	state.alignment = 0;
+	state.overrides = {};
 	char map[MAX_PATH], light[MAX_PATH];
 	if ( !FileSystem() || !MapPaths( bsp, map, light ) ) return false;
 	PathTypeQuery_t kind = PATH_IS_NORMAL;
@@ -507,6 +523,15 @@ static bool LoadCubemapSidecar( const char *bsp, CubemapSidecar &state )
 	memcpy( asset + strlen( asset ) - 7, ".hprobe", 8 ); // ValidateManifest proved the .hlight suffix.
 	const int probe = state.Find( asset );
 	if ( probe >= 0 && !AssetEntry( file, state, probe ) ) return false;
+	// Cubemap pixels and the lighting assets are independent of the optional
+	// geometry binding. Keep them usable when the binding directory is invalid.
+	if ( !cubemap_override::ReadDirectory( DiskFile::ReadAt, &file, lumps, state.overrides ) )
+	{
+		BspLog( "Ignoring malformed cubemap override directory map=%s", map );
+		state.overrides = {};
+	}
+	for ( uint32 i = 0; i < state.overrides.count; ++i )
+		state.overrideOffsets[i] = lumps[state.overrides.lumps[i].id].fileofs;
 	state.valid = true;
 	return true;
 }

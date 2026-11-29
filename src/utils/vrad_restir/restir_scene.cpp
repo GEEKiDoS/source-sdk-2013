@@ -228,25 +228,65 @@ static void ReadMaterialVMTKeys( KeyValues *pBlock, ReSTIRParsedMaterial &materi
 	}
 }
 
+static bool IsLiteralMaterialNumber( KeyValues *key, double expected )
+{
+	const char *text = key->GetString();
+	char *end;
+	const double value = strtod( text, &end );
+	if ( end == text )
+		return false;
+	while ( *end == ' ' || *end == '\t' ) ++end;
+	return *end == '\0' && value == expected;
+}
+
+static bool MaterialBlocksCubemap( KeyValues *block )
+{
+	// Treat any authored envmap, or any potentially nonopaque variant, as a veto.
+	// Inspect insert/replace and shader-conditional blocks, not just the final shader root.
+	static const char *const blendFlags[] = {
+		"$translucent", "$alphatest", "$additive", "$vertexalpha", "$decal", "$distancealpha", "$envmapsphere"
+	};
+	if ( block->FindKey( "$envmap" ) )
+		return true;
+	for ( const char *name : blendFlags )
+		if ( KeyValues *key = block->FindKey( name ) )
+			if ( !IsLiteralMaterialNumber( key, 0.0 ) )
+				return true;
+	static const char *const opacityKeys[] = { "$alpha", "$alpha2" };
+	for ( const char *name : opacityKeys )
+		if ( KeyValues *key = block->FindKey( name ) )
+			if ( !IsLiteralMaterialNumber( key, 1.0 ) )
+				return true;
+	const char *result = block->GetString( "resultVar", "" );
+	if ( !Q_stricmp( result, "$alpha" ) || !Q_stricmp( result, "$alpha2" ) || !Q_stricmp( result, "$envmap" ) )
+		return true;
+	for ( KeyValues *child = block->GetFirstTrueSubKey(); child; child = child->GetNextTrueSubKey() )
+		if ( MaterialBlocksCubemap( child ) )
+			return true;
+	return false;
+}
+
 // utils/vrad/vradstaticprops.cpp:700-737 - no material system is initialized; use KeyValues.
 // VBSP cubemaps produce patch VMTs. Walk outer overrides before their includes, so the
 // outermost replace/insert value wins and the final non-patch root supplies the shader.
-static bool ReadParsedMaterialVMT( const char *pMaterialName, ReSTIRParsedMaterial &material )
+static bool ReadParsedMaterialVMT( const char *pMaterialName, ReSTIRParsedMaterial &material, bool forCubemap = false )
 {
 	memset( &material, 0, sizeof( material ) );
 	if ( !g_pFullFileSystem )
 		return false;
 	char vmtPath[MAX_PATH];
 	Q_snprintf( vmtPath, sizeof( vmtPath ), "materials/%s.vmt", pMaterialName );
-	Q_FixSlashes( vmtPath, CORRECT_PATH_SEPARATOR );
+	const char pathSeparator = forCubemap ? '/' : CORRECT_PATH_SEPARATOR;
+	Q_FixSlashes( vmtPath, pathSeparator );
 
 	bool loaded = false;
 	for ( int depth = 0; depth < 4; ++depth )
 	{
 		KeyValues *pVMT = new KeyValues( "vmt" );
 		CUtlBuffer buf( 0, 0, CUtlBuffer::TEXT_BUFFER );
-		const bool read = g_pFullFileSystem->ReadFile( vmtPath, NULL, buf );
-		const bool parsed = read && pVMT->LoadFromBuffer( vmtPath, buf );
+		const bool read = ( forCubemap && ReadFileFromPak( GetPakFile(), vmtPath, true, buf ) ) ||
+			g_pFullFileSystem->ReadFile( vmtPath, NULL, buf );
+		const bool parsed = read && pVMT->LoadFromBuffer( vmtPath, buf, forCubemap ? g_pFullFileSystem : NULL );
 		if ( !parsed )
 		{
 			if ( read && s_MaterialParseWarnings.Find( pMaterialName ) == s_MaterialParseWarnings.InvalidIndex() )
@@ -258,28 +298,49 @@ static bool ReadParsedMaterialVMT( const char *pMaterialName, ReSTIRParsedMateri
 			pVMT->deleteThis();
 			break;
 		}
+		if ( forCubemap && ( pVMT->GetNextKey() || MaterialBlocksCubemap( pVMT ) ) )
+		{
+			pVMT->deleteThis();
+			return false;
+		}
 		loaded = true;
 		if ( Q_stricmp( pVMT->GetName(), "patch" ) == 0 )
 		{
-			for ( int block = 0; block < 2; ++block )
+			for ( int block = 0; !forCubemap && block < 2; ++block )
 			{
 				KeyValues *pBlock = pVMT->FindKey( block == 0 ? "replace" : "insert" );
 				if ( pBlock )
 					ReadMaterialVMTKeys( pBlock, material );
 			}
-			Q_strncpy( vmtPath, pVMT->GetString( "include", "" ), sizeof( vmtPath ) );
-			Q_FixSlashes( vmtPath, CORRECT_PATH_SEPARATOR );
+			const char *include = pVMT->GetString( "include", "" );
+			if ( forCubemap && strlen( include ) >= sizeof( vmtPath ) )
+			{
+				pVMT->deleteThis();
+				return false;
+			}
+			Q_strncpy( vmtPath, include, sizeof( vmtPath ) );
+			Q_FixSlashes( vmtPath, pathSeparator );
 			pVMT->deleteThis();
 			if ( !vmtPath[0] )
 				break;
 			continue;
 		}
 		Q_strncpy( material.shader, pVMT->GetName(), sizeof( material.shader ) );
-		ReadMaterialVMTKeys( pVMT, material );
+		if ( !forCubemap )
+			ReadMaterialVMTKeys( pVMT, material );
 		pVMT->deleteThis();
 		break;
 	}
 	return loaded;
+}
+
+bool ReSTIR_CanBindMaterialCubemap( const char *pMaterialName )
+{
+	if ( !Q_strnicmp( pMaterialName, "tools/", 6 ) || !Q_strnicmp( pMaterialName, "tools\\", 6 ) )
+		return false;
+	ReSTIRParsedMaterial material;
+	return ReadParsedMaterialVMT( pMaterialName, material, true ) &&
+		( !Q_stricmp( material.shader, "LightmappedGeneric" ) || !Q_stricmp( material.shader, "WorldVertexTransition" ) );
 }
 
 static bool ReadMaterialVMT( const char *pMaterialName, char *pBaseTexture, int baseTextureSize, bool &alphaTested )

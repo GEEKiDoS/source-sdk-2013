@@ -13,6 +13,7 @@ import argparse
 from collections import Counter
 import json
 import math
+import re
 from pathlib import Path
 import struct
 import sys
@@ -23,6 +24,12 @@ MISSING = 0xffffffff
 
 
 class BSP(LegacyBSP):
+    def __init__(self, path):
+        super().__init__(path)
+        if not self.lumps[58] and not self.lumps[53] and self.lumps[8]:
+            for hdr, ldr in ((58, 7), (53, 8), (54, 15), (51, 52), (55, 56)):
+                self.lumps[hdr], self.directory[hdr] = self.lumps[ldr], self.directory[ldr]
+
     def parse_shadow(self):
         # The common BSP/ZIP reader is reused, not its frozen v3 parser.
         return None
@@ -53,6 +60,63 @@ def native_faces(bsp, lump):
     return result
 
 
+def cubemap_overrides(light, bsp, asset_path):
+    """Prove the optional cubo group only rebinds existing faces to generated VMTs."""
+    record = light.games.get('cubo')
+    if not record:
+        return 0
+    raw = record['data']
+    require(record['version'] == 1 and not record['flags'] and len(raw) == 148, 'cubo game lump layout')
+    count = unpack('<I', raw)[0]
+    require(5 <= count <= 6 and not any(raw[4 + count*24:]), 'cubo record count and padding')
+    records = [unpack('<6I', raw, 4 + i*24) for i in range(count)]
+    ids = [row[0] for row in records]
+    require(ids == ([2, 6, 43, 44, 58] if count == 5 else [2, 6, 7, 43, 44, 58]), 'cubo coordinated lump set')
+    require(all(not light.lumps[i] for i in range(64) if i not in (*ids, 35, 40, 59)), 'unexpected .light lump')
+    for i, version, old_bytes, old_crc, size, digest in records:
+        old, new = bsp.lumps[i], light.lumps[i]
+        require(version == int(i in (7, 58)) and old_bytes and
+                (old_bytes, old_crc, size, digest) == (len(old), crc(old), len(new), crc(new)), f'cubo identity {i}')
+        if i not in (7, 58):
+            require(len(new) > len(old) and new.startswith(old), f'cubo table {i} must be append-only')
+
+    samples = list(struct.iter_unpack('<3i4x', bsp.lumps[42]))
+    map_name = asset_path[5:-7].lower()
+    texinfo, texdata, strings, offsets = (light.lumps[i] for i in (6, 2, 43, 44))
+    patch_names = set()
+    changed = 0
+    for face_lump in (i for i in ids if i in (7, 58)):
+        old, new = bsp.lumps[face_lump], light.lumps[face_lump]
+        require(len(new) == len(old) and len(new) % 56 == 0, 'face count/stride changed')
+        for pos in range(0, len(new), 56):
+            if old[pos:pos+56] == new[pos:pos+56]:
+                continue
+            require(old[pos:pos+10] == new[pos:pos+10] and old[pos+12:pos+56] == new[pos+12:pos+56],
+                    'cubemap reassignment changed face geometry or lighting')
+            src, dst = (unpack('<h', table, pos+10)[0]*72 for table in (old, new))
+            require(0 <= src < len(bsp.lumps[6]) <= dst < len(texinfo) and texinfo[src:src+68] == texinfo[dst:dst+68],
+                    'texinfo clone changed flags or UVs')
+            original, clone = (unpack('<i', texinfo, at+68)[0]*32 for at in (src, dst))
+            require(0 <= original < len(bsp.lumps[2]) <= clone < len(texdata) and
+                    texdata[original:original+12] == texdata[clone:clone+12] and
+                    texdata[original+16:original+32] == texdata[clone+16:clone+32], 'texdata clone changed material geometry')
+            old_offset, new_offset = (unpack('<i', offsets, unpack('<i', texdata, at+12)[0]*4)[0] for at in (original, clone))
+            original_name = strings[old_offset:strings.index(b'\0', old_offset)].decode().lower()
+            name = strings[new_offset:strings.index(b'\0', new_offset)].decode().lower()
+            match = re.fullmatch(rf'maps/{re.escape(map_name)}/restir_cube_{original//32}_(\d+)', name)
+            require(match and int(match[1]) < len(samples), 'expected a map-owned patch for an authored probe')
+            patch = f'materials/{name}.vmt'
+            vmt = light.pak[patch].decode().lower()
+            x, y, z = samples[int(match[1])]
+            require(re.search(r'\bpatch\b', vmt) and f'"materials/{original_name}.vmt"' in vmt and
+                    f'"maps/{map_name}/c{x}_{y}_{z}"' in vmt, 'patch did not include the original VMT and fixed probe')
+            patch_names.add(patch)
+            changed += 1
+    require(changed and patch_names == {n for n in light.pak if n.startswith(f'materials/maps/{map_name}/restir_cube_')},
+            'empty override or missing/unreferenced patch')
+    return changed
+
+
 def manifest(light, bsp):
     game = light.games.get('rshd')
     require(game and game['version'] == 6, 'requires rshd version 6 in the .light (rebake old assets)')
@@ -60,13 +124,15 @@ def manifest(light, bsp):
     size, mask, asset_version, reserved = unpack('<4I', raw)
     require(size == len(raw) and mask == 2 and asset_version in (5, 6) and not reserved, 'HDR-only manifest header')
     require(light.flags == 0x80000, '.light level flags carry exactly the HDR selected-direct bit')
-    require(all(not light.lumps[i] for i in range(64) if i not in (35, 40, 59)), '.light holds only map flags, game lumps and pak')
+    require('cubo' in light.games or all(not light.lumps[i] for i in range(64) if i not in (35, 40, 59)),
+            '.light holds only map flags, game lumps and pak unless it declares cubemap overrides')
     path_bytes = raw[144:400]
     path, null, tail = path_bytes.partition(b'\0')
     require(null and not any(tail), 'canonical asset path terminator/padding')
     path = path.decode('utf-8')
     require(path.startswith('maps/') and path.endswith('.hlight') and len(path) >= 13 and
             not any(ord(c) < 32 or ord(c) == 127 or c in '/\\\\:' for c in path[5:]), 'safe exact pak asset path')
+    cubemap_overrides(light, bsp, path)
     require(raw[16:80] == struct.pack('<9Ii6I', *(0,)*9, -1, *(0,)*6), 'canonical absent LDR manifest mode')
     fields = unpack('<9Ii6I', raw, 80)
     f, lighting, world, count, lighting_crc, face_crc, world_crc, offset, lights, sun, asset, removed_at, removed_count = fields[:13]

@@ -28,6 +28,7 @@
 #include <limits.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <string.h>
 #include <windows.h>
 
 // bsplib's per-mode arrays, which bsplib.h exposes only through the selected-mode pointers.
@@ -135,6 +136,30 @@ static bool ParseFloatValue( const char *pOption, const char *pValue, float minV
 static bool IsOption( const char *pArg, const char *pName )
 {
 	return pArg && pName && !Q_stricmp( pArg, pName );
+}
+
+static bool ParseCubemapMaterials( const char *list, CUtlVector<CUtlString> &materials )
+{
+	if ( !list || !*list || *list == '-' )
+		return false;
+	for ( const char *begin = list;; )
+	{
+		const char *comma = strchr( begin, ',' );
+		const char *end = comma ? comma : begin + strlen( begin );
+		while ( begin < end && ( *begin == ' ' || *begin == '\t' ) ) ++begin;
+		while ( begin < end && ( end[-1] == ' ' || end[-1] == '\t' ) ) --end;
+		const size_t length = end - begin;
+		if ( !length || length > MAX_PATH - sizeof( "materials/.vmt" ) || materials.Count() >= MAX_MAP_TEXDATA )
+			return false;
+		// A list names materials exactly; it is not a glob.
+		for ( const char *p = begin; p < end; ++p )
+			if ( (unsigned char)*p < ' ' || strchr( "\"<>:|?*", *p ) )
+				return false;
+		materials[materials.AddToTail()].SetDirect( begin, int( length ) );
+		if ( !comma )
+			return true;
+		begin = comma + 1;
+	}
 }
 
 static bool IsIgnoredOption( const char *pArg )
@@ -278,6 +303,16 @@ static bool ParseRestirOptions( int argc, char **argv, ReSTIROptions &options )
 				return false;
 			}
 			options.lightDir = argv[++i];
+			continue;
+		}
+		if ( IsOption( pArg, "-restir_cubemap_materials" ) || IsOption( pArg, "-restir_cubemap_exclude" ) )
+		{
+			auto &materials = IsOption( pArg, "-restir_cubemap_exclude" ) ? options.cubemapExclude : options.cubemapMaterials;
+			if ( ++i >= argc || !ParseCubemapMaterials( argv[i], materials ) )
+			{
+				Warning( "Error: %s expects comma-separated exact material names\n", pArg );
+				return false;
+			}
 			continue;
 		}
 		if ( IsOption( pArg, "-restir_hlight_density" ) )
@@ -610,6 +645,11 @@ static bool ParseRestirOptions( int argc, char **argv, ReSTIROptions &options )
 	{
 		Warning( "Error: -restir_maxbounces %d needs at least %d iterations (one per bounce generation)\n",
 			options.maxBounces, options.maxBounces + 1 );
+		return false;
+	}
+	if ( ( options.cubemapMaterials.Count() || options.cubemapExclude.Count() ) && !options.shadowMaps )
+	{
+		Warning( "Error: -restir_cubemap_materials and -restir_cubemap_exclude require -restir_shadowmaps\n" );
 		return false;
 	}
 	if ( options.shadowMaps )

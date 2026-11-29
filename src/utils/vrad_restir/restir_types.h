@@ -105,6 +105,8 @@ struct ReSTIROptions
 										// written only to <map>.light (the BSP is not touched); implies textureShadows and
 										// disables staticPropLighting; .hlight v5 + rshd v6
 	CUtlString	lightDir;				// -restir_lightdir <dir>: where <map>.light goes (default: beside the input BSP)
+	CUtlVector<CUtlString> cubemapMaterials;	// -restir_cubemap_materials: restrict automatic binding to these names
+	CUtlVector<CUtlString> cubemapExclude;	// -restir_cubemap_exclude: leave these materials unbound
 	int			highresDensity;			// -restir_hlight_density, independent intervals; shadowmap conversion only
 	int			ambientGridSpacing;		// -restir_ambientgrid (32): dense ambient probe spacing in units; shadowmap conversion only
 	int			ambientGridReach;		// -restir_ambientgrid_reach (512): probe bricks within this distance of lit geometry, 0 = all

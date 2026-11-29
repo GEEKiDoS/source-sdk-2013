@@ -400,7 +400,7 @@ PBR_PSOut main( DX12_PS_INPUT i )
 	result += PBR_ProjectedSpots( sBump, P, PBR_RECEIVER_WORLD, specularSum );
 	float3 eyePosition = P + i.toEye;
 	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, cPixelFogParams, eyePosition, P, i.worldPos_projPosZ.w );
-	// S and D in the units pass 1 writes E: only a capturing bracket over an envmapped material uses them.
+	// S and D use the same units as pass 1's environment term.
 	const float transmission = PBR_FogTransmission( PIXELFOGTYPE, fogFactor, i.fog );
 	const bool ssrPayload = cScreenControl.w != 0 && g_Flags1.x != 0.0;
 #if PBR_WORLD_HIGHRES
@@ -422,9 +422,9 @@ PBR_PSOut main( DX12_PS_INPUT i )
 #endif
 	// SSR payload: the environment term as it reaches the scene (E) and the response a sampled scene radiance must be
 	// multiplied by to replace it (K), both through this pixel's fog transmission, plus the direct GGX specular (S) in
-	// the same units and its luminance-weighted light distance (D). Only an envmapped material in a capturing bracket
-	// supplies it; non-envmapped materials write K/valid zero while the backend masks E/D/S stores.
-	const bool hasEnvmap = g_Flags1.x != 0.0;
+	// the same units and its luminance-weighted light distance (D). An SSR-only brush writes E = 0.
+	const bool hasEnvmap = g_Flags1.x == 1.0;
+	const bool ssrOnly = g_Flags1.x == 2.0;
 	float3 environment = 0.0, environmentResponse = 0.0;
 	float forwardConfidence = 0.0;
 	if ( hasEnvmap )
@@ -462,9 +462,11 @@ PBR_PSOut main( DX12_PS_INPUT i )
 	color.rgb = PBR_ForwardSSRDebug( color.rgb, environmentResponse, forwardConfidence );
 	float reflectionValid = 0.0, specularDistance = 0.0;
 	float3 environmentScene = 0.0, reflectionResponse = 0.0, directSpecular = 0.0;
-	[branch] if ( cScreenControl.w != 0 && hasEnvmap )
+	[branch] if ( cScreenControl.w != 0 && ( hasEnvmap || ssrOnly ) )
 	{
 		float transmission = PBR_FogTransmission( PIXELFOGTYPE, fogFactor, i.fog );
+		if ( ssrOnly )
+			environmentResponse = PBR_EnvironmentResponse( sBump, 1.0 );
 		environmentScene = environment * ( LINEAR_LIGHT_SCALE * transmission );
 		reflectionResponse = environmentResponse * transmission;
 		reflectionValid = 1.0;

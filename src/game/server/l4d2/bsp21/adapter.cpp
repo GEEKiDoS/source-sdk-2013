@@ -83,11 +83,13 @@ static __declspec(noreturn) void Fail( const char *reason )
 static void (*g_AbortServer)();
 static void ResetCubemapBuild();
 static void CubemapRuntimeClear();
+static void CubemapRuntimeEndLoad();
 static __declspec(noreturn) void AbortServer()
 {
 	if ( !g_Active.load( std::memory_order_acquire ) ) { g_AbortServer(); __assume(0); }
 	HookCall call;
 	if(!ThreadInMainThread()) Fail("native host abort outside serialized owner thread");
+	CubemapRuntimeEndLoad();
 	CubemapRuntimeClear();
 	LONG abandoned=g_ThreadCalls;
 	g_ThreadCalls=0;
@@ -130,8 +132,6 @@ static Bsp21Reader MountedReader( void *file )
 }
 
 #include "cubemap_sidecar.cpp"
-#include "cubemap_runtime.cpp"
-#include "cubemap_build.cpp"
 
 static ValidFn g_Valid;
 static bool MapValid( void *self, const char *name, bool quiet )
@@ -175,23 +175,33 @@ struct BspLumpFile
 static_assert( sizeof( BspLumpFileHeader ) == 20, "Native lump-file header size" );
 static_assert( sizeof( BspLumpFile ) == 32, "Pinned x64 lump-file slot size" );
 
+static BspLumpFile *NativeLumpFiles()
+{
+	return &Engine<BspLumpFile>( 0x69F420 );
+}
+
+static void LumpFileName( char (&filename)[MAX_PATH], int index )
+{
+	const char *suffix = "l";
+	if ( g_TerrorModes.IsBaseMode( "survival" ) )
+		suffix = "h";
+	else if ( g_TerrorModes.IsBaseMode( "scavenge" ) )
+		suffix = "s";
+	char base[MAX_PATH];
+	V_StripExtension( &Engine<char>( 0x69F310 ), base, sizeof( base ) );
+	Q_snprintf( filename, sizeof( filename ), "%s_%s_%d.lmp", base, suffix, index );
+}
+
 // Original engine 0xEA0B0 loads overrides before collision or render lumps.
 // The SDK retains their consumers and cleanup, but omits this initialization.
 static void LoadLumpFiles()
 {
 	IBaseFileSystem *fs = reinterpret_cast< IBaseFileSystem * >( BaseFS() );
-	BspLumpFile *lumps = reinterpret_cast< BspLumpFile * >( &Engine<char>( 0x69F420 ) );
+	BspLumpFile *lumps = NativeLumpFiles();
 	for ( int index = 0; index < 128; ++index )
 	{
-		const char *suffix = "l";
-		if ( g_TerrorModes.IsBaseMode( "survival" ) )
-			suffix = "h";
-		else if ( g_TerrorModes.IsBaseMode( "scavenge" ) )
-			suffix = "s";
-
-		char base[MAX_PATH], filename[MAX_PATH];
-		V_StripExtension( &Engine<char>( 0x69F310 ), base, sizeof( base ) );
-		Q_snprintf( filename, sizeof( filename ), "%s_%s_%d.lmp", base, suffix, index );
+		char filename[MAX_PATH];
+		LumpFileName( filename, index );
 		if ( !fs->FileExists( filename, NULL ) )
 			break;
 
@@ -346,6 +356,9 @@ static void MemoryInit( void *model, void *context, void *data, int size, int er
 	g_SourceMap = true;
 	BspTrace( "CMapLoadHelper memory private header normalized map=%s prefix=%d", name, size );
 }
+
+#include "cubemap_runtime.cpp"
+#include "cubemap_build.cpp"
 
 typedef bool (*DigestFn)(void *,const char *);
 static DigestFn g_CRC, g_MD5;

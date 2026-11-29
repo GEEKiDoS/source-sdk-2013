@@ -18,7 +18,7 @@ cbuffer PBRMaterialPS : register( b1, space1 )
 	float4 g_SpecularColor; // @legacy ps:c2
 	// x hasMrao, y hasBump (0 none, 1 normal map, 2 ssbump), z hasSpecTex, w emissionMode (0 none, 1 base alpha * tint, 2 emission texture)
 	float4 g_Flags0; // @legacy ps:c3
-	// x hasEnvmap, y envmapMask (0 none, 1 texture rgb, 2 1-base alpha, 3 normal alpha), z hasDetail, w detailBlendMode (0 mod2x, 1 additive)
+	// x reflection mode (0 none, 1 cubemap, 2 SSR-only world), y envmapMask (0 none, 1 texture rgb, 2 1-base alpha, 3 normal alpha), z hasDetail, w detailBlendMode (0 mod2x, 1 additive)
 	float4 g_Flags1; // @legacy ps:c4
 	// rgb linear envmap tint, w parallaxEnabled
 	float4 g_ReflectionTint; // @legacy ps:c5

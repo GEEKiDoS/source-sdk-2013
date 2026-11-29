@@ -236,7 +236,7 @@ struct PBRState
 {
 	bool model, layered, hasBase, hasBase2, hasBump, ssBump, hasBump2, hasBumpMask, hasBlendModulate, hasMrao, hasSpecular, hasEnvmap, maskedBlending;
 	bool hasDetail, detailAdditive, hasEmission, hasSelfIllumMask, hasThickness, alphaTested, fullyOpaque, lightingOnly, vertexColor, noDiffuseBump;
-	bool fallbackEnvmap; // legacy brush adapter's local cube, not authored gloss
+	bool ssrOnly; // unbound opaque legacy brush: SSR hits contribute, misses add nothing
 	int envmapMask;		// 0 none, 1 $envmapmask, 2 base alpha, 3 normal map alpha
 	int emissionMode;	// 0 none, 1 $selfillum (base alpha), 2 $emissiontexture
 	int phong;			// bit 0 legacy phong, bit 1 $phongexponenttexture, bit 2 phong mask in base alpha
@@ -266,8 +266,6 @@ PBRState Evaluate( CBaseVSShaderDX12 *pShader, IMaterialVar **params, const PBR_
 	s.hasSpecular = ( v.specularWorkflow || v.dynamicSpecularWorkflow ) && IsTextureSet( v.specularTexture, params );
 	// A sphere map is a 2D texture; the shaders only sample cubemaps.
 	s.hasEnvmap = IsTextureSet( v.envmap, params ) && !IS_FLAG_SET( MATERIAL_VAR_ENVMAPSPHERE );
-	s.fallbackEnvmap = !s.hasEnvmap && IsTextureSet( v.worldFallbackEnvmap, params );
-	s.hasEnvmap = s.hasEnvmap || s.fallbackEnvmap;
 	// A model's triplanar $seamless_detail has no UV carrier in pbr_model_*: that layer is skipped.
 	s.hasDetail = IsTextureSet( v.detail, params ) && GetIntParam( v.detailBlendMode, params ) != 12 && !( s.model && IsBoolSet( v.seamlessDetail, params ) );
 	// $bumpmask (static mask normal over two scrolling ones) excludes the layers the legacy helper excludes it from.
@@ -300,7 +298,7 @@ PBRState Evaluate( CBaseVSShaderDX12 *pShader, IMaterialVar **params, const PBR_
 	// Some retail model VMTs spell their reflection-strength parameter
 	// $basemapalphaenvmapmask. Unlike a roughness input it attenuates the cubemap.
 	const bool baseMapAlphaEnvmapMask = s.hasBase && IsBoolSet( v.baseMapAlphaEnvmapMask, params );
-	if ( s.hasEnvmap && !s.fallbackEnvmap )
+	if ( s.hasEnvmap )
 	{
 		if ( s.hasBump && IS_FLAG_SET( MATERIAL_VAR_NORMALMAPALPHAENVMAPMASK ) )
 			s.envmapMask = 3;
@@ -338,6 +336,9 @@ PBRState Evaluate( CBaseVSShaderDX12 *pShader, IMaterialVar **params, const PBR_
 	s.blendTexture = IsBoolSet( v.blendTintByBaseAlpha, params ) ? -1 : ( s.hasBase ? v.base : v.envmapMask );
 	s.blendType = pShader->EvaluateBlendRequirements( s.blendTexture, s.hasBase );
 	s.fullyOpaque = s.blendType != BT_BLENDADD && s.blendType != BT_BLEND && !s.alphaTested;
+	s.ssrOnly = !s.model && v.legacyEnvmapAuthored != -1 && s.fullyOpaque && !params[v.envmap]->IsDefined() &&
+		GetIntParam( v.localEnvmap, params, 0 ) != 0 && g_pConfig->UseSpecular() && g_pConfig->bShowSpecular &&
+		!s.lightingOnly && !( params[FLAGS]->GetIntValue() & ( MATERIAL_VAR_ENVMAPSPHERE | MATERIAL_VAR_DECAL | MATERIAL_VAR_ADDITIVE ) );
 	return s;
 }
 
@@ -379,7 +380,7 @@ void Snapshot( CBaseVSShaderDX12 *pShader, IMaterialVar **params, IShaderShadow 
 		enable( sm.lightmap, hdrNone );
 	if ( s.hasBump )
 		enable( sm.bump, false );
-	if ( s.hasEnvmap && ( !s.fallbackEnvmap || s.blendType == BT_NONE ) )
+	if ( s.hasEnvmap )
 	{
 		enable( sm.envmap, hdrNone );
 		if ( s.model && lightPass != 2 )
@@ -539,7 +540,8 @@ void StageMaterial( CPBRContext &ctx, CBaseVSShaderDX12 *pShader, IMaterialVar *
 	ps[3][2] = s.hasSpecular ? 1.0f : 0.0f;
 	ps[3][3] = float( s.emissionMode );
 
-	ps[4][0] = s.hasEnvmap ? 1.0f : 0.0f;
+	// c4.x is shared with the backend's SSR write mask: 0 none, 1 cubemap, 2 SSR-only world.
+	ps[4][0] = s.hasEnvmap ? 1.0f : ( s.ssrOnly ? 2.0f : 0.0f );
 	ps[4][1] = float( s.envmapMask );
 	ps[4][2] = s.hasDetail ? 1.0f : 0.0f;
 	ps[4][3] = s.detailAdditive ? 1.0f : 0.0f;
@@ -547,6 +549,8 @@ void StageMaterial( CPBRContext &ctx, CBaseVSShaderDX12 *pShader, IMaterialVar *
 	// c5: envmap tint, w = parallax. Reflections are off exactly where the legacy helpers turn them off.
 	if ( s.hasEnvmap && g_pConfig->bShowSpecular && !s.lightingOnly )
 		LinearColor( params, v.envmapTint, 1.0f, ps[5] );
+	else if ( s.ssrOnly )
+		ps[5][0] = ps[5][1] = ps[5][2] = 1.0f;
 	// The parallax box is three vec4 rows the engine zero-initializes: an all-zero box is no box.
 	if ( s.hasEnvmap )
 	{
@@ -720,7 +724,7 @@ void StageMaterial( CPBRContext &ctx, CBaseVSShaderDX12 *pShader, IMaterialVar *
 	ctx.m_bModel = s.model;
 	ctx.m_nBlendTexture = s.blendTexture;
 	ctx.m_bBlendIsBase = s.hasBase;
-	ctx.m_nEnvmap = s.hasEnvmap ? ( s.fallbackEnvmap ? v.worldFallbackEnvmap : v.envmap ) : -1;
+	ctx.m_nEnvmap = s.hasEnvmap ? v.envmap : -1;
 	ctx.m_bBump = s.hasBump;
 	ctx.m_bAmbientOnly = IsBoolSet( v.ambientOnly, params );
 	ctx.m_bAllowDiffuseModulation = allowDiffuseModulation;
@@ -751,7 +755,7 @@ void StageMaterial( CPBRContext &ctx, CBaseVSShaderDX12 *pShader, IMaterialVar *
 	if ( s.hasBase )
 		cmds.BindTexture( pShader, sampler( sm.base ), v.base, v.baseFrame );
 	else
-		cmds.BindStandardTexture( sampler( sm.base ), s.hasEnvmap && !s.fallbackEnvmap ? TEXTURE_BLACK : TEXTURE_WHITE );
+		cmds.BindStandardTexture( sampler( sm.base ), s.hasEnvmap ? TEXTURE_BLACK : TEXTURE_WHITE );
 	if ( !s.model )
 		cmds.BindStandardTexture( sampler( sm.lightmap ), TEXTURE_LIGHTMAP );
 	if ( s.hasBump )
@@ -1090,14 +1094,6 @@ void InitPBR( CBaseVSShaderDX12 *pShader, IMaterialVar **params, const PBR_Vars_
 	load( v.detail, DetailSRGB( params, v ) ? TEXTUREFLAGS_SRGB : 0 );
 	if ( IS_PARAM_DEFINED( v.envmap ) && !params[v.envmap]->IsTexture() && !IS_FLAG_SET( MATERIAL_VAR_ENVMAPSPHERE ) )
 		pShader->LoadCubeMap( v.envmap, g_pHardwareConfig->GetHDRType() == HDR_TYPE_NONE ? TEXTUREFLAGS_SRGB : 0 );
-	// Legacy brush init discards unpatched "env_cubemap" and leaves missing $envmap unset. Retain the
-	// engine's local cube in a PBR-only slot so the legacy draw and BSP-patched cubemaps stay unchanged.
-	if ( v.worldFallbackEnvmap != -1 && !params[v.envmap]->IsDefined() && GetIntParam( v.localEnvmap, params, 0 ) != 0 &&
-		g_pConfig->UseSpecular() && ( params[FLAGS]->GetIntValue() & ( MATERIAL_VAR_ENVMAPSPHERE | MATERIAL_VAR_DECAL | MATERIAL_VAR_ADDITIVE ) ) == 0 )
-	{
-		params[v.worldFallbackEnvmap]->SetStringValue( "env_cubemap" );
-		pShader->LoadCubeMap( v.worldFallbackEnvmap, g_pHardwareConfig->GetHDRType() == HDR_TYPE_NONE ? TEXTUREFLAGS_SRGB : 0 );
-	}
 	load( v.envmapMask );
 	load( v.mrao );
 	load( v.specularTexture, TEXTUREFLAGS_SRGB );
@@ -1232,8 +1228,7 @@ void DrawPBR( CBaseVSShaderDX12 *pShader, IMaterialVar **params, IShaderDynamicA
 		DynamicCmdsOut.SetPixelShaderConstant( kPbrNMSRegister, nms, 1 );
 		const PBRSamplers &sm = pContextData->m_bModel ? kModelSamplers : kWorldSamplers;
 		const int envmap = pContextData->m_nEnvmap;
-		const bool skipFallback = blended && envmap != -1 && envmap == v.worldFallbackEnvmap;
-		if ( envmap != -1 && !skipFallback )
+		if ( envmap != -1 )
 			DynamicCmdsOut.BindTexture( pShader, Sampler_t( sm.envmap ), envmap, v.envmapFrame );
 
 		const bool bWaterFog = pShaderAPI->GetSceneFogMode() == MATERIAL_FOG_LINEAR_BELOW_FOG_Z;
@@ -1381,8 +1376,8 @@ void DrawPBR( CBaseVSShaderDX12 *pShader, IMaterialVar **params, IShaderDynamicA
 		}
 		DynamicCmdsOut.End();
 		pContextData->ApplyMaterial( pShaderAPI );
-		// Modulation can make an opaque brush translucent without changing its staged material.
-		if ( skipFallback )
+		// Per-draw modulation can make an otherwise opaque SSR-only brush translucent.
+		if ( blended && pContextData->m_StaticPixel[4][0] == 2.0f )
 		{
 			const float *staged = pContextData->m_StaticPixel[4];
 			const float flags[4] = { 0.0f, staged[1], staged[2], staged[3] };
