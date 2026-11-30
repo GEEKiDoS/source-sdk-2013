@@ -173,13 +173,16 @@ instead of the queue-toggle estimate for CPU timing.
 ```bash
 export L4D2_JOB_ROOT=C:/l4d2_scratch/Rewrite/AllocCounter
 py -3.12 -B C:/l4d2_work/tools/gpurun.py --quiet-cpu --deploy C:/l4d2_wt/AllocCounter -- \
-  py -3.12 -B scripts/rewrite/profile_demo.py --alloc-count alloc4_reference 4 -- \
+  py -3.12 -B scripts/rewrite/profile_demo.py --alloc-count alloc4_baseline 4 -- \
     -stockmaterialsystem -stockstudiorender
 ```
 
 At four resident lights with stock materialsystem/studiorender and `mat_queue_mode -1`, the timed window
-recorded **363.51 requests/frame** (134 min, 1,421 max; 54,527 requests over 150 interior frames).
-The pilot's `alloc4_reference/window.log` contains the timed blocks, all on recorder TID 5444. Its explicit
-recent-frame report sampled 704 requests from `shaderapidx12.dll` and 2 from `studiorender.dll`.
-The game subsequently returned `0xC0000409` on quit; the allocation data came from the completed window,
-before shutdown.
+recorded **343.45 requests/frame** (131 min, 1,045 max; 51,517 requests over 150 interior frames).
+The recording owner was TID 15128, distinct from main TID 16680. The explicit recent-frame report
+sampled 685 requests in `shaderapidx12.dll` and 3 in `studiorender.dll`.
+
+The `mat_queue_mode 0` check counted on main TID 17284 (1,351.94 requests/frame). It includes
+main-thread work that the queued run excludes, so it is not a like-for-like allocation target.
+Both runs confirmed the disabled report and exited cleanly, including a quit after re-enabling
+the counter in immediate mode. Raw results: `alloc4_baseline/` and `alloc4_mode0_lifetime/`.
