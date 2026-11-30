@@ -22,6 +22,9 @@ PACKET_ENDS = (2575057, 2661334)
 MARKERS = ('REWRITE_DEMO_START', 'REWRITE_DEMO_END')
 STATS_FRAMES = 30
 GPU_TIME = re.compile(rb'ShaderAPIDX12 GPU frame time: ([.\d]+) ms \((\d+) frames\)')
+ALLOC_COUNTS = re.compile(
+	rb'ShaderAPIDX12 render alloc/frame: min (\d+) avg [.\d]+ max (\d+) total (\d+) \((\d+) frames\) tid (\d+)'
+)
 USER32 = ctypes.WinDLL('user32')
 USER32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
 USER32.GetWindowThreadProcessId.restype = wintypes.DWORD
@@ -92,7 +95,7 @@ def render_thread(game, process, main_tid, busy):
 	return render_tid, {'queued_cpu_seconds': queued[render_tid], 'immediate_cpu_seconds': immediate.get(render_tid, 0)}
 
 
-def measure(label, config, extra):
+def measure(label, config, extra, count_allocations):
 	digest = sha256(DEMO_PATH)
 	if digest != DEMO:
 		raise RuntimeError(f'wrong fixture: {DEMO_PATH} SHA-256 {digest}, expected {DEMO}')
@@ -113,6 +116,10 @@ def measure(label, config, extra):
 		ask(game, 'playdemo rewrite_window', 'DX12 level loading finished:', 60)
 		game.settle(2)
 		ask(game, 'demo_gototick 14980', rf'\b{MARKERS[0]}\b', 60)
+		if count_allocations:
+			debug_controls = {'sv_cheats': 1, 'mat_dx12_alloc_count': 1}
+			set_cvars(game, debug_controls)
+			controls.update(debug_controls)
 		check_cvars(game, controls)
 		game.settle(3)
 		process = psutil.Process(game.r.procs['game'].pid)
@@ -120,7 +127,26 @@ def measure(label, config, extra):
 		main_tid = USER32.GetWindowThreadProcessId(window, None)
 		start, stop, busy, stats = watch_window(game, process)
 		ask(game, 'r_shadowmap_stats; echo REWRITE_STATS_END', r'\bREWRITE_STATS_END\b')
-		worker, calibration = render_thread(game, process, main_tid, busy)
+		allocations = None
+		if count_allocations:
+			blocks = [tuple(map(int, row)) for row in ALLOC_COUNTS.findall(stats)[1:-1]]
+			owners = {tid for _, _, _, _, tid in blocks}
+			if len(owners) != 1 or 0 in owners:
+				raise RuntimeError('expected allocation samples from one recording thread across the timed window')
+			worker = owners.pop()
+			total = sum(requests for _, _, requests, _, _ in blocks)
+			frames = sum(n for _, _, _, n, _ in blocks)
+			allocations = {
+				'min': min(low for low, _, _, _, _ in blocks), 'max': max(high for _, high, _, _, _ in blocks),
+				'avg': total / frames, 'total': total, 'frames': frames, 'tid': worker,
+			}
+			ask(game, 'mat_dx12_alloc_stats', 'ShaderAPIDX12 render alloc report:')
+			set_cvars(game, {'mat_dx12_alloc_count': 0})
+			game.settle(1)
+			ask(game, 'mat_dx12_alloc_stats', 'render allocation counting is inactive')
+			calibration = {'source': 'dx12-recording-owner'}
+		else:
+			worker, calibration = render_thread(game, process, main_tid, busy)
 		binaries = identity(game)
 		game.quit()
 	finally:
@@ -141,6 +167,7 @@ def measure(label, config, extra):
 		'frame_ms': sum(intervals) / len(intervals), 'main_tid': main_tid, 'render_tid': worker,
 		'main_cpu_ms': busy[main_tid] * 1000 / n, 'render_cpu_ms': busy[worker] * 1000 / n,
 		'gpu_frames': gpu_frames, 'gpu_ms': sum(ms * count for ms, count in gpu) / gpu_frames,
+		'render_allocations': allocations,
 		'thread_cpu_seconds': dict(Counter(busy).most_common()), 'render_tid_check': calibration,
 		'cvars': controls, 'binaries': binaries,
 	}
@@ -150,12 +177,13 @@ def measure(label, config, extra):
 
 def main():
 	parser = argparse.ArgumentParser(description=__doc__)
+	parser.add_argument('--alloc-count', action='store_true', help='count tier0 requests on the recording owner')
 	parser.add_argument('label')
 	parser.add_argument('config', choices=('4', '16', 'off'))
 	parser.add_argument('launch_args', nargs=argparse.REMAINDER)
 	args = parser.parse_args()
 	extra = args.launch_args[1:] if args.launch_args[:1] == ['--'] else args.launch_args
-	measure(args.label, args.config, extra)
+	measure(args.label, args.config, extra, args.alloc_count)
 
 
 if __name__ == '__main__':

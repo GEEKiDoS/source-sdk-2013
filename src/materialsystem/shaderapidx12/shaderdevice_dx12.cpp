@@ -6,6 +6,7 @@
 
 #include "shaderdevice_dx12.h"
 #include "shaderapi_dx12.h"
+#include "render_alloc_stats_dx12.h"
 #include "hardwareconfig_dx12.h"
 #include "resources_dx12.h"
 #include "shader_translate_dx12.h"
@@ -3389,7 +3390,10 @@ bool CShaderDeviceDX12::ConsumeGpuTime( double &flAverageMs, uint32_t &nFrames )
 void CShaderDeviceDX12::Present()
 {
 	ZoneNamedN( ___tracy_scoped_zone, "DX12 Present", DX12_ZONES_ACTIVE );
-	if ( !IsRecordingOwner() || !m_pCurrentView || !CommandList() )
+	if ( !IsRecordingOwner() )
+		return;
+	FinishRenderAllocFrame();
+	if ( !m_pCurrentView || !CommandList() )
 		return;
 	const bool mapReport = s_bMapMemoryReportRequested.exchange( false, std::memory_order_acq_rel );
 	const bool detailedReport = s_bMemoryReportRequested.exchange( false, std::memory_order_acq_rel );
@@ -3705,6 +3709,7 @@ void CShaderDeviceDX12::ReleaseRecordingOwnership()
 		Warning( "ShaderAPIDX12: release recording owner from wrong thread\n" );
 		return;
 	}
+	CancelRenderAllocFrame();
 	FlushSubmissions();
 	if ( m_bRecording )
 		Submit( true );
@@ -4335,6 +4340,7 @@ void CShaderDeviceMgrDX12::Shutdown()
 	if ( TracyIsStarted )
 		tracy::ShutdownProfiler();
 #endif
+	ShutdownRenderAllocStats();
 }
 
 //-----------------------------------------------------------------------------
