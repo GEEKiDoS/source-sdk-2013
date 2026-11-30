@@ -4,6 +4,7 @@
 #include "../materialsystem_global.h"
 #include "materialsystem/imaterialvar.h"
 #include "materialsystem/itexture.h"
+#include "materialsystem/ishadersystem_declarations.h"
 #include <algorithm>
 
 namespace shaderapidx12
