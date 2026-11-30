@@ -69,10 +69,11 @@ void DrawPropGroup( IMatRenderContext &ctx, const CStudioPacket &draw, int submo
 	{
 		const auto &strip = pStrips[firstStrip];
 		pColors = PropColors( draw, strip );
+		const bool hasColor = pColors && pColors->m_pMesh;
 		IMaterial *pSource = draw.m_List.Material( strip.m_MaterialSlot );
 		if ( !pSource->HasProxy() && !pSource->NeedsSoftwareSkinning() &&
-			( ( pColors && pColors->m_pMesh ) || !pSource->NeedsSoftwareLighting() ) &&
-			( !pColors || strip.m_OriginalColorLayout ) )
+			( hasColor || !pSource->NeedsSoftwareLighting() ) &&
+			( !hasColor || ( strip.m_OriginalColorLayout && strip.m_VertexRemap.m_Count <= pColors->m_VertexCount ) ) )
 		{
 			pSource->AlphaModulate( draw.m_State.m_Alpha );
 			pSource->ColorModulate( draw.m_State.m_Color.x, draw.m_State.m_Color.y, draw.m_State.m_Color.z );
