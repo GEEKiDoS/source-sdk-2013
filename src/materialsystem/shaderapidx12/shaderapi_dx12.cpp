@@ -5,6 +5,7 @@
 //=============================================================================//
 
 #include "shaderapi_dx12.h"
+#include "render_alloc_stats_dx12.h"
 #include "hitch_stats_dx12.h"
 #include "shader_reflect_dx12.h"
 #include "shadershadow_dx12.h"
@@ -6614,6 +6615,8 @@ void CShaderAPIDX12::FlushHardware()
 
 void CShaderAPIDX12::BeginFrame()
 {
+	if ( m_pDevice && m_pDevice->IsRecordingOwner() )
+		BeginRenderAllocFrame();
 	++m_nFrameCounter;
 	ZoneNamedN( ___tracy_scoped_zone, "DX12 BeginFrame", DX12_ZONES_ACTIVE );
 	ReleaseIdleSSRResources();
@@ -6694,6 +6697,8 @@ void CShaderAPIDX12::EndFrame()
 		}
 		if ( s_bStatsEnabled && ++m_nDrawStatsFrames >= s_nStatsFrames )
 		{
+			if ( m_pDevice && m_pDevice->IsRecordingOwner() )
+				PrintRenderAllocStats( m_nDrawStatsFrames );
 			const CPipelineCacheDX12::StatsDX12 &p = m_Pipeline.Stats();
 			const auto binds = [this]( CCommandRecorderDX12::BindCounter c ) { return m_pDevice ? m_pDevice->TakeBindCount( c ) : 0; };
 			const double n = static_cast<double>( m_nDrawStatsFrames );
