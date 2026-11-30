@@ -141,6 +141,13 @@ void CShaderAPIDX12::CaptureShadowCaster( uint64 meshToken, const CMeshDX12 *mes
 		stream0.format, firstIndex, indexCount, m_hActiveSnapshotId, vsDynamicIndex, {}
 	};
 	const float *transforms = m_VsFloat[VERTEX_SHADER_MODEL];
+	float saved[kCasterPaletteFloats];
+	if ( m_CasterBatch.instanceCount == kCasterInstances || m_CasterBatch.groupCount == kCasterGroups )
+	{
+		// A capacity flush can execute DepthWrite and change the API's model transform registers.
+		memcpy( saved, transforms, rows * 12 * sizeof( float ) );
+		transforms = saved;
+	}
 	AddShadowCasterInstance( draw, transforms, rows * 12 );
 	RecordTaggedCasterDraw( draw, transforms, rows * 12 );
 }
@@ -310,6 +317,8 @@ void CShaderAPIDX12::ClearStudioCasters()
 	ClearCasterBatch();
 	m_CasterBatch.active = false;
 	ClearTaggedCasters();
+	if ( m_pDevice )
+		m_pDevice->Lighting().ResetShadowCasterReplay();
 }
 
 void CShaderAPIDX12::ClearCasterBatch()

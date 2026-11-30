@@ -67,10 +67,10 @@ public:
 	void BeginShadowCasterBatch() override;
 	void SetShadowCasterSkyClipExempt( bool exempt ) override;
 	void EndShadowCasterBatch() override;
-	void BeginShadowCasterCapture( uint64 key, uint64 signature, int frame ) override;
+	void BeginShadowCasterCapture( uint64 key, int frame ) override;
 	void EndShadowCasterCapture() override;
 	void ReplayShadowCaster( uint64 key ) override;
-	int ShadowCasterReplayState( uint64 signature ) override;
+	int ShadowCasterReplayState( uint64 key, int frame ) override;
 	void ResetShadowCasterReplay() override;
 	void DrainShadowQueueIfNeeded( IMatRenderContext *context ) override;
 	void CopyShadowDepthRect( DX12ShadowTarget_t dst, DX12ShadowTarget_t src, int dstX, int dstY, int srcX, int srcY, int width, int height ) override;
@@ -137,6 +137,9 @@ public:
 	bool PrepareVolumetricDraw( CPipelineCacheDX12::BindingInputDX12 &input );
 	void EndVolumetrics();
 private:
+	enum class CasterControl : unsigned char { Begin, End, Replay, SkyClip, SkyExempt };
+	void SubmitCasterControl( CasterControl op, uint64 key, int frame );
+	void ExecuteCasterControl( CasterControl op, uint64 key, int frame );
 	LightingPacketDX12 *Packet( int operation );
 	void Enqueue( LightingPacketDX12 *packet );
 	bool PrepareViewTables( LightingViewStateDX12 &scope, bool receiverVisibility, bool cheapAuxiliary, CPipelineCacheDX12::BindingInputDX12 &input );
