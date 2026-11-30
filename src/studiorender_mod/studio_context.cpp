@@ -81,7 +81,8 @@ public:
 	void GetPerfStats( DrawModelResults_t *pResults, const DrawModelInfo_t &info, CUtlBuffer *pSpew ) const override;
 	void GetTriangles( const DrawModelInfo_t &info, matrix3x4_t *pBones, GetTriangles_Output_t &out ) override;
 	int GetMaterialList( studiohdr_t *pHdr, int count, IMaterial **ppMaterials ) override;
-	int GetMaterialListFromBodyAndSkin( MDLHandle_t handle, int skin, int body, int count, IMaterial **ppMaterials ) override;
+	int GetMaterialListFromBodyAndSkin( MDLHandle_t handle, int skin, int body, int count,
+		IMaterial **ppMaterials ) override;
 	void DrawModelArray( const DrawModelInfo_t &info, int count, model_array_instance_t *pInstances,
 		int stride, int flags ) override;
 	void GetMaterialOverride( IMaterial **ppMaterial, OverrideType_t *pType ) override;
@@ -363,9 +364,21 @@ matrix3x4_t *CStudioRender::LockBoneMatrices( int count )
 void CStudioRender::UnlockBoneMatrices() {}
 
 int CStudioRender::GetNumLODs( const studiohwdata_t &hw ) const { return hw.m_NumLODs; }
-float CStudioRender::GetLODSwitchValue( const studiohwdata_t &hw, int lod ) const { return hw.m_pLODs[lod].m_SwitchPoint; }
-void CStudioRender::SetLODSwitchValue( studiohwdata_t &hw, int lod, float value ) { hw.m_pLODs[lod].m_SwitchPoint = value; }
-void CStudioRender::SetColorModulation( const float *pColor ) { m_State.m_Color.Init( pColor[0], pColor[1], pColor[2] ); }
+float CStudioRender::GetLODSwitchValue( const studiohwdata_t &hw, int lod ) const
+{
+	return hw.m_pLODs[lod].m_SwitchPoint;
+}
+
+void CStudioRender::SetLODSwitchValue( studiohwdata_t &hw, int lod, float value )
+{
+	hw.m_pLODs[lod].m_SwitchPoint = value;
+}
+
+void CStudioRender::SetColorModulation( const float *pColor )
+{
+	m_State.m_Color.Init( pColor[0], pColor[1], pColor[2] );
+}
+
 void CStudioRender::SetAlphaModulation( float alpha ) { m_State.m_Alpha = alpha; }
 
 int CStudioRender::Skin( int skin ) const { return m_State.m_Config.skin > 0 ? m_State.m_Config.skin : skin; }
@@ -663,7 +676,7 @@ void CStudioRender::DrawModelArray( const DrawModelInfo_t &info, int count, mode
 	if ( !pModel || count <= 0 )
 		return;
 	const int bones = pModel->m_InverseBinds.Count();
-	if ( count > 1 && stride < bones * static_cast<int>( sizeof( matrix3x4_t ) ) )
+	if ( stride < bones * static_cast<int>( sizeof( matrix3x4_t ) ) )
 	{
 		AssertMsg( false, "Studio array stride does not cover the model pose" );
 		return;
@@ -699,4 +712,5 @@ IStudioDrawDX12 *StudioDrawDX12() { return s_pStudioDraw; }
 } // namespace studio
 
 using studio::CStudioRender;
-EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CStudioRender, IStudioRender, STUDIO_RENDER_INTERFACE_VERSION, studio::s_StudioRender );
+EXPOSE_SINGLE_INTERFACE_GLOBALVAR(
+	CStudioRender, IStudioRender, STUDIO_RENDER_INTERFACE_VERSION, studio::s_StudioRender );

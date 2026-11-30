@@ -62,17 +62,6 @@ $Project "Client (L4D2)"
 
 		$Folder	"L4D2"
 		{
-			$File	"l4d2\studiorender_bone_limit.cpp"
-			{
-				$Configuration
-				{
-					$Compiler
-					{
-						$Create/UsePrecompiledHeader	"Not Using Precompiled Headers"
-					}
-				}
-			}
-			$File	"l4d2\studiorender_bone_limit.h"
 			$File	"l4d2\ui\basemodui\terror_basemodui.cpp"
 			$File	"l4d2\ui\basemodui\terror_basemodui.h"
 			$File	"l4d2\ui\basemodui\terror_basemodui_controls.cpp"

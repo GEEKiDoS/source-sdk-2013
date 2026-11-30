@@ -1355,7 +1355,7 @@ namespace HlightEngineBridge
 static bool InstallHooks(HMODULE stockMaterial)
 {
     const HMODULE engine = GetModuleHandleW(L"engine.dll");
-    if (!engine || !ModuleHash(engine, "adba182f610ae3ccac3e42430e23c3eefc3f5f3b6d1b7b09225ec6016c5a6"))
+    if (!engine || !ModuleHash(engine, "adba182f610ae3ccac3e42430e23c3eefc3f5f3b6b36d1b7b09225ec6016c5a6"))
     { V_strncpy(g.compatibility, "High-resolution lightmaps: unsupported engine build", sizeof(g.compatibility)); return false; }
     g.engine = reinterpret_cast<uintptr_t>(engine);
     for (const auto &hook : g_Hooks)
