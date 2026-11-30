@@ -326,13 +326,13 @@ ShaderVcsFile::~ShaderVcsFile()
 //-----------------------------------------------------------------------------
 bool ShaderVcsFile::Fail( const char *pszMessage, CUtlString &error ) const
 {
-	const char *pszStage = m_Stage == VcsStage::Vertex ? "VS" : m_Stage == VcsStage::Pixel ? "PS" : "CS";
+	const char *pszStage = kVcsStageNames[static_cast<int>( m_Stage )];
 	error = m_Path + " (" + pszStage + "): " + pszMessage;
 	return false;
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: Opens shaders/<vsh|psh|csh>/<name>.vcs, or for a vertex/pixel name without a native record
+// Purpose: Opens shaders/<stage>/<name>.vcs, or for a vertex/pixel name without a native record
 //          shaders/fxc/<name>.vcs (legacy-only logicals). Native records carry their metadata trailer.
 //-----------------------------------------------------------------------------
 bool ShaderVcsFile::Open( IFileSystem &filesystem, const char *pszName, VcsStage stage, CUtlString &error )
@@ -344,12 +344,11 @@ bool ShaderVcsFile::Open( IFileSystem &filesystem, const char *pszName, VcsStage
 		m_Stage = stage;
 		return Fail( "invalid shader name", error );
 	}
-	const char *pszDirectory = stage == VcsStage::Vertex ? "vsh/" : stage == VcsStage::Pixel ? "psh/" : "csh/";
-	const CUtlString filename = CUtlString( "shaders/" ) + pszDirectory + pszName + ".vcs";
+	const char *pszDirectory = kVcsStageDirectories[static_cast<int>( stage )];
+	const CUtlString filename = CUtlString( "shaders/" ) + pszDirectory + "/" + pszName + ".vcs";
 	const CUtlString fallback = CUtlString( "shaders/fxc/" ) + pszName + ".vcs";
 	FileHandle_t hFile = filesystem.Open( filename.Get(), "rb", "GAME" );
-	// Compute logicals are always native.
-	const bool bNative = hFile != FILESYSTEM_INVALID_HANDLE || stage == VcsStage::Compute;
+	const bool bNative = hFile != FILESYSTEM_INVALID_HANDLE || !LegacyVcsStageDX12( stage );
 	const CUtlString &selected = bNative ? filename : fallback;
 	if ( !bNative )
 		hFile = filesystem.Open( fallback.Get(), "rb", "GAME" );
@@ -376,7 +375,7 @@ bool ShaderVcsFile::Open( IFileSystem &filesystem, const char *pszName, VcsStage
 		return true;
 	if ( !m_bNativeMetadata )
 		return Fail( "native shader without ShaderCompiler3 metadata", error );
-	if ( V_strstr( pszName, "_highres_" ) && !m_bSamplerRolesReady )
+	if ( LegacyVcsStageDX12( stage ) && V_strstr( pszName, "_highres_" ) && !m_bSamplerRolesReady )
 		return Fail( "required native lightmap sampler-role metadata missing", error );
 	if ( const ComboFoldTableDX12 *fold = ComboFold() )
 		if ( V_stricmp( fold->name.Get(), pszName ) || fold->stage != stage )
@@ -396,7 +395,7 @@ bool ShaderVcsFile::Open( IFileSystem &filesystem, const char *pszName, VcsStage
 			return Fail( "declared native early-depth twin missing", error );
 	}
 	const char *highres = V_strstr( pszName, "_highres_" );
-	if ( highres && stage != VcsStage::Compute )
+	if ( highres && LegacyVcsStageDX12( stage ) )
 	{
 		char ordinary[256];
 		const char *ordinarySuffix = highres + sizeof( "_highres_" ) - 1;
@@ -406,7 +405,7 @@ bool ShaderVcsFile::Open( IFileSystem &filesystem, const char *pszName, VcsStage
 			ordinarySuffix );
 		if ( length > 0 && length < int( sizeof( ordinary ) ) )
 		{
-			const CUtlString twin = CUtlString( "shaders/" ) + pszDirectory + ordinary + ".vcs";
+			const CUtlString twin = CUtlString( "shaders/" ) + pszDirectory + "/" + ordinary + ".vcs";
 			m_bNativeCasterTwin = filesystem.FileExists( twin.Get(), "GAME" );
 		}
 	}
@@ -624,13 +623,15 @@ bool ShaderVcsFile::ParseNativeMetadata( const uint8_t *pBytes, size_t nStart, s
 		return Fail( "invalid native metadata trailer", error );
 	const uint32_t known = kVcsNativeHighresAbi | kVcsNativeSamplerRoles | kVcsNativeEarlyDepthTwin;
 	if ( ( flags & ~known ) || ( mask & ~0xffffu ) || ( mask && !( flags & kVcsNativeSamplerRoles ) ) ||
-		( m_Stage != VcsStage::Pixel && mask ) || ( m_Stage == VcsStage::Compute && ( flags & ~kVcsNativeSamplerRoles ) ) )
+	    ( m_Stage != VcsStage::Pixel && mask ) ||
+	    ( !LegacyVcsStageDX12( m_Stage ) && ( flags & ~kVcsNativeSamplerRoles ) ) )
 		return Fail( "invalid native metadata flags", error );
 	if ( foldBytes )
 	{
 		const CUtlString text( reinterpret_cast<const char *>( pBytes + nStart + 24 ), int( foldBytes ) );
 		CUtlString foldError;
-		if ( !ParseComboFoldTextDX12( text.Get(), m_ComboFold, foldError ) || m_ComboFold.Count() != 1 || m_Stage == VcsStage::Compute )
+		if ( !LegacyVcsStageDX12( m_Stage ) || !ParseComboFoldTextDX12( text.Get(), m_ComboFold, foldError ) ||
+		    m_ComboFold.Count() != 1 )
 		{
 			m_ComboFold.PurgeAndDeleteElements();
 			return Fail( foldError.Length() ? foldError.Get() : "native metadata fold table must describe exactly this shader", error );
@@ -674,10 +675,11 @@ bool ShaderVcsFile::ValidateTokens( const uint8_t *pData, size_t nSize, CUtlStri
 			const bool bDxil = !memcmp( pData + nOffset, "DXIL", 4 );
 			if ( bDxil || !memcmp( pData + nOffset, "SHDR", 4 ) || !memcmp( pData + nOffset, "SHEX", 4 ) )
 			{
-				// SM4+ version token (SHDR/SHEX) or DXIL program header: program type in bits 16-31 (0 = pixel,
-				// 1 = vertex, 5 = compute), major in bits 4-7, minor in bits 0-3; the second word is the length in DWORDs.
+				if ( !bDxil && ExtraGraphicsVcsStageDX12( m_Stage ) )
+					return Fail( "extra graphics stages require DXIL", error );
+				// The first word holds the program kind and shader model; the second is the length in DWORDs.
 				uint32_t nWords = 0;
-				const uint32_t expectedType = m_Stage == VcsStage::Vertex ? 1u : m_Stage == VcsStage::Pixel ? 0u : 5u;
+				const uint32_t expectedType = static_cast<uint32_t>( m_Stage );
 				if ( bProgram || nLength < 8 || ( nLength & 3 ) ||
 				    !U32( pData, nSize, nOffset + 8, nToken ) || !U32( pData, nSize, nOffset + 12, nWords ) ||
 				    nWords < 2 || nWords > nLength / 4 ||

@@ -1,0 +1,21 @@
+// Uses three IA control points but outputs four, so the HS output count cannot accidentally set the IA topology.
+// STATIC: "FACTOR4" "0..1"
+#include "dx12_stage_test.hlsli"
+
+StageTestPatchFactors PatchFactors( InputPatch<StageTestControlPoint, 3> controlPoints )
+{
+	StageTestPatchFactors factors;
+	const float factor = ( FACTOR4 ? 4.0f : 1.0f ) * stageConstants.x;
+	factors.edge[0] = factors.edge[1] = factors.edge[2] = factors.inside = factor;
+	return factors;
+}
+
+[domain("tri")]
+[partitioning("integer")]
+[outputtopology("triangle_cw")]
+[outputcontrolpoints(4)]
+[patchconstantfunc("PatchFactors")]
+StageTestControlPoint main( InputPatch<StageTestControlPoint, 3> controlPoints, uint id : SV_OutputControlPointID )
+{
+	return controlPoints[id % 3];
+}

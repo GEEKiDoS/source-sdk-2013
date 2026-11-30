@@ -53,7 +53,7 @@ struct ComboFold {
 	bool enabled = false;
 };
 struct Shader {
-    // logical: native name (<base>_vs51|_ps51|_cs51). legacyName: the DX9 logical of the same shader (<base>_vs20, ps20b,
+    // logical: native name (<base>_<stage>51). legacyName: the DX9 logical of the same shader (<base>_vs20, ps20b,
     // ...), i.e. the combo-ABI reference and the shaders/fxc record name. Native-only logicals (profile "native")
     // have neither legacySource nor legacyName.
     std::string source, legacySource, stage, logical, profile, generatedBase, inc, legacyInc, legacyName;
@@ -110,7 +110,7 @@ std::string stripSpace(std::string s) {
 }
 std::string baseName(const std::string &source, const std::string &stage, const std::string &profile) {
     auto base = fs::path(source).stem().string();
-    const std::regex suffix("_(vs|ps|cs)(2x|xx|20b|20|30|40|41|50|51)$", std::regex::icase);
+    const std::regex suffix("_(vs|ps|gs|hs|ds|cs)(2x|xx|20b|20|30|40|41|50|51)$", std::regex::icase);
     return std::regex_replace(base, suffix, "") + "_" + stage + profile;
 }
 std::string tokenRename(const std::string &input, const std::string &from, const std::string &to) {
@@ -1043,7 +1043,7 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
     std::vector<fs::path> manifests;
     for (const auto &entry : fs::directory_iterator(root / "manifests")) if (entry.path().extension() == ".txt") manifests.push_back(entry.path());
     std::sort(manifests.begin(), manifests.end());
-    const std::regex manifest(R"(^\s*(\S+\.fxc)\s+(vs|ps|cs)\s+(\w+)\s+(20b|20|30|native)(?:\s+(\S+))?\s*$)");
+    const std::regex manifest(R"(^\s*(\S+\.fxc)\s+(vs|ps|gs|hs|ds|cs)\s+(\w+)\s+(20b|20|30|native)(?:\s+(\S+))?\s*$)");
     for (const auto &file : manifests) {
         std::istringstream text(readText(file)); std::string line;
         while (std::getline(text, line)) {
@@ -1068,8 +1068,8 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
             shader.legacySource = m[5].matched && m[5].str() != "-" ? m[5].str() : "";
             if (shader.profile == "native" && !shader.legacySource.empty())
                 throw std::runtime_error("Native-only manifest line has a legacy source: " + line);
-            if (shader.stage == "cs" && shader.profile != "native")
-                throw std::runtime_error("Compute shaders must be native-only: " + line);
+            if (shader.stage != "vs" && shader.stage != "ps" && shader.profile != "native")
+                throw std::runtime_error("Non-VS/PS stages must be native-only: " + line);
             const auto mapIt = nativeMap.find(shader.logical + "|" + shader.stage + "|" + shader.source);
             if (mapIt == nativeMap.end()) throw std::runtime_error("No compiled artifacts for manifest line: " + line);
             shader.generatedBase = mapIt->second.first; shader.artifactRoot = mapIt->second.second;
@@ -1099,7 +1099,8 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
             lighting ? space != DX12_LIGHTING_REGISTER_SPACE :
             probeLayout(name) ? space != DX12_PROBE_REGISTER_SPACE :
             screenSpaceLayout(name) ? space != kScreenSpaceRegisterSpace :
-            name == "ShadowDepthRestoreConstants" ? space != 0 : space != 1)
+            (name == "ShadowDepthRestoreConstants" || name == "DX12ExtraStageVertexConstants") ? space != 0 :
+            space != 1)
             throw std::runtime_error("Cbuffer outside its declared register-space contract: " + name);
     }
     std::map<std::string, Block> shared;
@@ -1137,7 +1138,10 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
 		std::smatch samplerRoles;
 		if (std::regex_search(authoredText, samplerRoles, std::regex(R"(//\s*HIGHLIGHT_SAMPLERS:\s*(\d+))")))
 			sh.lightmapSamplerMask = uint32_t(std::stoul(samplerRoles[1].str()));
-		sh.highresAbi = sh.logical.find("_highres_") != std::string::npos ? 1u : 0u;
+		const auto stage = static_cast<VcsStage>(std::find(std::begin(kVcsStageNames), std::end(kVcsStageNames),
+			sh.stage) - std::begin(kVcsStageNames));
+		const bool extraGraphics = ExtraGraphicsVcsStageDX12(stage);
+		sh.highresAbi = LegacyVcsStageDX12(stage) && sh.logical.find("_highres_") != std::string::npos ? 1u : 0u;
 		sh.earlyDepthTwin = earlyDepthTwins.count(sh.logical) != 0;
 		if (sh.stage != "ps" && sh.lightmapSamplerMask)
 			throw std::runtime_error("Lightmap roles declared outside pixel stage: " + sh.logical);
@@ -1167,7 +1171,6 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
         sh.vcs = nativeVcs;
         const auto bytes = readBytes(nativeVcs);
         ShaderVcsFile vcs; CUtlString error;
-        const auto stage = sh.stage == "vs" ? VcsStage::Vertex : sh.stage == "ps" ? VcsStage::Pixel : VcsStage::Compute;
         if (!vcs.OpenBytes(bytes.data(), bytes.size(), stage, nativeVcs.string().c_str(), error)) throw std::runtime_error(error.Get());
         if (vcs.Version() != 6) throw std::runtime_error("Native compiler did not emit VCS v6: " + sh.logical);
         sh.dynamicCount = vcs.DynamicComboCount();
@@ -1189,10 +1192,14 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
                 HRESULT hr = ReflectShaderDX12(payload->tokens.Base(), payload->tokens.Count(), &reflection);
                 if (FAILED(hr)) throw std::runtime_error("Shader reflection rejected payload: " + sh.logical);
                 D3D12_SHADER_DESC desc{};
-                const unsigned expectedStage = stage == VcsStage::Vertex ? D3D12_SHVER_VERTEX_SHADER :
-                                               stage == VcsStage::Pixel ? D3D12_SHVER_PIXEL_SHADER : D3D12_SHVER_COMPUTE_SHADER;
-                if (FAILED(reflection->GetDesc(&desc)) || static_cast<unsigned>(D3D12_SHVER_GET_TYPE(desc.Version)) != expectedStage)
+                if (FAILED(reflection->GetDesc(&desc)) || D3D12_SHVER_GET_TYPE(desc.Version) != unsigned(stage))
                     throw std::runtime_error("Shader stage mismatch: " + sh.logical);
+                if (extraGraphics) {
+                    ExtraStageReflectionDX12 extra;
+                    if (!ReflectExtraStageDX12(*reflection.Get(), desc, extra))
+                        throw std::runtime_error("Invalid extra graphics stage (only b0 space0 VS floats): " + sh.logical);
+                    continue;
+                }
                 validateLightingResources(reflection.Get(), desc, stage, sh.logical);
 				validateHighresResources(reflection.Get(), desc, stage, sh);
 				validateProbePbrResources(reflection.Get(), desc, stage, sh.logical);
@@ -1280,7 +1287,7 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
                         throw std::runtime_error("Legacy runtime skip mismatch: " + sh.logical);
             }
         }
-        if (sh.stage != "cs") {
+        if (LegacyVcsStageDX12(stage)) {
             for (const auto &[name, block] : sh.blocks) {
                 // Backend-owned space-2/3/4/6 and restore blocks never become material writers/aliases or generated headers.
                 if (block.space != 1) continue;
@@ -1291,8 +1298,8 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
             }
         }
         std::string inc = tokenRename(sh.inc, sh.generatedBase, sh.logical);
-        if (sh.stage == "cs") {
-            // Compute constants are copied raw by IShaderAPIDX12Compute; retain only the combo index classes.
+        if (!LegacyVcsStageDX12(stage)) {
+            // These stages do not use BaseVSShaderDX12's generated legacy-register bridge.
             output["inc/" + sh.logical + ".inc"] = inc;
         } else {
             // <logical>_Block names the shader's material block type. Constructing <logical>_Dynamic_Index (every
@@ -1322,7 +1329,7 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
         const auto detail = describe(sh);
         output["meta/" + sh.logical + ".txt"] = detail;
         report << detail;
-        const char *directory = sh.stage == "vs" ? "vsh" : sh.stage == "ps" ? "psh" : "csh";
+        const char *directory = kVcsStageDirectories[static_cast<int>(stage)];
         publish.push_back({nativeVcs, game / "shaders" / directory / (sh.logical + ".vcs"), nativeMetadata(sh)});
     }
 	// A declaration grants backend early-depth admission; publish it only with an

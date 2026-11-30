@@ -145,7 +145,7 @@ public:
 	{
 		ID3D12RootSignature *root;
 		ID3D12DescriptorHeap *heaps[2];
-		uint64_t used, tables, srvs, uavs, values[36];
+		uint64_t used, tables, srvs, uavs, values[38];
 		void Set( unsigned slot, uint64_t value ) { used |= uint64_t( 1 ) << slot; values[slot] = value; }
 	};
 	DrawBindings &CaptureBindings()
