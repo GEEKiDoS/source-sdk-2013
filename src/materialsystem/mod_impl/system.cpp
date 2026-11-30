@@ -33,7 +33,6 @@ IMaterialSystem *materials = nullptr;
 IMaterialSystemHardwareConfig *g_pMaterialSystemHardwareConfig = nullptr;
 
 // Remove each guard and its missing-package link bodies when the real package lands.
-#define STAGE4_MISSING_MATERIALS
 #define STAGE4_MISSING_LIGHTMAPS
 #define STAGE4_MISSING_CONTEXTS
 #define STAGE4_MISSING_QUEUE
@@ -824,17 +823,6 @@ bool CMaterialSystem::SetMode( void *window, const MaterialSystem_Config_t &conf
 	}
 	s_ModeFactory = factory;
 
-#if defined( STAGE4_MISSING_MATERIALS )
-	int width, height;
-	g_pShaderDevice->GetBackBufferDimensions( width, height );
-	char text[192];
-	V_snprintf(
-	    text, sizeof( text ),
-	    "native DX12 device ready: adapter %d, %dx%d; stopping before material initialization (package 2 absent)",
-	    s_Adapter, width, height );
-	TraceOwnedBoot( text );
-	return false;
-#else
 	HardwareCaps().SetHDREnabled( g_config.HDREnabled() );
 	WriteConfig( g_config );
 	ApplyGamma();
@@ -842,7 +830,6 @@ bool CMaterialSystem::SetMode( void *window, const MaterialSystem_Config_t &conf
 		return false;
 	RestoreShaderObjects( factory, 0 );
 	return true;
-#endif
 }
 
 bool CMaterialSystem::SupportsMSAAMode( int mode )
@@ -1335,119 +1322,6 @@ namespace
 }
 } // namespace
 
-#if defined( STAGE4_MISSING_MATERIALS )
-void CMaterialSystem::DebugPrintUsedMaterials( const char *, bool )
-{
-	MissingPackage( "DebugPrintUsedMaterials" );
-}
-
-void CMaterialSystem::ToggleSuppressMaterial( char const * )
-{
-	MissingPackage( "ToggleSuppressMaterial" );
-}
-
-void CMaterialSystem::ToggleDebugMaterial( char const * )
-{
-	MissingPackage( "ToggleDebugMaterial" );
-}
-
-void CMaterialSystem::UncacheAllMaterials()
-{
-	MissingPackage( "UncacheAllMaterials" );
-}
-
-void CMaterialSystem::UncacheUnusedMaterials( bool )
-{
-	MissingPackage( "UncacheUnusedMaterials" );
-}
-
-void CMaterialSystem::CacheUsedMaterials()
-{
-	MissingPackage( "CacheUsedMaterials" );
-}
-
-void CMaterialSystem::ReloadMaterials( const char * )
-{
-	MissingPackage( "ReloadMaterials" );
-}
-
-IMaterial *CMaterialSystem::CreateMaterial( const char *, KeyValues * )
-{
-	MissingPackage( "CreateMaterial" );
-}
-
-IMaterial *CMaterialSystem::FindMaterial( char const *, const char *, bool, const char * )
-{
-	MissingPackage( "FindMaterial" );
-}
-
-bool CMaterialSystem::IsMaterialLoaded( char const * )
-{
-	MissingPackage( "IsMaterialLoaded" );
-}
-
-MaterialHandle_t CMaterialSystem::FirstMaterial() const
-{
-	MissingPackage( "FirstMaterial" );
-}
-
-MaterialHandle_t CMaterialSystem::NextMaterial( MaterialHandle_t ) const
-{
-	MissingPackage( "NextMaterial" );
-}
-
-MaterialHandle_t CMaterialSystem::InvalidMaterial() const
-{
-	MissingPackage( "InvalidMaterial" );
-}
-
-IMaterial *CMaterialSystem::GetMaterial( MaterialHandle_t ) const
-{
-	MissingPackage( "GetMaterial" );
-}
-
-int CMaterialSystem::GetNumMaterials() const
-{
-	MissingPackage( "GetNumMaterials" );
-}
-
-IMaterial *CMaterialSystem::FindProceduralMaterial( const char *, const char *, KeyValues * )
-{
-	MissingPackage( "FindProceduralMaterial" );
-}
-
-IMaterial *CMaterialSystem::FindMaterialEx( char const *, const char *, int, bool, const char * )
-{
-	MissingPackage( "FindMaterialEx" );
-}
-
-bool InitMaterials()
-{
-	MissingPackage( "InitMaterials" );
-}
-
-void ShutdownMaterials()
-{
-	MissingPackage( "ShutdownMaterials" );
-}
-
-void RecomputeMaterialSnapshots()
-{
-	MissingPackage( "RecomputeMaterialSnapshots" );
-}
-
-void RebindMaterialProxies()
-{
-	MissingPackage( "RebindMaterialProxies" );
-}
-
-void ReloadMaterialFiles( IFileList & )
-{
-	MissingPackage( "ReloadMaterialFiles" );
-}
-
-#endif
-
 #if defined( STAGE4_MISSING_LIGHTMAPS )
 void CMaterialSystem::BeginLightmapAllocation()
 {
@@ -1641,6 +1515,16 @@ void *AppendPacket( CFrameSlot &, PacketTag, size_t )
 FrameSpan CopyFrameBytes( CFrameSlot &, const void *, size_t, size_t )
 {
 	MissingPackage( "CopyFrameBytes" );
+}
+
+void RetainPacketMaterial( CFrameSlot &, IMaterial * )
+{
+	MissingPackage( "RetainPacketMaterial" );
+}
+
+void RetainPacketTexture( CFrameSlot &, ITexture * )
+{
+	MissingPackage( "RetainPacketTexture" );
 }
 
 void DrainQueuedPrefix()
