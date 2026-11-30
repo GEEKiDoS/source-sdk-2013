@@ -13,10 +13,9 @@
 #include "tier1/convar.h"
 #include <cstring>
 
-extern ConVar r_dx12_prop_autolod, r_dx12_prop_autolod_alphatest;
-
 namespace shaderapidx12
 {
+float NativePropLodError( bool alphaTested );
 void RecordNativePropLod( bool depth, unsigned authored, unsigned drawn );
 
 namespace
@@ -88,9 +87,8 @@ bool CShaderAPIDX12::SubmitPropRange( const CStudioPropRange &range, const CStud
 	}
 
 	const bool alpha = material.IsAlphaTested();
-	const float maxError = r_dx12_prop_autolod.GetFloat();
-	const auto *pLod = maxError > 0.f && ( !alpha || r_dx12_prop_autolod_alphatest.GetBool() ) ?
-		FindPropLod( mesh, range.m_FirstIndex, range.m_IndexCount, alpha ) : nullptr;
+	const float maxError = NativePropLodError( alpha );
+	const auto *pLod = maxError > 0.f ? FindPropLod( mesh, range.m_FirstIndex, range.m_IndexCount, alpha ) : nullptr;
 	CMatRenderContextPtr ctx( g_pMaterialSystem );
 	static unsigned lightmapToken;
 	if ( IMaterialVar *pVar = material.FindVarFast( "$lightmap", &lightmapToken ) )
