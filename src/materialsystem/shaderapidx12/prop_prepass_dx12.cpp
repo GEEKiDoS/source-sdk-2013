@@ -102,8 +102,12 @@ bool CShaderAPIDX12::SubmitPropRange( const CStudioPropRange &range, const CStud
 
 	// DrawPBR selects its single/split pass sequence from the representative's distance. Do not share a
 	// material execution with an instance on the other side of that threshold, even in a depth prepass.
-	static ConVarRef splitDistance( "r_pbr_light_passes_distance", true );
-	const float split = count > 1 ? splitDistance.GetFloat() : 0.f;
+	float split = 0.f;
+	if ( count > 1 )
+	{
+		static ConVarRef splitDistance( "r_pbr_light_passes_distance", true );
+		split = splitDistance.GetFloat();
+	}
 	const float splitSquared = split * split;
 	Vector eye;
 	if ( split > 0.f )
@@ -171,9 +175,9 @@ bool CShaderAPIDX12::RenderPropPass( CMeshDX12 &mesh )
 	if ( static_cast<IMesh *>( &mesh ) != draw.range.m_pMesh )
 		return false;
 
-	static const auto modelVS = InternShaderNameDX12( "pbr_model_vs51" );
-	static const auto modelPS = InternShaderNameDX12( "pbr_model_ps51" );
-	if ( m_ActiveSnapshot.vertexShaderName != modelVS || m_ActiveSnapshot.pixelShaderName != modelPS )
+	constexpr const char *kModelVS = "pbr_model_vs51";
+	if ( V_strcmp( m_ActiveSnapshot.vertexShaderName.c_str(), kModelVS ) ||
+		V_strcmp( m_ActiveSnapshot.pixelShaderName.c_str(), "pbr_model_ps51" ) )
 		return true; // The public fallback will run the adapter in order.
 	draw.consumed = true;
 
@@ -198,7 +202,7 @@ bool CShaderAPIDX12::RenderPropPass( CMeshDX12 &mesh )
 	const int vertexIndex = m_nVertexShaderIndex;
 	const ShaderRecordDX12 *pInstanced = nullptr;
 	if ( depth && draw.count > 1 && !( vertexIndex & 6 ) )
-		pInstanced = ResolveNamedShader( modelVS.c_str(), false, m_ActiveSnapshot.staticVertexIndex,
+		pInstanced = ResolveNamedShader( kModelVS, false, m_ActiveSnapshot.staticVertexIndex,
 			vertexIndex | dx12native::kPbrModelVsInstanced );
 
 	// The callback runs inside the material dispatcher. The eye, wind, time and lighting rows have just been
@@ -249,6 +253,7 @@ bool CShaderAPIDX12::RenderPropPass( CMeshDX12 &mesh )
 			m_Matrices[MATERIAL_MODEL].Init( draw.instances[i].m_ModelToWorld );
 			m_bTransformsDirty = true;
 		}
+		const uint64 drawsBefore = m_DrawStats.draws;
 		if ( copies > 1 || !m_ReplayRun.valid ||
 			!ReplayRunDraw( streams, pIndices, firstIndex, indexCount, token, &mesh ) )
 			DrawBuffers( streams, pIndices, 0, MATERIAL_TRIANGLES, firstIndex, indexCount, true, token, &mesh );
@@ -256,6 +261,12 @@ bool CShaderAPIDX12::RenderPropPass( CMeshDX12 &mesh )
 		{
 			m_PropInstances = {};
 			SetVertexShaderIndex( vertexIndex );
+		}
+		i += copies;
+		if ( m_DrawStats.draws == drawsBefore )
+			continue;
+		if ( copies > 1 )
+		{
 			++m_DrawStats.prepassPropInstancedDraws;
 			m_DrawStats.prepassPropInstances += copies;
 		}
@@ -267,7 +278,6 @@ bool CShaderAPIDX12::RenderPropPass( CMeshDX12 &mesh )
 			m_DrawStats.prepassPropLodTriangles[1] += uint64( copies ) * ( indexCount / 3 );
 		}
 		RecordNativePropLod( depth, copies * ( draw.range.m_IndexCount / 3 ), copies * ( indexCount / 3 ) );
-		i += copies;
 	}
 	m_ReplayRun.recording = m_ReplayRun.valid = false;
 	if ( draw.count > 1 )

@@ -37,10 +37,11 @@ const CStudioColorMesh *PropColors( const CStudioPacket &draw, const CPreparedSt
 	return &draw.m_pColors[strip.m_ColorMeshID];
 }
 
+template<int Capacity>
 bool DrawNativeRange( const CStudioPacket &draw, const CPreparedStrip &strip, IMaterial &material,
 	const CStudioColorMesh *pColor, int first, int count )
 {
-	CStudioPropInstance instances[kPropRun];
+	CStudioPropInstance instances[Capacity];
 	for ( int i = 0; i < count; ++i )
 	{
 		auto &instance = instances[i];
@@ -68,10 +69,11 @@ void DrawPropGroup( IMatRenderContext &ctx, const CStudioPacket &draw, int submo
 	{
 		const auto &strip = pStrips[firstStrip];
 		pColors = PropColors( draw, strip );
+		const bool hasColor = pColors && pColors->m_pMesh;
 		IMaterial *pSource = draw.m_List.Material( strip.m_MaterialSlot );
 		if ( !pSource->HasProxy() && !pSource->NeedsSoftwareSkinning() &&
-			( ( pColors && pColors->m_pMesh ) || !pSource->NeedsSoftwareLighting() ) &&
-			( !pColors || strip.m_OriginalColorLayout ) )
+			( hasColor || !pSource->NeedsSoftwareLighting() ) &&
+			( !hasColor || ( strip.m_OriginalColorLayout && strip.m_VertexRemap.m_Count <= pColors->m_VertexCount ) ) )
 		{
 			pSource->AlphaModulate( draw.m_State.m_Alpha );
 			pSource->ColorModulate( draw.m_State.m_Color.x, draw.m_State.m_Color.y, draw.m_State.m_Color.z );
@@ -90,7 +92,10 @@ void DrawPropGroup( IMatRenderContext &ctx, const CStudioPacket &draw, int submo
 		if ( pMaterial )
 		{
 			const int count = MIN( kPropRun, draw.m_InstanceCount - i );
-			if ( DrawNativeRange( draw, pStrips[firstStrip], *pMaterial, pColors, i, count ) )
+			const bool nativeDrawn = count == 1 ?
+				DrawNativeRange<1>( draw, pStrips[firstStrip], *pMaterial, pColors, i, count ) :
+				DrawNativeRange<kPropRun>( draw, pStrips[firstStrip], *pMaterial, pColors, i, count );
+			if ( nativeDrawn )
 			{
 				i += count;
 				continue;
