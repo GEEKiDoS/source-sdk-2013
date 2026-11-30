@@ -34,8 +34,6 @@ IMaterialSystemHardwareConfig *g_pMaterialSystemHardwareConfig = nullptr;
 
 // Remove each guard and its missing-package link bodies when the real package lands.
 #define STAGE4_MISSING_MATERIALS
-#define STAGE4_MISSING_SHADERS
-#define STAGE4_MISSING_TEXTURES
 #define STAGE4_MISSING_LIGHTMAPS
 #define STAGE4_MISSING_CONTEXTS
 #define STAGE4_MISSING_QUEUE
@@ -537,14 +535,10 @@ void *CreateOwnedInterface( const char *name, int *result )
 		return InterfaceResult( g_pCVar, result );
 	if ( !V_strcmp( name, kDX12HostVersion ) )
 		return InterfaceResult( static_cast<IMaterialSystemDX12Host *>( &s_DX12Host ), result );
-#if !defined( STAGE4_MISSING_SHADERS )
 	if ( !V_strcmp( name, kShaderSystemVersion ) )
 		return InterfaceResult( &ShaderSystemInterface(), result );
-#endif
-#if !defined( STAGE4_MISSING_TEXTURES )
 	if ( !V_strcmp( name, COLORCORRECTION_INTERFACE_VERSION ) )
 		return InterfaceResult( &ColorCorrectionInterface(), result );
-#endif
 	const CreateInterfaceFn factory = s_ModeFactory ? s_ModeFactory : s_BackendFactory;
 	return factory ? factory( name, result ) : InterfaceResult( nullptr, result );
 }
@@ -984,7 +978,16 @@ void CMaterialSystem::Unlock( MaterialLock_t token )
 
 IMatRenderContext *CMaterialSystem::GetRenderContext()
 {
-	IMatRenderContext *context = CurrentContext();
+	IMatRenderContext *context = ThreadContext();
+	if ( !context )
+	{
+		context = ImmediateContext();
+		if ( context )
+		{
+			context->AddRef();
+			SetThreadContext( context );
+		}
+	}
 	if ( context )
 		context->AddRef();
 	return context;
@@ -1445,275 +1448,6 @@ void ReloadMaterialFiles( IFileList & )
 
 #endif
 
-#if defined( STAGE4_MISSING_SHADERS )
-int CMaterialSystem::ShaderCount() const
-{
-	MissingPackage( "ShaderCount" );
-}
-
-int CMaterialSystem::GetShaders( int, int, IShader ** ) const
-{
-	MissingPackage( "GetShaders" );
-}
-
-int CMaterialSystem::ShaderFlagCount() const
-{
-	MissingPackage( "ShaderFlagCount" );
-}
-
-const char *CMaterialSystem::ShaderFlagName( int ) const
-{
-	MissingPackage( "ShaderFlagName" );
-}
-
-void CMaterialSystem::GetShaderFallback( const char *, char *, int )
-{
-	MissingPackage( "GetShaderFallback" );
-}
-
-bool InitShaders( CreateInterfaceFn )
-{
-	MissingPackage( "InitShaders" );
-}
-
-void ShutdownShaders()
-{
-	MissingPackage( "ShutdownShaders" );
-}
-
-bool LoadModShaders( CreateInterfaceFn )
-{
-	MissingPackage( "LoadModShaders" );
-}
-
-void UnloadModShaders()
-{
-	MissingPackage( "UnloadModShaders" );
-}
-
-void DrawMaterialPasses( IMaterial &, VertexCompressionType_t )
-{
-	MissingPackage( "DrawMaterialPasses" );
-}
-
-#endif
-
-#if defined( STAGE4_MISSING_TEXTURES )
-void CMaterialSystem::DebugPrintUsedTextures()
-{
-	MissingPackage( "DebugPrintUsedTextures" );
-}
-
-void CMaterialSystem::ReloadTextures()
-{
-	MissingPackage( "ReloadTextures" );
-}
-
-void CMaterialSystem::SetAsyncTextureLoadCache( void * )
-{
-	MissingPackage( "SetAsyncTextureLoadCache" );
-}
-
-ITexture *CMaterialSystem::FindTexture( char const *, const char *, bool, int )
-{
-	MissingPackage( "FindTexture" );
-}
-
-bool CMaterialSystem::IsTextureLoaded( char const * ) const
-{
-	MissingPackage( "IsTextureLoaded" );
-}
-
-ITexture *CMaterialSystem::CreateProceduralTexture( const char *, const char *, int, int, ImageFormat, int )
-{
-	MissingPackage( "CreateProceduralTexture" );
-}
-
-void CMaterialSystem::BeginRenderTargetAllocation()
-{
-	MissingPackage( "BeginRenderTargetAllocation" );
-}
-
-void CMaterialSystem::EndRenderTargetAllocation()
-{
-	MissingPackage( "EndRenderTargetAllocation" );
-}
-
-ITexture *CMaterialSystem::CreateRenderTargetTexture( int, int, RenderTargetSizeMode_t, ImageFormat,
-                                                      MaterialRenderTargetDepth_t )
-{
-	MissingPackage( "CreateRenderTargetTexture" );
-}
-
-ITexture *CMaterialSystem::CreateNamedRenderTargetTextureEx( const char *, int, int, RenderTargetSizeMode_t,
-                                                             ImageFormat, MaterialRenderTargetDepth_t, unsigned int,
-                                                             unsigned int )
-{
-	MissingPackage( "CreateNamedRenderTargetTextureEx" );
-}
-
-ITexture *CMaterialSystem::CreateNamedRenderTargetTexture( const char *, int, int, RenderTargetSizeMode_t, ImageFormat,
-                                                           MaterialRenderTargetDepth_t, bool, bool )
-{
-	MissingPackage( "CreateNamedRenderTargetTexture" );
-}
-
-ITexture *CMaterialSystem::CreateNamedRenderTargetTextureEx2( const char *, int, int, RenderTargetSizeMode_t,
-                                                              ImageFormat, MaterialRenderTargetDepth_t, unsigned int,
-                                                              unsigned int )
-{
-	MissingPackage( "CreateNamedRenderTargetTextureEx2" );
-}
-
-void CMaterialSystem::AddTextureAlias( const char *, const char * )
-{
-	MissingPackage( "AddTextureAlias" );
-}
-
-void CMaterialSystem::RemoveTextureAlias( const char * )
-{
-	MissingPackage( "RemoveTextureAlias" );
-}
-
-void CMaterialSystem::SetExcludedTextures( const char * )
-{
-	MissingPackage( "SetExcludedTextures" );
-}
-
-void CMaterialSystem::UpdateExcludedTextures()
-{
-	MissingPackage( "UpdateExcludedTextures" );
-}
-
-void ReloadTextureFiles( IFileList & )
-{
-	MissingPackage( "ReloadTextureFiles" );
-}
-
-void UpdateTextureStreaming()
-{
-	MissingPackage( "UpdateTextureStreaming" );
-}
-
-void AllocateFullScreenTexture()
-{
-	MissingPackage( "AllocateFullScreenTexture" );
-}
-
-void CMaterialSystem::SetRenderTargetFrameBufferSizeOverrides( int, int )
-{
-	MissingPackage( "SetRenderTargetFrameBufferSizeOverrides" );
-}
-
-void CMaterialSystem::GetRenderTargetFrameBufferDimensions( int &, int & )
-{
-	MissingPackage( "GetRenderTargetFrameBufferDimensions" );
-}
-
-ITexture *CMaterialSystem::CreateTextureFromBits( int, int, int, ImageFormat, int, byte * )
-{
-	MissingPackage( "CreateTextureFromBits" );
-}
-
-void CMaterialSystem::OverrideRenderTargetAllocation( bool )
-{
-	MissingPackage( "OverrideRenderTargetAllocation" );
-}
-
-ITextureCompositor *CMaterialSystem::NewTextureCompositor( int, int, const char *, int, uint64, KeyValues *, uint32 )
-{
-	MissingPackage( "NewTextureCompositor" );
-}
-
-void CMaterialSystem::AsyncFindTexture( const char *, const char *, IAsyncTextureOperationReceiver *, void *, bool,
-                                        int )
-{
-	MissingPackage( "AsyncFindTexture" );
-}
-
-ITexture *CMaterialSystem::CreateNamedTextureFromBitsEx( const char *, const char *, int, int, int, ImageFormat, int,
-                                                         byte *, int )
-{
-	MissingPackage( "CreateNamedTextureFromBitsEx" );
-}
-
-bool CMaterialSystem::AddTextureCompositorTemplate( const char *, KeyValues *, int )
-{
-	MissingPackage( "AddTextureCompositorTemplate" );
-}
-
-bool CMaterialSystem::VerifyTextureCompositorTemplates()
-{
-	MissingPackage( "VerifyTextureCompositorTemplates" );
-}
-
-void CMaterialSystem::SuspendTextureStreaming()
-{
-	MissingPackage( "SuspendTextureStreaming" );
-}
-
-void CMaterialSystem::ResumeTextureStreaming()
-{
-	MissingPackage( "ResumeTextureStreaming" );
-}
-
-bool InitTextures()
-{
-	MissingPackage( "InitTextures" );
-}
-
-void ShutdownTextures()
-{
-	MissingPackage( "ShutdownTextures" );
-}
-
-void ReleaseTextureResources()
-{
-	MissingPackage( "ReleaseTextureResources" );
-}
-
-void ReleaseStandardTextures()
-{
-	MissingPackage( "ReleaseStandardTextures" );
-}
-
-void RestoreRenderTargets()
-{
-	MissingPackage( "RestoreRenderTargets" );
-}
-
-void RestoreStandardTextures()
-{
-	MissingPackage( "RestoreStandardTextures" );
-}
-
-void RestoreNonRenderTargetTextures()
-{
-	MissingPackage( "RestoreNonRenderTargetTextures" );
-}
-
-void ResetTextureFiltering()
-{
-	MissingPackage( "ResetTextureFiltering" );
-}
-
-void ResetTempRenderTargets()
-{
-	MissingPackage( "ResetTempRenderTargets" );
-}
-
-StandardTextureView ResolveStandardTexture( StandardTextureId_t )
-{
-	MissingPackage( "ResolveStandardTexture" );
-}
-
-IColorCorrectionSystem &ColorCorrectionInterface()
-{
-	MissingPackage( "ColorCorrectionInterface" );
-}
-
-#endif
-
 #if defined( STAGE4_MISSING_LIGHTMAPS )
 void CMaterialSystem::BeginLightmapAllocation()
 {
@@ -1902,6 +1636,11 @@ CFrameSlot &ProducerFrame()
 void *AppendPacket( CFrameSlot &, PacketTag, size_t )
 {
 	MissingPackage( "AppendPacket" );
+}
+
+FrameSpan CopyFrameBytes( CFrameSlot &, const void *, size_t, size_t )
+{
+	MissingPackage( "CopyFrameBytes" );
 }
 
 void DrainQueuedPrefix()

@@ -87,6 +87,8 @@ $Project "materialsystem_mod"
 		$File "mod_core.h"
 		$File "mod_dx12_host.h"
 		$File "mod_queue.h"
+		$File "texture_internal.h"
+		$File "texture_layout.h"
 		$File "vtf_reader.h"
 	}
 	$Folder "Link Libraries"
