@@ -38,6 +38,9 @@ enum class PacketTag : uint16
 	BindVertexBuffer, BindIndexBuffer, DrawBuffers, BeginBatch, BindBatch, DrawBatch, EndBatch,
 	ColorCorrectionEnable, ColorCorrectionWeight, ResetColorCorrectionWeights, ColorCorrectionResettable,
 	ColorCorrectionUpload, PacifierTexture, TempFullscreenBuffer,
+	DisableLocalLights, DrawScreenQuad, NonInteractiveMode, RefreshNonInteractive, SyncToken,
+	ClearSelectionNames, LoadSelectionName, PushSelectionName, PopSelectionName,
+	FlexWeights, PushDeformation, PopDeformation, MeshMarkDrawn, Print,
 };
 
 struct alignas( kPacketAlignment ) PacketHeader
