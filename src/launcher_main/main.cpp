@@ -470,7 +470,8 @@ static void InstallOwnerHooks( HMODULE owner, const char *entry, const char *err
 static void InstallLightmapHooks( HMODULE owner, HMODULE stockMaterial )
 {
 	using Installer = bool ( * )( HMODULE );
-	auto install = owner ? reinterpret_cast<Installer>( GetProcAddress( owner, "HlightBridge_EarlyInstall" ) ) : NULL;
+	auto install = owner ?
+		reinterpret_cast<Installer>( GetProcAddress( owner, "HlightBridge_EarlyInstall_002" ) ) : NULL;
 	char reason[256] = {};
 	if ( install )
 		install( stockMaterial );
