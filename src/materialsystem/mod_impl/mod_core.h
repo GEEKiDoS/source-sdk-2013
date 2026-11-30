@@ -20,6 +20,7 @@ struct MaterialVarDelta;
 bool OwnedBringUpRequested();
 void *CreateOwnedInterface( const char *name, int *result );
 void *HostFactory( const char *name, int *result );
+CreateInterfaceFn ModuleFactory( CSysModule *module ); // The shim owns CreateInterface; don't link tier1's factory.
 IShaderDynamicAPI &DynamicAPI();
 IMaterialSystemHardwareConfig &HardwareCaps();
 CMaterialSystem &MaterialSystem();
@@ -42,6 +43,7 @@ void RebindMaterialProxies();
 void AssignMaterialEnumerationIDs();
 void ReplayMaterialVarDelta( const packet::MaterialVarDelta &delta );
 void SetMaterialReplayActive( bool active );
+void SetMaterialVarLocalCubemap( IMaterialVar &var );
 int MaterialFlagCount();
 const char *MaterialFlagName( int index );
 IMaterial &ErrorMaterial();
@@ -76,6 +78,9 @@ void ShutdownShaders();
 bool LoadModShaders( CreateInterfaceFn factory );
 void UnloadModShaders();
 IShader *FindShader( const char *name );
+void InitMaterialShaderParams( IShader &shader, IMaterialVar **params, const char *materialName );
+void InitMaterialShaderInstance( IShader &shader, IMaterialVar **params, const char *materialName,
+	const char *textureGroup );
 bool BuildMaterialSnapshots( IMaterial &material, IShader &shader );
 void DrawMaterialPasses( IMaterial &material, VertexCompressionType_t compression );
 
@@ -88,6 +93,7 @@ struct StandardTextureView
 };
 bool InitTextures();
 void ShutdownTextures();
+void CollectUnusedTextures();
 void ReleaseTextureResources();
 void ReleaseStandardTextures();
 void AllocateFullScreenTexture();
@@ -108,7 +114,6 @@ StandardTextureView ResolveStandardTexture( StandardTextureId_t id );
 void RetainTexture( ITexture *texture );
 void ReleaseTexture( ITexture *texture );
 IColorCorrectionSystem &ColorCorrectionInterface();
-void ReplayColorCorrectionUpload( ColorCorrectionHandle_t handle, const void *colors );
 
 // Lightmaps (5). Producer allocates sort IDs and publishes the page table after updates drain.
 // Handle changes require an immediate owner/transaction, not a repack of engine UVs.
@@ -125,7 +130,6 @@ bool InitContexts();
 void ShutdownContexts();
 IMatRenderContext *ImmediateContext();
 IMatRenderContext *ThreadContext();
-IMatRenderContext *CreateContext( MaterialContextType_t type );
 // Consumes one reference to context (null clears the TLS choice); transfers the previous reference.
 IMatRenderContext *SetThreadContext( IMatRenderContext *context );
 void ReleaseContextResources();
@@ -135,7 +139,9 @@ void SetImmediateFrameTime( float frameTime );
 void SyncImmediateMatrices();
 void SyncImmediateMatrix( MaterialMatrixMode_t mode );
 int ImmediateLightmapPage();
+StandardTextureView ImmediateLightmapTexture(); // User-defined page, not part of the lightmap atlas.
 MorphFormat_t ImmediateMorphFormat();
+bool ImmediateFullFrameDepthValid();
 ITexture *ImmediateRenderTarget( int index );
 void DrawImmediateClearQuad( unsigned char r, unsigned char g, unsigned char b, unsigned char a,
 	bool clearColor, bool clearAlpha, bool clearDepth );
