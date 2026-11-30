@@ -110,11 +110,62 @@ struct PipelineKeyDX12
 	}
 };
 
-// Owned by the recording thread, like the command list it fills: every entry point runs on the current
-// recording owner (draws, uploads, reclamation, shader retirement), so the caches take no locks.
+struct WarmPipelineDX12
+{
+	ID3D12PipelineState *pipeline = nullptr;
+	ID3D12RootSignature *root = nullptr;
+};
+
+// Built once at a loading/configuration boundary, then published immutable. Native objects are retained by the
+// snapshot itself, so a later view can reuse it after the owner cache retires the legacy requests.
+class CWarmPipelinesDX12
+{
+public:
+	WarmPipelineDX12 Find( const PipelineKeyDX12 &key ) const;
+
+private:
+	friend class CPipelineCacheDX12;
+
+	struct Entry
+	{
+		PipelineKeyDX12 key;
+		Microsoft::WRL::ComPtr<ID3D12PipelineState> pipeline;
+		Microsoft::WRL::ComPtr<ID3D12RootSignature> root;
+		int next = -1;
+	};
+
+	int FindEntry( const PipelineKeyDX12 &key, int head ) const;
+	// Equal hashes chain in aligned vector storage. The tier1 hash table itself stores only 32-bit indices.
+	CUtlHashtable<unsigned, int> m_Heads;
+	CUtlVector<Entry> m_Entries;
+};
+
+// All mutable pipeline-cache operations belong to the ordered owner. Workers consume a const prewarmed snapshot,
+// never the owner cache, recipes, disk library, or asynchronous compile queue.
 class CPipelineCacheDX12
 {
 public:
+	struct WarmInput
+	{
+		PipelineKeyDX12 key;
+		GraphicsStagesDX12 stages;
+		D3D12_INPUT_LAYOUT_DESC layout;
+	};
+
+	// Loading/configuration barrier. Shader bytecode and layout elements are borrowed only during this call.
+	std::shared_ptr<const CWarmPipelinesDX12> PrewarmGraphics( const WarmInput *inputs, int count,
+	                                                           uint64_t nRetireFence );
+
+	ID3D12RootSignature *GraphicsRoot( const PipelineKeyDX12 &key ) const
+	{
+		if ( key.highresAbi )
+			return m_pHighresRoot.Get();
+		return key.lightingAbi ? m_pLightingRoot.Get() : m_pRoot.Get();
+	}
+
+	bool ReserveWorkerSlices( uint32_t descriptors, size_t bytes, uint64_t nRetireFence,
+	                          DescriptorSliceDX12 &descriptorSlice, UploadSliceDX12 &uploadSlice );
+
 	bool Initialize( ID3D12Device *pDevice, bool lowTier, IFileSystem *filesystem );
 	void Shutdown();
 	void WarmRecipes( unsigned budget, unsigned &done, unsigned &total );
@@ -438,6 +489,11 @@ private:
 		Microsoft::WRL::ComPtr<ID3D12PipelineState> pso; // Written once under resolveMutex before ready.
 		ID3D12PipelineState *Resolve() override;
 		ID3D12PipelineState *ResolveForDraw() override;
+
+		ID3D12PipelineState *ResolveWarmForDraw() const override
+		{
+			return ready.load( std::memory_order_acquire ) ? pso.Get() : fallback.load( std::memory_order_acquire );
+		}
 	};
 
 	void DescribePipeline( const PipelineKeyDX12 &key, const GraphicsStagesDX12 &stages,

@@ -10,6 +10,44 @@
 namespace shaderapidx12
 {
 
+DescriptorRangeDX12 DescriptorSliceDX12::Take( uint32_t count )
+{
+	if ( count > remaining.count )
+		return {};
+	DescriptorRangeDX12 range = remaining;
+	range.count = count;
+	remaining.index += count;
+	remaining.count -= count;
+	remaining.cpu.ptr += SIZE_T( count ) * stride;
+	remaining.gpu.ptr += UINT64( count ) * stride;
+	return range;
+}
+
+unsigned CLaneBindingMemoDX12::Index( CapturedBindingKeyDX12 key )
+{
+	const uint64_t hash = key.id ^ ( key.generation * 0x9e3779b97f4a7c15ull );
+	return unsigned( hash ^ ( hash >> 32 ) ) & ( kEntries - 1 );
+}
+
+void CLaneBindingMemoDX12::Reset()
+{
+	for ( Entry &entry : m_Entries )
+		entry.table.count = 0;
+}
+
+DescriptorRangeDX12 CLaneBindingMemoDX12::Find( CapturedBindingKeyDX12 key ) const
+{
+	const Entry &entry = m_Entries[Index( key )];
+	if ( entry.table.count && entry.key.id == key.id && entry.key.generation == key.generation )
+		return entry.table;
+	return {};
+}
+
+void CLaneBindingMemoDX12::Store( CapturedBindingKeyDX12 key, DescriptorRangeDX12 table )
+{
+	m_Entries[Index( key )] = { key, table };
+}
+
 //-----------------------------------------------------------------------------
 // Purpose: Creates the first heap; later heaps are created on demand by Allocate
 //-----------------------------------------------------------------------------
@@ -119,6 +157,12 @@ DescriptorRangeDX12 CDescriptorAllocatorDX12::Allocate( uint32_t nCount, uint64_
 		m_Pending = { out.index, nCount, nRetireFence };
 	}
 	return out;
+}
+
+DescriptorSliceDX12 CDescriptorAllocatorDX12::ReserveSlice( uint32_t nCount, uint64_t nRetireFence )
+{
+	const DescriptorRangeDX12 range = Allocate( nCount, nRetireFence );
+	return { range, range.count ? m_pHeap.Get() : nullptr, m_nStride };
 }
 
 //-----------------------------------------------------------------------------
