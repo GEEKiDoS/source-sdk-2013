@@ -903,18 +903,6 @@ void AssignMaterialEnumerationIDs()
 		CMaterialRegistry::Get( *s_Materials.At( h ) ).enumerationID = id++;
 }
 
-void RebindMaterialProxies()
-{
-	CMaterialWalk walk;
-	for ( auto h = s_Materials.First(); h != kInvalidMaterial; h = s_Materials.Next( h ) )
-	{
-		IMaterial &material = *s_Materials.At( h );
-		auto &state = CMaterialRegistry::Get( material );
-		if ( state.proxyKeys )
-			state.proxies.Load( material, state.proxyKeys );
-	}
-}
-
 void RecomputeMaterialSnapshots()
 {
 	CMaterialEdit edit;

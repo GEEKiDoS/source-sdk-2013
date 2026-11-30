@@ -18,8 +18,8 @@ void CMaterialProxies::Load( IMaterial &material, KeyValues *keys )
 {
 	Assert( ThreadInMainThread() );
 	Clear();
-	m_Factory = MaterialSystem().GetMaterialProxyFactory();
-	if ( !keys || !m_Factory )
+	auto *factory = MaterialSystem().GetMaterialProxyFactory();
+	if ( !keys || !factory )
 		return;
 
 	for ( KeyValues *key = keys->GetFirstTrueSubKey(); key; key = key->GetNextTrueSubKey() )
@@ -27,7 +27,7 @@ void CMaterialProxies::Load( IMaterial &material, KeyValues *keys )
 		const char *name = key->GetName();
 		if ( !*name || *name == '%' )
 			continue;
-		IMaterialProxy *proxy = m_Factory->CreateProxy( name );
+		IMaterialProxy *proxy = factory->CreateProxy( name );
 		if ( !proxy )
 		{
 			WarnMaterialOnce( material.GetName(), "unknown proxy", name );
@@ -35,7 +35,7 @@ void CMaterialProxies::Load( IMaterial &material, KeyValues *keys )
 		}
 		if ( !proxy->Init( &material, key ) )
 		{
-			m_Factory->DeleteProxy( proxy );
+			factory->DeleteProxy( proxy );
 			WarnMaterialOnce( material.GetName(), "proxy failed to initialize", name );
 			continue;
 		}
@@ -47,11 +47,13 @@ void CMaterialProxies::Load( IMaterial &material, KeyValues *keys )
 
 void CMaterialProxies::Clear()
 {
-	for ( int i = m_Proxies.Count(); i-- > 0; )
-		m_Factory->DeleteProxy( m_Proxies[i] );
+	if ( auto *factory = MaterialSystem().GetMaterialProxyFactory() )
+	{
+		for ( int i = m_Proxies.Count(); i-- > 0; )
+			factory->DeleteProxy( m_Proxies[i] );
+	}
 	m_Proxies.RemoveAll();
 	m_Replacement = nullptr;
-	m_Factory = nullptr;
 }
 
 void CMaterialProxies::Bind( void *proxyData )

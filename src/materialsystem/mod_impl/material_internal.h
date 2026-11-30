@@ -48,7 +48,6 @@ public:
 	bool IsEmpty() const { return m_Proxies.IsEmpty(); }
 
 private:
-	IMaterialProxyFactory *m_Factory = nullptr;
 	IMaterialProxy *m_Replacement = nullptr;
 	CUtlVector<IMaterialProxy *> m_Proxies;
 };

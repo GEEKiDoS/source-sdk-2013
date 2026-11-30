@@ -737,9 +737,9 @@ void CMaterialSystem::ModInit()
 void CMaterialSystem::ModShutdown()
 {
 	CMaterialTransaction transaction;
-	// Other app systems still hold materials and shader vars after the engine shuts down the mod.
-	// Drop game proxies now; retire the rest of the graph only after those users shut down.
-	SetMaterialProxyFactory( nullptr );
+	// The engine may already have disconnected its client proxy delegate when it calls ModShutdown.
+	// As in the SDK, stop using the factory without invoking it. Explicit replacement clears live proxies.
+	s_ProxyFactory = nullptr;
 	s_ModActive = false;
 }
 
@@ -1244,9 +1244,9 @@ void CMaterialSystem::SetMaterialProxyFactory( IMaterialProxyFactory *factory )
 	if ( factory == s_ProxyFactory )
 		return;
 	CMaterialTransaction transaction;
-	s_ProxyFactory = factory;
 	if ( s_MaterialsReady )
-		RebindMaterialProxies();
+		UncacheAllMaterials();
+	s_ProxyFactory = factory;
 }
 
 void CMaterialSystem::EnableEditorMaterials()
