@@ -14,6 +14,7 @@
 #include "shaderapi/ishaderapidx12.h"
 #include "shaderapi/ishaderapidx12lighting.h"
 #include "shaderapi/ishaderapidx12screenspace.h"
+#include "materialsystem/shaderapidx12/matsys_backend_dx12.h"
 #include "materialsystem/idebugtextureinfo.h"
 #include "shaderapi/ishadershadow.h"
 #include "mathlib/lightdesc.h"
@@ -32,6 +33,7 @@
 #include "tier1/utlmap.h"
 #include "tier1/utlstring.h"
 #include "tier1/utlvector.h"
+#include <d3d12shader.h>
 #include <d3d12.h>
 #include <climits>
 #include <atomic>
@@ -142,12 +144,25 @@ protected:
 //-----------------------------------------------------------------------------
 // Purpose: The DX12 shader API: IShaderAPI, IDebugTextureInfo and IShaderAPIDX12 on top of the native device
 //-----------------------------------------------------------------------------
-class CShaderAPIDX12 final : public CShaderDynamicDX12, public IShaderAPI, public IDebugTextureInfo, public IShaderAPIDX12, public IShaderAPIDX12Compute, public IShaderAPIDX12ScreenSpace
+class CShaderAPIDX12 final : public CShaderDynamicDX12, public IShaderAPI, public IDebugTextureInfo,
+	public IShaderAPIDX12, public IShaderAPIDX12Compute, public IShaderAPIDX12ScreenSpace, public IMatSysBackendDX12
 {
 public:
 	CShaderAPIDX12();
 	~CShaderAPIDX12();
 	void ProcessPendingTextureDeletes();
+	ShaderAPITextureHandle_t CreateMaterialRenderTarget( int width, int height, ImageFormat format, int mipLevels,
+		int flags, bool allowUAV, const char *name, const char *group ) override;
+	IComputeShader *LoadComputeShader( const char *name, int staticIndex, int dynamicIndex ) override;
+	IComputeBuffer *CreateComputeBuffer( uint64 byteSize, uint32 stride, bool allowUAV, const void *initialBytes ) override;
+	bool ResolveComputeTexture( ShaderAPITextureHandle_t handle, uint32 firstMip, uint32 mipCount, bool srgb,
+		bool writable, ResolvedComputeViewDX12 &out ) override;
+	SceneComputeViewsDX12 ResolveSceneComputeViews() override;
+	bool ResolveComputeBuffer( const ComputeBufferView &view, bool writable, ResolvedComputeViewDX12 &out ) override;
+	bool PrepareComputeDispatches( uint32 dispatchCount, uint32 uploadBytes ) override;
+	void PrepareComputeRecorder( uint32 dispatchCount, uint32 barrierUpperBound ) override;
+	bool ExecuteDispatch( IComputeShader *shader, const ResolvedComputeBindingsDX12 &bindings,
+		ConstantBytes constants, GroupCount groups ) override;
 	void SetViewports( int nCount, const ShaderViewport_t *pViewports ) override;
 	int GetViewports( ShaderViewport_t *pViewports, int nMax ) const override;
 	double CurrentTime() const override;
@@ -550,6 +565,8 @@ public:
 		CUtlVector<unsigned char> pixels;
 		Microsoft::WRL::ComPtr<ID3D12Resource> resource;
 		bool uavCapable = false; // created with ALLOW_UNORDERED_ACCESS (render targets promoted by compute)
+		bool gpuOnly = false;
+		int statePlanes = 1;
 
 		struct ResourceCopy
 		{
@@ -573,6 +590,7 @@ public:
 		CUtlVector<unsigned char> gpuAuthoritativeSubresources;
 		D3D12_CPU_DESCRIPTOR_HANDLE dsv{};
 		CUtlVector<D3D12_RESOURCE_STATES> subresourceStates;
+		int StateBase( int faces ) const { return currentCopy * faces * mipLevels * statePlanes; }
 		CUtlVector<unsigned char> lockData;
 		int lockLevel = -1, lockFace = 0, lockX = 0, lockY = 0, lockWidth = 0, lockHeight = 0, lockPitch = 0;
 		bool lockWrite = false, lockRead = false, resourceResident = false, sampledStateValid = false;
@@ -582,6 +600,8 @@ public:
 		int lodClamp = 0;
 		bool gpuDirty = true;
 	};
+	ShaderAPITextureHandle_t CreateTextureInternal( int width, int height, int depth, ImageFormat format,
+		int mipLevels, int copies, int flags, const char *name, const char *group, bool explicitRT, bool allowUAV );
 
 	CUtlVector<TextureRecord *> m_MapCubemaps;
 	// Selection per (original cubemap, position): a static prop asks the same question on every draw of every frame.
@@ -1419,7 +1439,7 @@ private:
 	// Uploads one uncompressed rectangle (one slice) of a subresource from the texture's CPU staging copy through the
 	// pooled transient upload pages: the engine rewrites small parts of whole-page locks every frame (dynamic lightmaps),
 	// where a committed full-subresource staging buffer per update costs the recording thread milliseconds.
-	bool UploadTextureRegion( TextureRecord &texture, int nSubresource, int nFace, int nLevel, int x, int y, int z, int width, int height );
+	bool UploadTextureRegion( TextureRecord &texture, int nFace, int nLevel, int x, int y, int z, int width, int height );
 	CUtlVector<unsigned char> m_TextureRegionScratch;
 
 	struct ExtraShaderDX12
@@ -1783,6 +1803,8 @@ private:
 	bool EnsureGBufferSsrResources();
 	ID3D12Resource *GBufferTarget( UINT nTarget ) const;
 	DXGI_FORMAT GBufferFormat( UINT nTarget ) const;
+	ResolvedComputeViewDX12 ResolveGBufferComputeView( UINT target, bool distance );
+	void TransitionGBufferTargets( uint32 mask, D3D12_RESOURCE_STATES desired );
 	// Targets a capturing pass binds: the base two, E/K/S, and D when reduced.
 	UINT GBufferPayloadTargets() const { return m_bGBufferReducedPayload ? kGBufferDistanceTarget + 1 : kGBufferSsrTargets; }
 	// Native-AA upscaler. Every field is owned by the recording thread; replay results arrive through m_UpscalerReplay.
@@ -1820,6 +1842,42 @@ private:
 	};
 	CUtlVector<ComputePipelineDX12> m_ComputePipelines;
 	CUtlVector<ShaderRecordDX12 *> m_ComputeShaderRecords;
+	struct NativeComputeShaderDX12 final : IComputeShader
+	{
+		int AddRef() override { return ++refs; }
+		int Release() override
+		{
+			const int count = --refs;
+			if ( !count )
+				delete this;
+			return count;
+		}
+		CInterlockedInt refs{ 1 };
+		CUtlString name;
+		int staticIndex = 0, dynamicIndex = 0;
+		uint32 constantBytes = 0;
+		D3D12_SHADER_INPUT_BIND_DESC srv[ComputeBindings::kMaxSRVs]{}, uav[ComputeBindings::kMaxUAVs]{};
+		Microsoft::WRL::ComPtr<ID3D12RootSignature> root;
+		Microsoft::WRL::ComPtr<ID3D12PipelineState> pso;
+		Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> nullViews;
+	};
+	CUtlVector<NativeComputeShaderDX12 *> m_NativeComputeShaders; // recording owner / device initialization
+	NativeComputeShaderDX12 *m_GBufferDebugCompute[2]{};
+	struct ComputeRecordingDX12
+	{
+		uint64 fence = 0;
+		ID3D12DescriptorHeap *heap = nullptr;
+		D3D12_CPU_DESCRIPTOR_HANDLE cpu{};
+		D3D12_GPU_DESCRIPTOR_HANDLE gpu{};
+		D3D12_GPU_VIRTUAL_ADDRESS cbv = 0;
+		unsigned char *mapped = nullptr;
+		uint32 dispatches = 0, uploadBytes = 0, stride = 0;
+		int retainIndex = 0;
+	} m_ComputeRecording; // recording owner
+	uint64 m_nNativeComputeDispatches = 0, m_nNativeComputeGrowth = 0;
+	void InitializeNativeCompute();
+	void ReleaseNativeCompute();
+	bool DispatchGBufferDebug( const ShaderAPIDX12ComputeDispatch_t &dispatch );
 	// DLSS-NR: the failed key suppresses per-frame re-creation until the tuning, layer count or output changes.
 	bool m_bUpscalerNrHistoryGap = true, m_bUpscalerNrFailed = false, m_bUpscalerNrUnavailableLogged = false;
 	DlssNrTuningDX12 m_UpscalerNrFailedTuning{};
