@@ -661,11 +661,14 @@ void CMaterialSystem::Shutdown()
 {
 	ShutdownQueue();
 	s_ActualMode = MATERIAL_SINGLE_THREADED;
+	ModShutdown();
 	if ( s_ContextsReady )
 		ShutdownContexts();
 	s_ContextsReady = false;
 	ShutdownLightmaps();
-	ModShutdown();
+	if ( s_MaterialsReady )
+		ShutdownMaterials();
+	s_MaterialsReady = false;
 	if ( s_TexturesReady )
 	{
 		g_pColorCorrectionSystem->Shutdown();
@@ -683,7 +686,7 @@ void CMaterialSystem::Shutdown()
 	while ( s_ThreadEvents.PopItem( &event ) )
 	{
 	}
-	s_ShadersReady = s_TexturesReady = false;
+	s_ModShadersReady = s_ShadersReady = s_TexturesReady = false;
 	s_InFrame = s_Initialized = s_Released = s_DeviceSuspended = false;
 	s_ModeFactory = nullptr;
 }
@@ -708,11 +711,18 @@ void CMaterialSystem::SetAdapter( int adapter, int flags )
 
 void CMaterialSystem::ModInit()
 {
+	const bool changingMod = s_ModShadersReady && !s_ModActive;
 	s_ModActive = true;
 	UpdateConfig( false );
 	if ( s_ShadersReady )
 	{
 		CMaterialTransaction transaction;
+		if ( changingMod )
+		{
+			UncacheAllMaterials();
+			UnloadModShaders();
+			s_ModShadersReady = false;
+		}
 		if ( !InitMaterialGraph() )
 			Warning( "MaterialSystem: could not initialize the mounted material graph\n" );
 	}
@@ -721,13 +731,10 @@ void CMaterialSystem::ModInit()
 void CMaterialSystem::ModShutdown()
 {
 	CMaterialTransaction transaction;
-	if ( s_MaterialsReady )
-		ShutdownMaterials();
-	s_MaterialsReady = false;
-	if ( s_ModShadersReady )
-		UnloadModShaders();
-	s_ModShadersReady = s_ModActive = false;
-	s_ProxyFactory = nullptr;
+	// Other app systems still hold materials and shader vars after the engine shuts down the mod.
+	// Drop game proxies now; retire the rest of the graph only after those users shut down.
+	SetMaterialProxyFactory( nullptr );
+	s_ModActive = false;
 }
 
 IMaterialSystemHardwareConfig *CMaterialSystem::GetHardwareConfig( const char *version, int *result )
