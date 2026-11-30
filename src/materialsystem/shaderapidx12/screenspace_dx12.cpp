@@ -28,7 +28,13 @@ namespace shaderapidx12
 {
 namespace
 {
-enum ScreenSpaceOpDX12 { ScreenSpaceBounce, ScreenSpaceViewModelBounce, ScreenSpaceBeginView, ScreenSpaceBeginContactDepth, ScreenSpaceEndContactDepth, ScreenSpaceDispatchSSR, ScreenSpaceEndView, ScreenSpaceBeginVolumetrics, ScreenSpaceDrawVolumetrics, ScreenSpaceBeginDepthPrepass, ScreenSpaceEndDepthPrepass, ScreenSpaceBeginSkybox, ScreenSpaceEndSkybox, ScreenSpaceBeginViewModelContacts, ScreenSpaceEndViewModelContacts, ScreenSpacePropCaptureBegin, ScreenSpacePropCaptureEnd, ScreenSpacePropReplay, ScreenSpacePropFlush };
+enum ScreenSpaceOpDX12
+{
+	ScreenSpaceBounce, ScreenSpaceViewModelBounce, ScreenSpaceBeginView, ScreenSpaceBeginContactDepth,
+	ScreenSpaceEndContactDepth, ScreenSpaceDispatchSSR, ScreenSpaceEndView, ScreenSpaceBeginVolumetrics,
+	ScreenSpaceDrawVolumetrics, ScreenSpaceBeginDepthPrepass, ScreenSpaceEndDepthPrepass, ScreenSpaceBeginSkybox,
+	ScreenSpaceEndSkybox, ScreenSpaceBeginViewModelContacts, ScreenSpaceEndViewModelContacts,
+};
 
 // depth.yzw of DX12ScreenSpaceViewConstants (section 2); depth.x is the native clear value: ClearBuffers always clears native
 // depth to 1 (textures_dx12.cpp ClearDepthStencilView), so the clip-space far plane is the only "no geometry" depth.
@@ -70,9 +76,6 @@ struct CShaderAPIDX12::ScreenSpacePacketDX12 final : IRefCounted
 	bool flag = false;
 	DX12ScreenSpaceViewDesc view{};
 	DX12VolumetricSettings settings{};
-	// Prop prepass markers: one slot and epoch, or the replay list.
-	uint32 slot = 0, epoch = 0;
-	std::vector<DX12PropReplaySlot> slots;
 	int AddRef() override { return ++references; }
 	int Release() override
 	{
@@ -103,7 +106,6 @@ CShaderAPIDX12::ScreenSpacePacketDX12 *CShaderAPIDX12::ScreenSpacePacket( int nO
 	packet->flag = false;
 	packet->view = {};
 	packet->settings = {};
-	packet->slots.clear();
 	return packet;
 }
 
@@ -175,10 +177,6 @@ void CShaderAPIDX12::ExecuteScreenSpacePacket( ScreenSpacePacketDX12 *pPacket )
 	case ScreenSpaceEndSkybox: ReplaySkybox( false ); break;
 	case ScreenSpaceBeginViewModelContacts: ReplayBeginViewModelContacts( pPacket->flag ); break;
 	case ScreenSpaceEndViewModelContacts: ReplayEndViewModelContacts(); break;
-	case ScreenSpacePropCaptureBegin: ReplayPropPrepassCapture( pPacket->slot, pPacket->epoch, true, pPacket->flag ); break;
-	case ScreenSpacePropCaptureEnd: ReplayPropPrepassCapture( pPacket->slot, pPacket->epoch, false, pPacket->flag ); break;
-	case ScreenSpacePropReplay: ReplayPropPrepass( pPacket->slots.data(), uint32( pPacket->slots.size() ) ); break;
-	case ScreenSpacePropFlush: InvalidatePropPrepass(); break;
 	default: break;
 	}
 }
@@ -279,29 +277,6 @@ void CShaderAPIDX12::BeginSkybox()
 void CShaderAPIDX12::EndSkybox()
 {
 	EnqueueScreenSpacePacket( ScreenSpacePacket( ScreenSpaceEndSkybox ) );
-}
-
-void CShaderAPIDX12::PrepassPropCapture( uint32 slot, uint32 epoch, bool begin, bool verify )
-{
-	ScreenSpacePacketDX12 *packet = ScreenSpacePacket( begin ? ScreenSpacePropCaptureBegin : ScreenSpacePropCaptureEnd );
-	packet->slot = slot;
-	packet->epoch = epoch;
-	packet->flag = verify;
-	EnqueueScreenSpacePacket( packet );
-}
-
-void CShaderAPIDX12::PrepassPropReplay( const DX12PropReplaySlot *slots, uint32 count )
-{
-	if ( !count )
-		return;
-	ScreenSpacePacketDX12 *packet = ScreenSpacePacket( ScreenSpacePropReplay );
-	packet->slots.assign( slots, slots + count );
-	EnqueueScreenSpacePacket( packet );
-}
-
-void CShaderAPIDX12::PrepassPropFlush()
-{
-	EnqueueScreenSpacePacket( ScreenSpacePacket( ScreenSpacePropFlush ) );
 }
 
 void CShaderAPIDX12::ReplaySkybox( bool bBegin )

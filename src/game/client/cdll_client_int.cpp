@@ -38,7 +38,6 @@
 #include "clienteffectprecachesystem.h"
 #include "soundenvelope.h"
 #if defined( L4D2 )
-#include "l4d2/studiorender_bone_limit.h"
 #include "l4d2/sound/terror_music.h"
 #include "l4d2/effects/terror_fx_shared.h"
 #include "l4d2/effects/terror_materials.h"
@@ -991,8 +990,6 @@ int CHLClient::Init( CreateInterfaceFn appSystemFactory, CreateInterfaceFn physi
 	ConnectTier2Libraries( &appSystemFactory, 1 );
 	ConnectTier3Libraries( &appSystemFactory, 1 );
 #if defined( L4D2 )
-	StudioRender_InitBoneLimit();
-
 	// Default to non-VAC operation unless explicitly overridden. This is not an
 	// offline-authentication bypass: insecure Internet servers still check Steam tickets.
 	if ( !CommandLine()->FindParm( "-secure" ) && !CommandLine()->FindParm( "-insecure" ) )
@@ -1045,7 +1042,6 @@ int CHLClient::Init( CreateInterfaceFn appSystemFactory, CreateInterfaceFn physi
 		return false;
 	if ( (effects = (IVEfx *)appSystemFactory( VENGINE_EFFECTS_INTERFACE_VERSION, NULL )) == NULL )
 		return false;
-	effects = ShadowMapsDX12_WrapEffects( effects );
 	if ( (enginetrace = (IEngineTrace *)appSystemFactory( INTERFACEVERSION_ENGINETRACE_CLIENT, NULL )) == NULL )
 		return false;
 	if ( (render = (IVRenderView *)appSystemFactory( VENGINE_RENDERVIEW_INTERFACE_VERSION, NULL )) == NULL )
