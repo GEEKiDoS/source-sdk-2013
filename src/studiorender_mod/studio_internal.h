@@ -33,6 +33,12 @@ struct CPreparedVertex
 	unsigned char m_BoneCount;
 };
 
+struct CPreparedSkinVertex
+{
+	float m_Weights[3];
+	unsigned char m_Slots[3];
+};
+
 struct CPreparedFlexDelta
 {
 	Vector m_Position, m_Normal;
@@ -67,6 +73,7 @@ struct CPreparedMesh
 {
 	CStudioRange m_Vertices, m_Flexes;
 	int m_MaterialSlot, m_Eye;
+	int m_LodVertexCount[MAX_NUM_LODS];
 };
 
 struct CPreparedSubmodel
@@ -80,6 +87,12 @@ struct CPreparedBodyPart
 	int m_Base;
 };
 
+struct CPreparedHitbox
+{
+	int m_Bone;
+	Vector m_Min, m_Max;
+};
+
 struct CPreparedStrip
 {
 	IMesh *m_pMesh;
@@ -90,6 +103,7 @@ struct CPreparedStrip
 	CStudioRange m_Palette;       // local hardware slot -> unsigned global bone
 	CStudioRange m_VertexRemap;   // draw vertex -> source mesh vertex
 	CStudioRange m_SourceIndices; // triangle list in draw-vertex indices, for CPU consumers
+	bool m_OriginalColorLayout;
 };
 
 struct CPreparedLod
@@ -118,6 +132,11 @@ struct CStudioScratch
 	CUtlVector<CStudioFlexVertex> m_FlexVertices, m_TransientVertices;
 	CUtlVector<float> m_FlexWeights, m_FlexDelayedWeights;
 	CUtlVector<CStudioEyeState> m_Eyes;
+	CUtlVector<unsigned> m_FlexMeshEpoch, m_FlexVertexEpoch, m_EyeEpoch;
+	CUtlVector<unsigned short> m_FlexTouched;
+	unsigned m_FaceEpoch = 0;
+	Vector m_MouthInward;
+	float m_MouthIllumination = 0, m_MouthGammaIllumination = 0;
 	int m_FlexedMesh = -1;
 };
 
@@ -143,8 +162,14 @@ struct CPreparedModel
 	CUtlVector<CPreparedMesh> m_Meshes;
 	CUtlVector<CPreparedVertex> m_Vertices;
 	CUtlVector<unsigned short> m_VertexRemap, m_SourceIndices;
+	// Both are indexed by the strip's draw-vertex remap, not by its source mesh vertex.
+	CUtlVector<unsigned short> m_ColorVertexRemap;
+	CUtlVector<CPreparedSkinVertex> m_SkinVertices;
 	CUtlVector<unsigned char> m_Palettes, m_PoseBones;
 	CUtlVector<matrix3x4_t> m_InverseBinds;
+	CUtlVector<short> m_BoneParents;
+	CUtlVector<CStudioRange> m_HitboxSets;
+	CUtlVector<CPreparedHitbox> m_Hitboxes;
 	CUtlVector<CPreparedFlex> m_Flexes;
 	CUtlVector<CPreparedFlexDelta> m_FlexDeltas;
 	CUtlVector<CPreparedEye> m_Eyes;
@@ -214,6 +239,7 @@ struct CStudioDecalLighting
 struct CStudioShadow
 {
 	IMaterial *m_pMaterial;
+	void *m_pImmediateProxyData; // projected bind data, never stored in a queued command
 	FlashlightState_t m_Flashlight;
 	VMatrix m_WorldToTexture;
 	ITexture *m_pDepthTexture;
@@ -244,6 +270,7 @@ struct CStudioPacket
 	const CStudioColorMesh *m_pColors; // indexed by selected strip's m_ColorMeshID; other entries are empty
 	const CStudioDecalProjection *m_pProjection;
 	const CStudioDecalLighting *m_pDecalLighting;
+	void *m_pImmediateProxyData; // synchronous bind only; queued packets always store null
 	Vector m_Origin;
 	float m_PixelWidth; // submitting view; arrays compute per-instance width from current view on replay
 	bool m_StaticLighting;
@@ -261,7 +288,8 @@ IStudioDrawDX12 *StudioDrawDX12();
 bool BuildModel( studiohdr_t &hdr, const void *pVtx, studiohwdata_t &hw, CPreparedModel &out );
 void RefreshModelHeader( studiohdr_t &hdr, const CPreparedModel &model );
 CPreparedList SelectList( const CPreparedModel &model, int lod, int body, int skin );
-void GetPerfStats( DrawModelResults_t &out, const CPreparedList &list, CUtlBuffer *pSpew );
+void GetPerfStats( DrawModelResults_t &out, const CPreparedList &list, CUtlBuffer *pSpew,
+	IMaterial *pForcedMaterial = nullptr );
 void GetTriangles( const CPreparedList &list, const matrix3x4_t *pBones, GetTriangles_Output_t &out );
 int GetMaterialList( const CPreparedList &list, int count, IMaterial **ppMaterials );
 int GetMaterialList( const studiohdr_t &hdr, int count, IMaterial **ppMaterials );
@@ -270,20 +298,30 @@ void AddModelRef( const CPreparedModel &model );
 void ReleaseModel( const CPreparedModel &model );
 void RetireModel( CPreparedModel &model );
 void SubmitDraw( const CStudioPacket &packet );
+void SubmitDraw( IMatRenderContext &ctx, CStudioPacket &draw, const ColorMeshInfo_t *pColors, size_t stride );
 void ReplayDraw( IMatRenderContext &ctx, const CStudioPacket &draw );
 void SubmitStudioFrame( bool begin );
-void SubmitStudioShadow( const CStudioShadow &shadow );
+void SubmitStudioShadow( CStudioShadow &shadow, void *pProxyData );
 void SubmitClearStudioShadows();
 void SubmitDestroyDecalList( CStudioDecalHandle &handle );
 
 // Replay helpers share the prepared geometry and the current recording-owner scratch.
 void BuildPose( const CPreparedModel &model, int lod, const matrix3x4_t *pBones, matrix3x4_t *pPose );
+void BeginFaceDraw( const CStudioPacket &draw, CStudioScratch &scratch );
 void EvaluateFace( const CStudioPacket &draw, int submodel, CStudioScratch &scratch );
 void FlexMesh( const CStudioPacket &draw, int mesh, CStudioScratch &scratch );
+const CStudioFlexVertex *FindFlexVertex( const CStudioScratch &scratch, const CPreparedMesh &mesh, int sourceVertex );
+float MouthLight( const CStudioScratch &scratch, const Vector &normal );
+bool IsMouthMaterial( IMaterial &material );
+void InitFaceResources();
+void ShutdownFaceResources();
+bool BindFaceMaterial( IMatRenderContext &ctx, const CStudioPacket &draw, const CPreparedStrip &strip,
+	CStudioScratch &scratch, IMaterial &material );
 void DrawSurface( IMatRenderContext &ctx, const CStudioPacket &draw, const CPreparedStrip &strip,
 	CStudioScratch &scratch );
 void DrawDecals( IMatRenderContext &ctx, const CStudioPacket &draw, CStudioScratch &scratch );
 void DrawStudioDepth( IMatRenderContext &ctx, const CStudioPacket &draw, CStudioScratch &scratch );
+// Base ranges only; DrawSurface is the public fallback. ReplayDraw owns postpasses once per prop.
 void DrawProps( IMatRenderContext &ctx, const CStudioPacket &draw );
 
 CStudioDecalList *CreateDecalStorage( const CPreparedModel &model );
@@ -296,6 +334,7 @@ void RestoreStudioResources( int changeFlags );
 void ReplayStudioFrame( IMatRenderContext &ctx, bool begin );
 void ReplayStudioShadow( IMatRenderContext &ctx, const CStudioShadow &shadow );
 void ClearStudioShadows( IMatRenderContext &ctx );
+void ApplyStudioLighting( IMatRenderContext &ctx, const CStudioState &state );
 void ComputeLighting( const Vector *pAmbient, int lightCount, const LightDesc_t *pLights,
 	const Vector &point, const Vector &normal, Vector &lighting, float directionalAmount );
 

@@ -433,7 +433,7 @@ static void HandleRelaunching()
 }
 
 #if defined( _WIN64 ) && defined( L4D2 )
-// The shims load the SDK images outside DllMain and transfer the load reference to the launcher.
+// The material-system shim transfers its SDK DLL load reference to the launcher.
 static HMODULE PreloadRendererShim( const std::wstring &path, HMODULE &shim )
 {
 	shim = LoadLibraryExW( path.c_str(), NULL, LOAD_WITH_ALTERED_SEARCH_PATH );
@@ -442,7 +442,7 @@ static HMODULE PreloadRendererShim( const std::wstring &path, HMODULE &shim )
 		return stock;
 
 	const std::wstring message = L"Could not initialize " + path +
-		L".\n\nUse -stockmaterialsystem or -stockstudiorender to load the corresponding SDK DLL directly.";
+		L".\n\nUse -stockmaterialsystem to load the SDK DLL directly.";
 	MessageBoxW( 0, message.c_str(), L"Launcher Error", MB_OK );
 	return NULL;
 }
@@ -466,11 +466,24 @@ static void InstallOwnerHooks( HMODULE owner, const char *entry, const char *err
 	// where the owner has not had an opportunity to record anything itself.
 	SetEnvironmentVariableA( errorVariable, reason[0] ? reason : NULL );
 }
+
+static void InstallLightmapHooks( HMODULE owner, HMODULE stockMaterial )
+{
+	using Installer = bool ( * )( HMODULE );
+	auto install = owner ? reinterpret_cast<Installer>( GetProcAddress( owner, "HlightBridge_EarlyInstall" ) ) : NULL;
+	char reason[256] = {};
+	if ( install )
+		install( stockMaterial );
+	else
+		sprintf_s( reason, "High-resolution lightmap owner %s failed (Win32 %lu)", owner ? "lookup" : "load", GetLastError() );
+	SetEnvironmentVariableA( "HLIGHT_PRELOAD_ERROR", reason[0] ? reason : NULL );
+}
+
 // Release in dependency order, including the launcher.dll load-failure exit.
 struct PreloadedModules
 {
 	HMODULE filesystem = NULL, material = NULL, studio = NULL, server = NULL, renderer = NULL;
-	HMODULE materialShim = NULL, studioShim = NULL;
+	HMODULE materialShim = NULL;
 	static bool Retire( HMODULE owner, const char *entry )
 	{
 		if ( !owner ) return true;
@@ -491,7 +504,6 @@ struct PreloadedModules
 
 	~PreloadedModules()
 	{
-		FinishShim( studioShim );
 		FinishShim( materialShim );
 		const bool rendererDone = Retire( renderer, "HlightBridge_RetirePreload" );
 		const bool serverDone = Retire( server, "L4D2_BSP21_RetirePreload" );
@@ -520,7 +532,7 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 #if defined( L4D2 )
 	bool bStockMaterialSystem = false;
 	bool bStockStudioRender = false;
-	std::wstring sMaterialShim, sStudioShim;
+	std::wstring sMaterialShim, sStudioRender;
 #endif
 	int nArgs = 0;
 	LPWSTR *pArgs = CommandLineToArgvW( GetCommandLineW(), &nArgs );
@@ -565,7 +577,7 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 		if ( !bStockMaterialSystem )
 			sMaterialShim = sBin + L"materialsystem_mod.dll";
 		if ( !bStockStudioRender )
-			sStudioShim = sBin + L"studiorender_mod.dll";
+			sStudioRender = sBin + L"studiorender_mod.dll";
 #endif
 		if ( sRendererDll.size() >= MAX_PATH || !FileExists( sRendererDll.c_str() ) )
 		{
@@ -616,8 +628,8 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 #if defined( L4D2 )
 		if ( bRedirected && !sMaterialShim.empty() )
 			bRedirected = AddModuleRedirect( L"materialsystem", sMaterialShim.c_str(), error, _countof( error ) );
-		if ( bRedirected && !sStudioShim.empty() )
-			bRedirected = AddModuleRedirect( L"studiorender", sStudioShim.c_str(), error, _countof( error ) );
+		if ( bRedirected && !sStudioRender.empty() )
+			bRedirected = AddModuleRedirect( L"studiorender", sStudioRender.c_str(), error, _countof( error ) );
 
 		// L4D2 owns its menu, pause and loading screens: the engine's GameUI.dll is served by the EXE-local gameui_mod.dll,
 		// which implements IGameUI and forwards to the real %SDK_EXEC_DIR%\bin\x64\GameUI.dll that it loads itself.
@@ -676,13 +688,8 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 	else if ( !( preloads.material = PreloadRendererShim( sMaterialShim, preloads.materialShim ) ) )
 		return 1;
 
-	if ( bDx12Requested )
-	{
-		if ( sStudioShim.empty() )
-			preloads.studio = Launcher_LoadModule( (sdkBin + "studiorender.dll").c_str() );
-		else if ( !( preloads.studio = PreloadRendererShim( sStudioShim, preloads.studioShim ) ) )
-			return 1;
-	}
+	if ( bDx12Requested && sStudioRender.empty() )
+		preloads.studio = Launcher_LoadModule( (sdkBin + "studiorender.dll").c_str() );
 	const std::string serverPath = std::string( pRootDir ) + "\\mod_l4d2\\bin\\x64\\server.dll";
 	preloads.server = Launcher_LoadModule( serverPath.c_str() );
 	InstallOwnerHooks( preloads.server, "L4D2_BSP21_EarlyInstall", "BSP21_PRELOAD_ERROR",
@@ -690,8 +697,7 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 	if ( bDx12Requested )
 	{
 		preloads.renderer = LoadLibraryExW( sRendererDll.c_str(), NULL, LOAD_WITH_ALTERED_SEARCH_PATH );
-		InstallOwnerHooks( preloads.renderer, "HlightBridge_EarlyInstall", "HLIGHT_PRELOAD_ERROR",
-			!preloads.material ? "materialsystem.dll" : !preloads.studio ? "studiorender.dll" : NULL );
+		InstallLightmapHooks( preloads.renderer, preloads.material );
 		if ( preloads.materialShim && preloads.renderer )
 		{
 			auto observe = reinterpret_cast<bool ( * )( HMODULE )>(
