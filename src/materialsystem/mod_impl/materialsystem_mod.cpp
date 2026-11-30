@@ -1,5 +1,6 @@
 // Serve the SDK material factory unchanged while recording calls on its public interfaces.
 #include "abi_surface.h"
+#include "mod_core.h"
 #include "materialsystem/materialsystem_config.h"
 #include "../materialsystem_global.h"
 #include <intrin.h>
@@ -79,6 +80,8 @@ extern "C" __declspec( dllexport ) bool RendererShim_ObserveBackend( HMODULE bac
 
 extern "C" __declspec( dllexport ) void *CreateInterface( const char *pName, int *pResult )
 {
+	if ( materialsystem_mod::OwnedBringUpRequested() )
+		return materialsystem_mod::CreateOwnedInterface( pName, pResult );
 	if ( RendererShim_Init() )
 		return AbiCreateInterface( pName, pResult, _ReturnAddress() );
 	if ( pResult )

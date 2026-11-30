@@ -44,6 +44,7 @@ void AssignMaterialEnumerationIDs();
 void ReplayMaterialVarDelta( const packet::MaterialVarDelta &delta );
 void SetMaterialReplayActive( bool active );
 void SetMaterialVarLocalCubemap( IMaterialVar &var );
+void SetMaterialShaderDefault( IShader &shader, int index, IMaterialVar &var );
 int MaterialFlagCount();
 const char *MaterialFlagName( int index );
 IMaterial &ErrorMaterial();

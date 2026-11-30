@@ -540,6 +540,8 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 		else if ( wcscmp( pArg, L"-ivpphysics" ) == 0 )
 			bRubikonPhysicsRequested = false; // the default; kept so existing launch options still work
 #if defined( L4D2 )
+		else if ( wcscmp( pArg, L"-dedicated" ) == 0 )
+			bLegacyRendererRequested = true; // Dedicated never preloads the renderer or redirects either rendering DLL.
 		else if ( wcscmp( pArg, L"-stockmaterialsystem" ) == 0 )
 			bStockMaterialSystem = true;
 		else if ( wcscmp( pArg, L"-stockstudiorender" ) == 0 )
