@@ -10,8 +10,9 @@
 // ShadowMap_StandardLightRadiance (range/fade/cone/lightstyle; never scaled by the realtime weight) times the
 // Henyey-Greenstein phase, density * strength * ds. Shadowing: a chart published for this view (positive realtime
 // weight, not UNSHADOWED, chart.valid) gives lerp( 1, PCF, realtimeWeight ) so the ramp fades the shadow in; a light
-// without one is marched unshadowed (visibility 1). Projected lights without a depth slot and sun samples outside
-// every valid cascade/static chart are unshadowed too.
+// without one is marched unshadowed (visibility 1). Projected lights without a depth slot are unshadowed too. With
+// valid cascades the sun march ends at the farthest cascade's distance; a sample outside every cascade core falls back
+// to the static chart, and a view without cascades marches the static chart alone.
 // Static index = MSAA (0 single-sample, 1 multisampled): the only static combo.
 // STATIC: "MSAA" "0..1"
 // DYNAMIC: "QUARTER" "0..1"
@@ -142,9 +143,10 @@ float Volume_SunPCF( uint mapIndex, float3 clip, float2 cascadeTexel, float2 sta
 }
 float Volume_SunVisibility( VolumeSunRays rays, float sampleIndex, float distance, float2 cascadeTexel, float2 staticTexel )
 {
-	// Same validity/coverage/blend table as ShadowMap_SunResultCharted, with invalidVisibility = 1.
-	uint map0 = 4, map1 = 4, map2 = 4;
-	float weight0 = 1.0, weight1 = 0.0, weight2 = 0.0;
+	// Validity/blend table of ShadowMap_SunResultCharted with invalidVisibility = 1, minus its coverage fade to the static
+	// chart: the march ends at the farthest cascade (see main), so its last tenth keeps the cascades.
+	uint map0 = 4, map1 = 4;
+	float weight0 = 1.0, weight1 = 0.0;
 	uint entryCount = 1;
 	float farDistance = cSunTravel.w;
 	if ( ( cShadowView1.w & DX12_SHADOW_VIEW_CSM_VALID ) != 0 && farDistance > cEyePosition.w &&
@@ -168,25 +170,18 @@ float Volume_SunVisibility( VolumeSunRays rays, float sampleIndex, float distanc
 		bool secondValid = second != first && Volume_SunMapValid( second, Volume_SunClip( rays, second, sampleIndex ) );
 		if ( firstValid || secondValid )
 		{
-			float coverage = 1.0 - smoothstep( 0.9 * farDistance, farDistance, distance );
 			entryCount = 0;
 			if ( firstValid )
 			{
 				map0 = first;
-				weight0 = coverage * ( secondValid ? 1.0 - blend : 1.0 );
+				weight0 = secondValid ? 1.0 - blend : 1.0;
 				entryCount = 1;
 			}
 			if ( secondValid )
 			{
-				float secondWeight = coverage * ( firstValid ? blend : 1.0 );
+				float secondWeight = firstValid ? blend : 1.0;
 				if ( entryCount == 0 ) { map0 = second; weight0 = secondWeight; }
 				else { map1 = second; weight1 = secondWeight; }
-				++entryCount;
-			}
-			if ( coverage < 1.0 )
-			{
-				if ( entryCount == 1 ) { map1 = 4; weight1 = 1.0 - coverage; }
-				else { map2 = 4; weight2 = 1.0 - coverage; }
 				++entryCount;
 			}
 		}
@@ -194,9 +189,9 @@ float Volume_SunVisibility( VolumeSunRays rays, float sampleIndex, float distanc
 	float visibility = 0.0;
 	[loop] for ( uint entry = 0; entry < entryCount; ++entry )
 	{
-		float weight = entry == 0 ? weight0 : entry == 1 ? weight1 : weight2;
+		float weight = entry == 0 ? weight0 : weight1;
 		if ( weight <= 0.0 ) continue;
-		uint mapIndex = entry == 0 ? map0 : entry == 1 ? map1 : map2;
+		uint mapIndex = entry == 0 ? map0 : map1;
 		float3 clip = Volume_SunClip( rays, mapIndex, sampleIndex );
 		float mapVisibility = 1.0;
 		if ( Volume_SunMapValid( mapIndex, clip ) )
@@ -350,9 +345,16 @@ PS_OUTPUT main( PS_INPUT i )
 		}
 	}
 
-	// Sun: its own medium and ray limit; samples outside valid current shadow coverage are unshadowed (visibility 1).
+	// Sun: its own medium and ray limit, cut at the farthest cascade's view distance when cascades are valid.
 	float sunScatter = cVolumeSunMedium.x * cVolumeSunMedium.y;
 	float sunLimit = min( opaqueDistance, cVolumeSunMedium.w );
+	if ( ( cShadowView1.w & DX12_SHADOW_VIEW_CSM_VALID ) != 0 && cSunTravel.w > cEyePosition.w )
+	{
+		// View distance along D: dot( eye - cEyePosition, forward ) + t * dot( D, forward ).
+		float forwardRate = dot( D, cViewForward.xyz );
+		float cascadeEnd = cSunTravel.w - dot( eye - cEyePosition.xyz, cViewForward.xyz );
+		sunLimit = forwardRate > 0.0 ? min( sunLimit, max( cascadeEnd, 0.0 ) / forwardRate ) : sunLimit;
+	}
 	[branch] if ( cVolumeControl.y != 0 && sunScatter > 0.0 && sunLimit > 0.0 && ( cShadowView1.w & DX12_SHADOW_VIEW_HAS_SUN ) != 0 )
 	{
 		float ds = sunLimit / float( steps );
