@@ -165,24 +165,45 @@ CColorBinding BindableColors( IMatRenderContext &ctx, const CPreparedModel &mode
 }
 
 void LoadStripPose( IMatRenderContext &ctx, const CPreparedModel &model, const CPreparedStrip &strip,
-                    const CStudioScratch &scratch, bool software )
+                    CStudioScratch &scratch, bool software )
 {
 	if ( software )
 	{
-		ctx.SetNumBoneWeights( 0 );
-		ctx.LoadIdentity();
+		if ( !scratch.m_LoadedSoftwarePose || scratch.m_LoadedBoneWeights != 0 )
+		{
+			ctx.SetNumBoneWeights( 0 );
+			ctx.LoadIdentity();
+			scratch.m_LoadedSoftwarePose = true;
+			scratch.m_LoadedBoneWeights = 0;
+			scratch.m_LoadedPaletteFirst = scratch.m_LoadedPaletteCount = -1;
+			scratch.m_LoadedRigidBone = -1;
+		}
 	}
 	else if ( strip.m_BoneWeights == 0 )
 	{
 		const int bone = strip.m_Palette.m_Count ? model.m_Palettes[strip.m_Palette.m_First] : 0;
-		ctx.SetNumBoneWeights( 0 );
-		ctx.LoadMatrix( scratch.m_Pose[bone] );
+		if ( scratch.m_LoadedSoftwarePose || scratch.m_LoadedBoneWeights != 0 || scratch.m_LoadedRigidBone != bone )
+		{
+			ctx.SetNumBoneWeights( 0 );
+			ctx.LoadMatrix( scratch.m_Pose[bone] );
+			scratch.m_LoadedSoftwarePose = false;
+			scratch.m_LoadedBoneWeights = 0;
+			scratch.m_LoadedPaletteFirst = scratch.m_LoadedPaletteCount = -1;
+			scratch.m_LoadedRigidBone = bone;
+		}
 	}
-	else
+	else if ( scratch.m_LoadedSoftwarePose || scratch.m_LoadedBoneWeights != strip.m_BoneWeights ||
+	          scratch.m_LoadedPaletteFirst != strip.m_Palette.m_First ||
+	          scratch.m_LoadedPaletteCount != strip.m_Palette.m_Count )
 	{
 		ctx.SetNumBoneWeights( strip.m_BoneWeights );
 		for ( int slot = 0; slot < strip.m_Palette.m_Count; ++slot )
 			ctx.LoadBoneMatrix( slot, scratch.m_Pose[model.m_Palettes[strip.m_Palette.m_First + slot]] );
+		scratch.m_LoadedSoftwarePose = false;
+		scratch.m_LoadedBoneWeights = strip.m_BoneWeights;
+		scratch.m_LoadedPaletteFirst = strip.m_Palette.m_First;
+		scratch.m_LoadedPaletteCount = strip.m_Palette.m_Count;
+		scratch.m_LoadedRigidBone = -1;
 	}
 }
 
@@ -395,9 +416,14 @@ void DrawGeometry( IMatRenderContext &ctx, const CStudioPacket &draw, const CPre
 		pMesh->SetColorMesh( nullptr, 0 );
 	if ( colors.m_Dynamic )
 		colors.m_pMesh->MarkAsDrawn();
-	ctx.SetNumBoneWeights( 0 );
 	if ( axes )
+	{
 		DrawVertexAxes( ctx, scratch, strip.m_VertexRemap.m_Count, draw.m_State.m_Config.bDrawTangentFrame );
+		scratch.m_LoadedSoftwarePose = false;
+		scratch.m_LoadedBoneWeights = -1;
+		scratch.m_LoadedPaletteFirst = scratch.m_LoadedPaletteCount = -1;
+		scratch.m_LoadedRigidBone = -1;
+	}
 }
 
 bool IsDepthOverride( const CStudioPacket &draw )

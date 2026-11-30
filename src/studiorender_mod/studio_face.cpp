@@ -274,8 +274,11 @@ void BeginFaceDraw( const CStudioPacket &draw, CStudioScratch &scratch )
 		scratch.m_EyeEpoch.FillWithValue( 0 );
 	}
 	scratch.m_FlexedMesh = -1;
+	scratch.m_LoadedBoneWeights = -1;
+	scratch.m_LoadedPaletteFirst = scratch.m_LoadedPaletteCount = -1;
+	scratch.m_LoadedRigidBone = -1;
+	scratch.m_LoadedSoftwarePose = false;
 	s_pRenderedEye = nullptr;
-
 	const auto &model = *draw.m_List.m_pModel;
 	const auto &mouth = model.m_Mouth;
 	scratch.m_MouthIllumination = 0.0f;

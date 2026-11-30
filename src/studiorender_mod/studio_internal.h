@@ -138,6 +138,11 @@ struct CStudioScratch
 	Vector m_MouthInward;
 	float m_MouthIllumination = 0, m_MouthGammaIllumination = 0;
 	int m_FlexedMesh = -1;
+	// The immediate material context keeps this pose until another studio instance or debug axes overwrite it.
+	int m_LoadedBoneWeights = -1;
+	int m_LoadedPaletteFirst = -1, m_LoadedPaletteCount = -1;
+	int m_LoadedRigidBone = -1;
+	bool m_LoadedSoftwarePose = false;
 };
 
 struct CPreparedModel
