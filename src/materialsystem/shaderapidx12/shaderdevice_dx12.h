@@ -35,6 +35,8 @@ class IFileSystem;
 
 namespace shaderapidx12
 {
+class CPipelineCacheDX12;
+class CWarmPipelinesDX12;
 
 struct ShaderRecordDX12
 {
@@ -256,6 +258,37 @@ public:
 
 	void RequestSceneRecordingBoundary() { m_bSceneBoundaryPending = true; }
 	bool BeginSceneDrawList();
+
+	// Prepare at device/load setup. The ordered owner reserves each segment, dispatches it on an exclusive worker
+	// lane (1 or greater), then queues its reference where the draw originally appeared, before Submit. Workers may
+	// still be recording at Submit; their lists, ring slices and prewarmed PSOs live through the GPU fence.
+	struct WorkerSegment
+	{
+		const CWarmPipelinesDX12 &Pipelines() const { return *pipelines; }
+
+	private:
+		friend class CShaderDeviceDX12;
+		Microsoft::WRL::ComPtr<ID3D12CommandAllocator> allocator, continuationAllocator;
+		Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> list, continuation;
+		CCommandRecorderDX12::ConstantState continuationConstants;
+		DescriptorSliceDX12 descriptors;
+		UploadSliceDX12 upload;
+		std::shared_ptr<const CWarmPipelinesDX12> pipelines;
+		CThreadManualEvent ready;
+		std::atomic<HRESULT> result{ S_OK }; // Worker publishes before signalling ready.
+		uint64_t fence = 0;
+		bool queued = false;
+	};
+
+	bool PrepareWorkerRecording( unsigned lanes, unsigned segmentsPerSubmission );
+	WorkerSegment *ReserveWorkerSegment( CPipelineCacheDX12 &pipeline,
+	                                     const std::shared_ptr<const CWarmPipelinesDX12> &pipelines,
+	                                     uint32_t descriptors, size_t uploadBytes );
+	CWorkerRecordingLaneDX12 *BeginWorkerSegment( WorkerSegment &segment, unsigned lane );
+	void EndWorkerSegment( WorkerSegment &segment, CWorkerRecordingLaneDX12 &lane );
+	// Split only between native query scopes. The packet owner must invalidate its ordinary graphics memo afterwards.
+	void QueueWorkerSegment( WorkerSegment &segment );
+
 	void RetainModelRows( const std::shared_ptr<DrawModelRowsDX12> &rows )
 	{
 		auto &held = m_Frames[m_nFrameIndex].modelRows;
@@ -631,6 +664,8 @@ private:
 		CCommandRecorderDX12::ConstantState *constants = nullptr;
 		ID3D12GraphicsCommandList *extraLists[2]{};
 		uint64_t laneEnds[2]{};
+		WorkerSegment *const *segments = nullptr;
+		unsigned segmentCount = 0;
 		// Present only: frame id for the provider's present markers, and whether this present interpolates.
 		uint32_t frameId = 0;
 		bool framegenActive = false;
@@ -642,8 +677,10 @@ private:
 	static unsigned char *AcquireRecorderChunk( void *pContext );
 	static void FlushRecorderChunk( void *pContext, unsigned char *pChunk, size_t nBytes );
 	void ReleaseCommandChunks();
+	void ReleaseWorkerRecording();
 	static constexpr int kMaxCommandChunks = 32;
-	CCommandRecorderDX12 m_Recorder;
+	static constexpr unsigned kMaxWorkerSegments = 32;
+	CCommandRecorderDX12 m_Recorder; // Lane 0: the ordered owner records bytes for the submission worker.
 	CThreadFastMutex m_ChunkMutex;
 	CUtlVector<unsigned char *> m_FreeChunks, m_AllChunks;
 	static uintp SubmitThreadMain( void *pParam );
@@ -709,12 +746,17 @@ private:
 		Microsoft::WRL::ComPtr<ID3D12CommandAllocator> extraAllocators[2];
 		Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> extraLists[2];
 		CCommandRecorderDX12::ConstantState constants[3];
+		CUtlVector<WorkerSegment *> workerSlots;
+		CUtlVector<WorkerSegment *> workerOrder;
+		int workerUsed = 0;
 		std::vector<std::shared_ptr<DrawModelRowsDX12>> modelRows;
 		uint64_t fence = 0;
 		CUtlVector<ID3D12Pageable *> retained;
 	};
 
 	FrameContext m_Frames[3];
+	CUtlVector<CWorkerRecordingLaneDX12 *> m_WorkerLanes;
+	WorkerSegment *m_pWorkerTail = nullptr; // Ordered owner: recording now targets this segment's serial continuation.
 	uint32_t m_nFrameIndex = 0;
 	bool m_bRecording = false, m_bFailed = false;
 	bool m_bChangingMode = false;

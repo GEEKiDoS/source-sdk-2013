@@ -372,6 +372,57 @@ void CPipelineCacheDX12::WarmRecipes( unsigned budget, unsigned &done, unsigned 
 		done, total, compiled, loaded, failed, ( Plat_FloatTime() - start ) * 1000.0 );
 }
 
+static unsigned PipelineKeyHashDX12( const PipelineKeyDX12 &key )
+{
+	const uint64_t identity = key.vs ^ ( key.ps * 1099511628211ull ) ^ key.vsVariant ^ key.psVariant ^ key.gs ^
+	    key.gsVariant ^ ( key.hs * 31 ) ^ ( key.ds * 131 ) ^ key.input ^ ( uint64_t( key.color ) << 8 ) ^
+	    ( uint64_t( key.depth ) << 16 ) ^ key.samples ^ key.raster ^
+	    ( key.lightingAbi ? 0x9E3779B97F4A7C15ull : 0ull ) ^ ( key.gbufferPass ? 0xBF58476D1CE4E5B9ull : 0ull ) ^
+	    ( key.contactReplay ? 0x94D049BB133111EBull : 0ull ) ^
+	    ( key.nonEnvmapSsrPayload ? 0xD6E8FEB86659FD93ull : 0ull ) ^
+	    ( key.relightPayload ? 0xA0761D6478BD642Full : 0ull );
+	return Mix32HashFunctor()( uint32_t( identity ) ^ uint32_t( identity >> 32 ) );
+}
+
+int CWarmPipelinesDX12::FindEntry( const PipelineKeyDX12 &key, int head ) const
+{
+	for ( int i = head; i >= 0; i = m_Entries[i].next )
+		if ( m_Entries[i].key == key )
+			return i;
+	return -1;
+}
+
+WarmPipelineDX12 CWarmPipelinesDX12::Find( const PipelineKeyDX12 &key ) const
+{
+	const auto head = m_Heads.Find( PipelineKeyHashDX12( key ) );
+	const int entry = head == m_Heads.InvalidHandle() ? -1 : FindEntry( key, m_Heads[head] );
+	if ( entry < 0 )
+		return {};
+	return { m_Entries[entry].pipeline.Get(), m_Entries[entry].root.Get() };
+}
+
+std::shared_ptr<const CWarmPipelinesDX12> CPipelineCacheDX12::PrewarmGraphics( const WarmInput *inputs, int count,
+                                                                               uint64_t nRetireFence )
+{
+	auto set = std::make_shared<CWarmPipelinesDX12>();
+	set->m_Heads.Reserve( count );
+	set->m_Entries.EnsureCapacity( count );
+	for ( int i = 0; i < count; ++i )
+	{
+		const auto &input = inputs[i];
+		const auto head = set->m_Heads.Insert( PipelineKeyHashDX12( input.key ), -1 );
+		int &first = set->m_Heads[head];
+		if ( set->FindEntry( input.key, first ) >= 0 )
+			continue;
+		ID3D12RootSignature *root = GraphicsRoot( input.key );
+		if ( !root )
+			continue;
+		auto *request = CapturePipeline( input.key, input.stages, input.layout, nRetireFence );
+		first = set->m_Entries.AddToTail( { input.key, request->Resolve(), root, first } );
+	}
+	return set;
+}
+
 void CPipelineCacheDX12::Shutdown()
 {
 	// Workers hold requests and use the library, the recipes and the device: join them before any of those go.
@@ -585,6 +636,23 @@ bool CPipelineCacheDX12::ReserveTextureUpload( size_t bytes, uint64_t fence, ID3
 {
 	D3D12_GPU_VIRTUAL_ADDRESS unused;
 	return AllocateUploadLocked( nullptr, bytes, bytes, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, fence, unused, resource, &offset, nullptr, 0, 0, mapped );
+}
+
+bool CPipelineCacheDX12::ReserveWorkerSlices( uint32_t descriptors, size_t bytes, uint64_t nRetireFence,
+                                              DescriptorSliceDX12 &descriptorSlice, UploadSliceDX12 &uploadSlice )
+{
+	uploadSlice = {};
+	if ( bytes )
+	{
+		constexpr auto alignment = D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT;
+		if ( !AllocateUploadLocked( nullptr, bytes, bytes, alignment, nRetireFence, uploadSlice.gpu,
+		                            &uploadSlice.resource, &uploadSlice.offset, nullptr, 0, 0, &uploadSlice.mapped ) )
+			return false;
+	}
+	uploadSlice.bytes = bytes;
+	descriptorSlice =
+	    descriptors ? m_Bindings.ResourceHeap().ReserveSlice( descriptors, nRetireFence ) : DescriptorSliceDX12{};
+	return descriptorSlice.remaining.count == descriptors;
 }
 
 //-----------------------------------------------------------------------------
@@ -1306,13 +1374,7 @@ RecordedPipelineDX12 *CPipelineCacheDX12::CapturePipeline( const PipelineKeyDX12
 			return entry.request.get();
 		}
 	}
-	const uint64_t identity = key.vs ^ ( key.ps * 1099511628211ull ) ^ key.vsVariant ^ key.psVariant ^ key.gs ^
-	    key.gsVariant ^ ( key.hs * 31 ) ^ ( key.ds * 131 ) ^ key.input ^ ( uint64_t( key.color ) << 8 ) ^
-	    ( uint64_t( key.depth ) << 16 ) ^ key.samples ^ key.raster ^
-	    ( key.lightingAbi ? 0x9E3779B97F4A7C15ull : 0ull ) ^ ( key.gbufferPass ? 0xBF58476D1CE4E5B9ull : 0ull ) ^
-	    ( key.contactReplay ? 0x94D049BB133111EBull : 0ull ) ^ ( key.nonEnvmapSsrPayload ? 0xD6E8FEB86659FD93ull : 0ull ) ^
-	    ( key.relightPayload ? 0xA0761D6478BD642Full : 0ull );
-	const unsigned hint = Mix32HashFunctor()( static_cast<uint32_t>( identity ) ^ static_cast<uint32_t>( identity >> 32 ) ) & static_cast<unsigned>( ARRAYSIZE( m_PipelineHints ) - 1 );
+	const unsigned hint = PipelineKeyHashDX12( key ) & ( ARRAYSIZE( m_PipelineHints ) - 1 );
 	if ( m_PipelineHints[hint] )
 	{
 		const int index = static_cast<int>( m_PipelineHints[hint] - 1 );
@@ -1539,7 +1601,7 @@ ID3D12PipelineState *CPipelineCacheDX12::FallbackPipeline( const PipelineKeyDX12
 void CPipelineCacheDX12::DescribePipeline( const PipelineKeyDX12 &key, const GraphicsStagesDX12 &stages,
     const D3D12_INPUT_LAYOUT_DESC &layout, D3D12_GRAPHICS_PIPELINE_STATE_DESC &desc ) const
 {
-	desc.pRootSignature = key.highresAbi ? m_pHighresRoot.Get() : key.lightingAbi ? m_pLightingRoot.Get() : m_pRoot.Get();
+	desc.pRootSignature = GraphicsRoot( key );
 	desc.VS = stages.vs;
 	desc.PS = stages.ps;
 	desc.GS = stages.gs;
