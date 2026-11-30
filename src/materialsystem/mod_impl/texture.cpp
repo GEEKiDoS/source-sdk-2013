@@ -64,10 +64,15 @@ int Exclusion( const char *name )
 	return s_Exclusions.IsValidIndex( index ) ? s_Exclusions[index] : -1;
 }
 
-void Prefetch( const char *filename )
+bool PrefetchMissing( const char *name )
 {
-	if ( s_FileCache )
-		g_pFullFileSystem->AddFilesToFileCache( s_FileCache, &filename, 1, "GAME" );
+	if ( !s_FileCache || ( name[0] == '/' && name[1] == '/' ) )
+		return false;
+	char filename[MAX_PATH];
+	V_snprintf( filename, sizeof( filename ), "materials/%s.vtf", name );
+	const char *file = filename;
+	g_pFullFileSystem->AddFilesToFileCache( s_FileCache, &file, 1, "GAME" );
+	return true;
 }
 
 CTexture &RegisterFile( const char *name, const char *group, bool complain )
@@ -909,11 +914,10 @@ ITexture *CMaterialSystem::FindTexture( const char *name, const char *group, boo
 		const char *key = ResolveTextureName( name, normalized );
 		if ( !key || !*key )
 			return s_Error;
+		if ( PrefetchMissing( key ) )
+			return s_Error; // The cache discovery pass doesn't create GPU textures or dictionary entries.
 		texture = &RegisterFile( key, group, complain );
 	}
-	char filename[MAX_PATH];
-	TextureFilename( *texture, filename, sizeof( filename ) );
-	Prefetch( filename );
 	if ( DownloadTextureNow( *texture, nullptr, static_cast<uint32>( flags ) ) )
 		TrackStreaming( *texture );
 	return texture;
