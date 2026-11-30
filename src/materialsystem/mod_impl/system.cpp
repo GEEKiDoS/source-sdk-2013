@@ -33,7 +33,6 @@ IMaterialSystem *materials = nullptr;
 IMaterialSystemHardwareConfig *g_pMaterialSystemHardwareConfig = nullptr;
 
 // Remove each guard and its missing-package link bodies when the real package lands.
-#define STAGE4_MISSING_LIGHTMAPS
 #define STAGE4_MISSING_QUEUE
 
 namespace materialsystem_mod
@@ -56,6 +55,7 @@ IMaterialSystemHardwareConfig *s_HardwareCaps;
 IMaterialProxyFactory *s_ProxyFactory;
 CUtlVector<MaterialBufferReleaseFunc_t> s_ReleaseCallbacks;
 CUtlVector<MaterialBufferRestoreFunc_t> s_RestoreCallbacks;
+uint32 s_ShaderRestoreGeneration;
 CTSQueue<uint32> s_ThreadEvents; // Device callbacks can come from any thread; main consumes at quiescence.
 MaterialAdapterInfo_t s_AdapterInfo;
 MaterialSystemHardwareIdentifier_t s_Identifier;
@@ -440,11 +440,17 @@ bool ApplyConfig( MaterialSystem_Config_t config, bool forceUpdate, bool writeCo
 	     config.bFilterTextures != previous.bFilterTextures ||
 	     config.m_nForceAnisotropicLevel != previous.m_nForceAnisotropicLevel )
 		ResetTextureFiltering();
+	const uint32 priorRestore = s_ShaderRestoreGeneration;
 	if ( modeChanged )
 		g_pShaderAPI->ChangeVideoMode( DeviceMode( config ) );
+	if ( hdrChanged && s_ShaderRestoreGeneration == priorRestore )
+	{
+		ReleaseShaderObjects();
+		RestoreShaderObjects( nullptr, 0 );
+	}
 	if ( modeChanged || GammaChanged( previous, config ) )
 		ApplyGamma();
-	if ( texturesChanged && s_TexturesReady )
+	if ( texturesChanged && s_TexturesReady && s_ShaderRestoreGeneration == priorRestore )
 		s_MaterialSystem.ReloadTextures();
 	if ( s_MaterialsReady )
 	{
@@ -1170,6 +1176,7 @@ void RestoreShaderObjects( CreateInterfaceFn factory, int changeFlags )
 	if ( s_TexturesReady )
 		RestoreNonRenderTargetTextures();
 	s_Released = false;
+	++s_ShaderRestoreGeneration;
 }
 
 void CMaterialSystem::ReleaseResources()
@@ -1336,89 +1343,6 @@ namespace
 	abort();
 }
 } // namespace
-
-#if defined( STAGE4_MISSING_LIGHTMAPS )
-void CMaterialSystem::BeginLightmapAllocation()
-{
-	MissingPackage( "BeginLightmapAllocation" );
-}
-
-void CMaterialSystem::EndLightmapAllocation()
-{
-	MissingPackage( "EndLightmapAllocation" );
-}
-
-int CMaterialSystem::AllocateLightmap( int, int, int[2], IMaterial * )
-{
-	MissingPackage( "AllocateLightmap" );
-}
-
-int CMaterialSystem::AllocateWhiteLightmap( IMaterial * )
-{
-	MissingPackage( "AllocateWhiteLightmap" );
-}
-
-void CMaterialSystem::UpdateLightmap( int, int[2], int[2], float *, float *, float *, float * )
-{
-	MissingPackage( "UpdateLightmap" );
-}
-
-int CMaterialSystem::GetNumSortIDs()
-{
-	MissingPackage( "GetNumSortIDs" );
-}
-
-void CMaterialSystem::GetSortInfo( MaterialSystem_SortInfo_t * )
-{
-	MissingPackage( "GetSortInfo" );
-}
-
-void CMaterialSystem::GetLightmapPageSize( int, int *, int * ) const
-{
-	MissingPackage( "GetLightmapPageSize" );
-}
-
-void CMaterialSystem::ResetMaterialLightmapPageInfo()
-{
-	MissingPackage( "ResetMaterialLightmapPageInfo" );
-}
-
-void CMaterialSystem::BeginUpdateLightmaps()
-{
-	MissingPackage( "BeginUpdateLightmaps" );
-}
-
-void CMaterialSystem::EndUpdateLightmaps()
-{
-	MissingPackage( "EndUpdateLightmaps" );
-}
-
-int CMaterialSystem::AllocateDynamicLightmap( int[2], int *, int )
-{
-	MissingPackage( "AllocateDynamicLightmap" );
-}
-
-void SetLightmapFiltering( bool )
-{
-	MissingPackage( "SetLightmapFiltering" );
-}
-
-LightmapAtlasView BorrowLightmapAtlas()
-{
-	MissingPackage( "BorrowLightmapAtlas" );
-}
-
-StandardTextureView ResolveLightmapTexture( StandardTextureId_t, int )
-{
-	MissingPackage( "ResolveLightmapTexture" );
-}
-
-void ShutdownLightmaps() {}
-
-void ReleaseLightmapPages() {}
-
-void RestoreLightmapPages() {}
-#endif
 
 #if defined( STAGE4_MISSING_QUEUE )
 
