@@ -973,11 +973,11 @@ bool ReceiverFit( const ReceiverMapDX12 &map, uint32 faceIndex, const ReceiverVe
 		for ( int p = 0; p < 3; ++p )
 		{
 			const double qx = width * v[p].uv[0] - 0.5, qy = height * v[p].uv[1] - 0.5;
-			const double errorX = uvError[p][0] + std::abs( m[0] ) * luxelError[p][0] + std::abs( m[1] ) * luxelError[p][1];
-			const double errorY = uvError[p][1] + std::abs( m[2] ) * luxelError[p][0] + std::abs( m[3] ) * luxelError[p][1];
-			valid = valid && errorX < 0.25 && errorY < 0.25 &&
-				std::abs( qx - ( rx + m[0] * luxel[p][0] + m[1] * luxel[p][1] ) ) <= errorX &&
-				std::abs( qy - ( ry + m[2] * luxel[p][0] + m[3] * luxel[p][1] ) ) <= errorY;
+			const double xError = uvError[p][0] + std::abs( m[0] ) * luxelError[p][0] + std::abs( m[1] ) * luxelError[p][1];
+			const double yError = uvError[p][1] + std::abs( m[2] ) * luxelError[p][0] + std::abs( m[3] ) * luxelError[p][1];
+			valid = valid && xError < 0.25 && yError < 0.25 &&
+				std::abs( qx - ( rx + m[0] * luxel[p][0] + m[1] * luxel[p][1] ) ) <= xError &&
+				std::abs( qy - ( ry + m[2] * luxel[p][0] + m[3] * luxel[p][1] ) ) <= yError;
 		}
 		if ( !valid ) continue;
 		ReceiverPlacementDX12 placement;
@@ -2577,9 +2577,9 @@ void CLightingDX12::Impl::ModelJob::Compute()
 	rows[2][3] = float( blockedSlots );
 	for ( int i = 0; i < lights.Count(); ++i )
 	{
-		bool selected = false;
-		for ( int slot = 0; slot < limit; ++slot ) selected |= rows[0][slot] == float( i );
-		if ( selected ) continue;
+		bool inSlots = false;
+		for ( int slot = 0; slot < limit; ++slot ) inSlots |= rows[0][slot] == float( i );
+		if ( inSlots ) continue;
 		const auto &contribution = samples[i];
 		const Vector &rgb = contribution.rgb, &direction = contribution.direction;
 		if ( rgb.LengthSqr() == 0.0f || contribution.blocked ) continue;
@@ -3823,8 +3823,8 @@ bool CLightingDX12::ResolveSunReceiverDraw( const SunReceiverDrawDX12 &draw, Sun
 		}
 	}
 	if ( normalsChanged )
-		for ( auto cached = map.draws.begin(); cached != map.draws.end(); )
-			if ( cached->first[39] ) cached = map.draws.erase( cached ); else ++cached;
+		for ( auto drawIt = map.draws.begin(); drawIt != map.draws.end(); )
+			if ( drawIt->first[39] ) drawIt = map.draws.erase( drawIt ); else ++drawIt;
 	if ( !world && !submodel ) { map.draws.emplace( key, ReceiverDrawProofDX12{} ); return true; }
 	if ( page == map.pages.end() )
 	{
