@@ -2,6 +2,7 @@
 #include "mod_core.h"
 #include "mod_queue.h"
 #include "lightmaps_internal.h"
+#include "materialsystem/materialsystem_config.h"
 #include "pixelwriter.h"
 #include "tier1/strtools.h"
 

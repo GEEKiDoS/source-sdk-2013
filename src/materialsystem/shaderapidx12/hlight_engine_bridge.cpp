@@ -1158,10 +1158,10 @@ extern "C" __declspec(dllexport) bool HlightBridge_RetirePreload()
     g.stockModule = 0;
     return true;
 }
-bool Initialize(IMaterialSystem *materials, materialsystem_mod::IMaterialSystemDX12Host *host, IHlightNativeSink *sink)
+bool Initialize(IMaterialSystem *pMaterials, materialsystem_mod::IMaterialSystemDX12Host *host, IHlightNativeSink *sink)
 {
-    if (g.supported) return materials == g.materials && host == g.host && sink == g.sink;
-    if (!materials || !sink || !ThreadInMainThread())
+    if (g.supported) return pMaterials == g.materials && host == g.host && sink == g.sink;
+    if (!pMaterials || !sink || !ThreadInMainThread())
     { V_strncpy(g.compatibility, "High-resolution lightmaps: bridge requires main-thread material-system initialization", sizeof(g.compatibility)); return false; }
     g.host = host;
     if (!g.installed)
@@ -1173,7 +1173,7 @@ bool Initialize(IMaterialSystem *materials, materialsystem_mod::IMaterialSystemD
     }
     if (!host)
     {
-        const uintptr_t material = reinterpret_cast<uintptr_t>(materials);
+        const uintptr_t material = reinterpret_cast<uintptr_t>(pMaterials);
         if (!g.stockModule || material != g.stockModule + kMaterialSystem ||
             !Readable(material, sizeof(uintptr_t)) || Load<uintptr_t>(material) != g.stockModule + kMaterialSystemVtable)
         {
@@ -1182,7 +1182,7 @@ bool Initialize(IMaterialSystem *materials, materialsystem_mod::IMaterialSystemD
             return false;
         }
     }
-    g.materials = materials;
+    g.materials = pMaterials;
     g.sink = sink;
     const uintptr_t currentBrush = Load<uintptr_t>(g.engine + kWorldBrush);
     const bool lateAttach = Readable(currentBrush, 256) && Load<int>(currentBrush + 216) != 0;
