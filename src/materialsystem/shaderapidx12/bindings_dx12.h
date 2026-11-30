@@ -25,6 +25,43 @@ struct DescriptorRangeDX12
 	uint64_t generation = 0;
 };
 
+// The ordered owner reserves these descriptors from the fence-retired heap. Only the assigned lane advances the
+// cursor; it never rolls the heap or changes the heap generation.
+struct DescriptorSliceDX12
+{
+	DescriptorRangeDX12 remaining;
+	ID3D12DescriptorHeap *heap = nullptr;
+	UINT stride = 0;
+
+	DescriptorRangeDX12 Take( uint32_t count );
+};
+
+// Captured by the producer. The ID identifies the whole table layout and contents; bump the generation when any
+// source descriptor changes. Scope is one segment (hence one destination heap reservation).
+struct CapturedBindingKeyDX12
+{
+	uint64_t id = 0, generation = 0;
+};
+
+class CLaneBindingMemoDX12
+{
+public:
+	void Reset();
+	DescriptorRangeDX12 Find( CapturedBindingKeyDX12 key ) const;
+	void Store( CapturedBindingKeyDX12 key, DescriptorRangeDX12 table );
+
+private:
+	struct Entry
+	{
+		CapturedBindingKeyDX12 key;
+		DescriptorRangeDX12 table;
+	};
+
+	static constexpr unsigned kEntries = 64;
+	static unsigned Index( CapturedBindingKeyDX12 key );
+	Entry m_Entries[kEntries]{};
+};
+
 // A draw's sampler tables: s0-s15 for the pixel stage and s0-s15 for the vertex stage (root tables 1 and 3), each a
 // CBindingCacheDX12 16-sampler table.
 struct SamplerTablesDX12
@@ -44,6 +81,7 @@ public:
 	// Ensures a contiguous transient run fits without consuming descriptors; may switch heaps.
 	bool EnsureCapacity( uint32_t nCount, uint64_t nRetireFence );
 	DescriptorRangeDX12 Allocate( uint32_t nCount, uint64_t nRetireFence );
+	DescriptorSliceDX12 ReserveSlice( uint32_t nCount, uint64_t nRetireFence );
 	DescriptorRangeDX12 AllocatePersistent( uint32_t nCount, uint64_t nLastUseFence );
 	void Reclaim( uint64_t nCompletedFence );
 

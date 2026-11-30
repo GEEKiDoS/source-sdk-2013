@@ -8,6 +8,8 @@
 #define COMMAND_RECORDER_DX12_H
 #pragma once
 
+#include "bindings_dx12.h"
+#include "tier0/dbg.h"
 #include <d3d12.h>
 #include <stdint.h>
 #include <string.h>
@@ -34,6 +36,8 @@ struct RecordedPipelineDX12
 	virtual ID3D12PipelineState *Resolve() = 0;
 	// Replayed draws: never waits for a pipeline creation. May return a fallback pipeline, or NULL to drop the draw.
 	virtual ID3D12PipelineState *ResolveForDraw() { return Resolve(); }
+
+	virtual ID3D12PipelineState *ResolveWarmForDraw() const = 0;
 	virtual ~RecordedPipelineDX12() = default;
 };
 
@@ -532,7 +536,8 @@ public:
 	}
 
 	// Replays [data, data+size) onto the native list; device performs descriptor copies.
-	void Replay( ID3D12GraphicsCommandList *list, ID3D12Device *device, const unsigned char *data, size_t size, ConstantState &constants );
+	void Replay( ID3D12GraphicsCommandList *list, ID3D12Device *device, const unsigned char *data, size_t size,
+	             ConstantState &constants, bool warmPipelinesOnly = false );
 
 private:
 	std::atomic<uint64_t> m_BindCounts[BindCounterCount]{};
@@ -592,6 +597,166 @@ private:
 	Header *m_pLastHeader = nullptr;
 	size_t m_nUsed = 0;
 	bool m_bExternal = false;
+};
+
+struct UploadSliceDX12
+{
+	ID3D12Resource *resource = nullptr;
+	unsigned char *mapped = nullptr;
+	D3D12_GPU_VIRTUAL_ADDRESS gpu = 0;
+	size_t offset = 0, bytes = 0;
+
+	UploadSliceDX12 Take( size_t size, size_t alignment )
+	{
+		Assert( alignment && !( alignment & ( alignment - 1 ) ) );
+		const size_t padding = ( alignment - ( offset & ( alignment - 1 ) ) ) & ( alignment - 1 );
+		if ( !size || padding > bytes || size > bytes - padding )
+			return {};
+		UploadSliceDX12 range{ resource, mapped + padding, gpu + padding, offset + padding, size };
+		mapped += padding + size;
+		gpu += padding + size;
+		offset += padding + size;
+		bytes -= padding + size;
+		return range;
+	}
+};
+
+// One exclusive recorder per worker lane. The owner supplies a fresh direct list and fence-owned ring reservations.
+// The same byte recorder lowers commands on this worker into its own list, using one reusable scratch chunk.
+class CWorkerRecordingLaneDX12
+{
+public:
+	void Begin( ID3D12GraphicsCommandList *list, ID3D12Device *device, DescriptorSliceDX12 descriptors,
+	            UploadSliceDX12 upload )
+	{
+		Assert( !m_pList && !m_nBarriers );
+		m_pList = list;
+		m_pDevice = device;
+		m_Descriptors = descriptors;
+		m_Upload = upload;
+		m_Memo.Reset();
+		// Every segment has different storage, even when it shares the same submission fence and heap.
+		m_Constants.mapped = nullptr;
+		m_Constants.cursor = 0;
+		m_Constants.srv = {};
+		m_Constants.stride = 0;
+		memset( m_Constants.addresses, 0, sizeof( m_Constants.addresses ) );
+		memset( m_Constants.sizes, 0, sizeof( m_Constants.sizes ) );
+		for ( auto &entry : m_Constants.entries )
+			entry.fence = 0;
+		InvalidatePipeline();
+		m_Commands.m_pChunkContext = this;
+		m_Commands.m_pfnAcquireChunk = []( void *ctx )
+		{
+			return static_cast<CWorkerRecordingLaneDX12 *>( ctx )->m_Chunk;
+		};
+		m_Commands.m_pfnFlushChunk = FlushChunk;
+		m_bInvalid = false;
+	}
+
+	HRESULT End()
+	{
+		Assert( m_pList );
+		FlushBarriers();
+		m_Commands.Flush();
+		const HRESULT hr = m_pList->Close();
+		m_pList = nullptr;
+		return m_bInvalid ? E_INVALIDARG : hr;
+	}
+
+	// Caller flushes before the next accessing command; Commands() also flushes on acquiring the recorder.
+	void Barrier( const D3D12_RESOURCE_BARRIER &barrier )
+	{
+		m_Barriers[m_nBarriers++] = barrier;
+		if ( m_nBarriers == ARRAYSIZE( m_Barriers ) )
+			FlushBarriers();
+	}
+
+	void FlushBarriers()
+	{
+		if ( m_nBarriers )
+		{
+			m_Commands.ResourceBarrier( m_nBarriers, m_Barriers );
+			m_nBarriers = 0;
+		}
+	}
+
+	CCommandRecorderDX12 &Commands()
+	{
+		Assert( m_pList );
+		FlushBarriers();
+		return m_Commands;
+	}
+
+	void BindPipeline( ID3D12PipelineState *pipeline, UINT stencil )
+	{
+		Assert( pipeline );
+		auto &commands = Commands();
+		if ( m_pPipeline != pipeline )
+			commands.SetPipelineState( pipeline );
+		if ( !m_pPipeline || m_nStencil != stencil )
+			commands.OMSetStencilRef( stencil );
+		m_pPipeline = pipeline;
+		m_nStencil = stencil;
+	}
+
+	// Required after an external list command or an explicit pipeline/stencil change through Commands().
+	void InvalidatePipeline() { m_pPipeline = nullptr; }
+
+	ID3D12DescriptorHeap *ResourceHeap() const { return m_Descriptors.heap; }
+
+	UINT DescriptorStride() const { return m_Descriptors.stride; }
+
+	DescriptorRangeDX12 TakeDescriptors( uint32_t count ) { return m_Descriptors.Take( count ); }
+
+	UploadSliceDX12 TakeUpload( size_t size, size_t alignment ) { return m_Upload.Take( size, alignment ); }
+
+	// Sources are captured/pinned by the producer. In particular, no worker interns samplers or resolves texture state.
+	DescriptorRangeDX12 Bindings( CapturedBindingKeyDX12 key, UINT count, const D3D12_CPU_DESCRIPTOR_HANDLE *sources )
+	{
+		if ( DescriptorRangeDX12 match = m_Memo.Find( key ); match.count )
+		{
+			Assert( match.count == count );
+			return match;
+		}
+		const DescriptorRangeDX12 range = TakeDescriptors( count );
+		if ( range.count )
+		{
+			// CPU writes to disjoint destination ranges are independent, even on the same descriptor heap.
+			m_pDevice->CopyDescriptors( 1, &range.cpu, &count, count, sources, nullptr,
+			                            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV );
+			m_Memo.Store( key, range );
+		}
+		return range;
+	}
+
+private:
+	static void FlushChunk( void *ctx, unsigned char *data, size_t bytes )
+	{
+		auto &lane = *static_cast<CWorkerRecordingLaneDX12 *>( ctx );
+		// Provider callbacks are ordered submission-owner work, never worker-segment work.
+		if ( lane.m_Commands.ChunkHasExternal() )
+		{
+			Assert( false );
+			lane.m_bInvalid = true;
+			return;
+		}
+		lane.m_Commands.Replay( lane.m_pList, lane.m_pDevice, data, bytes, lane.m_Constants, true );
+	}
+
+	CCommandRecorderDX12 m_Commands;
+	CCommandRecorderDX12::ConstantState m_Constants;
+	DescriptorSliceDX12 m_Descriptors;
+	UploadSliceDX12 m_Upload;
+	CLaneBindingMemoDX12 m_Memo;
+	ID3D12GraphicsCommandList *m_pList = nullptr;
+	ID3D12Device *m_pDevice = nullptr;
+	ID3D12PipelineState *m_pPipeline = nullptr;
+	UINT m_nStencil = 0;
+	D3D12_RESOURCE_BARRIER m_Barriers[16];
+	UINT m_nBarriers = 0;
+	bool m_bInvalid = false;
+	alignas( 8 ) unsigned char m_Chunk[CCommandRecorderDX12::kChunkBytes];
 };
 } // namespace shaderapidx12
 
