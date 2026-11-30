@@ -6,8 +6,9 @@
 
 namespace materialsystem_mod
 {
-inline constexpr int kLightmapWidth = 512;
-inline constexpr int kLightmapHeight = 256;
+// The Win64 SDK allocates 1024x512 pages (the older PC branch used 512x256).
+inline constexpr int kLightmapWidth = 1024;
+inline constexpr int kLightmapHeight = 512;
 
 struct LightmapMaterialRange
 {
