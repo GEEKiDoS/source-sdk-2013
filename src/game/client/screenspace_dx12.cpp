@@ -33,7 +33,10 @@ static ConVar r_contactshadows_debug( "r_contactshadows_debug", "0", FCVAR_CHEAT
 	"Show contact visibility (sun and local lights) on supported receivers: white is unoccluded. Does not enable contact shadows.", true, 0, true, 1 );
 static ConVar r_contactshadows_quality( "r_contactshadows_quality", "1", FCVAR_ARCHIVE, "Contact-shadow samples: 0 = 16, 1 = 32, 2 = 60", true, 0, true, 2 );
 static ConVar r_contactshadows_surface_thickness( "r_contactshadows_surface_thickness", "0.005", FCVAR_ARCHIVE, "Assumed surface thickness as a fraction of the remaining device-depth range", true, 0.0001f, true, 0.1f );
-static ConVar r_contactshadows_edge_threshold( "r_contactshadows_edge_threshold", "0.02", FCVAR_ARCHIVE, "Relative device-depth threshold for rejecting interpolation across edges", true, 0.f, true, 1.f );
+static ConVar r_contactshadows_edge_threshold( "r_contactshadows_edge_threshold", "0.2", FCVAR_ARCHIVE, "Relative device-depth threshold for rejecting interpolation across edges; below about 0.1 distant grazing floors read as edges and shadow themselves in a grid", true, 0.f, true, 1.f );
+// Every archived cvar is written to config.cfg, so configs saved before the 0.2 default keep Bend's 0.02. Migrated once,
+// after the config has run (first screen-space view), only when the stored value is still that old default.
+static ConVar r_contactshadows_edge_threshold_migrated( "r_contactshadows_edge_threshold_migrated", "0", FCVAR_ARCHIVE | FCVAR_HIDDEN, "Internal: r_contactshadows_edge_threshold moved from the old 0.02 default" );
 static ConVar r_contactshadows_contrast( "r_contactshadows_contrast", "4", FCVAR_ARCHIVE, "Bend contact-shadow contrast", true, 1.f, true, 8.f );
 static ConVar r_depth_prepass( "r_depth_prepass", "1", FCVAR_ARCHIVE, "DX12: replay normal main-view opaque geometry into depth before shading (same LOD and alpha coverage)", true, 0, true, 1 );
 
@@ -125,6 +128,12 @@ IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_BeginView( IMatRenderContext *pRender
 	if ( !s_pScreenSpace || !pRenderContext )
 		return nullptr;
 
+	if ( !r_contactshadows_edge_threshold_migrated.GetBool() )
+	{
+		if ( fabsf( r_contactshadows_edge_threshold.GetFloat() - 0.02f ) < 1e-6f )
+			r_contactshadows_edge_threshold.SetValue( r_contactshadows_edge_threshold.GetDefault() );
+		r_contactshadows_edge_threshold_migrated.SetValue( 1 );
+	}
 	contacts = r_contactshadows.GetBool();
 	const bool debugContacts = ScreenSpaceDX12_ContactDebug();
 	ssr = !debugContacts && r_ssr.GetBool();

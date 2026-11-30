@@ -1841,8 +1841,10 @@ Screen-space shadows cannot see offscreen casters.
 
 World and viewmodels use their respective projection and depth layer. `r_contactshadows_quality` selects
 16, 32 or 60 screen-pixel samples (0/1/2). The old length and thickness in Source units no longer apply.
-`r_contactshadows_surface_thickness` (0.005) and `r_contactshadows_edge_threshold` (0.02) are fractions
-of the remaining device-depth range, and `r_contactshadows_contrast` defaults to 4.
+`r_contactshadows_surface_thickness` (0.005) and `r_contactshadows_edge_threshold` (0.2) are fractions
+of the remaining device-depth range, and `r_contactshadows_contrast` defaults to 4. Distant floors at grazing view
+angles change depth by more than 2% between neighbouring pixels: Bend's original 0.02 threshold treats them as edges,
+point-samples their depth and lets them shadow themselves in a grid (c1m3 mall floor, c1m2 road; local lights and sun).
 
 `r_contactshadows_debug 1` (`sv_cheats 1`) displays the minimum contact visibility over the masked lights on supported
 receivers: white is neutral, darker is more occluded. It does not enable the effect.
