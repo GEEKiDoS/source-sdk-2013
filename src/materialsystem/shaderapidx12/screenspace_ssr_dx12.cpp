@@ -399,7 +399,8 @@ bool CShaderAPIDX12::RunSSRPasses( const Rect_t &sceneRect )
 	++m_nTextureStateEpoch;
 	if ( raw )
 	{
-		m_SSR.rawTraceFrame = m_nFrameCounter;
+		// The raw trace uses the scratch targets too: ReleaseIdleSSRResources must not free them every frame.
+		m_SSR.rawTraceFrame = m_SSR.usedFrame = m_nFrameCounter;
 		m_SSR.rawDelta = sparseRaw ? m_SSR.scene.handle : m_SSR.trace.handle;
 		m_SSR.prevFrame = ~0ull; // returning to engine SSR must not sample pre-RR histories
 		m_SSR.current = nPrevious;

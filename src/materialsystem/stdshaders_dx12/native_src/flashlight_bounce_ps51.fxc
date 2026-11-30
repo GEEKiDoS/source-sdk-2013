@@ -27,7 +27,7 @@ struct BounceOutput
 	float4 source : SV_Target0;
 	float4 multiplier : SV_Target1;
 };
-[earlydepthstencil] BounceOutput main( float4 sv : SV_Position, nointerpolation float4 light : TEXCOORD0, nointerpolation float4 color : TEXCOORD1, nointerpolation float3 hitCenter : TEXCOORD2, nointerpolation float3 hitNormal : TEXCOORD3
+[earlydepthstencil] BounceOutput main( float4 sv : SV_Position, nointerpolation float4 light : TEXCOORD0, nointerpolation float4 color : TEXCOORD1, nointerpolation float3 hitCenter : TEXCOORD2
 #if MSAA
     ,
     uint sampleIndex : SV_SampleIndex
@@ -59,10 +59,10 @@ struct BounceOutput
 		n = PBR_UnpackNormal( FETCH( normals ) );
 	float atten = saturate( 1 - d2 / 40000 );
 	float facing = saturate( dot( n, delta ) * rsqrt( max( 1e-6, d2 ) ) );
-	float plane = smoothstep( -8, -2, dot( hitNormal, P - hitCenter ) );
-	if ( plane * facing <= 0 )
+	// No visibility term: a cut at the measured hit plane darkened ceilings and recesses behind it like a hard shadow.
+	if ( facing <= 0 )
 		discard;
-	float3 rgb = color.rgb * ( plane * facing * atten * atten );
+	float3 rgb = color.rgb * ( facing * atten * atten );
 	if ( color.w && distance( P, hitCenter ) < 8 )
 		rgb = 4 * color.rgb;
 	float clipZ = z / world.w;

@@ -3067,11 +3067,7 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 			else if ( !emptyChart ) failure = kPacketError;
 		}
 		// Local faces are power-of-two squares aligned to their own size. The viewmodel's packet adds charts fitted to
-		// it (r_shadowmap_viewmodel_resolution), so the size may differ per face; pages hold at least the smallest.
-		uint32 localSlot = 0;
-		for ( int i = 0; !failure && i < packet->lights.Count(); ++i )
-			for ( uint32 face = 0; face < DX12_SHADOW_MAX_FACES; ++face )
-				if ( packet->lights[i].faces[face][3] && ( !localSlot || packet->lights[i].faces[face][3] < localSlot ) ) localSlot = packet->lights[i].faces[face][3];
+		// it (r_shadowmap_viewmodel_resolution), so the size may differ per face and per page.
 		for ( int i = 0; !failure && i < packet->leases.Count(); ++i )
 		{
 			ShadowTargetDX12 *target = packet->leases[i];
@@ -3084,7 +3080,9 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 					staticSize && target->width == int( staticSize ) && target->height == int( staticSize );
 				if ( !sizeValid ) failure = kPacketError;
 			}
-			else if ( !localSlot || target->width < int( localSlot ) || target->height < int( localSlot ) ||
+			// Local pages hold different slot sizes (shared charts, viewmodel charts), and a leased page may hold no face
+			// of this packet; every face is checked against its own page below.
+			else if ( target->width <= 0 || target->height <= 0 ||
 				target->width > DX12_SHADOW_LOCAL_PAGE_SIZE || target->height > DX12_SHADOW_LOCAL_PAGE_SIZE ||
 				( target->width & ( target->width - 1 ) ) || ( target->height & ( target->height - 1 ) ) ) failure = kPacketError;
 		}
@@ -3139,7 +3137,7 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 					if ( !ShadowValuesZero( rect, 4 ) || !ShadowValuesZero( light.worldToClip[face], 16 ) ) { failure = kPacketError; break; }
 					continue;
 				}
-				if ( !localSlot || rect[3] < 64 || rect[3] > DX12_SHADOW_LOCAL_PAGE_SIZE || ( rect[3] & ( rect[3] - 1 ) ) || rect[1] % rect[3] || rect[2] % rect[3] ||
+				if ( rect[3] < 64 || rect[3] > DX12_SHADOW_LOCAL_PAGE_SIZE || ( rect[3] & ( rect[3] - 1 ) ) || rect[1] % rect[3] || rect[2] % rect[3] ||
 					ShadowValuesZero( light.worldToClip[face], 16 ) ) { failure = kPacketError; break; }
 				if ( rect[0] >= v.localTargetCount || !packet->leases[2 + rect[0]] ) { failure = SHADOWMAP_ERR_RESIDENCY; break; }
 				const ShadowTargetDX12 *page = packet->leases[2 + rect[0]];

@@ -46,6 +46,19 @@ float SSR_ForwardSeparation( float2 local, float invW )
 	return rcp( invW ) - g_ScreenSSRDepth.Load( int3( texel, 0 ) );
 }
 
+// Bilinear t5 at a viewport-local full-resolution pixel. t5 mip m is scene mip m + 1 (texel centres at (i + 0.5) * 2^(m+1)).
+float3 SSR_ForwardSceneBilinear( float2 local, uint mip, uint2 baseSize )
+{
+	const int2 last = int2( max( baseSize >> mip, 1u ) ) - 1;
+	const float2 p = max( local, 0.0 ) * exp2( -float( mip + 1u ) ) - 0.5;
+	const float2 f = frac( p );
+	const int2 base = int2( floor( p ) );
+	const int2 i0 = clamp( base, 0, last ), i1 = clamp( base + 1, 0, last );
+	const float3 a = g_ScreenSSRScene.Load( int3( i0.x, i0.y, mip ) ).rgb, b = g_ScreenSSRScene.Load( int3( i1.x, i0.y, mip ) ).rgb;
+	const float3 c = g_ScreenSSRScene.Load( int3( i0.x, i1.y, mip ) ).rgb, d = g_ScreenSSRScene.Load( int3( i1.x, i1.y, mip ) ).rgb;
+	return lerp( lerp( a, b, f.x ), lerp( c, d, f.x ), f.y );
+}
+
 // Scene radiance at the reflection hit (final scene units, rgb) and its confidence (a); a = 0 is a miss.
 float4 PBR_ForwardSSR( float3 P, float3 N, float3 V, float roughness, float2 svPos )
 {
@@ -111,10 +124,11 @@ float4 PBR_ForwardSSR( float3 P, float3 N, float3 V, float roughness, float2 svP
 	const float footprint = roughness * roughness * hitT * maxDistance * hitInvW * viewport.y;
 	uint mipWidth, mipHeight, mipCount;
 	g_ScreenSSRScene.GetDimensions( 0, mipWidth, mipHeight, mipCount );
-	const uint mip = uint( clamp( log2( max( footprint * 0.5, 1.0 ) ), 0.0, float( mipCount - 1u ) ) + 0.5 );
-	const uint2 mipSize = max( uint2( mipWidth, mipHeight ) >> mip, 1u );
-	const uint2 texel = min( uint2( max( hitLocal, 0.0 ) ) >> ( mip + 1u ), mipSize - 1u );
-	const float3 radiance = g_ScreenSSRScene.Load( int3( texel, mip ) ).rgb;
+	// Trilinear between the two mips around the footprint: one unfiltered texel of a coarse mip shows as a block.
+	const float level = clamp( log2( max( footprint * 0.5, 1.0 ) ), 0.0, float( mipCount - 1u ) );
+	const uint mip0 = uint( level ), mip1 = min( mip0 + 1u, mipCount - 1u );
+	const uint2 baseSize = uint2( mipWidth, mipHeight );
+	const float3 radiance = lerp( SSR_ForwardSceneBilinear( hitLocal, mip0, baseSize ), SSR_ForwardSceneBilinear( hitLocal, mip1, baseSize ), level - float( mip0 ) );
 	// Fade at the viewport edge (cScreenDepth.w pixels) and over the last fifth of the ray, as the compute trace does.
 	const float edge = min( min( hitLocal.x, hitLocal.y ), min( viewport.x - hitLocal.x, viewport.y - hitLocal.y ) );
 	const float confidence = saturate( edge / max( cScreenDepth.w, 1.0 ) ) * ( 1.0 - smoothstep( 0.8, 1.0, hitT ) );

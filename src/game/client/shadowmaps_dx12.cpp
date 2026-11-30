@@ -5233,7 +5233,10 @@ static bool BuildRetainedCaster( RetainedCasterEntry_t &entry, const studiohdr_t
 			IMaterial *material = lod.ppMaterials[skinref[mesh->material]];
 			if ( !meshData.m_NumGroup || !material || mesh->materialtype == 1 )
 				continue;
-			if ( material->IsTranslucent() )
+			// A translucent cutout (chain-link fence, razor wire, vines) still casts: in a shadow pass studiorender's
+			// depth admission treats an alpha-tested material as opaque (StudioDepthIsTranslucentHook).
+			const bool alphaTested = material->IsAlphaTested();
+			if ( !alphaTested && material->IsTranslucent() )
 			{
 				// studiorender resets the modulation to 1 before it asks.
 				if ( material->GetAlphaModulation() < 1.0f )
@@ -5244,7 +5247,7 @@ static bool BuildRetainedCaster( RetainedCasterEntry_t &entry, const studiohdr_t
 				continue;
 			}
 			IMaterialVar *baseTexture = material->FindVarFast( "$basetexture", &baseTextureToken );
-			const bool alphaTest = material->IsAlphaTested() && baseTexture && baseTexture->IsTexture();
+			const bool alphaTest = alphaTested && baseTexture && baseTexture->IsTexture();
 			const bool noCull = material->IsTwoSided();
 			// studiorender's tree-sway depth-write variant bends vertices in its vertex shader: the engine draws it.
 			IMaterialVar *treeSway = material->FindVarFast( "$treesway", &treeSwayToken );
