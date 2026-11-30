@@ -160,7 +160,8 @@ calls) and work on other threads. It counts frame-wide requests, not just reques
 The native allocator keeps its state and all other vtable entries. Only the opt-in counter interposes
 the four allocation entries of the recognized SDK 2013 MP x64 ABI. Changes apply at the next recording
 frame boundary. When disabled (the default), the native vtable is used, with no per-allocation interception.
-The first opt-in pins the backend until exit so an in-flight allocator call can finish after unhooking.
+The first opt-in holds an extra loader reference until renderer shutdown so restoring the vtable
+does not invalidate an in-flight wrapper call.
 
 `mat_dx12_alloc_stats [frames]` requests min/average/max over the last 120 recorded frames by default
 (up to 1024). It reports on the recording owner at the next Present and lists the top five modules by

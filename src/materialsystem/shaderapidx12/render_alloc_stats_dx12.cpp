@@ -36,6 +36,7 @@ CInterlockedInt s_nEnabled;
 CInterlockedInt s_nReportFrames;
 CInterlockedInt s_nRejected;
 bool s_bInstalled;
+HMODULE s_hBackend;
 void ***s_ppAllocatorVtable;
 void **s_pOriginalVtable;
 void *s_Vtable[kSdkSlots + 1];
@@ -108,10 +109,10 @@ bool BindAllocator()
 			return false;
 	}
 
-	// A foreign thread can already have loaded a wrapper entry when the vptr goes back to native.
-	HMODULE hBackend;
-	if ( !GetModuleHandleExA( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-			 reinterpret_cast<LPCSTR>( &BindAllocator ), &hBackend ) )
+	// A foreign thread can still be executing a wrapper after the vptr goes back to native.
+	// Hold a normal loader reference until shutdown, not a process-lifetime pin.
+	if ( !GetModuleHandleExA( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+			 reinterpret_cast<LPCSTR>( &BindAllocator ), &s_hBackend ) )
 		return false;
 	memcpy( s_Vtable, pVtable - 1, sizeof( s_Vtable ) ); // Include MSVC's RTTI slot.
 	s_Vtable[1] = reinterpret_cast<void *>( &Alloc<0> );
@@ -293,5 +294,11 @@ void PrintRenderAllocStats( unsigned nFrames )
 void ShutdownRenderAllocStats()
 {
 	RestoreAllocator();
+	if ( s_hBackend )
+	{
+		FreeLibrary( s_hBackend ); // The app system still holds its normal module reference here.
+		s_hBackend = nullptr;
+		s_ppAllocatorVtable = nullptr;
+	}
 }
 }

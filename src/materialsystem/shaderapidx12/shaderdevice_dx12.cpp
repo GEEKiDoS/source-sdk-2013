@@ -4477,7 +4477,6 @@ void CShaderDeviceMgrDX12::Shutdown()
 {
 	// Final app-system/module shutdown, unlike SetMode's device-only reset.
 	// Remove callbacks/detours while the sink and old recording resources still exist.
-	ShutdownRenderAllocStats();
 	m_Device.Highres().Shutdown();
 	if ( g_pShaderAPIDX12 )
 		g_pShaderAPIDX12->ShutdownDeviceResources();
@@ -4493,6 +4492,7 @@ void CShaderDeviceMgrDX12::Shutdown()
 	if ( TracyIsStarted )
 		tracy::ShutdownProfiler();
 #endif
+	ShutdownRenderAllocStats();
 }
 
 //-----------------------------------------------------------------------------
