@@ -1410,7 +1410,7 @@ bool ReadPreview( const IMaterial &material, CUtlBuffer &data, CVtfReader &reade
 	    state.representative && !state.representative->IsError() ? state.representative->GetName() : material.GetName();
 	char path[kMaterialNameLength + 16];
 	V_snprintf( path, sizeof( path ), "materials/%s.vtf", name );
-	return g_pFullFileSystem->ReadFile( path, "GAME", data ) && reader.Load( data.Base(), data.TellPut(), path );
+	return g_pFullFileSystem->ReadFile( path, "GAME", data ) && !reader.Load( data.Base(), data.TellMaxPut() );
 }
 } // namespace
 

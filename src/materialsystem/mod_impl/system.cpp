@@ -347,7 +347,9 @@ void *CompatibilityFactory( const char *name, int *result )
 	return s_CvarFactory( name, result );
 }
 
-[[maybe_unused]] bool InitMaterialGraph()
+// Closed callers look up materials before the engine supplies its HWND. Establish CPU identities
+// and static shader snapshots at app init; SetMode owns native allocation and uploads.
+bool InitMaterialGraph()
 {
 	if ( !s_ContextsReady && !( s_ContextsReady = InitContexts() ) )
 		return false;
@@ -357,8 +359,6 @@ void *CompatibilityFactory( const char *name, int *result )
 			return false;
 		g_pColorCorrectionSystem = &ColorCorrectionInterface();
 		g_pColorCorrectionSystem->Init();
-		if ( s_AdapterFlags & MATERIAL_INIT_ALLOCATE_FULLSCREEN_TEXTURE )
-			AllocateFullScreenTexture();
 	}
 	if ( !s_ShadersReady && !( s_ShadersReady = InitShaders( HostFactory ) ) )
 		return false;
@@ -634,7 +634,9 @@ InitReturnVal_t CMaterialSystem::Init()
 	ReadConfig( g_config );
 	NormalizeConfig( g_config );
 	s_Initialized = true;
-	TraceOwnedBoot( "DX12 device manager initialized; awaiting window mode" );
+	if ( !InitMaterialGraph() )
+		return INIT_FAILED;
+	TraceOwnedBoot( "CPU material graph and DX12 device manager initialized; awaiting window mode" );
 	return INIT_OK;
 }
 
@@ -808,7 +810,8 @@ void CMaterialSystem::RemoveModeChangeCallBack( ModeChangeCallbackFunc_t func )
 bool CMaterialSystem::SetMode( void *window, const MaterialSystem_Config_t &config )
 {
 	CMaterialTransaction transaction;
-	if ( g_pShaderDevice->IsUsingGraphics() )
+	const bool hadDevice = g_pShaderDevice->IsUsingGraphics();
+	if ( hadDevice )
 		ReleaseShaderObjects();
 	MaterialSystem_Config_t previous = g_config;
 	g_config = config;
@@ -825,9 +828,14 @@ bool CMaterialSystem::SetMode( void *window, const MaterialSystem_Config_t &conf
 	HardwareCaps().SetHDREnabled( g_config.HDREnabled() );
 	WriteConfig( g_config );
 	ApplyGamma();
-	if ( !InitMaterialGraph() )
-		return false;
+	if ( !hadDevice && ( s_AdapterFlags & MATERIAL_INIT_ALLOCATE_FULLSCREEN_TEXTURE ) )
+		AllocateFullScreenTexture();
 	RestoreShaderObjects( factory, 0 );
+	int width, height;
+	g_pShaderDevice->GetBackBufferDimensions( width, height );
+	char text[96];
+	V_snprintf( text, sizeof( text ), "native DX12 mode ready: adapter %d, %dx%d", s_Adapter, width, height );
+	TraceOwnedBoot( text );
 	return true;
 }
 

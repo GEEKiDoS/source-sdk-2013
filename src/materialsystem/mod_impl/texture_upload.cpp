@@ -4,6 +4,7 @@
 #include "filesystem.h"
 #include "materialsystem/imaterialsystemhardwareconfig.h"
 #include "materialsystem/materialsystem_config.h"
+#include "shaderapi/IShaderDevice.h"
 #include "shaderapi/ishaderapi.h"
 #include "../shaderapidx12/matsys_backend_dx12.h"
 #include "tier1/utlbuffer.h"
@@ -341,6 +342,11 @@ bool UploadFileTexture( CTexture &texture, const CVtfReader &reader, uint32 flag
 	state.m_Actual = MipExtent( state.m_Mapping, state.m_MipBias );
 	state.m_Mips = range.mipCount;
 	StoreFileMetadata( state, reader );
+	if ( !g_pShaderDevice->IsUsingGraphics() )
+	{
+		state.m_Format = info.m_Format;
+		return true; // CPU metadata is available to early materials; SetMode uploads the registered texture later.
+	}
 	if ( state.m_DimensionLimit == 0 )
 		return true; // Whitelisted exclusion: keep metadata, but sample the manager's error image.
 	ReleaseTextureStorage( state );
@@ -374,6 +380,9 @@ bool DownloadTextureNow( CTexture &texture, Rect_t *rect, uint32 flags )
 {
 	auto &state = TextureAccess::Data( texture );
 	if ( !g_pShaderAPI || !g_pShaderAPI->CanDownloadTextures() )
+		return false;
+	const bool deviceReady = g_pShaderDevice->IsUsingGraphics();
+	if ( !deviceReady && state.m_Source != TextureState::Source::File )
 		return false;
 
 	++state.m_Revision;
@@ -414,6 +423,6 @@ bool DownloadTextureNow( CTexture &texture, Rect_t *rect, uint32 flags )
 		ReleaseTextureStorage( state );
 	if ( state.m_LoadFailed == ok )
 		state.m_LoadFailed = !ok;
-	return ok;
+	return ok && deviceReady;
 }
 } // namespace materialsystem_mod

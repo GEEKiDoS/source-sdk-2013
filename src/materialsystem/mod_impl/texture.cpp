@@ -4,6 +4,7 @@
 #include "bitmap/tgawriter.h"
 #include "filesystem.h"
 #include "ifilelist.h"
+#include "shaderapi/IShaderDevice.h"
 #include "shaderapi/ishaderapi.h"
 #include "tier1/utlbuffer.h"
 #include "tier1/utldict.h"
@@ -745,7 +746,7 @@ bool InitTextures()
 		    { 32, 32, 1 }, signedCube ? IMAGE_FORMAT_RGBA32323232F : IMAGE_FORMAT_RGBA8888,
 		    flags | TEXTUREFLAGS_ENVMAP | TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT | TEXTUREFLAGS_CLAMPU );
 		texture.SetTextureRegenerator( new CNormalizationRegenerator( signedCube ) );
-		if ( !texture.BDownload() && g_pShaderAPI && g_pShaderAPI->CanDownloadTextures() )
+		if ( g_pShaderDevice->IsUsingGraphics() && !texture.BDownload() )
 			return false;
 		SetStandard( signedCube ? TEXTURE_NORMALIZATION_CUBEMAP_SIGNED : TEXTURE_NORMALIZATION_CUBEMAP, &texture );
 	}
