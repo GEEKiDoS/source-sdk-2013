@@ -628,10 +628,13 @@ void InitStudioResources()
 {
 	s_Shadows.EnsureCapacity( kShadowCapacity );
 	RestoreStudioResources( 0 );
+	// The material system restores the glint render target with its other named targets.
+	InitFaceResources();
 }
 
 void ShutdownStudioResources()
 {
+	ShutdownFaceResources();
 	ReleaseStudioResources();
 	s_Shadows.Purge();
 }
@@ -642,7 +645,6 @@ void ReleaseStudioResources()
 	// Restore may be omitted on shutdown after a device release.
 	if ( !s_pWireframe[0] )
 		return;
-	ShutdownFaceResources();
 	ShutdownStudioDepth();
 	ReleaseDebugMaterial( s_pWireframe[0] );
 	ReleaseDebugMaterial( s_pWireframe[1] );
@@ -655,7 +657,6 @@ void RestoreStudioResources( int )
 {
 	if ( s_pWireframe[0] )
 		return;
-	InitFaceResources();
 	InitStudioDepth();
 	s_pWireframe[0] = LoadDebugMaterial( "//platform/materials/debug/debugmrmwireframe" );
 	s_pWireframe[1] = LoadDebugMaterial( "//platform/materials/debug/debugmrmwireframezbuffer" );
