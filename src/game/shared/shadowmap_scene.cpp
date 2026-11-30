@@ -189,7 +189,8 @@ bool ShadowMapScene_SelectedLightFromWorldLight( const ShadowMapLightDisk &recor
 	out.direction[0] = light.normal.x; out.direction[1] = light.normal.y; out.direction[2] = light.normal.z;
 	out.radiance[0] = light.intensity.x; out.radiance[1] = light.intensity.y; out.radiance[2] = light.intensity.z;
 	out.constantAttn = light.constant_attn; out.linearAttn = light.linear_attn; out.quadraticAttn = light.quadratic_attn; out.exponent = light.exponent;
-	out.innerConeCos = light.stopdot; out.outerConeCos = light.stopdot2; out.attenuationRadius = light.radius;
+	out.innerConeCos = light.type == emit_spotlight ? ShadowMap_SpotInnerConeCos( light.stopdot, light.stopdot2 ) : light.stopdot;
+	out.outerConeCos = light.stopdot2; out.attenuationRadius = light.radius;
 	out.startFade = record.startFade; out.endFade = record.endFade; out.capDist = record.capDist;
 	out.shadowSourceRadius = record.shadowSourceRadius; out.shadowSunAngularRadius = record.shadowSunAngularRadius;
 	return true;

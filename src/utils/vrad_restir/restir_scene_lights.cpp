@@ -619,6 +619,8 @@ static void ParseLightSpot( entity_t *pEntity, ReSTIRGpuLight &light )
 				(int)origin[0], (int)origin[1], (int)origin[2] );
 			light.fade[3] = 90;
 		}
+		// No hard-edged spotlights: the runtime applies the same rule to every light record (shadowmap_bsp.h).
+		light.normal[3] = ShadowMap_SpotInnerConeDegrees( light.normal[3], light.fade[3] );
 		light.fade[3] = (float)cos( light.fade[3] / 180 * M_PI );
 		light.normal[3] = (float)cos( light.normal[3] / 180 * M_PI );
 		light.attenuation[3] = FloatForKey( pEntity, "_exponent" );

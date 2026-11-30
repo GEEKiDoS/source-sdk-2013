@@ -4314,7 +4314,7 @@ void WriteDynamicLight( LocalLight_t &local, const DeferredLight_t &src )
 	local.world.cluster=-1;
 	local.world.type=src.spot ? emit_spotlight : emit_point;
 	local.world.style=0;
-	local.world.stopdot=cosf( DEG2RAD( src.innerCone ) );
+	local.world.stopdot=cosf( DEG2RAD( ShadowMap_SpotInnerConeDegrees( src.innerCone, src.outerCone ) ) );
 	local.world.stopdot2=cosf( DEG2RAD( src.outerCone ) );
 	local.world.exponent=1;
 	local.world.radius=src.radius;
@@ -4339,7 +4339,7 @@ bool DynamicGeometryChanged( const LocalLight_t &local, const DeferredLight_t &s
 {
 	Vector forward; AngleVectors( src.angles, &forward );
 	const emittype_t type=src.spot ? emit_spotlight : emit_point;
-	const float stop=cosf( DEG2RAD( src.innerCone ) ), stop2=cosf( DEG2RAD( src.outerCone ) );
+	const float stop=cosf( DEG2RAD( ShadowMap_SpotInnerConeDegrees( src.innerCone, src.outerCone ) ) ), stop2=cosf( DEG2RAD( src.outerCone ) );
 	return !local.dynamic || local.world.type!=type || local.world.origin!=src.origin || local.world.normal!=forward ||
 		local.world.radius!=src.radius || local.world.stopdot!=stop || local.world.stopdot2!=stop2;
 }

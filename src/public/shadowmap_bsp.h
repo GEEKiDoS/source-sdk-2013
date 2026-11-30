@@ -31,6 +31,7 @@
 #include "tier1/checksum_crc.h"
 #include "tier1/strtools.h"
 #include "bspfile.h"
+#include <math.h>
 #include "bspflags.h"
 #include <float.h>
 #include <math.h>
@@ -107,6 +108,23 @@ COMPILE_TIME_ASSERT( sizeof( dworldlight_t ) == 88 );
 COMPILE_TIME_ASSERT( sizeof( ShadowMapLightDisk ) == 116 );
 COMPILE_TIME_ASSERT( sizeof( ShadowMapReceiverFaceDisk ) == 96 );
 COMPILE_TIME_ASSERT( sizeof( ShadowMapReceiverTriangleDisk ) == 60 );
+
+// A spotlight authored with its inner cone at (or near) its outer cone has no falloff band: its edge is a hard cut that
+// only the coarse retail lightmap used to blur. Every consumer (the baker, the runtime light records, scripted dynamic
+// lights) keeps the inner cone at most kShadowMapSpotInnerConeRatio of the outer one, so the edge always fades.
+const float kShadowMapSpotInnerConeRatio = 0.8f;
+inline float ShadowMap_SpotInnerConeDegrees( float innerDegrees, float outerDegrees )
+{
+	const float limit = outerDegrees * kShadowMapSpotInnerConeRatio;
+	return innerDegrees > limit ? limit : innerDegrees;
+}
+// The same rule on the cosines dworldlight_t stores (stopdot = cos inner, stopdot2 = cos outer).
+inline float ShadowMap_SpotInnerConeCos( float innerCos, float outerCos )
+{
+	const float inner = acosf( innerCos < -1.0f ? -1.0f : innerCos > 1.0f ? 1.0f : innerCos );
+	const float outer = acosf( outerCos < -1.0f ? -1.0f : outerCos > 1.0f ? 1.0f : outerCos );
+	return inner > outer * kShadowMapSpotInnerConeRatio ? cosf( outer * kShadowMapSpotInnerConeRatio ) : innerCos;
+}
 
 
 typedef bool ( *ShadowMapBspReadFn )( void *context, uint32 offset, uint32 bytes, void *out );
