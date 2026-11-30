@@ -3706,9 +3706,14 @@ void CShaderDeviceDX12::ReleaseRecordingOwnership()
 		Warning( "ShaderAPIDX12: release recording owner from wrong thread\n" );
 		return;
 	}
-	FlushSubmissions();
-	if ( m_bRecording )
-		Submit( true );
+	// The owned FIFO joins its CPU consumer before handing off. An open command list and its
+	// fence-retired resources can continue on the next owner without submitting or waiting.
+	if ( !g_pShaderDeviceMgrDX12 || !g_pShaderDeviceMgrDX12->OwnedMaterialHost() )
+	{
+		FlushSubmissions();
+		if ( m_bRecording )
+			Submit( true );
+	}
 	m_nOwnerThread = 0;
 }
 
