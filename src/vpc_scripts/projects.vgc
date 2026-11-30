@@ -127,6 +127,16 @@ $Project "gameui_mod"
 	"gameui_mod\gameui_mod.vpc" [$L4D2]
 }
 
+$Project "materialsystem_mod"
+{
+	"materialsystem\mod_impl\materialsystem_mod.vpc" [$L4D2 && $WIN64]
+}
+
+$Project "studiorender_mod"
+{
+	"studiorender_mod\studiorender_mod.vpc" [$L4D2 && $WIN64]
+}
+
 $Project "mathlib"
 {
 	"mathlib\mathlib.vpc"

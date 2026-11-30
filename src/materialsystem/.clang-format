@@ -1,4 +1,4 @@
-# Source SDK (Valve) style for the native DX12 backend.
+# Source SDK (Valve) style for the material system and native DX12 renderer.
 Language: Cpp
 Standard: c++17
 BasedOnStyle: LLVM

@@ -1,0 +1,42 @@
+// Win64 pass-through to the SDK studio renderer, with ABI call counts.
+$Macro SRCDIR ".."
+$Macro OUTBINNAME "studiorender_mod"
+$Macro OUTBINDIR "$SRCDIR\..\game\bin"
+$Include "$SRCDIR\vpc_scripts\source_dll_base.vpc"
+
+$Configuration
+{
+	$Compiler
+	{
+		$Create/UsePrecompiledHeader "Not Using Precompiled Headers"
+		$ForceIncludes " "
+		$AdditionalOptions "$BASE /std:c++17"
+		$PreprocessorDefinitions "$BASE;NOMINMAX"
+	}
+	$Linker
+	{
+		$ModuleDefinitionFile "studiorender_mod.def"
+	}
+}
+
+$Project "studiorender_mod"
+{
+	$Folder "Source Files"
+	{
+		-$File "$SRCDIR\public\tier0\memoverride.cpp"
+		$File "studiorender_mod.cpp"
+		$File "$SRCDIR\materialsystem\mod_impl\abi_surface.cpp"
+		$File "$SRCDIR\materialsystem\mod_impl\abi_entry.asm"
+		{
+			$Configuration
+			{
+				$CustomBuildStep
+				{
+					$CommandLine "$QUOTE$(VCToolsInstallDir)bin\Hostx64\x64\ml64.exe$QUOTE /nologo /c /Cp /Zi /Fo$QUOTE$(IntDir)\$(InputName).obj$QUOTE $QUOTE$(InputPath)$QUOTE"
+					$Description "Assembling renderer ABI entries"
+					$Outputs "$(IntDir)\$(InputName).obj"
+				}
+			}
+		}
+	}
+}

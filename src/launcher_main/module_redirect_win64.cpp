@@ -32,7 +32,7 @@ struct ModuleRedirect
 	wchar_t baseName[64];			// lower case, without extension
 	wchar_t replacement[MAX_PATH];
 };
-static ModuleRedirect s_Redirects[4];
+static ModuleRedirect s_Redirects[5];
 static int s_nRedirects = 0;
 static bool s_bHooksInstalled = false;
 // Set while a load requested by a replacement module runs: the original loader's nested LoadLibrary calls on

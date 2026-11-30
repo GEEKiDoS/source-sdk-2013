@@ -1,0 +1,47 @@
+// Win64 pass-through to the SDK material system, with ABI call counts.
+$Macro SRCDIR "..\.."
+$Macro OUTBINNAME "materialsystem_mod"
+$Macro OUTBINDIR "$SRCDIR\..\game\bin"
+$Include "$SRCDIR\vpc_scripts\source_dll_base.vpc"
+
+$Configuration
+{
+	$Compiler
+	{
+		$Create/UsePrecompiledHeader "Not Using Precompiled Headers"
+		$ForceIncludes " "
+		$AdditionalOptions "$BASE /std:c++17"
+		$PreprocessorDefinitions "$BASE;NOMINMAX"
+	}
+	$Linker
+	{
+		$ModuleDefinitionFile "materialsystem_mod.def"
+	}
+}
+
+$Project "materialsystem_mod"
+{
+	$Folder "Source Files"
+	{
+		-$File "$SRCDIR\public\tier0\memoverride.cpp"
+		$File "materialsystem_mod.cpp"
+		$File "abi_surface.cpp"
+		$File "abi_entry.asm"
+		{
+			$Configuration
+			{
+				$CustomBuildStep
+				{
+					$CommandLine "$QUOTE$(VCToolsInstallDir)bin\Hostx64\x64\ml64.exe$QUOTE /nologo /c /Cp /Zi /Fo$QUOTE$(IntDir)\$(InputName).obj$QUOTE $QUOTE$(InputPath)$QUOTE"
+					$Description "Assembling renderer ABI entries"
+					$Outputs "$(IntDir)\$(InputName).obj"
+				}
+			}
+		}
+	}
+	$Folder "Header Files"
+	{
+		$File "abi_surface.h"
+		$File "abi_methods.inc"
+	}
+}

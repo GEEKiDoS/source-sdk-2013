@@ -84,6 +84,8 @@ $Group "everything"
 	"stdshader_dx12"
 	"launcher_main"
 	"gameui_mod"
+	"materialsystem_mod"
+	"studiorender_mod"
 	"binkdec"
 
 	"vrad_restir_dll"
