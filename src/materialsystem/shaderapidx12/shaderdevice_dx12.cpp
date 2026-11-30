@@ -9,6 +9,7 @@
 #include "render_alloc_stats_dx12.h"
 #include "hardwareconfig_dx12.h"
 #include "resources_dx12.h"
+#include "materialsystem/mod_impl/mod_dx12_host.h"
 #include "shader_translate_dx12.h"
 #include "shader_reflect_dx12.h"
 #include "tracy_dx12.h"
@@ -4052,6 +4053,8 @@ IMesh *CShaderDeviceDX12::CreateStaticMesh( VertexFormat_t vertexFormat, const c
 
 void CShaderDeviceDX12::DestroyStaticMesh( IMesh *pMesh )
 {
+	CGeometryTransactionDX12 transaction;
+	transaction.Begin();
 	delete pMesh;
 }
 
@@ -4062,6 +4065,8 @@ IVertexBuffer *CShaderDeviceDX12::CreateVertexBuffer( ShaderBufferType_t type, V
 
 void CShaderDeviceDX12::DestroyVertexBuffer( IVertexBuffer *pBuffer )
 {
+	CGeometryTransactionDX12 transaction;
+	transaction.Begin();
 	delete pBuffer;
 }
 
@@ -4072,6 +4077,8 @@ IIndexBuffer *CShaderDeviceDX12::CreateIndexBuffer( ShaderBufferType_t type, Mat
 
 void CShaderDeviceDX12::DestroyIndexBuffer( IIndexBuffer *pBuffer )
 {
+	CGeometryTransactionDX12 transaction;
+	transaction.Begin();
 	delete pBuffer;
 }
 
@@ -4227,8 +4234,9 @@ bool CShaderDeviceMgrDX12::Connect( CreateInterfaceFn factory )
 		m_pShaderUtil = nullptr;
 		return false;
 	}
-	g_pShaderAPIDX12->SetMaterialHost( static_cast<materialsystem_mod::IMaterialSystemDX12Host *>(
-	    factory( materialsystem_mod::kDX12HostVersion, nullptr ) ) );
+	m_pMaterialHost = static_cast<materialsystem_mod::IMaterialSystemDX12Host *>(
+		factory( materialsystem_mod::kDX12HostVersion, nullptr ) );
+	g_pShaderAPIDX12->SetMaterialHost( m_pMaterialHost );
 	ConnectTier1Libraries( &factory, 1 );
 	ConnectTier2Libraries( &factory, 1 );
 	// Registers this module's development commands (shader_precache, dx12_memreport) with the host cvar system. FCVAR_CHEAT gates
@@ -4269,6 +4277,7 @@ void CShaderDeviceMgrDX12::Disconnect()
 	}
 	m_pFilesystem = nullptr;
 	m_pShaderUtil = nullptr;
+	m_pMaterialHost = nullptr;
 	m_pfnHostFactory = nullptr;
 }
 

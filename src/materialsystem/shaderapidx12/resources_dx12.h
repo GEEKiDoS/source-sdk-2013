@@ -18,8 +18,28 @@
 #include <wrl/client.h>
 #include <cstdint>
 
+namespace materialsystem_mod
+{
+class IMaterialSystemDX12Host;
+}
+
 namespace shaderapidx12
 {
+// Static buffers remain real DX12 objects. A producer lock owns the device until its caller unlocks.
+class CGeometryTransactionDX12
+{
+public:
+	CGeometryTransactionDX12() = default;
+	CGeometryTransactionDX12( const CGeometryTransactionDX12 & ) = delete;
+	CGeometryTransactionDX12 &operator=( const CGeometryTransactionDX12 & ) = delete;
+	~CGeometryTransactionDX12() { End(); }
+	void Begin();
+	void End();
+
+private:
+	materialsystem_mod::IMaterialSystemDX12Host *m_Host = nullptr;
+};
+
 bool ValidateHighresShaderResourcesDX12( ID3D12ShaderReflection *reflection, const D3D12_SHADER_DESC &shader, bool pixelStage, bool *highresAbi, CUtlString &error );
 
 // Tracks actual allocation sizes without retaining the resource. Private-data lifetime sentinels unregister
@@ -86,15 +106,16 @@ public:
 	void Spew( int nVertexCount, const VertexDesc_t &desc ) override;
 	void ValidateData( int nVertexCount, const VertexDesc_t &desc ) override;
 
-	ByteSpanDX12<const unsigned char> Bytes() const { return { m_Bytes.Base(), m_nByteSize }; }
+	ByteSpanDX12<const unsigned char> Bytes() const { return Data(); }
 
 	ByteSpanDX12<unsigned char> Bytes()
 	{
 		MarkModified();
-		return { m_Bytes.Base(), m_nByteSize };
+		return { const_cast<unsigned char *>( Data().bytes ), m_nByteSize };
 	}
 
-	ByteSpanDX12<const unsigned char> Data() const { return { m_Bytes.Base(), m_nByteSize }; }
+	ByteSpanDX12<const unsigned char> Data() const { return { m_Borrowed ? m_Borrowed : m_Bytes.Base(), m_nByteSize }; }
+	void SetBorrowed( VertexFormat_t format, const void *data, int count );
 
 	uint32_t Stride() const { return m_nStride; }
 
@@ -165,6 +186,8 @@ public:
 
 private:
 	bool LockRange( int nFirst, int nVertexCount, VertexDesc_t &desc );
+	const unsigned char *m_Borrowed = nullptr;
+	CGeometryTransactionDX12 m_Transaction;
 
 protected:
 	VertexFormat_t m_Format = 0;
@@ -218,10 +241,11 @@ public:
 	ByteSpanDX12<unsigned char> Bytes()
 	{
 		MarkModified();
-		return { m_Bytes.Base(), m_nByteSize };
+		return { const_cast<unsigned char *>( Data().bytes ), m_nByteSize };
 	}
 
-	ByteSpanDX12<const unsigned char> Data() const { return { m_Bytes.Base(), m_nByteSize }; }
+	ByteSpanDX12<const unsigned char> Data() const { return { m_Borrowed ? m_Borrowed : m_Bytes.Base(), m_nByteSize }; }
+	void SetBorrowed( MaterialIndexFormat_t format, const void *data, int count );
 
 	uint32_t IndexSize() const { return m_nIndexSize; }
 
@@ -272,6 +296,8 @@ public:
 	void MarkModified();
 
 private:
+	const unsigned char *m_Borrowed = nullptr;
+	CGeometryTransactionDX12 m_Transaction;
 	MaterialIndexFormat_t m_Format = MATERIAL_INDEX_FORMAT_16BIT;
 	int m_nIndexCount = 0;
 	int m_nWritten = 0;
@@ -354,11 +380,7 @@ public:
 	void ModifyBeginEx( bool bReadOnly, int nFirstVertex, int nVertexCount, int nFirstIndex, int nIndexCount, MeshDesc_t &desc ) override;
 	void SetFlexMesh( IMesh *pMesh, int nOffset ) override;
 
-	void DisableFlexMesh() override
-	{
-		m_pFlexMesh = nullptr;
-		m_nFlexOffset = 0;
-	}
+	void DisableFlexMesh() override { SetFlexMesh( nullptr, 0 ); }
 
 	void MarkAsDrawn() override { m_bDrawn = true; }
 
@@ -367,6 +389,7 @@ public:
 	CVertexBufferDX12 &Vertices() { return m_Vertices; }
 
 	CIndexBufferDX12 &Indices() { return m_Indices; }
+	void DrawPreparedRanges( CPrimList *scratch, int count );
 
 	CVertexBufferDX12 &DrawVertices() { return m_pVertexOverride ? m_pVertexOverride->DrawVertices() : m_Vertices; }
 
@@ -394,6 +417,7 @@ public:
 	int FlexOffset() const { return m_nFlexOffset; }
 
 private:
+	CGeometryTransactionDX12 m_Transaction;
 	CVertexBufferDX12 m_Vertices;
 	CIndexBufferDX12 m_Indices;
 	MaterialPrimitiveType_t m_Primitive = MATERIAL_TRIANGLES;

@@ -9,7 +9,9 @@
 #include "hardwareconfig_dx12.h"
 #include "shadershadow_dx12.h"
 #include "vballoctracker_dx12.h"
+#include "queue_geometry_dx12.h"
 #include "tier1/interface.h"
+#include <new>
 
 namespace shaderapidx12
 {
@@ -21,6 +23,47 @@ static CShaderShadowDX12 s_ShaderShadow;
 static CVBAllocTrackerDX12 s_VBTracker;
 static CLightingDX12 &s_Lighting = s_Device.Lighting();
 static CHighresLightmapsDX12 &s_Highres = s_Device.Highres();
+
+class CQueueGeometryDX12 final : public IMatSysQueueGeometryDX12
+{
+public:
+	size_t MeshSize() const override { return sizeof( CMeshDX12 ); }
+	size_t MeshAlignment() const override { return alignof( CMeshDX12 ); }
+
+	IMesh *Construct( void *storage, VertexFormat_t format ) override
+	{
+		return new ( storage ) CMeshDX12( format, 0, true,
+		    []( void *, CMeshDX12 *mesh, int first, int count, const CPrimList *lists, int nLists )
+		    {
+			    s_ShaderAPI.DrawMaterialMesh( mesh, first, count, lists, nLists );
+		    }, nullptr );
+	}
+
+	void Destroy( IMesh *mesh ) override { static_cast<CMeshDX12 *>( mesh )->~CMeshDX12(); }
+
+	void SetData( IMesh &mesh, const QueuedMeshDataDX12 &data ) override
+	{
+		auto &native = static_cast<CMeshDX12 &>( mesh );
+		native.Vertices().SetBorrowed( data.format, data.vertices, data.vertexCount );
+		native.Indices().SetBorrowed( data.indexFormat, data.indices, data.indexCount );
+	}
+
+	void SetOverrides( IMesh &mesh, IMesh *vertices, IMesh *indices ) override
+	{
+		const bool valid = static_cast<CMeshDX12 &>( mesh ).OverrideBuffers( vertices, indices );
+		Assert( valid );
+		(void)valid;
+	}
+
+	IVertexBuffer *VertexBuffer( IMesh &mesh ) override { return &static_cast<CMeshDX12 &>( mesh ).DrawVertices(); }
+	IIndexBuffer *IndexBuffer( IMesh &mesh ) override { return &static_cast<CMeshDX12 &>( mesh ).DrawIndices(); }
+	void DrawRanges( IMesh &mesh, CPrimList *scratch, int count ) override
+	{
+		static_cast<CMeshDX12 &>( mesh ).DrawPreparedRanges( scratch, count );
+	}
+};
+
+static CQueueGeometryDX12 s_QueueGeometry;
 
 } // namespace shaderapidx12
 
@@ -39,6 +82,7 @@ EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CShaderAPIDX12, IDebugTextureInfo, DEBUG_TEXT
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CShaderAPIDX12, IShaderAPIDX12, SHADERAPIDX12_INTERFACE_VERSION, s_ShaderAPI );
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CShaderAPIDX12, IShaderAPIDX12Compute, SHADERAPIDX12_COMPUTE_INTERFACE_VERSION, s_ShaderAPI );
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CShaderAPIDX12, IMatSysBackendDX12, MATSYS_BACKEND_DX12_INTERFACE_VERSION, s_ShaderAPI );
+EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CQueueGeometryDX12, IMatSysQueueGeometryDX12, kQueueGeometryVersion, s_QueueGeometry );
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CShaderAPIDX12, IShaderAPIDX12ScreenSpace, SHADERAPIDX12_SCREENSPACE_INTERFACE_VERSION, s_ShaderAPI );
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CShaderAPIDX12, IStudioDrawDX12, STUDIO_DRAW_DX12_INTERFACE_VERSION, s_ShaderAPI );
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CLightingDX12, IShaderAPIDX12Lighting, SHADERAPIDX12_LIGHTING_INTERFACE_VERSION, s_Lighting );
