@@ -674,6 +674,16 @@ void CMaterialVar::GetVecValueInternal( float *value, int components ) const
 	CMaterialVarBank::Current( *this ).GetVecValueFast( value, components );
 }
 
+static bool ReadInteger( const char *value, int &result )
+{
+	char *end;
+	const long integer = strtol( value, &end, 10 );
+	if ( end == value || end[strspn( end, " \t\r\n" )] )
+		return false;
+	result = static_cast<int>( integer );
+	return true;
+}
+
 void SetVmtVar( IMaterialVar &var, const char *value, int type )
 {
 	switch ( type )
@@ -686,8 +696,18 @@ void SetVmtVar( IMaterialVar &var, const char *value, int type )
 		return;
 	case SHADER_PARAM_TYPE_BOOL:
 	case SHADER_PARAM_TYPE_INTEGER:
-		var.SetIntValue( !V_stricmp( value, "true" ) ? 1 : atoi( value ) );
+	{
+		int integer;
+		if ( !V_stricmp( value, "true" ) )
+			var.SetIntValue( 1 );
+		else if ( !V_stricmp( value, "false" ) )
+			var.SetIntValue( 0 );
+		else if ( ReadInteger( value, integer ) )
+			var.SetIntValue( integer );
+		else
+			var.SetStringValue( value ); // InitShaderParams may consume an authored enum token.
 		return;
+	}
 	case SHADER_PARAM_TYPE_FLOAT:
 		var.SetFloatValue( strtof( value, nullptr ) );
 		return;
@@ -731,13 +751,13 @@ void SetVmtVar( IMaterialVar &var, const char *value, int type )
 		return;
 	}
 
-	char *end;
-	const long integer = strtol( value, &end, 10 );
-	if ( end != value && !end[strspn( end, " \t\r\n" )] )
+	int integer;
+	if ( ReadInteger( value, integer ) )
 	{
-		var.SetIntValue( static_cast<int>( integer ) );
+		var.SetIntValue( integer );
 		return;
 	}
+	char *end;
 	const float scalar = strtof( value, &end );
 	if ( end != value && std::isfinite( scalar ) && !end[strspn( end, " \t\r\n" )] )
 		var.SetFloatValue( scalar );
