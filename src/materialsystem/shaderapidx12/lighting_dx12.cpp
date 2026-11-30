@@ -2742,10 +2742,6 @@ void CLightingDX12::ResetShadowCasterReplay()
 	s.casterReplayStates.RemoveAll();
 	s.casterReplayFrame = INT_MIN;
 }
-void CLightingDX12::DrainShadowQueueIfNeeded( IMatRenderContext *context )
-{
-	HlightEngineBridge::DrainShadowQueueIfNeeded( context );
-}
 void CLightingDX12::CopyShadowDepthRect( DX12ShadowTarget_t dst, DX12ShadowTarget_t src, int dstX, int dstY, int srcX, int srcY, int width, int height )
 {
 	LightingPacketDX12 *packet = Packet( Restore );

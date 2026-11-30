@@ -1127,7 +1127,7 @@ void CHighresLightmapsDX12::Initialize(CShaderDeviceDX12 *device,CShaderAPIDX12 
     if (!m_Impl->bridgeAttempted)
     {
         m_Impl->bridgeAttempted=true;
-        HlightEngineBridge::Initialize(g_pMaterialSystem,this);
+        HlightEngineBridge::Initialize(g_pMaterialSystem, api->m_pMaterialHost, this);
     }
 }
 void CHighresLightmapsDX12::ReleaseDevice()
@@ -1381,18 +1381,23 @@ void CHighresLightmapsDX12::OnNativeAtlas(std::shared_ptr<const HlightNativeAtla
         COM_TimestampedLog("Highres lightmaps: native atlas - start");
         s.ClearGpu(); s.atlas=std::move(atlas); s.status.state=DX12_HIGHRES_PENDING;
         ID3D12Device *device=s.device?s.device->NativeDevice():nullptr; if (!device || !s.api) { s.Fail("Highres lightmaps: DX12 device unavailable"); return; }
-        // The host does not register every fullbright handle with SetStandardTextureHandle.
-        // Resolve explicit public roles in the drained atlas transaction, never from a draw.
-        IShaderUtil *util = g_pShaderDeviceMgrDX12 ? g_pShaderDeviceMgrDX12->HostShaderUtil() : nullptr;
-        if (!util) { s.Fail("Highres lightmaps: native standard texture resolver unavailable"); return; }
+        // Only the signed stock profile needs to bind a role to discover its handle.
+        IShaderUtil *stockUtil = !s.atlas->allocationGeneration && g_pShaderDeviceMgrDX12 ?
+            g_pShaderDeviceMgrDX12->HostShaderUtil() : nullptr;
+        if (!s.atlas->allocationGeneration && !stockUtil)
+        { s.Fail("Highres lightmaps: stock standard texture resolver unavailable"); return; }
         const StandardTextureId_t specialRoles[] = { TEXTURE_LIGHTMAP_FULLBRIGHT, TEXTURE_LIGHTMAP_BUMPED_FULLBRIGHT };
-        const ShaderAPITextureHandle_t savedBinding = s.api->m_BoundTextures[SHADER_SAMPLER15];
         for (uint32 role = 0; role < 2; ++role)
         {
-            s.api->BindTexture(SHADER_SAMPLER15, INVALID_SHADERAPI_TEXTURE_HANDLE);
-            util->BindStandardTexture(SHADER_SAMPLER15, specialRoles[role]);
-            const ShaderAPITextureHandle_t handle = s.api->m_BoundTextures[SHADER_SAMPLER15];
-            s.api->BindTexture(SHADER_SAMPLER15, savedBinding);
+            ShaderAPITextureHandle_t handle = s.atlas->white[role];
+            if (stockUtil)
+            {
+                const ShaderAPITextureHandle_t saved = s.api->m_BoundTextures[SHADER_SAMPLER15];
+                s.api->BindTexture(SHADER_SAMPLER15, INVALID_SHADERAPI_TEXTURE_HANDLE);
+                stockUtil->BindStandardTexture(SHADER_SAMPLER15, specialRoles[role]);
+                handle = s.api->m_BoundTextures[SHADER_SAMPLER15];
+                s.api->BindTexture(SHADER_SAMPLER15, saved);
+            }
             const auto *texture = s.api->FindTexture(handle);
             if (!texture || !texture->resource || !texture->allocationSerial)
             { s.Fail("Highres lightmaps: unresolved native fullbright role"); return; }
