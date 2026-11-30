@@ -69,14 +69,12 @@
 #if defined( L4D2 )
 #include "l4d2/infected/common/c_infected.h"
 #include "l4d2/effects/terror_materials.h"
-#include "l4d2/studiorender_bone_limit.h"
 #endif
 // memdbgon must be the last include file in a .cpp file!!!
 #if defined( L4D2 )
 #include "l4d2/effects/terror_glow_render.h"
 #include "glow_outline_effect.h"
 #endif // L4D2
-#include "shadowmaps_dx12.h"
 #include "tier0/memdbgon.h"
 #if defined( L4D2 )
 static ConVar r_jiggle_bones( "r_jiggle_bones", "1", 
@@ -1224,8 +1222,11 @@ void C_BaseAnimating::LockStudioHdr()
 		m_hStudioHdr = MDLHANDLE_INVALID;
 		return;
 	}
-#if defined( L4D2 )
-	const int nBoneLimit = StudioRender_GetBoneLimit();
+#if defined( L4D2 ) && defined( _WIN64 )
+	const ICommandLine &args = *CommandLine();
+	const bool stockStudio = args.FindParm( "-stockstudiorender" ) || args.FindParm( "-dx9" ) ||
+		args.FindParm( "-gl" ) || args.FindParm( "-vulkan" ) || args.FindParm( "-noshaderapi" );
+	const int nBoneLimit = stockStudio ? 128 : MAXSTUDIOBONES;
 #else
 	const int nBoneLimit = 128; // Unpatched studiorender.
 #endif
@@ -3747,11 +3748,7 @@ void C_BaseAnimating::DoInternalDrawModel( ClientModelRenderInfo_t *pInfo, DrawM
 #endif
 
 	if ( pState )
-	{
-		// A native shadow chart's moving caster: drawn from its retained strip list into the open caster batch.
-		if ( !ShadowMapsDX12_DrawRetainedCaster( *pInfo, *pState, pBoneToWorldArray ) )
-			modelrender->DrawModelExecute( *pState, *pInfo, pBoneToWorldArray );
-	}
+		modelrender->DrawModelExecute( *pState, *pInfo, pBoneToWorldArray );
 
 	if ( vcollide_wireframe.GetBool() )
 	{

@@ -20,6 +20,30 @@ struct CStudioTreeSway
 	float m_FalloffExp, m_ScrumbleFalloffExp, m_SpeedLerpStart, m_SpeedLerpEnd;
 };
 
+struct CStudioSwayParam
+{
+	const char *m_pName;
+	float CStudioTreeSway::*m_pValue;
+	float m_Default;
+};
+
+inline constexpr CStudioSwayParam kStudioSwayParams[] = {
+	{ "$treeswayheight", &CStudioTreeSway::m_Height, 1000.f },
+	{ "$treeswaystartheight", &CStudioTreeSway::m_StartHeight, 0.2f },
+	{ "$treeswayradius", &CStudioTreeSway::m_Radius, 300.f },
+	{ "$treeswaystartradius", &CStudioTreeSway::m_StartRadius, 0.1f },
+	{ "$treeswayspeed", &CStudioTreeSway::m_Speed, 1.f },
+	{ "$treeswayspeedhighwindmultiplier", &CStudioTreeSway::m_HighWindMultiplier, 2.f },
+	{ "$treeswaystrength", &CStudioTreeSway::m_Strength, 10.f },
+	{ "$treeswayscrumblespeed", &CStudioTreeSway::m_ScrumbleSpeed, 0.1f },
+	{ "$treeswayscrumblestrength", &CStudioTreeSway::m_ScrumbleStrength, 0.1f },
+	{ "$treeswayscrumblefrequency", &CStudioTreeSway::m_ScrumbleFrequency, 0.1f },
+	{ "$treeswayfalloffexp", &CStudioTreeSway::m_FalloffExp, 1.5f },
+	{ "$treeswayscrumblefalloffexp", &CStudioTreeSway::m_ScrumbleFalloffExp, 1.f },
+	{ "$treeswayspeedlerpstart", &CStudioTreeSway::m_SpeedLerpStart, 3.f },
+	{ "$treeswayspeedlerpend", &CStudioTreeSway::m_SpeedLerpEnd, 6.f },
+};
+
 struct CStudioCasterStrip
 {
 	IMesh *m_pMesh;
@@ -31,6 +55,10 @@ struct CStudioCasterStrip
 	float m_AlphaRef;
 	bool m_Compressed, m_AlphaTest, m_NoCull;
 	CStudioTreeSway m_Sway;
+	// The native batch and tagged captures can outlive the replay packet that named this mesh.
+	const void *m_pOwner;
+	void ( *m_pAddOwnerRef )( const void * );
+	void ( *m_pReleaseOwnerRef )( const void * );
 };
 
 enum class StudioPropPass : unsigned char
@@ -70,4 +98,8 @@ public:
 	virtual bool SubmitCaster( const CStudioCasterStrip &strip, const matrix3x4_t *pSlotMatrices, int count ) = 0;
 	// Consumes the instances before returning. False requires the same range to be drawn through the public context.
 	virtual bool SubmitPropRange( const CStudioPropRange &range, const CStudioPropInstance *pInstances, int count ) = 0;
+	// Emit queued studio casters before a public material draw, preserving the current batch scope.
+	virtual void FlushCasterBatch() = 0;
+	// Quiescent lifecycle boundary, while the renderer and all ownership callbacks are still live.
+	virtual void ClearStudioCasters() = 0;
 };

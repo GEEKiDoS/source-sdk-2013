@@ -3857,11 +3857,10 @@ IMesh *CShaderDeviceDX12::CreateStaticMesh( VertexFormat_t vertexFormat, const c
 
 void CShaderDeviceDX12::DestroyStaticMesh( IMesh *pMesh )
 {
-	// Prop prepass captures and retained shadow caster lists name mesh buffers.
+	// Prop prepass captures name mesh buffers.
 	if ( g_pShaderAPIDX12 )
 	{
 		g_pShaderAPIDX12->InvalidatePropPrepass();
-		g_pShaderAPIDX12->DropRetainedCasters();
 	}
 	delete pMesh;
 }
