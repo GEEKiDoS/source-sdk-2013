@@ -736,7 +736,7 @@ bool CServerGameDLL::DLLInit( CreateInterfaceFn appSystemFactory,
 #if defined( L4D2 ) && defined( _WIN64 )
 	// SDK Host_Init (engine RVA 1A1700) initializes the server before the
 	// client. Correct mounted VPK reads before either module loads missions.
-	if ( !L4D2_BSP21Install() )
+	if ( !L4D2_BSP21Install( appSystemFactory ) )
 	{
 		Warning( "BSP21: engine/filesystem reader installation rejected.\n" );
 		return false;

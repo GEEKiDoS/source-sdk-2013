@@ -59,6 +59,11 @@ constexpr const char *kFactoryNames[] = {
 };
 } // namespace
 
+extern "C" __declspec( dllexport ) bool RendererShim_UsesOwnedMaterialSystem()
+{
+	return materialsystem_mod::OwnedBringUpRequested();
+}
+
 extern "C" __declspec( dllexport ) HMODULE RendererShim_Init()
 {
 	static const HMODULE stock = []

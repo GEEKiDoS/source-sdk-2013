@@ -433,18 +433,23 @@ static void HandleRelaunching()
 }
 
 #if defined( _WIN64 ) && defined( L4D2 )
-// The shims load the SDK images outside DllMain and transfer the load reference to the launcher.
-static HMODULE PreloadRendererShim( const std::wstring &path, HMODULE &shim )
+// A pass-through shim transfers the SDK load reference to the launcher. The owned graph needs only its own DLL.
+static bool PreloadRendererShim( const std::wstring &path, HMODULE &shim, HMODULE &stock )
 {
 	shim = LoadLibraryExW( path.c_str(), NULL, LOAD_WITH_ALTERED_SEARCH_PATH );
+	auto usesOwned = shim ? reinterpret_cast<bool ( * )()>(
+		GetProcAddress( shim, "RendererShim_UsesOwnedMaterialSystem" ) ) : nullptr;
+	if ( usesOwned && usesOwned() )
+		return true;
 	auto initialize = shim ? reinterpret_cast<HMODULE ( * )()>( GetProcAddress( shim, "RendererShim_Init" ) ) : NULL;
-	if ( HMODULE stock = initialize ? initialize() : NULL )
-		return stock;
+	stock = initialize ? initialize() : nullptr;
+	if ( stock )
+		return true;
 
 	const std::wstring message = L"Could not initialize " + path +
 		L".\n\nUse -stockmaterialsystem or -stockstudiorender to load the corresponding SDK DLL directly.";
 	MessageBoxW( 0, message.c_str(), L"Launcher Error", MB_OK );
-	return NULL;
+	return false;
 }
 
 // Keep the owners and their target images mapped until LauncherMain returns.
@@ -675,14 +680,15 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 	preloads.filesystem = Launcher_LoadModule( (sdkBin + "filesystem_stdio.dll").c_str() );
 	if ( sMaterialShim.empty() )
 		preloads.material = Launcher_LoadModule( (sdkBin + "materialsystem.dll").c_str() );
-	else if ( !( preloads.material = PreloadRendererShim( sMaterialShim, preloads.materialShim ) ) )
+	else if ( !PreloadRendererShim( sMaterialShim, preloads.materialShim, preloads.material ) )
 		return 1;
+	const bool ownedMaterials = preloads.materialShim && !preloads.material;
 
 	if ( bDx12Requested )
 	{
 		if ( sStudioShim.empty() )
 			preloads.studio = Launcher_LoadModule( (sdkBin + "studiorender.dll").c_str() );
-		else if ( !( preloads.studio = PreloadRendererShim( sStudioShim, preloads.studioShim ) ) )
+		else if ( !PreloadRendererShim( sStudioShim, preloads.studioShim, preloads.studio ) )
 			return 1;
 	}
 	const std::string serverPath = std::string( pRootDir ) + "\\mod_l4d2\\bin\\x64\\server.dll";
@@ -692,9 +698,10 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 	if ( bDx12Requested )
 	{
 		preloads.renderer = LoadLibraryExW( sRendererDll.c_str(), NULL, LOAD_WITH_ALTERED_SEARCH_PATH );
-		InstallOwnerHooks( preloads.renderer, "HlightBridge_EarlyInstall", "HLIGHT_PRELOAD_ERROR",
-			!preloads.material ? "materialsystem.dll" : !preloads.studio ? "studiorender.dll" : NULL );
-		if ( preloads.materialShim && preloads.renderer )
+		if ( !ownedMaterials )
+			InstallOwnerHooks( preloads.renderer, "HlightBridge_EarlyInstall", "HLIGHT_PRELOAD_ERROR",
+				!preloads.material ? "materialsystem.dll" : !preloads.studio ? "studiorender.dll" : NULL );
+		if ( preloads.materialShim && !ownedMaterials && preloads.renderer )
 		{
 			auto observe = reinterpret_cast<bool ( * )( HMODULE )>(
 				GetProcAddress( preloads.materialShim, "RendererShim_ObserveBackend" ) );
