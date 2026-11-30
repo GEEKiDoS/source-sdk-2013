@@ -870,6 +870,11 @@ void ReleaseMaterial( IMaterial *material )
 		material->DecrementReferenceCount();
 }
 
+bool MaterialHasReferences( IMaterial &material )
+{
+	return CMaterialRegistry::Get( material ).references > 0;
+}
+
 void EnsureMaterialTextures( IMaterial *material )
 {
 	if ( material )
