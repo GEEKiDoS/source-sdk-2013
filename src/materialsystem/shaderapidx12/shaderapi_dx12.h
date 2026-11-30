@@ -153,6 +153,8 @@ public:
 	bool SubmitPropRange( const CStudioPropRange &range, const CStudioPropInstance *pInstances, int count ) override;
 	void FlushCasterBatch() override;
 	void ClearStudioCasters() override;
+	void RegisterPropLod( IMesh *pMesh, int firstIndex, int indexCount, bool alphaTested ) override;
+	void RetirePropLods( IMesh *pMesh ) override;
 	void ProcessPendingTextureDeletes();
 	void SetViewports( int nCount, const ShaderViewport_t *pViewports ) override;
 	int GetViewports( ShaderViewport_t *pViewports, int nMax ) const override;
@@ -432,8 +434,6 @@ public:
 		return m_Pipeline.ReserveTextureUpload( bytes, fence, resource, offset, mapped );
 	}
 	void ShutdownDeviceResources();
-	// Drops every prop prepass capture; called before a mesh, the snapshot table or the device goes away.
-	void InvalidatePropPrepass();
 	// Development-only shader_precache: any thread queues; the recording owner validates in BeginFrame.
 	void QueueShaderPrecacheRequest( const char *pszName, int nStaticIndex, int nDynamicIndex );
 	void ProcessShaderPrecacheRequests();
@@ -721,14 +721,10 @@ public:
 		uint64_t hardwareFlushes = 0, forcedSyncs = 0, occlusionFlushes = 0;
 		// Draws that ran out of shader-visible sampler tables and submitted + waited for the GPU to recycle them.
 		uint64_t samplerStalls = 0;
-		// Prop prepass replay: draws replayed, capture brackets closed, listed slots that had no capture, and verify
-		// differences by kind (geometry, shader state, model matrix, vertex block).
-		uint64_t prepassPropReplays = 0, prepassPropCaptures = 0, prepassPropMisses = 0, prepassPropMismatches[4]{};
+		uint64_t nativePropPassDraws = 0;
 		// Replayed draws that used a generated level of detail, and their triangles in full and as drawn.
 		uint64_t prepassPropLodDraws = 0, prepassPropLodTriangles[2]{};
-		// Replayed draws that continued the previous draw's resolved state (r_dx12_prop_replay_fast), and with value 2
-		// the draws whose continued bindings differed from what DrawBuffers resolved.
-		uint64_t replayRunDraws = 0, replayRunMismatches = 0;
+		uint64_t replayRunDraws = 0; // draws that continued the current pass's resolved state
 		// Replayed prepass draws that drew several props of one mesh and material at once, and the props they drew.
 		uint64_t prepassPropInstancedDraws = 0, prepassPropInstances = 0;
 	} m_DrawStats;
@@ -772,10 +768,8 @@ private:
 	};
 	bool EmitDraw( const VertexBindingDX12 ( &bindings )[16], const DrawEmitDX12 &emit );
 	void AssignNativeBlocks( ShaderRecordDX12 *vsRecord, ShaderRecordDX12 *psRecord, bool geometryStage, bool motionActive, uint32_t drawClipMask, bool bRasterFog, bool depthPrepass );
-	// Prop replay fast path (r_dx12_prop_replay_fast). Replay draws one pass of one material for many props back to
-	// back: between two of them only the prop's own constants, lighting origin and geometry change. While the replay
-	// loop is `recording`, DrawBuffers leaves here what it resolved for a draw; ReplayRunDraw then issues the next prop
-	// of the same state from it, redoing only the per-prop steps. Anything else that draws ends the run.
+	// A compatible run continues the state resolved by the first draw of one native material pass.
+	// ReplayRunDraw repeats only the steps that depend on per-instance constants and geometry.
 	struct ReplayRunDX12
 	{
 		bool recording = false, valid = false;
@@ -791,11 +785,9 @@ private:
 		ShaderAPITextureHandle_t cubeOriginal = 0, cubeHandles[3]{};
 		DrawEmitDX12 emit;
 		SunReceiverDrawDX12 sunDraw;
-		// Value 2: the continued bindings of the draw DrawBuffers is about to resolve again, for comparison.
-		bool verifyPending = false;
-		uint64_t verifyDigest[8]{};
 	} m_ReplayRun;
-	bool ReplayRunDraw( const VertexBindingDX12 ( &bindings )[16], CIndexBufferDX12 *indices, int firstIndex, int indexCount, uint64 meshToken, const CMeshDX12 *mesh, bool emit );
+	bool ReplayRunDraw( const VertexBindingDX12 ( &bindings )[16], CIndexBufferDX12 *indices,
+		int firstIndex, int indexCount, uint64 meshToken, const CMeshDX12 *mesh );
 
 	// Recording-owner copies of native submissions and eligible public depth draws.
 	struct CasterDrawDX12
@@ -996,10 +988,6 @@ private:
 	void EndSkybox() override;
 	void BeginViewModelContacts( bool reuseMainDepth ) override;
 	void EndViewModelContacts() override;
-	void PrepassPropCapture( uint32 slot, uint32 epoch, bool begin, bool verify ) override;
-	void PrepassPropReplay( const DX12PropReplaySlot *slots, uint32 count ) override;
-	const volatile uint32 *PrepassPropStatus() override;
-	void PrepassPropFlush() override;
 
 	// ---- Screen-space view + contact depth (screenspace_dx12.cpp), recording owner ----
 	void ReplayScreenSpaceBeginView( const DX12ScreenSpaceViewDesc &view );
@@ -1063,8 +1051,8 @@ private:
 	void EnqueueScreenSpacePacket( ScreenSpacePacketDX12 *pPacket );
 	void ExecuteScreenSpacePacket( ScreenSpacePacketDX12 *pPacket );
 	void PurgeScreenSpacePackets();
-	// Generated levels of detail for replayed props (prop_lod_dx12.cpp, r_dx12_prop_autolod). A level is a shorter
-	// index list over the same vertices; error is the simplifier's geometric error in model units. Recording owner.
+	// Generated levels of detail share the original vertex stream. Error is measured in model units.
+	// Registration, publication and retirement belong to the recording owner.
 	struct PropLodDX12
 	{
 		std::unique_ptr<CIndexBufferDX12> indices; // every level, back to back
@@ -1075,85 +1063,11 @@ private:
 	struct PropLodJobDX12;
 	struct PropLodsDX12;
 	std::shared_ptr<PropLodsDX12> m_PropLods;
-	PropLodDX12 *FindPropLod( const VertexBindingDX12 &vertices, const CIndexBufferDX12 &indices, int firstIndex, int indexCount, bool alphaTested );
+	const PropLodDX12 *FindPropLod( const CMeshDX12 &mesh, int firstIndex, int indexCount, bool alphaTested ) const;
 	void PublishPropLods();
-	void ClearPropLods();
-	// Depth-prepass replay of static props (prop_prepass_dx12.cpp). A capture stores what the engine and the PBR model
-	// shader set for one prepass draw; replay restores it and calls DrawBuffers, skipping the engine, studiorender, the
-	// material system and the shader's dynamic state. Recording owner only, except the status words.
-	struct PropPrepassDrawDX12
-	{
-		VertexBindingDX12 streams[2];
-		CIndexBufferDX12 *indices = nullptr;
-		const CMeshDX12 *mesh = nullptr;
-		uint64 meshToken = 0;
-		IMaterial *material = nullptr;
-		int firstIndex = 0, indexCount = 0, vertexIndex = 0, pixelIndex = 0;
-		MaterialPrimitiveType_t primitive = MATERIAL_TRIANGLES;
-		StateSnapshot_t snapshot = static_cast<StateSnapshot_t>( -1 );
-		bool relight = false; // AdditiveRelightSnapshot: adds light to what an earlier draw of the same mesh drew
-		PropLodDX12 *lod = nullptr; // generated levels of this draw's geometry, when it may use them
-		MaterialCullMode_t cull = MATERIAL_CULLMODE_CCW;
-		unsigned unusedFields = 0;
-		bool unusedCoordinates[VERTEX_MAX_TEXTURE_COORDINATES]{};
-		ShaderAPITextureHandle_t textures[16]{};
-		VMatrix model;
-		// PBRMaterialVS (b2) and PBRMaterialPS (b1) as written for this draw; offsets into the slot's byte store.
-		struct Block
-		{
-			const dx12native::NativeCBufferLegacyMapDX12 *legacyMap = nullptr;
-			uint64 layoutHash = 0;
-			uint32 offset = 0, size = 0;
-		} blocks[2];
-		// Tree sway reads time (x) and wind (y, z) from vertex register 217; captured values equal to the frame's
-		// rendering parameters are replaced with the current ones.
-		int swayOffset = -1;
-		bool swayTime = false, swayWind = false;
-		// Colour pass only. The pixel block's eye position (register 56) and model light rows are refreshed per frame.
-		// A captured prop has neither engine lights nor an engine ambient cube, so replay clears both engine members.
-		Vector lightingOrigin{ 0.f, 0.f, 0.f };
-		int eyeOffset = -1, rowLimit = 0;
-		uint32 rowsOffset = 0, rowsMask = 0;
-		bool rows = false;
-		// Hash of what an instanced draw shares between its props of the vertex block (CapturePropPrepassDraw).
-		uint64 vertexBlockKey = 0;
-	};
-	struct PropPrepassSlotDX12
-	{
-		uint32 epoch = 0;
-		uint64 stamp = 0;
-		bool ready = false, ineligible = false;
-		// Why the slot cannot be replayed (first cause seen): 0 it can, 1 not the PBR model shader, 2 material proxy,
-		// 3 skinned, morphed or deformed, 4 mesh or vertex streams, 5 engine lights on the prop, 6 eye row,
-		// 7 engine ambient cube (a prop without baked lighting: its ambient follows lightstyles and dynamic lights).
-		uint8 reason = 0;
-		std::vector<PropPrepassDrawDX12> draws;
-		std::vector<unsigned char> bytes;
-		std::shared_ptr<DrawModelRowsDX12> stagedRows; // replay scratch: this frame's light rows for the prop
-	};
-	struct PropPrepassDX12
-	{
-		std::vector<std::unique_ptr<PropPrepassSlotDX12>> slots;
-		// Replay scratch: the listed slots with the pixels one model unit covers at each (0: draw in full), and their
-		// draws with the generated level chosen for each (-1: the captured index range).
-		std::vector<std::pair<PropPrepassSlotDX12 *, float>> order;
-		struct Item { PropPrepassSlotDX12 *slot; const PropPrepassDrawDX12 *draw; int level; };
-		std::vector<Item> items;
-		std::vector<float> instanceRows; // replay scratch: model rows of the props of an instanced draw
-		std::unique_ptr<std::atomic<uint32>[]> status;
-		// Open capture bracket: draws go to `pending`, which replaces or is compared with slots[captureSlot] at the end.
-		PropPrepassSlotDX12 pending;
-		uint32 captureSlot = 0;
-		bool capturing = false, verifying = false, captureColour = false;
-		uint32 live = 0; // slots holding a capture or an ineligible mark
-		uint32 reasons[8]{}; // stored slots by PropPrepassSlotDX12::reason
-	} m_PropPrepass;
-	uint64 PropPrepassStamp() const;
-	void CapturePropPrepassDraw( const VertexBindingDX12 ( &streams )[16], CIndexBufferDX12 *indices, size_t indexOffset, MaterialPrimitiveType_t primitive, int firstIndex, int indexCount, bool meshStreams, uint64 meshToken, const CMeshDX12 *mesh );
-	void ReplayPropPrepassCapture( uint32 slot, uint32 epoch, bool begin, bool verify );
-	void ReplayPropPrepass( const DX12PropReplaySlot *slots, uint32 count );
-	bool ReplayPropPrepassInstanced( const PropPrepassDX12::Item *items, size_t count );
-	void ReplayPropPrepassDraw( PropPrepassSlotDX12 &slot, const PropPrepassDrawDX12 &draw, int level, bool sameState, bool verifyRun );
+	struct PropRangeDrawDX12;
+	PropRangeDrawDX12 *m_pPropRangeDraw = nullptr; // borrowed for one immediate material execution
+	bool RenderPropPass( CMeshDX12 &mesh );
 	// Private contact depth (section 3): typeless R24G8 copy of the scene depth at the bracket's scene shape.
 	struct ContactDepthDX12
 	{
