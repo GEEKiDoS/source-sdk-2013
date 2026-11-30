@@ -1,13 +1,12 @@
 // Project studio decals onto prepared triangles and reattach them to the current pose at draw time.
 #include "studio_internal.h"
+#include "studio_surface.h"
 #include "materialsystem/imaterial.h"
 #include "materialsystem/imaterialvar.h"
 #include "materialsystem/imesh.h"
 
 namespace studio
 {
-IMaterial *DecalWireframeMaterial();
-
 namespace
 {
 constexpr int kMaxIndices = 2048;
@@ -15,6 +14,8 @@ constexpr int kMaxHits = 256;
 constexpr int kPageCount = 2048;
 constexpr int kPolygonsPerPage = 8;
 constexpr int kClipVertices = 7; // Triangle plus at most one vertex for each UV clip plane.
+// A single pending hit cannot exhaust the pool even if one triangle occupies every index slot it can use.
+static_assert( kPageCount > MAX_NUM_LODS * ( kMaxIndices / 3 + kPolygonsPerPage - 1 ) / kPolygonsPerPage );
 
 struct CDecalPoint
 {
@@ -648,7 +649,7 @@ void ProjectDecal( IMatRenderContext &, const CStudioPacket &draw, CStudioScratc
 	static unsigned durationToken, timeToken;
 	if ( auto *pDuration = hit.m_pMaterial->FindVarFast( "$decalFadeDuration", &durationToken ) )
 	{
-		hit.m_FadeDuration = pDuration->GetFloatValue();
+		hit.m_FadeDuration = Max( 0.0f, pDuration->GetFloatValue() );
 		if ( hit.m_FadeDuration > 0.0f )
 		{
 			const auto *pDelay = hit.m_pMaterial->FindVarFast( "$decalFadeTime", &timeToken );
@@ -665,7 +666,8 @@ void ProjectDecal( IMatRenderContext &, const CStudioPacket &draw, CStudioScratc
 
 void DrawDecals( IMatRenderContext &ctx, const CStudioPacket &draw, CStudioScratch &scratch )
 {
-	if ( !draw.m_pDecals || draw.m_State.m_pForcedMaterial || draw.m_State.m_OverrideType != OVERRIDE_NORMAL ||
+	if ( !draw.m_pDecals || draw.m_pDecals->m_pModel != draw.m_List.m_pModel || draw.m_State.m_pForcedMaterial ||
+	     draw.m_State.m_OverrideType != OVERRIDE_NORMAL ||
 	     ( draw.m_Flags & ( STUDIORENDER_SHADOWDEPTHTEXTURE | STUDIORENDER_SSAODEPTHTEXTURE ) ) ||
 	     ( draw.m_Flags & STUDIORENDER_DRAW_GROUP_MASK ) == STUDIORENDER_DRAW_TRANSLUCENT_ONLY )
 	{
@@ -696,17 +698,23 @@ void DrawDecals( IMatRenderContext &ctx, const CStudioPacket &draw, CStudioScrat
 	{
 		const auto &hit = s_Hits[index];
 		int next = hit.m_NextOnModel;
-		if ( !hit.m_Lods[draw.m_List.m_Lod].m_Head )
-		{
-			index = next;
-			continue;
-		}
 		float fade = 1.0f;
 		if ( hit.m_FadeDuration > 0.0f )
 		{
 			if ( now == 0.0 )
 				now = Plat_FloatTime();
 			fade = clamp( 1.0f - static_cast<float>( now - hit.m_FadeStart ) / hit.m_FadeDuration, 0.0f, 1.0f );
+			if ( fade == 0.0f )
+			{
+				Retire( index );
+				index = next;
+				continue;
+			}
+		}
+		if ( !hit.m_Lods[draw.m_List.m_Lod].m_Head )
+		{
+			index = next;
+			continue;
 		}
 		IMaterial *pMaterial = pWireframe ? pWireframe : hit.m_pMaterial;
 		if ( fade == 1.0f )
@@ -714,8 +722,7 @@ void DrawDecals( IMatRenderContext &ctx, const CStudioPacket &draw, CStudioScrat
 			while ( next && ( pWireframe || s_Hits[next].m_pMaterial == pMaterial ) && !s_Hits[next].m_FadeDuration )
 				next = s_Hits[next].m_NextOnModel;
 		}
-		if ( fade > 0.0f )
-			DrawSpan( ctx, draw, scratch, index, next, *pMaterial, fade );
+		DrawSpan( ctx, draw, scratch, index, next, *pMaterial, fade );
 		index = next;
 	}
 	ctx.PopMatrix();
