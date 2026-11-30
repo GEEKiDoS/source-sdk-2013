@@ -400,6 +400,7 @@ public:
 
 private:
 	struct State;
+	friend struct ContextAccess;
 	State *m_State;
 };
 

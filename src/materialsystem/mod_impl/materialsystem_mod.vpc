@@ -93,7 +93,6 @@ $Project "materialsystem_mod"
 	{
 		$Lib bitmap
 		$Lib mathlib
-		$Lib tier2
 		$Lib vtf
 	}
 }

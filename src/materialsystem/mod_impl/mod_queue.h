@@ -167,6 +167,7 @@ void BeginQueuedFrame( MaterialThreadMode_t mode, int serviceThread );
 void SealQueuedFrame();
 void DrainQueuedPrefix();
 void ShutdownQueue();
+IMatRenderContext *CreateQueuedContext(); // Returns an added reference to a new context.
 bool IsRenderOwner();
 void QueuePresent();
 void QueueStaticDraw( IMesh *mesh, int firstIndex, int indexCount );
@@ -175,4 +176,6 @@ void QueueStaticFlexMesh( IMesh *mesh, IMesh *flex, int byteOffset );
 void QueueStaticColorMesh( IMesh *mesh, IMesh *color, int byteOffset );
 void QueueStaticPrimitive( IMesh *mesh, MaterialPrimitiveType_t primitive );
 void QueueFlush();
+// The texture package executes these tags directly on the immediate LUT bank, even on a main-thread prefix drain.
+void ReplayColorCorrectionPacket( const PacketHeader &header );
 } // namespace materialsystem_mod
