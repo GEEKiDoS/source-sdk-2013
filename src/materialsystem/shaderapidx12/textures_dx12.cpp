@@ -72,7 +72,29 @@ bool IsDepthFormat( ImageFormat format )
 
 bool IsFloatFormat( ImageFormat format )
 {
-	return format == IMAGE_FORMAT_RGB323232F || format == IMAGE_FORMAT_RGBA32323232F || format == IMAGE_FORMAT_RGBA16161616F || format == IMAGE_FORMAT_R32F;
+	return format == IMAGE_FORMAT_RGB323232F || format == IMAGE_FORMAT_RGBA32323232F ||
+	    format == IMAGE_FORMAT_RGBA16161616F || format == IMAGE_FORMAT_R32F || format == IMAGE_FORMAT_R16F ||
+	    format == IMAGE_FORMAT_RG1616F || format == IMAGE_FORMAT_BC6H_SF16 || format == IMAGE_FORMAT_BC6H_UF16;
+}
+
+size_t BlockBytes( ImageFormat format )
+{
+	switch ( format )
+	{
+	case IMAGE_FORMAT_DXT1:
+	case IMAGE_FORMAT_DXT1_ONEBITALPHA:
+	case IMAGE_FORMAT_ATI1N:
+		return 8;
+	case IMAGE_FORMAT_DXT3:
+	case IMAGE_FORMAT_DXT5:
+	case IMAGE_FORMAT_ATI2N:
+	case IMAGE_FORMAT_BC7:
+	case IMAGE_FORMAT_BC6H_SF16:
+	case IMAGE_FORMAT_BC6H_UF16:
+		return 16;
+	default:
+		return 0;
+	}
 }
 
 //-----------------------------------------------------------------------------
@@ -147,8 +169,8 @@ ImageFormat CShaderAPIDX12::GetNearestRenderTargetFormat( ImageFormat format ) c
 	}
 	const ImageFormat selected = GetNearestSupportedFormat( format, false );
 	const DXGI_FORMAT native = ImageFormatToDXGI12( selected );
-	if ( native == DXGI_FORMAT_BC1_TYPELESS || native == DXGI_FORMAT_BC2_TYPELESS || native == DXGI_FORMAT_BC3_TYPELESS || native == DXGI_FORMAT_BC4_UNORM || native == DXGI_FORMAT_BC5_UNORM )
-		return IMAGE_FORMAT_RGBA8888;
+	if ( BlockBytes( selected ) )
+		return IsFloatFormat( selected ) ? IMAGE_FORMAT_RGBA16161616F : IMAGE_FORMAT_RGBA8888;
 	if ( !m_pDevice || !m_pDevice->NativeDevice() )
 		return selected;
 	D3D12_FEATURE_DATA_FORMAT_SUPPORT support{};
@@ -178,11 +200,13 @@ size_t BytesPerPixel( ImageFormat format )
 	case IMAGE_FORMAT_A8:
 	case IMAGE_FORMAT_I8:
 	case IMAGE_FORMAT_P8:
+	case IMAGE_FORMAT_R8:
 		return 1;
 	case IMAGE_FORMAT_NV_DST16:
 	case IMAGE_FORMAT_ATI_DST16:
 		return 2;
 	case IMAGE_FORMAT_IA88:
+	case IMAGE_FORMAT_R16F:
 	case IMAGE_FORMAT_RGB565:
 	case IMAGE_FORMAT_BGR565:
 	case IMAGE_FORMAT_BGRA5551:
@@ -200,6 +224,8 @@ size_t BytesPerPixel( ImageFormat format )
 	case IMAGE_FORMAT_RGBA32323232F:
 		return 16;
 	case IMAGE_FORMAT_R32F:
+	case IMAGE_FORMAT_RG1616F:
+	case IMAGE_FORMAT_RGBA1010102:
 		return 4;
 	default:
 		return 4;
@@ -208,7 +234,7 @@ size_t BytesPerPixel( ImageFormat format )
 
 bool IsBlockCompressed( ImageFormat format )
 {
-	return format == IMAGE_FORMAT_DXT1 || format == IMAGE_FORMAT_DXT1_ONEBITALPHA || format == IMAGE_FORMAT_DXT3 || format == IMAGE_FORMAT_DXT5 || format == IMAGE_FORMAT_ATI1N || format == IMAGE_FORMAT_ATI2N;
+	return BlockBytes( format ) != 0;
 }
 
 //-----------------------------------------------------------------------------
@@ -216,10 +242,9 @@ bool IsBlockCompressed( ImageFormat format )
 //-----------------------------------------------------------------------------
 size_t MipBytes( int nWidth, int nHeight, int nDepth, ImageFormat format )
 {
-	if ( IsBlockCompressed( format ) )
+	if ( const size_t nBlockBytes = BlockBytes( format ) )
 	{
 		const int nBlocksWide = MAX( 1, ( nWidth + 3 ) / 4 ), nBlocksHigh = MAX( 1, ( nHeight + 3 ) / 4 );
-		const size_t nBlockBytes = ( format == IMAGE_FORMAT_DXT1 || format == IMAGE_FORMAT_DXT1_ONEBITALPHA || format == IMAGE_FORMAT_ATI1N ) ? 8u : 16u;
 		return static_cast<size_t>( nBlocksWide ) * nBlocksHigh * nBlockBytes * MAX( 1, nDepth );
 	}
 	return static_cast<size_t>( MAX( 1, nWidth ) ) * MAX( 1, nHeight ) * MAX( 1, nDepth ) * BytesPerPixel( format );
@@ -323,6 +348,8 @@ DXGI_FORMAT SRVFormat( DXGI_FORMAT format, bool bSRGB, bool bDepth )
 		return bSRGB ? DXGI_FORMAT_BC2_UNORM_SRGB : DXGI_FORMAT_BC2_UNORM;
 	case DXGI_FORMAT_BC3_TYPELESS:
 		return bSRGB ? DXGI_FORMAT_BC3_UNORM_SRGB : DXGI_FORMAT_BC3_UNORM;
+	case DXGI_FORMAT_BC7_TYPELESS:
+		return bSRGB ? DXGI_FORMAT_BC7_UNORM_SRGB : DXGI_FORMAT_BC7_UNORM;
 	default:
 		return format;
 	}
@@ -423,17 +450,29 @@ DXGI_FORMAT ImageFormatToDXGI12( ImageFormat format, int nFlags, bool bDepth )
 		return DXGI_FORMAT_BC4_UNORM;
 	case IMAGE_FORMAT_ATI2N:
 		return DXGI_FORMAT_BC5_UNORM;
+	case IMAGE_FORMAT_BC7:
+		return DXGI_FORMAT_BC7_TYPELESS;
+	case IMAGE_FORMAT_BC6H_SF16:
+		return DXGI_FORMAT_BC6H_SF16;
+	case IMAGE_FORMAT_BC6H_UF16:
+		return DXGI_FORMAT_BC6H_UF16;
 	case IMAGE_FORMAT_RGBA16161616F:
 		return DXGI_FORMAT_R16G16B16A16_FLOAT;
 	case IMAGE_FORMAT_RGBA16161616:
 		return DXGI_FORMAT_R16G16B16A16_UNORM;
+	case IMAGE_FORMAT_RG1616F:
+		return DXGI_FORMAT_R16G16_FLOAT;
+	case IMAGE_FORMAT_R16F:
+		return DXGI_FORMAT_R16_FLOAT;
+	case IMAGE_FORMAT_RGBA1010102:
+		return DXGI_FORMAT_R10G10B10A2_UNORM;
 	case IMAGE_FORMAT_R32F:
 		return DXGI_FORMAT_R32_FLOAT;
 	case IMAGE_FORMAT_RGBA32323232F:
 		return DXGI_FORMAT_R32G32B32A32_FLOAT;
 	case IMAGE_FORMAT_A8:
-		return DXGI_FORMAT_R8_UNORM;
 	case IMAGE_FORMAT_I8:
+	case IMAGE_FORMAT_R8:
 		return DXGI_FORMAT_R8_UNORM;
 	case IMAGE_FORMAT_RGB565:
 		return DXGI_FORMAT_B5G6R5_UNORM;
@@ -473,6 +512,20 @@ ImageFormat DXGI12ToImageFormat( DXGI_FORMAT format )
 		return IMAGE_FORMAT_ATI1N;
 	case DXGI_FORMAT_BC5_UNORM:
 		return IMAGE_FORMAT_ATI2N;
+	case DXGI_FORMAT_BC7_TYPELESS:
+	case DXGI_FORMAT_BC7_UNORM:
+	case DXGI_FORMAT_BC7_UNORM_SRGB:
+		return IMAGE_FORMAT_BC7;
+	case DXGI_FORMAT_BC6H_SF16:
+		return IMAGE_FORMAT_BC6H_SF16;
+	case DXGI_FORMAT_BC6H_UF16:
+		return IMAGE_FORMAT_BC6H_UF16;
+	case DXGI_FORMAT_R16G16_FLOAT:
+		return IMAGE_FORMAT_RG1616F;
+	case DXGI_FORMAT_R16_FLOAT:
+		return IMAGE_FORMAT_R16F;
+	case DXGI_FORMAT_R10G10B10A2_UNORM:
+		return IMAGE_FORMAT_RGBA1010102;
 	case DXGI_FORMAT_R16G16B16A16_UNORM:
 		return IMAGE_FORMAT_RGBA16161616;
 	case DXGI_FORMAT_R8_UNORM:
@@ -1518,7 +1571,7 @@ void CShaderAPIDX12::TexSubImage2D( int level, int face, int x, int y, int z, in
 	AdvanceTextureCopy( t );
 	t.sampledStateValid = false;
 	++m_nTextureStateEpoch;
-	const bool bCompressed = IsBlockCompressed( t.format );
+	const size_t nBlockBytes = BlockBytes( t.format );
 	const size_t nDstBpp = BytesPerPixel( t.format ), nSrcBpp = BytesPerPixel( srcFormat );
 	const int nMipWidth = MAX( 1, t.width >> level ), nMipHeight = MAX( 1, t.height >> level );
 	const size_t nBase = SubresourceOffset( t, face, level );
@@ -1528,11 +1581,10 @@ void CShaderAPIDX12::TexSubImage2D( int level, int face, int x, int y, int z, in
 		if ( !RefreshTextureStaging( t, face, level ) )
 			return;
 	}
-	if ( bCompressed )
+	if ( nBlockBytes )
 	{
 		if ( srcFormat != t.format || ( x & 3 ) || ( y & 3 ) || ( ( width & 3 ) && x + width != nMipWidth ) || ( ( height & 3 ) && y + height != nMipHeight ) )
 			return;
-		const size_t nBlockBytes = ( t.format == IMAGE_FORMAT_DXT1 || t.format == IMAGE_FORMAT_DXT1_ONEBITALPHA || t.format == IMAGE_FORMAT_ATI1N ) ? 8 : 16;
 		const size_t nDstPitch = static_cast<size_t>( MAX( 1, ( nMipWidth + 3 ) / 4 ) ) * nBlockBytes, nRowBytes = static_cast<size_t>( MAX( 1, ( width + 3 ) / 4 ) ) * nBlockBytes;
 		if ( srcStride <= 0 )
 			srcStride = static_cast<int>( nRowBytes );
@@ -1551,7 +1603,9 @@ void CShaderAPIDX12::TexSubImage2D( int level, int face, int x, int y, int z, in
 			for ( int nRow = 0; nRow < height; ++nRow )
 				memcpy( pDst + static_cast<size_t>( nRow ) * nMipWidth * nDstBpp, static_cast<const unsigned char *>( data ) + static_cast<size_t>( nRow ) * srcStride, static_cast<size_t>( width ) * nDstBpp );
 		}
-		else if ( !m_pShaderUtil || !m_pShaderUtil->ConvertImageFormat( static_cast<unsigned char *>( data ), srcFormat, pDst, t.format, width, height, srcStride, static_cast<int>( nMipWidth * nDstBpp ) ) )
+		else if ( srcFormat >= IMAGE_FORMAT_R8 || t.format >= IMAGE_FORMAT_R8 || !m_pShaderUtil ||
+		    !m_pShaderUtil->ConvertImageFormat( static_cast<unsigned char *>( data ), srcFormat, pDst, t.format,
+		        width, height, srcStride, static_cast<int>( nMipWidth * nDstBpp ) ) )
 			return;
 	}
 	t.gpuAuthoritativeSubresources[nSubresource] = 0;
@@ -1559,7 +1613,7 @@ void CShaderAPIDX12::TexSubImage2D( int level, int face, int x, int y, int z, in
 	// A subresource already dirty (an upload deferred while not resident) or rotated to another copy needs every texel.
 	if ( t.depth > 1 )
 		++t.volumeUploadVersion;
-	const bool bRegion = !bCompressed && t.copies == 1 && !t.dirtySubresources[nSubresource];
+	const bool bRegion = !nBlockBytes && t.copies == 1 && !t.dirtySubresources[nSubresource];
 	t.dirtySubresources[nSubresource] = 1;
 	t.initializedSubresources[nSubresource] = 1;
 	t.gpuDirty = true;
@@ -1646,8 +1700,10 @@ void CShaderAPIDX12::TexImageFromVTF( IVTFTexture *vtf, int frame )
 	TextureRecord &texture = *pRecord;
 	// Legacy VTF cubemaps include a seventh fallback spheremap; native cubes upload only the six directional faces.
 	const int nFaces = Faces( texture );
+	const ImageFormat sourceFormat = vtf->Format();
+	const bool bLegacyFormat = sourceFormat < IMAGE_FORMAT_R8;
 	if ( ( vtf->FaceCount() != nFaces && !( nFaces == 6 && vtf->FaceCount() == CUBEMAP_FACE_COUNT ) ) ||
-		vtf->MipCount() < texture.mipLevels + texture.firstSourceMip || vtf->Format() == IMAGE_FORMAT_UNKNOWN )
+	    vtf->MipCount() < texture.mipLevels + texture.firstSourceMip || sourceFormat == IMAGE_FORMAT_UNKNOWN )
 		return;
 	AdvanceTextureCopy( texture );
 	if ( texture.depth > 1 )
@@ -1666,11 +1722,18 @@ void CShaderAPIDX12::TexImageFromVTF( IVTFTexture *vtf, int frame )
 				return;
 			const int nSubresource = nFace * texture.mipLevels + nMip, nIndex = texture.currentCopy * nCount + nSubresource;
 			const size_t nDestBytes = MipBytes( nWidth, nHeight, nDepth, texture.format );
-			const int nSourceBytes = m_pShaderUtil ? m_pShaderUtil->GetMemRequired( nWidth, nHeight, nDepth, vtf->Format(), false ) : vtf->ComputeMipSize( nSourceMip );
-			if ( nSourceBytes <= 0 || vtf->ComputeMipSize( nSourceMip ) < nSourceBytes || ( m_pShaderUtil && !m_pShaderUtil->ImageFormatInfo( vtf->Format() ).m_pName ) )
+			const int nVtfBytes = vtf->ComputeMipSize( nSourceMip );
+			int nSourceBytes = nVtfBytes;
+			if ( m_pShaderUtil && bLegacyFormat )
+			{
+				nSourceBytes = m_pShaderUtil->GetMemRequired( nWidth, nHeight, nDepth, sourceFormat, false );
+				if ( !m_pShaderUtil->ImageFormatInfo( sourceFormat ).m_pName )
+					return;
+			}
+			if ( nSourceBytes <= 0 || nVtfBytes < nSourceBytes )
 				return;
 			unsigned char *pDest = texture.pixels.Base() + SubresourceOffset( texture, nFace, nMip );
-			if ( vtf->Format() == texture.format )
+			if ( sourceFormat == texture.format )
 			{
 				if ( static_cast<size_t>( nSourceBytes ) < nDestBytes )
 					return;
@@ -1681,13 +1744,16 @@ void CShaderAPIDX12::TexImageFromVTF( IVTFTexture *vtf, int frame )
 			}
 			else
 			{
-				if ( !m_pShaderUtil || IsBlockCompressed( texture.format ) )
+				if ( !bLegacyFormat || texture.format >= IMAGE_FORMAT_R8 || !m_pShaderUtil || IsBlockCompressed( texture.format ) )
 					return;
 				const int nDestStride = nWidth * static_cast<int>( BytesPerPixel( texture.format ) );
+				const int nSourceStride = vtf->RowSizeInBytes( nSourceMip );
 				for ( int nSlice = 0; nSlice < nDepth; ++nSlice )
 				{
 					unsigned char *pSource = vtf->ImageData( frame, nFace, nSourceMip, 0, 0, nSlice );
-					if ( !pSource || !m_pShaderUtil->ConvertImageFormat( pSource, vtf->Format(), pDest + static_cast<size_t>( nSlice ) * nHeight * nDestStride, texture.format, nWidth, nHeight, vtf->RowSizeInBytes( nSourceMip ), nDestStride ) )
+					unsigned char *pSlice = pDest + static_cast<size_t>( nSlice ) * nHeight * nDestStride;
+					if ( !pSource || !m_pShaderUtil->ConvertImageFormat( pSource, sourceFormat, pSlice, texture.format,
+					        nWidth, nHeight, nSourceStride, nDestStride ) )
 						return;
 				}
 			}
@@ -2811,9 +2877,11 @@ void CShaderAPIDX12::ReadPixels( Rect_t *srcRect, Rect_t *dstRect, unsigned char
 	{
 		const unsigned char *pSourceRow = pBase + static_cast<size_t>( readRect.y + nRow ) * fp.Footprint.RowPitch + static_cast<size_t>( readRect.x ) * nSrcPixelBytes;
 		unsigned char *pDestRow = data + static_cast<size_t>( dstRect->y + nRow ) * stride + static_cast<size_t>( dstRect->x ) * nDstPixelBytes;
-		if ( format == nativeFormat )
+		if ( format == nativeFormat || ( format == IMAGE_FORMAT_R8 && nativeFormat == IMAGE_FORMAT_I8 ) )
 			memcpy( pDestRow, pSourceRow, static_cast<size_t>( dstRect->width ) * nDstPixelBytes );
-		else if ( !m_pShaderUtil || !m_pShaderUtil->ConvertImageFormat( const_cast<unsigned char *>( pSourceRow ), nativeFormat, pDestRow, format, dstRect->width, 1, static_cast<int>( fp.Footprint.RowPitch ), stride ) )
+		else if ( nativeFormat >= IMAGE_FORMAT_R8 || format >= IMAGE_FORMAT_R8 || !m_pShaderUtil ||
+		    !m_pShaderUtil->ConvertImageFormat( const_cast<unsigned char *>( pSourceRow ), nativeFormat, pDestRow,
+		        format, dstRect->width, 1, static_cast<int>( fp.Footprint.RowPitch ), stride ) )
 		{
 			pReadback->Unmap( 0, nullptr );
 			return;
