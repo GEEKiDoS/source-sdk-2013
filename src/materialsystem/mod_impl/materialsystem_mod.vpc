@@ -24,7 +24,6 @@ $Project "materialsystem_mod"
 {
 	$Folder "Source Files"
 	{
-		-$File "$SRCDIR\public\tier0\memoverride.cpp"
 		$File "materialsystem_mod.cpp"
 		$File "abi_surface.cpp"
 		$File "system.cpp"
