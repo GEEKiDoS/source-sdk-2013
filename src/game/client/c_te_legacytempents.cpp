@@ -1004,6 +1004,50 @@ int BreakModelDrawHelper( C_LocalTempEntity *entity, int flags )
 	return drawn;
 }
 
+// Registers a temp entity with the leaf system under its render group. The L4D2 leaf system takes "draw with the
+// viewmodels" instead of a group, and only the viewmodel groups mean that. Passing the group itself converted every
+// non-zero group (RENDER_GROUP_OTHER included) to true, so world temp entities (glass shards, gibs, shells) were drawn
+// with the viewmodel projection and depth range: they floated over the world and slid as the camera turned.
+static void AddTempEntToLeafSystem( C_LocalTempEntity *pEntity )
+{
+#if defined( L4D2 )
+	pEntity->AddToLeafSystem( pEntity->m_RenderGroup == RENDER_GROUP_VIEW_MODEL_OPAQUE ||
+		pEntity->m_RenderGroup == RENDER_GROUP_VIEW_MODEL_TRANSLUCENT );
+#else
+	pEntity->AddToLeafSystem( pEntity->m_RenderGroup );
+#endif
+}
+
+// Glass shards of a broken func_breakable are client-side physics debris that tumble, collide and come to rest; as
+// temp entities they fell at half gravity and only stopped on world hits. False when no physics prop can be made (the
+// client-side prop budget is full, or the model has no collision model): the caller spawns the legacy temp entity.
+static bool BreakGlassShardPhysics( const model_t *pModel, const Vector &origin, const Vector &velocity, float life, int body )
+{
+	C_PhysPropClientside *pEntity = C_PhysPropClientside::CreateNew();
+	if ( !pEntity )
+		return false;
+	pEntity->SetModelName( modelinfo->GetModelName( pModel ) );
+	pEntity->SetLocalOrigin( origin );
+	pEntity->SetLocalAngles( QAngle( random->RandomFloat( 0, 360 ), random->RandomFloat( 0, 360 ), random->RandomFloat( 0, 360 ) ) );
+	pEntity->SetPhysicsMode( PHYSICS_MULTIPLAYER_CLIENTSIDE );
+	IPhysicsObject *pPhysics = pEntity->Initialize() ? pEntity->VPhysicsGetObject() : NULL;
+	if ( !pPhysics )
+	{
+		ClientEntityList().AddToDeleteList( pEntity );
+		return false;
+	}
+	pEntity->m_nBody = body;
+	pEntity->SetCollisionGroup( COLLISION_GROUP_DEBRIS );
+	pEntity->m_takedamage = DAMAGE_NO;
+	// The temp entity's look: half-transparent glass that fades out at the end of its life.
+	pEntity->SetRenderMode( kRenderTransTexture );
+	pEntity->SetRenderColorA( 128 );
+	pEntity->StartFadeOut( life );
+	AngularImpulse spin( random->RandomFloat( -256, 255 ), random->RandomFloat( -256, 255 ), random->RandomFloat( -256, 255 ) );
+	pPhysics->AddVelocity( &velocity, &spin );
+	return true;
+}
+
 //-----------------------------------------------------------------------------
 // Purpose: Create model shattering shards
 // Input  : *pos - 
@@ -1057,6 +1101,12 @@ void CTempEnts::BreakModel( const Vector &pos, const QAngle &angles, const Vecto
 		vecLocalSpot[2] = random->RandomFloat(-0.5,0.5) * size[2];
 		VectorTransform( vecLocalSpot, transform, vecSpot );
 
+		const Vector shardVelocity( dir[0] + random->RandomFloat( -randRange, randRange ),
+			dir[1] + random->RandomFloat( -randRange, randRange ), dir[2] + random->RandomFloat( 0, randRange ) );
+		if ( ( flags & BREAK_GLASS ) && modelinfo->GetModelType( pModel ) == mod_studio &&
+			BreakGlassShardPhysics( pModel, vecSpot, shardVelocity, life + random->RandomFloat( 0, 1 ), random->RandomInt( 0, frameCount - 1 ) ) )
+			continue;
+
 		pTemp = TempEntAlloc(vecSpot, pModel);
 		
 		if (!pTemp)
@@ -1102,9 +1152,7 @@ void CTempEnts::BreakModel( const Vector &pos, const QAngle &angles, const Vecto
 			pTemp->tempent_renderamt = 255;		// Set this for fadeout
 		}
 
-		pTemp->SetVelocity( Vector( dir[0] + random->RandomFloat(-randRange,randRange),
-							dir[1] + random->RandomFloat(-randRange,randRange),
-							dir[2] + random->RandomFloat(   0,randRange) ) );
+		pTemp->SetVelocity( shardVelocity );
 
 		pTemp->die = gpGlobals->curtime + life + random->RandomFloat(0,1);	// Add an extra 0-1 secs of life
 
@@ -2043,7 +2091,7 @@ C_LocalTempEntity *CTempEnts::TempEntAlloc( const Vector& org, const model_t *mo
 	pTemp->SetAbsOrigin( org );
 
 	pTemp->m_RenderGroup = RENDER_GROUP_OTHER;
-	pTemp->AddToLeafSystem( pTemp->m_RenderGroup );
+	AddTempEntToLeafSystem( pTemp );
 
 	if ( CommandLine()->CheckParm( "-tools" ) != NULL )
 	{
@@ -2168,7 +2216,7 @@ C_LocalTempEntity *CTempEnts::TempEntAllocHigh( const Vector& org, const model_t
 	pTemp->SetLocalOrigin( org );
 
 	pTemp->m_RenderGroup = RENDER_GROUP_OTHER;
-	pTemp->AddToLeafSystem( pTemp->m_RenderGroup );
+	AddTempEntToLeafSystem( pTemp );
 
 	if ( CommandLine()->CheckParm( "-tools" ) != NULL )
 	{
@@ -2357,14 +2405,7 @@ int CTempEnts::AddVisibleTempEntity( C_LocalTempEntity *pEntity )
 		pEntity->index = -1;
 		
 		// Add to list
-		if( pEntity->m_RenderGroup == RENDER_GROUP_OTHER )
-		{
-			pEntity->AddToLeafSystem();
-		}
-		else
-		{
-			pEntity->AddToLeafSystem( pEntity->m_RenderGroup );
-		}
+		AddTempEntToLeafSystem( pEntity );
 
 		return 1;
 	}

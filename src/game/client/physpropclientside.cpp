@@ -451,7 +451,8 @@ void C_PhysPropClientside::ClientThink( void )
 
 	SetRenderMode( kRenderTransTexture );
 
-	SetRenderColorA( alpha * 256 );
+	// Never above the current alpha: half-transparent debris (glass shards) must not flash opaque when its fade starts.
+	SetRenderColorA( (byte)MIN( alpha * 255.0f, (float)GetRenderColor().a ) );
 
 	SetNextClientThink( CLIENT_THINK_ALWAYS );
 }
