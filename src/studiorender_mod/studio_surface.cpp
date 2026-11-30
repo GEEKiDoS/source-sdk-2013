@@ -300,6 +300,13 @@ void DrawGeometry( IMatRenderContext &ctx, const CStudioPacket &draw, const CPre
 {
 	const auto &model = *draw.m_List.m_pModel;
 	const CColorBinding colors = BindableColors( ctx, model, strip, pColor );
+	if ( colors.m_Dynamic )
+	{
+		scratch.m_LoadedSoftwarePose = false;
+		scratch.m_LoadedBoneWeights = -1;
+		scratch.m_LoadedPaletteFirst = scratch.m_LoadedPaletteCount = -1;
+		scratch.m_LoadedRigidBone = -1;
+	}
 	IMesh *pMesh = strip.m_pMesh;
 	if ( software || flex )
 	{

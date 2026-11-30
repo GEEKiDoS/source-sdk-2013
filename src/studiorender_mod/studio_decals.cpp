@@ -726,6 +726,10 @@ void DrawDecals( IMatRenderContext &ctx, const CStudioPacket &draw, CStudioScrat
 		index = next;
 	}
 	ctx.PopMatrix();
+	scratch.m_LoadedSoftwarePose = false;
+	scratch.m_LoadedBoneWeights = -1;
+	scratch.m_LoadedPaletteFirst = scratch.m_LoadedPaletteCount = -1;
+	scratch.m_LoadedRigidBone = -1;
 	if ( draw.m_StaticLighting && draw.m_pDecalLighting )
 		ApplyStudioLighting( ctx, draw.m_State );
 }
