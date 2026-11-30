@@ -94,6 +94,73 @@ DXGI_FORMAT CShaderAPIDX12::GBufferFormat( UINT nTarget ) const
 	}
 }
 
+namespace
+{
+ResolvedComputeViewDX12 SceneComputeView( ID3D12Resource *resource, D3D12_RESOURCE_STATES &state, DXGI_FORMAT format,
+	UINT samples, UINT plane = 0 )
+{
+	ResolvedComputeViewDX12 view;
+	view.resource = resource;
+	view.states = &state;
+	view.wholeResource = true;
+	view.srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+	view.srv.Format = format;
+	view.srv.ViewDimension = samples > 1 ? D3D12_SRV_DIMENSION_TEXTURE2DMS : D3D12_SRV_DIMENSION_TEXTURE2D;
+	if ( samples == 1 )
+	{
+		view.srv.Texture2D.MipLevels = 1;
+		view.srv.Texture2D.PlaneSlice = plane;
+	}
+	return view;
+}
+}
+
+ResolvedComputeViewDX12 CShaderAPIDX12::ResolveGBufferComputeView( UINT target, bool distance )
+{
+	ID3D12Resource *resource = GBufferTarget( target );
+	const UINT samples = resource ? m_nGBufferSamples : static_cast<UINT>( m_pDevice->SceneSampleCount() );
+	auto view = SceneComputeView( resource, m_GBufferState[target], GBufferFormat( target ), samples );
+	if ( distance )
+		view.srv.Shader4ComponentMapping = D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(
+			D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0, D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0,
+			D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0, D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_0 );
+	return view;
+}
+
+SceneComputeViewsDX12 CShaderAPIDX12::ResolveSceneComputeViews()
+{
+	SceneComputeViewsDX12 views{};
+	views.width = m_pDevice->SceneWidth();
+	views.height = m_pDevice->SceneHeight();
+	views.sampleCount = m_pDevice->SceneSampleCount();
+	views.sampleQuality = m_pDevice->SceneSampleQuality();
+	if ( ID3D12Resource *resource = m_pDevice->SceneColor() )
+		views.color = SceneComputeView( resource, m_pDevice->SceneColorBackingState(),
+			m_pDevice->SceneColorFormat(), views.sampleCount );
+	if ( ID3D12Resource *resource = m_pDevice->SceneDepth() )
+	{
+		auto *states = m_pDevice->SceneDepthBackingStates();
+		views.depth = SceneComputeView( resource, states[0], DXGI_FORMAT_R24_UNORM_X8_TYPELESS, views.sampleCount );
+		views.stencil = SceneComputeView( resource, states[0], DXGI_FORMAT_X24_TYPELESS_G8_UINT, views.sampleCount, 1 );
+		views.depth.wholeResource = views.stencil.wholeResource = false;
+		views.stencil.firstSubresource = 1;
+		views.depth.readState |= D3D12_RESOURCE_STATE_DEPTH_READ;
+		views.stencil.readState = views.depth.readState;
+	}
+	views.contactDepth = SceneComputeView( m_ContactDepth.resource.Get(), m_ContactDepth.state,
+		DXGI_FORMAT_R24_UNORM_X8_TYPELESS, m_ContactDepth.resource ? m_ContactDepth.samples : views.sampleCount );
+	views.contactDepth.readState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	views.normal = ResolveGBufferComputeView( 0, false );
+	views.specular = ResolveGBufferComputeView( 1, false );
+	views.environment = ResolveGBufferComputeView( 2, false );
+	views.response = ResolveGBufferComputeView( 3, false );
+	views.directSpecular = ResolveGBufferComputeView( 4, false );
+	views.specularDistance = m_bGBufferReducedPayload ? ResolveGBufferComputeView( kGBufferDistanceTarget, true ) :
+		views.environment;
+	views.albedo = ResolveGBufferComputeView( kGBufferAlbedoTarget, false );
+	return views;
+}
+
 //-----------------------------------------------------------------------------
 // Purpose: Creates (or recreates on a scene shape change) the normal and F0/roughness targets and their RTVs.
 //			A shape change drops the SSR payload targets too; the next capturing BEGIN recreates them.
@@ -229,23 +296,29 @@ bool CShaderAPIDX12::EnsureGBufferSsrResources()
 //-----------------------------------------------------------------------------
 void CShaderAPIDX12::TransitionGBuffer( D3D12_RESOURCE_STATES desiredState )
 {
+	TransitionGBufferTargets( ( 1u << kGBufferTargets ) - 1, desiredState );
+}
+
+void CShaderAPIDX12::TransitionGBufferTargets( uint32 mask, D3D12_RESOURCE_STATES desired )
+{
 	D3D12_RESOURCE_BARRIER barriers[kGBufferTargets]{};
 	UINT count = 0;
 	for ( UINT i = 0; i < kGBufferTargets; ++i )
 	{
+		if ( !( mask & ( 1u << i ) ) || m_GBufferState[i] == desired )
+			continue;
 		ID3D12Resource *pResource = GBufferTarget( i );
-		if ( !pResource || m_GBufferState[i] == desiredState )
+		if ( !pResource )
 			continue;
 		D3D12_RESOURCE_BARRIER &barrier = barriers[count++];
 		barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
 		barrier.Transition.pResource = pResource;
 		barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
 		barrier.Transition.StateBefore = m_GBufferState[i];
-		barrier.Transition.StateAfter = desiredState;
-		m_GBufferState[i] = desiredState;
+		barrier.Transition.StateAfter = desired;
+		m_GBufferState[i] = desired;
 	}
-	if ( count )
-		m_pDevice->CommandList()->ResourceBarrier( count, barriers );
+	m_pDevice->CommandList()->ResourceBarrier( count, barriers );
 }
 
 //-----------------------------------------------------------------------------

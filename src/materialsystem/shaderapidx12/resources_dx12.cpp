@@ -258,6 +258,103 @@ HRESULT CreateCommittedResourceDX12( ID3D12Device *device, const D3D12_HEAP_PROP
 	return hr;
 }
 
+namespace
+{
+struct CComputeBufferDX12 final : IComputeBuffer
+{
+	int AddRef() override { return ++refs; }
+	int Release() override
+	{
+		const int count = --refs;
+		if ( !count )
+			delete this;
+		return count;
+	}
+	CInterlockedInt refs{ 1 };
+	Microsoft::WRL::ComPtr<ID3D12Resource> resource;
+	uint32 stride = 0, elements = 0;
+	bool allowUAV = false;
+	D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON; // recording owner
+	uint64 fence = 0;
+};
+}
+
+IComputeBuffer *CShaderAPIDX12::CreateComputeBuffer( uint64 byteSize, uint32 stride, bool allowUAV,
+	const void *initialBytes )
+{
+	const uint32 elementBytes = stride ? stride : 4;
+	if ( !m_pDevice || !m_pDevice->IsRecordingOwner() || !m_pDevice->CommandList() ||
+		!byteSize || elementBytes % 4 || stride > D3D12_REQ_MULTI_ELEMENT_STRUCTURE_SIZE_IN_BYTES ||
+		byteSize % elementBytes || byteSize / elementBytes > UINT_MAX )
+		return nullptr;
+	D3D12_HEAP_PROPERTIES heap{};
+	heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+	D3D12_RESOURCE_DESC desc{};
+	desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+	desc.Width = byteSize;
+	desc.Height = 1;
+	desc.DepthOrArraySize = desc.MipLevels = 1;
+	desc.SampleDesc.Count = 1;
+	desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+	if ( allowUAV )
+		desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+	Microsoft::WRL::ComPtr<ID3D12Resource> resource;
+	if ( FAILED( CreateCommittedResourceDX12( m_pDevice->NativeDevice(), &heap, D3D12_HEAP_FLAG_NONE, &desc,
+		D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS( &resource ), "compute buffers", nullptr ) ) )
+		return nullptr;
+	const uint64 fence = m_pDevice->NextFenceValue();
+	if ( initialBytes )
+	{
+		ID3D12Resource *upload = nullptr;
+		size_t offset = 0;
+		unsigned char *mapped = nullptr;
+		if ( !m_Pipeline.ReserveTextureUpload( byteSize, fence, &upload, offset, &mapped ) )
+			return nullptr;
+		memcpy( mapped, initialBytes, byteSize );
+		// COPY_DEST promotion is tracked for subsequent commands on this submission.
+		m_pDevice->CommandList()->CopyBufferRegion( resource.Get(), 0, upload, offset, byteSize );
+		m_pDevice->RetainResource( resource.Get() );
+	}
+	auto *buffer = new CComputeBufferDX12;
+	buffer->resource = std::move( resource );
+	buffer->stride = stride;
+	buffer->elements = static_cast<uint32>( byteSize / elementBytes );
+	buffer->allowUAV = allowUAV;
+	buffer->fence = fence;
+	buffer->state = initialBytes ? D3D12_RESOURCE_STATE_COPY_DEST : D3D12_RESOURCE_STATE_COMMON;
+	return buffer;
+}
+
+bool CShaderAPIDX12::ResolveComputeBuffer( const ComputeBufferView &view, bool writable, ResolvedComputeViewDX12 &out )
+{
+	auto *buffer = static_cast<CComputeBufferDX12 *>( view.buffer );
+	if ( !buffer || !view.elementCount || view.firstElement >= buffer->elements ||
+		view.elementCount > buffer->elements - view.firstElement || ( writable && !buffer->allowUAV ) )
+		return false;
+	out = {};
+	out.resource = buffer->resource.Get();
+	out.states = &buffer->state;
+	out.bufferFence = &buffer->fence;
+	out.wholeResource = true;
+	const DXGI_FORMAT format = buffer->stride ? DXGI_FORMAT_UNKNOWN : DXGI_FORMAT_R32_TYPELESS;
+	if ( writable )
+	{
+		out.uav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+		out.uav.Format = format;
+		out.uav.Buffer = { view.firstElement, view.elementCount, buffer->stride, 0,
+			buffer->stride ? D3D12_BUFFER_UAV_FLAG_NONE : D3D12_BUFFER_UAV_FLAG_RAW };
+	}
+	else
+	{
+		out.srv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+		out.srv.Format = format;
+		out.srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+		out.srv.Buffer = { view.firstElement, view.elementCount, buffer->stride,
+			buffer->stride ? D3D12_BUFFER_SRV_FLAG_NONE : D3D12_BUFFER_SRV_FLAG_RAW };
+	}
+	return true;
+}
+
 void PrintResourceMemoryReportDX12( ID3D12Device *device, bool detailed )
 {
 	CUtlVector<ResourceMemoryEntryDX12> snapshot;

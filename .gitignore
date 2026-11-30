@@ -527,6 +527,9 @@ FodyWeavers.xsd
 /game/mod_l4d2/shaders/vsh/
 /game/mod_l4d2/shaders/psh/
 /game/mod_l4d2/shaders/csh/
+/game/mod_l4d2/shaders/gsh/
+/game/mod_l4d2/shaders/hsh/
+/game/mod_l4d2/shaders/dsh/
 /game/mod_l4d2/shaders/native_dx12_*.txt
 
 # Retail startup data is provisioned from the user's install at deployment.

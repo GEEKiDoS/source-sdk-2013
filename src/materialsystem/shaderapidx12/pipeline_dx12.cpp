@@ -5,6 +5,7 @@
 //=============================================================================//
 
 #include "pipeline_dx12.h"
+#include "shader_reflect_dx12.h"
 #include "shaderapi/ishadershadow.h"
 #include "shaderapi/ishaderapidx12lighting.h"
 #include "tier0/dbg.h"
@@ -186,6 +187,11 @@ bool CPipelineCacheDX12::Initialize( ID3D12Device *pDevice, bool lowTier, IFileS
 	params[kRootInstanceTransforms].Descriptor.ShaderRegister = DX12_INSTANCE_T_MODEL_ROWS;
 	params[kRootInstanceTransforms].Descriptor.RegisterSpace = DX12_INSTANCE_REGISTER_SPACE;
 	params[kRootInstanceTransforms].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+	// Two root descriptors keep the highres signature within D3D12's 64-DWORD budget.
+	params[kRootHullConstants].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+	params[kRootHullConstants].ShaderVisibility = D3D12_SHADER_VISIBILITY_HULL;
+	params[kRootDomainConstants].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+	params[kRootDomainConstants].ShaderVisibility = D3D12_SHADER_VISIBILITY_DOMAIN;
 	// Static samplers accumulate: each signature binds the prefix its parameters need, so its count is the number added so far.
 	D3D12_STATIC_SAMPLER_DESC samplers[5]{};
 	UINT samplerCount = 0;
@@ -1015,8 +1021,8 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 		ZoneNamedN( ___tracy_scoped_zone, "DX12 RootTables", DX12_DRAW_ZONES_ACTIVE );
 		// Capture desired root arguments, not differences against the last draw
 		// on this thread. Binding state belongs to the worker's native list.
-		static_assert( kHighresRootParameterCount == 36, "draw bindings packet layout" );
 		auto &packet = pList->CaptureBindings();
+		static_assert( kHighresRootParameterCount == ARRAYSIZE( packet.values ) );
 		packet.root = input.highresAbi ? m_pHighresRoot.Get() : input.lightingAbi ? m_pLightingRoot.Get() : m_pRoot.Get();
 		packet.heaps[0] = m_Bindings.ResourceHeap().Heap();
 		packet.heaps[1] = m_Bindings.SamplerHeap().Heap();
@@ -1038,6 +1044,11 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 		{
 			packet.used |= uint64_t( 15 ) << kRootGeometryConstants;
 			memcpy( packet.values + kRootGeometryConstants, constantAddresses, 4 * sizeof( constantAddresses[0] ) );
+		}
+		if ( input.tessellationStage )
+		{
+			packet.Set( kRootHullConstants, constantAddresses[0] );
+			packet.Set( kRootDomainConstants, constantAddresses[0] );
 		}
 		if ( input.nativeStage[0] ) packet.Set( kRootNativeVertex, nativeTables[0].ptr );
 		if ( input.nativeStage[1] ) packet.Set( kRootNativePixel, nativeTables[1].ptr );
@@ -1191,7 +1202,8 @@ void CPipelineCacheDX12::NotifyShaderDestroyed( uint64_t nShaderIdentity )
 	for ( int i = 0; i < m_Entries.Count(); ++i )
 	{
 		Entry &entry = m_Entries[i];
-		if ( entry.key.vs == nShaderIdentity || entry.key.ps == nShaderIdentity || entry.key.gs == nShaderIdentity )
+		if ( entry.key.vs == nShaderIdentity || entry.key.ps == nShaderIdentity || entry.key.gs == nShaderIdentity ||
+		    entry.key.hs == nShaderIdentity || entry.key.ds == nShaderIdentity )
 			entry.destroyed = true;
 	}
 	// Fence-scoped constant entries may name this shader until the fence changes; drop them now.
@@ -1282,7 +1294,8 @@ static D3D12_COMPARISON_FUNC StencilFunctionDX12( uint32_t nFunc )
 //-----------------------------------------------------------------------------
 // Purpose: Returns the cached PSO for key, creating it on a miss
 //-----------------------------------------------------------------------------
-RecordedPipelineDX12 *CPipelineCacheDX12::CapturePipeline( const PipelineKeyDX12 &key, const D3D12_SHADER_BYTECODE &vs, const D3D12_SHADER_BYTECODE &ps, const D3D12_SHADER_BYTECODE &gs, const D3D12_INPUT_LAYOUT_DESC &layout, uint64_t nRetireFence )
+RecordedPipelineDX12 *CPipelineCacheDX12::CapturePipeline( const PipelineKeyDX12 &key,
+    const GraphicsStagesDX12 &stages, const D3D12_INPUT_LAYOUT_DESC &layout, uint64_t nRetireFence )
 {
 	if ( m_nLastPipelineIndex >= 0 )
 	{
@@ -1293,7 +1306,12 @@ RecordedPipelineDX12 *CPipelineCacheDX12::CapturePipeline( const PipelineKeyDX12
 			return entry.request.get();
 		}
 	}
-	const uint64_t identity = key.vs ^ ( key.ps * 1099511628211ull ) ^ key.vsVariant ^ key.psVariant ^ key.gs ^ key.gsVariant ^ key.input ^ ( uint64_t( key.color ) << 8 ) ^ ( uint64_t( key.depth ) << 16 ) ^ key.samples ^ key.raster ^ ( key.lightingAbi ? 0x9E3779B97F4A7C15ull : 0ull ) ^ ( key.gbufferPass ? 0xBF58476D1CE4E5B9ull : 0ull ) ^ ( key.contactReplay ? 0x94D049BB133111EBull : 0ull ) ^ ( key.nonEnvmapSsrPayload ? 0xD6E8FEB86659FD93ull : 0ull ) ^ ( key.relightPayload ? 0xA0761D6478BD642Full : 0ull );
+	const uint64_t identity = key.vs ^ ( key.ps * 1099511628211ull ) ^ key.vsVariant ^ key.psVariant ^ key.gs ^
+	    key.gsVariant ^ ( key.hs * 31 ) ^ ( key.ds * 131 ) ^ key.input ^ ( uint64_t( key.color ) << 8 ) ^
+	    ( uint64_t( key.depth ) << 16 ) ^ key.samples ^ key.raster ^
+	    ( key.lightingAbi ? 0x9E3779B97F4A7C15ull : 0ull ) ^ ( key.gbufferPass ? 0xBF58476D1CE4E5B9ull : 0ull ) ^
+	    ( key.contactReplay ? 0x94D049BB133111EBull : 0ull ) ^ ( key.nonEnvmapSsrPayload ? 0xD6E8FEB86659FD93ull : 0ull ) ^
+	    ( key.relightPayload ? 0xA0761D6478BD642Full : 0ull );
 	const unsigned hint = Mix32HashFunctor()( static_cast<uint32_t>( identity ) ^ static_cast<uint32_t>( identity >> 32 ) ) & static_cast<unsigned>( ARRAYSIZE( m_PipelineHints ) - 1 );
 	if ( m_PipelineHints[hint] )
 	{
@@ -1327,12 +1345,12 @@ RecordedPipelineDX12 *CPipelineCacheDX12::CapturePipeline( const PipelineKeyDX12
 	request->key = key;
 	request->source = std::make_unique<PipelineRequest::Source>();
 	auto &source = *request->source;
-	const D3D12_SHADER_BYTECODE stages[] = { vs, ps, gs };
-	for ( unsigned i = 0; i < ARRAYSIZE( stages ); ++i )
-		if ( stages[i].BytecodeLength )
+	const D3D12_SHADER_BYTECODE code[] = { stages.vs, stages.ps, stages.gs, stages.hs, stages.ds };
+	for ( unsigned i = 0; i < ARRAYSIZE( code ); ++i )
+		if ( code[i].BytecodeLength )
 		{
-			auto *bytes = static_cast<const unsigned char *>( stages[i].pShaderBytecode );
-			source.stages[i].assign( bytes, bytes + stages[i].BytecodeLength );
+			auto *bytes = static_cast<const unsigned char *>( code[i].pShaderBytecode );
+			source.stages[i].assign( bytes, bytes + code[i].BytecodeLength );
 		}
 	if ( layout.NumElements )
 	{
@@ -1360,8 +1378,8 @@ ID3D12PipelineState *CPipelineCacheDX12::PipelineRequest::Resolve()
 	std::lock_guard<std::mutex> lock( resolveMutex );
 	if ( !ready.load( std::memory_order_relaxed ) )
 	{
-		auto bytes = [this]( unsigned i ) -> D3D12_SHADER_BYTECODE { const auto &b = source->stages[i]; return { b.empty() ? nullptr : b.data(), b.size() }; };
-		pso = owner->ResolvePipeline( key, bytes(0), bytes(1), bytes(2), { source->elements.data(), UINT( source->elements.size() ) } );
+		pso = owner->ResolvePipeline( key, source->Bytecode(),
+		    { source->elements.data(), UINT( source->elements.size() ) } );
 		source.reset();
 		ready.store( true, std::memory_order_release );
 	}
@@ -1383,9 +1401,8 @@ ID3D12PipelineState *CPipelineCacheDX12::PipelineRequest::ResolveForDraw()
 			std::unique_lock<std::mutex> lock( resolveMutex, std::try_to_lock );
 			if ( lock.owns_lock() && !ready.load( std::memory_order_relaxed ) )
 			{
-				auto bytes = [this]( unsigned i ) -> D3D12_SHADER_BYTECODE { const auto &b = source->stages[i]; return { b.empty() ? nullptr : b.data(), b.size() }; };
-				Microsoft::WRL::ComPtr<ID3D12PipelineState> cached = owner->ResolvePipeline( key, bytes(0), bytes(1), bytes(2),
-					{ source->elements.data(), UINT( source->elements.size() ) }, false );
+				Microsoft::WRL::ComPtr<ID3D12PipelineState> cached = owner->ResolvePipeline( key, source->Bytecode(),
+				    { source->elements.data(), UINT( source->elements.size() ) }, false );
 				if ( cached )
 				{
 					pso = std::move( cached );
@@ -1444,7 +1461,7 @@ void CPipelineCacheDX12::AsyncWorker()
 		bool haveSource = false;
 		{
 			std::lock_guard<std::mutex> lock( request->resolveMutex );
-			if ( !request->ready.load( std::memory_order_relaxed ) && request->source )
+			if ( !request->key.hs && !request->ready.load( std::memory_order_relaxed ) && request->source )
 			{
 				vs = request->source->stages[0];
 				gs = request->source->stages[2];
@@ -1501,8 +1518,13 @@ ID3D12PipelineState *CPipelineCacheDX12::FallbackPipeline( const PipelineKeyDX12
 	for ( const FallbackEntry &entry : m_Fallbacks )
 		if ( entry.key == shape )
 			return entry.pso.Get();
+	// Replacing only the PS must preserve the bytecode model of the remaining graphics stages.
+	const auto model = ClassifyShaderBytecodeDX12( m_FallbackPixelShader.data(), m_FallbackPixelShader.size() );
+	if ( ClassifyShaderBytecodeDX12( vs.pShaderBytecode, vs.BytecodeLength ) != model ||
+		( gs.BytecodeLength && ClassifyShaderBytecodeDX12( gs.pShaderBytecode, gs.BytecodeLength ) != model ) )
+		return nullptr;
 	D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
-	DescribePipeline( key, vs, { m_FallbackPixelShader.data(), m_FallbackPixelShader.size() }, gs, layout, desc );
+	DescribePipeline( key, { vs, { m_FallbackPixelShader.data(), m_FallbackPixelShader.size() }, gs }, layout, desc );
 	for ( UINT i = 1; i < ARRAYSIZE( desc.BlendState.RenderTarget ); ++i )
 		desc.BlendState.RenderTarget[i].RenderTargetWriteMask = 0;
 	desc.BlendState.AlphaToCoverageEnable = FALSE;
@@ -1514,13 +1536,15 @@ ID3D12PipelineState *CPipelineCacheDX12::FallbackPipeline( const PipelineKeyDX12
 	return entry.pso.Get();
 }
 
-void CPipelineCacheDX12::DescribePipeline( const PipelineKeyDX12 &key, const D3D12_SHADER_BYTECODE &vs, const D3D12_SHADER_BYTECODE &ps,
-	const D3D12_SHADER_BYTECODE &gs, const D3D12_INPUT_LAYOUT_DESC &layout, D3D12_GRAPHICS_PIPELINE_STATE_DESC &desc ) const
+void CPipelineCacheDX12::DescribePipeline( const PipelineKeyDX12 &key, const GraphicsStagesDX12 &stages,
+    const D3D12_INPUT_LAYOUT_DESC &layout, D3D12_GRAPHICS_PIPELINE_STATE_DESC &desc ) const
 {
 	desc.pRootSignature = key.highresAbi ? m_pHighresRoot.Get() : key.lightingAbi ? m_pLightingRoot.Get() : m_pRoot.Get();
-	desc.VS = vs;
-	desc.PS = ps;
-	desc.GS = gs;
+	desc.VS = stages.vs;
+	desc.PS = stages.ps;
+	desc.GS = stages.gs;
+	desc.HS = stages.hs;
+	desc.DS = stages.ds;
 	desc.InputLayout = layout;
 	desc.PrimitiveTopologyType = static_cast<D3D12_PRIMITIVE_TOPOLOGY_TYPE>( key.topology );
 	desc.NumRenderTargets = key.colorCount;
@@ -1578,12 +1602,11 @@ void CPipelineCacheDX12::DescribePipeline( const PipelineKeyDX12 &key, const D3D
 }
 
 Microsoft::WRL::ComPtr<ID3D12PipelineState> CPipelineCacheDX12::ResolvePipeline( const PipelineKeyDX12 &key,
-	const D3D12_SHADER_BYTECODE &vs, const D3D12_SHADER_BYTECODE &ps, const D3D12_SHADER_BYTECODE &gs,
-	const D3D12_INPUT_LAYOUT_DESC &layout, bool create )
+    const GraphicsStagesDX12 &stages, const D3D12_INPUT_LAYOUT_DESC &layout, bool create )
 {
 	ZoneNamedN( ___tracy_scoped_zone, "DX12 PSOCreateMiss", DX12_ZONES_ACTIVE );
 	D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
-	DescribePipeline( key, vs, ps, gs, layout, desc );
+	DescribePipeline( key, stages, layout, desc );
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> pso;
 	const UINT root = key.highresAbi ? 2 : key.lightingAbi ? 1 : 0;
 	uint64_t diskKey;
