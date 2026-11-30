@@ -8,13 +8,12 @@
 #include "materialsystem/ishaderapi.h"
 #include "materialsystem/itexture.h"
 #include "shaderapi/ishaderutil.h"
-#include "vtf/vtf.h"
 
 namespace materialsystem_mod
 {
-// Keep the stage-0 factory forwarding by default until all seven packages land. The temporary
-// -ownedmaterialsystem launch switch selects this entire object graph, never a mix of SDK and owned objects.
-// Remove the switch and the shim at the stage-4 cutover; -stockmaterialsystem remains a launcher choice.
+// The stage-0 factory forwards by default. In DEV_BUILD, -ownedmaterialsystem selects this entire
+// graph. Device-only bring-up records its stop point in L4D2_ABI_SURFACE_DIR/owned_device_init.log.
+// Remove the switch and the shim at stage-4 cutover; -stockmaterialsystem remains a launcher choice.
 
 class CMaterialSystem final : public IMaterialSystem
 {
@@ -471,6 +470,7 @@ public:
 	bool IsPrecached() const override;
 
 private:
+	friend class CMaterialRegistry;
 	struct State;
 	State *m_State;
 };
@@ -515,6 +515,7 @@ public:
 	int VectorSizeInternal() const override;
 
 private:
+	friend class CMaterialVarBank;
 	struct State;
 	State *m_State;
 };
@@ -560,6 +561,7 @@ public:
 	bool BDownload( Rect_t *pRect = 0, int nAdditionalCreationFlags = 0 ) override;
 
 private:
+	friend struct TextureAccess;
 	struct State;
 	State *m_State;
 };
@@ -692,78 +694,6 @@ public:
 	void SetResetable( ColorCorrectionHandle_t handle, bool bResetable ) override;
 	void EnableColorCorrection( bool bEnable ) override;
 	void GetCurrentColorCorrection( ShaderColorCorrectionInfo_t* pInfo ) override;
-
-private:
-	struct State;
-	State *m_State;
-};
-
-// Writable regenerator staging object, not the parser for authored VTF files.
-class CVtfStagingTexture final : public IVTFTexture
-{
-public:
-	CVtfStagingTexture();
-	~CVtfStagingTexture() override;
-
-	bool Init( int nWidth, int nHeight, int nDepth, ImageFormat fmt, int nFlags, int iFrameCount,
-		int nForceMipCount = -1 ) override;
-	void SetBumpScale( float flScale ) override;
-	void SetReflectivity( const Vector &vecReflectivity ) override;
-	void InitLowResImage( int nWidth, int nHeight, ImageFormat fmt ) override;
-	void *SetResourceData( uint32 eType, void const *pData, size_t nDataSize ) override;
-	void *GetResourceData( uint32 eType, size_t *pDataSize ) const override;
-	bool HasResourceEntry( uint32 eType ) const override;
-	unsigned int GetResourceTypes( uint32 *arrTypesBuffer, int numTypesBufferElems ) const override;
-	bool Unserialize( CUtlBuffer &buf, bool bHeaderOnly = false, int nSkipMipLevels = 0 ) override;
-	bool Serialize( CUtlBuffer &buf ) override;
-	void LowResFileInfo( int *pStartLocation, int *pSizeInBytes) const override;
-	void ImageFileInfo( int nFrame, int nFace, int nMip, int *pStartLocation, int *pSizeInBytes) const override;
-	int FileSize( int nMipSkipCount = 0 ) const override;
-	int Width() const override;
-	int Height() const override;
-	int Depth() const override;
-	int MipCount() const override;
-	int RowSizeInBytes( int nMipLevel ) const override;
-	int FaceSizeInBytes( int nMipLevel ) const override;
-	ImageFormat Format() const override;
-	int FaceCount() const override;
-	int FrameCount() const override;
-	int Flags() const override;
-	float BumpScale() const override;
-	int LowResWidth() const override;
-	int LowResHeight() const override;
-	ImageFormat LowResFormat() const override;
-	const Vector &Reflectivity() const override;
-	bool IsCubeMap() const override;
-	bool IsNormalMap() const override;
-	bool IsVolumeTexture() const override;
-	void ComputeMipLevelDimensions( int iMipLevel, int *pMipWidth, int *pMipHeight, int *pMipDepth ) const override;
-	int ComputeMipSize( int iMipLevel ) const override;
-	void ComputeMipLevelSubRect( Rect_t* pSrcRect, int nMipLevel, Rect_t *pSubRect ) const override;
-	int ComputeFaceSize( int iStartingMipLevel = 0 ) const override;
-	int ComputeTotalSize() const override;
-	unsigned char *ImageData() override;
-	unsigned char *ImageData( int iFrame, int iFace, int iMipLevel ) override;
-	unsigned char *ImageData( int iFrame, int iFace, int iMipLevel, int x, int y, int z = 0 ) override;
-	unsigned char *LowResImageData() override;
-	void ConvertImageFormat( ImageFormat fmt, bool bNormalToDUDV ) override;
-	void GenerateSpheremap( LookDir_t lookDir = LOOK_DOWN_Z ) override;
-	void GenerateHemisphereMap( unsigned char *pSphereMapBitsRGBA, int targetWidth, int targetHeight,
-		LookDir_t lookDir, int iFrame ) override;
-	void FixCubemapFaceOrientation() override;
-	void GenerateMipmaps() override;
-	void PutOneOverMipLevelInAlpha() override;
-	void ComputeReflectivity() override;
-	void ComputeAlphaFlags() override;
-	bool ConstructLowResImage() override;
-	void PostProcess(bool bGenerateSpheremap, LookDir_t lookDir = LOOK_DOWN_Z,
-		bool bAllowFixCubemapOrientation = true) override;
-	void MatchCubeMapBorders( int iStage, ImageFormat finalFormat, bool bSkybox ) override;
-	void SetAlphaTestThreshholds( float flBase, float flHighFreq ) override;
-	void SetPostProcessingSettings( VtfProcessingOptions const *pOptions ) override;
-	bool UnserializeEx( CUtlBuffer &buf, bool bHeaderOnly = false, int nForceFlags = 0,
-		int nSkipMipLevels = 0 ) override;
-	void GetMipmapRange( int* pOutFinest, int* pOutCoarsest ) override;
 
 private:
 	struct State;

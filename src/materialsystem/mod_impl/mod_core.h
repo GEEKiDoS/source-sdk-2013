@@ -4,11 +4,20 @@
 #include "mod_abi.h"
 #include "mod_dx12_host.h"
 #include "../materialsystem_global.h"
+#include "tier1/utlvector.h"
+
+class CBasePerMaterialContextData;
 
 namespace materialsystem_mod
 {
+namespace packet
+{
+struct MaterialVarDelta;
+}
+
 // System owns the factory, device/module lifetime and config. Interface pointers are borrowed;
 // stateful operations require the immediate owner (or an outer material transaction).
+bool OwnedBringUpRequested();
 void *CreateOwnedInterface( const char *name, int *result );
 void *HostFactory( const char *name, int *result );
 IShaderDynamicAPI &DynamicAPI();
@@ -28,11 +37,34 @@ void ReplayPresent();
 bool InitMaterials();
 void ShutdownMaterials();
 void RecomputeMaterialSnapshots();
+void ReloadMaterialFiles( IFileList &files );
+void RebindMaterialProxies();
+void AssignMaterialEnumerationIDs();
+void ReplayMaterialVarDelta( const packet::MaterialVarDelta &delta );
+void SetMaterialReplayActive( bool active );
+int MaterialFlagCount();
+const char *MaterialFlagName( int index );
 IMaterial &ErrorMaterial();
 IMaterial *BindMaterial( IMaterial *material, void *proxyData ); // Resolves a replacement and runs proxies now.
 IMaterialVar **ReplayMaterialParams( IMaterial &material );
 IMaterial *BackingMaterial( IMaterial *material ); // Unwrap subrects; null stays null.
-struct MaterialPasses;
+// Shader system fills these at snapshot time; material owns their lifetime and increments varChangeID
+// on replay writes. Drain before invalidation; destroy contexts before unloading their shader DLL.
+struct MaterialSnapshotSet
+{
+	CUtlVector<StateSnapshot_t> snapshots;
+	CUtlVector<CBasePerMaterialContextData *> contexts;
+};
+
+struct MaterialPasses
+{
+	IShader *shader = nullptr;
+	CUtlVector<MaterialSnapshotSet> variants; // Indexed by shader modulation flags; opaque is slot zero.
+	VertexFormat_t vertexFormat = 0, vertexUsage = 0;
+	MorphFormat_t morphFormat = 0;
+	uint32 varChangeID = 0;
+	bool translucent = false, alphaTested = false;
+};
 MaterialPasses &ReplayMaterialPasses( IMaterial &material );
 void RetainMaterial( IMaterial *material );
 void ReleaseMaterial( IMaterial *material );
@@ -44,6 +76,7 @@ void ShutdownShaders();
 bool LoadModShaders( CreateInterfaceFn factory );
 void UnloadModShaders();
 IShader *FindShader( const char *name );
+bool BuildMaterialSnapshots( IMaterial &material, IShader &shader );
 void DrawMaterialPasses( IMaterial &material, VertexCompressionType_t compression );
 
 // Textures and color correction (4). Identity/descriptors live in the producer's registry; the immediate
@@ -57,16 +90,25 @@ bool InitTextures();
 void ShutdownTextures();
 void ReleaseTextureResources();
 void ReleaseStandardTextures();
+void AllocateFullScreenTexture();
 void RestoreRenderTargets();
 void RestoreStandardTextures();
 void RestoreNonRenderTargetTextures();
 void ResetTextureFiltering();
+void ReloadTextureFiles( IFileList &files );
+// Main calls this before frame hand-off; poll completions without a lock and transact only for pending uploads.
+void UpdateTextureStreaming();
 void ResetTempRenderTargets();
 ShaderAPITextureHandle_t TextureHandle( ITexture *texture, int frame = 0, int channel = 0 );
+ShaderAPITextureHandle_t TextureDepthHandle( ITexture *texture ); // Borrowed attached depth, not the color/SRV handle.
+ShaderAPITextureHandle_t TextureColorHandle( ITexture *texture );
+ITexture &ErrorTexture();
+void TextureReflectivity( ITexture &texture, Vector &reflect );
 StandardTextureView ResolveStandardTexture( StandardTextureId_t id );
 void RetainTexture( ITexture *texture );
 void ReleaseTexture( ITexture *texture );
 IColorCorrectionSystem &ColorCorrectionInterface();
+void ReplayColorCorrectionUpload( ColorCorrectionHandle_t handle, const void *colors );
 
 // Lightmaps (5). Producer allocates sort IDs and publishes the page table after updates drain.
 // Handle changes require an immediate owner/transaction, not a repack of engine UVs.
@@ -84,6 +126,7 @@ void ShutdownContexts();
 IMatRenderContext *ImmediateContext();
 IMatRenderContext *ThreadContext();
 IMatRenderContext *CreateContext( MaterialContextType_t type );
+// Consumes one reference to context (null clears the TLS choice); transfers the previous reference.
 IMatRenderContext *SetThreadContext( IMatRenderContext *context );
 void ReleaseContextResources();
 void RestoreContextResources();

@@ -990,8 +990,8 @@ additional exercises for SDK inlines, linked L4D2 source callers, and direct bac
 | Surface and slots | Package/provider | Additional exercise or contract |
 |---|---|---|
 | `IMaterialSystem` 0–49, 55–58, 63–64 | 1 System | Both `Init` paths, config/resize, frame boundary and recovery. |
-| `IMaterialSystem` 97–99, 102–109, 111, 117–118, 120, 124, 132 | 1 System | TLS selection, nested Lock, caps. |
-| `IMaterialSystem` 59, 61–62, 65–67, 69–77, 110, 119, 121 | 2 Materials | Client proxies, sv_pure, reload. |
+| `IMaterialSystem` 97–99, 102–109, 111, 117–120, 124, 132 | 1 System | TLS selection, nested Lock, sv_pure. |
+| `IMaterialSystem` 59, 61–62, 65–67, 69–77, 110, 121 | 2 Materials | Client proxies and material reload. |
 | `IMaterialSystem` 50–54 | 3 Shaders | Shader enumeration and fallback. |
 | `IMaterialSystem` 60, 68, 78–87, 112–113, 115–116 | 4 Textures | Mode-dependent RT sizes, aliases, exclusion. |
 | `IMaterialSystem` 122–123, 125–131, 133–134 | 4 Textures | RT overrides, raw upload, streaming and async. |
