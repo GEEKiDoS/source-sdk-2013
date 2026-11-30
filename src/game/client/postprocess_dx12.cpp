@@ -19,6 +19,7 @@
 #include "tier1/keyvalues.h"
 #include "fmtstr.h"
 #include "renderparm.h"
+#include "../../materialsystem/stdshaders_dx12/cpp/dx12_effect_passes.h"
 
 #include <cmath>
 // memdbgon must be the last include file in a .cpp file!!!
@@ -26,6 +27,8 @@
 
 namespace
 {
+using namespace DX12EffectPasses;
+
 enum PostPassVar_t
 {
 	POST_SRC_TEXTURE,
@@ -116,6 +119,32 @@ struct PostMaterial_t
 	unsigned int m_nVarTokens[COMPOSITE_VAR_COUNT] = {};
 };
 
+struct PostPassGeometry
+{
+	Extent m_SourceSize, m_DestinationSize;
+	int m_SourceMip, m_DestinationMip;
+	Extent m_Source, m_Destination;
+	GroupCount m_Groups;
+};
+
+struct PostComputePass
+{
+	PostMaterial_t m_Legacy;
+	PostPass m_Pass = PostDownsample;
+	// Reused passes cache their two footprints separately (mip zero and higher levels).
+	PostPassGeometry m_Geometry[2] = {};
+};
+
+struct PostImage
+{
+	ITexture *texture = nullptr;
+	int mip = 0;
+};
+
+// Target setup owns the provider/combo references; the ordered post producer updates the pass layouts.
+static IMaterialSystemDX12 *s_pPostSystem = nullptr;
+static IComputeShader *s_PostShaders[PostPassCount] = {};
+
 // MagicBloom's layered bloom on Froyok's pyramid: eight levels, the first at half resolution. Level n lives in mip n + 1
 // of the bloom targets.
 const int kBloomLevels = 8;
@@ -140,21 +169,21 @@ static bool s_bAwbStateValid = false;
 static bool s_bAwbBodycam = false;
 static CTextureReference s_Composite;
 static CTextureReference s_LensDirt;
-static PostMaterial_t s_BloomFirst;
-static PostMaterial_t s_BloomDownsample[kBloomLevels - 1];
-static PostMaterial_t s_BloomUpsample[kBloomLevels - 1];
-static PostMaterial_t s_FlareThreshold;
-static PostMaterial_t s_FlareInputBlurDown;
-static PostMaterial_t s_FlareInputBlurUp;
-static PostMaterial_t s_FlareMaterial;
-static PostMaterial_t s_FlareBlurDown;
-static PostMaterial_t s_FlareBlurUp;
-static PostMaterial_t s_GlareMaterial;
-static PostMaterial_t s_GlareReduce;
-static PostMaterial_t s_AwbReduce;
+static PostComputePass s_BloomFirst;
+static PostComputePass s_BloomDownsample[kBloomLevels - 1];
+static PostComputePass s_BloomUpsample[kBloomLevels - 1];
+static PostComputePass s_FlareThreshold;
+static PostComputePass s_FlareInputBlurDown;
+static PostComputePass s_FlareInputBlurUp;
+static PostComputePass s_FlareMaterial;
+static PostComputePass s_FlareBlurDown;
+static PostComputePass s_FlareBlurUp;
+static PostComputePass s_GlareMaterial;
+static PostComputePass s_GlareReduce;
+static PostComputePass s_AwbReduce;
 static PostMaterial_t s_CompositeMaterial;
-static PostMaterial_t s_BodycamJpeg;
-static PostMaterial_t s_DOFInput;
+static PostComputePass s_BodycamJpeg;
+static PostComputePass s_DOFInput;
 static PostMaterial_t s_RcasMaterial;
 static IShaderAPIDX12 *s_pShaderAPIDX12 = nullptr;
 
@@ -194,6 +223,11 @@ static bool MaterialValid( PostMaterial_t &material )
 	return material.m_Material.IsValid() && !material.m_Material->IsErrorMaterial();
 }
 
+static bool PassValid( PostComputePass &pass )
+{
+	return s_pPostSystem ? s_PostShaders[pass.m_Pass] != nullptr : MaterialValid( pass.m_Legacy );
+}
+
 static void CreateMaterial( PostMaterial_t &material, IMaterialSystem *pMaterialSystem, const char *pName,
 	KeyValues *pKeyValues, const char *const *pVarNames, int nVarCount )
 {
@@ -221,11 +255,15 @@ static void CreateMaterial( PostMaterial_t &material, IMaterialSystem *pMaterial
 }
 
 // Pass selection lives in the VMT key values so it survives material reloads.
-static void CreatePassMaterial( PostMaterial_t &material, IMaterialSystem *pMaterialSystem, const char *pName, int nPass )
+static void CreatePassMaterial( PostComputePass &pass, IMaterialSystem *system, const char *name, PostPass type )
 {
-	KeyValues *pKeyValues = new KeyValues( "DX12_PostFX" );
-	pKeyValues->SetInt( "$pass", nPass );
-	CreateMaterial( material, pMaterialSystem, pName, pKeyValues, s_PostVarNames, ARRAYSIZE( s_PostVarNames ) );
+	pass.m_Pass = type;
+	if ( !s_pPostSystem )
+	{
+		KeyValues *pKeyValues = new KeyValues( "DX12_PostFX" );
+		pKeyValues->SetInt( "$pass", type );
+		CreateMaterial( pass.m_Legacy, system, name, pKeyValues, s_PostVarNames, ARRAYSIZE( s_PostVarNames ) );
+	}
 }
 
 static int DisplayStatus()
@@ -238,14 +276,7 @@ static int DisplayNits( int status )
 	return MAX( 80, SHADERAPIDX12_HDR_DISPLAY_MAX_NITS( status ) );
 }
 
-// Compute materials dispatch from their dynamic state and skip the raster draw; the rectangle only drives the pass.
-static void DrawCompute( IMatRenderContext *pRenderContext, PostMaterial_t &material )
-{
-	pRenderContext->DrawScreenSpaceRectangle( material.m_Material, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1 );
-}
-
-// The compact chains start at the old mip 1; the material system still tracks
-// full-frame dimensions, so mode changes keep the texel footprints identical.
+// Both paths address a compact bloom chain starting at the old mip 1. Only stock reports its nominal full size.
 static int NativePostMip( ITexture *pTexture, int nMip )
 {
 	if ( s_bRebaseBloom && ( pTexture == static_cast<ITexture *>( s_BloomDown ) ||
@@ -257,24 +288,81 @@ static int NativePostMip( ITexture *pTexture, int nMip )
 	return nMip;
 }
 
-// Binds one compute pass: source/destination mips plus the cbuffer sizes and per-pass parameters p0/p1/p2.
-static void SetPostPass( PostMaterial_t &material, ITexture *pSource, int nSourceMip, ITexture *pDest, int nDestMip, float p0, float p1, int nTexelScale = 1, float p2 = 0.f )
+static IMatRenderContextDX12 *PostComputeContext( IMatRenderContext *context )
 {
-	const int nSrcWidth = MAX( 1, pSource->GetActualWidth() >> nSourceMip );
-	const int nSrcHeight = MAX( 1, pSource->GetActualHeight() >> nSourceMip );
-	const int nDstWidth = MAX( 1, pDest->GetActualWidth() >> nDestMip );
-	const int nDstHeight = MAX( 1, pDest->GetActualHeight() >> nDestMip );
-	const float sizes[4] = { static_cast<float>( nSrcWidth ), static_cast<float>( nSrcHeight ), static_cast<float>( nDstWidth ), static_cast<float>( nDstHeight ) };
-	const float flScale = static_cast<float>( MAX( nTexelScale, 1 ) );
-	const float params0[4] = { flScale / nSrcWidth, flScale / nSrcHeight, p0, p1 };
-	const float params1[4] = { p2, 0.f, 0.f, 0.f };
-	SetTexture( material, POST_SRC_TEXTURE, pSource );
-	SetTexture( material, POST_DST_TEXTURE, pDest );
-	SetInt( material, POST_SRC_MIP, NativePostMip( pSource, nSourceMip ) );
-	SetInt( material, POST_DST_MIP, NativePostMip( pDest, nDestMip ) );
-	SetVector4( material, POST_SIZES, sizes );
-	SetVector4( material, POST_PARAMS0, params0 );
-	SetVector4( material, POST_PARAMS1, params1 );
+	if ( !s_pPostSystem )
+		return nullptr;
+	auto *native = s_pPostSystem->QueryRenderContext( context, MATRENDERCONTEXT_DX12_INTERFACE_VERSION );
+	Assert( native );
+	return native;
+}
+
+static Extent PostTextureExtent( ITexture *texture )
+{
+	return { static_cast<uint32>( texture->GetActualWidth() ), static_cast<uint32>( texture->GetActualHeight() ) };
+}
+
+// Extra image is u1 for first bloom, t1 for upsample/glare/AWB/local contrast, and absent otherwise.
+static void RunPostPass( IMatRenderContext *ctx, IMatRenderContextDX12 *native, PostComputePass &pass,
+	PostImage source, PostImage destination, float p0, float p1, int texelScale = 1, PostImage extra = {},
+	const float *params1 = nullptr, const float *params0 = nullptr )
+{
+	const PostPass type = pass.m_Pass;
+	const int srcMip = NativePostMip( source.texture, source.mip );
+	const int dstMip = NativePostMip( destination.texture, destination.mip );
+	const int srcLevel = native ? srcMip : source.mip, dstLevel = native ? dstMip : destination.mip;
+	const Extent srcSize = PostTextureExtent( source.texture );
+	const Extent dstSize = source.texture == destination.texture ? srcSize : PostTextureExtent( destination.texture );
+	const int slot = destination.mip != 0 && !( type == PostDownsample && source.mip == 0 );
+	PostPassGeometry &layout = pass.m_Geometry[slot];
+	if ( !( layout.m_SourceSize == srcSize ) || !( layout.m_DestinationSize == dstSize ) ||
+		layout.m_SourceMip != srcLevel || layout.m_DestinationMip != dstLevel )
+	{
+		const Extent src = MipExtent( srcSize, srcLevel ), dst = MipExtent( dstSize, dstLevel );
+		layout = { srcSize, dstSize, srcLevel, dstLevel, src, dst, PostGroups( type, dst ) };
+	}
+	const bool secondDestination = type == PostBloomFirst;
+	const int extraMip = extra.texture ? NativePostMip( extra.texture, extra.mip ) : 0;
+	const float scale = static_cast<float>( MAX( texelScale, 1 ) );
+	const auto constants = MakePostConstants( type, layout.m_Source, layout.m_Destination, scale, p0, p1, params1, params0 );
+	const bool secondSource = PostUsesSource2( type, constants.p1 );
+	if ( native )
+	{
+		const SceneTargets *scene = type == PostDof ? &native->GetSceneTargets() : nullptr;
+		const PostPass combo = scene && scene->sampleCount > 1 ? PostDofMSAA : type;
+		const ComputeView srvs[] = { Texture( source.texture, srcMip ),
+			scene ? Texture( scene->depth ) : Texture( extra.texture, extraMip ) };
+		const ComputeView uavs[] = { Texture( destination.texture, dstMip ),
+			secondDestination ? Texture( extra.texture, extraMip ) : ComputeView{} };
+		native->Dispatch( s_PostShaders[combo],
+			{ srvs, uavs, scene || secondSource ? 2u : 1u, secondDestination ? 2u : 1u },
+			{ &constants, sizeof( constants ) }, layout.m_Groups );
+		return;
+	}
+
+	PostMaterial_t &legacy = pass.m_Legacy;
+	const float sizes[4] = { static_cast<float>( constants.srcWidth ), static_cast<float>( constants.srcHeight ),
+		static_cast<float>( constants.dstWidth ), static_cast<float>( constants.dstHeight ) };
+	const float first[4] = { constants.texelX, constants.texelY, constants.p0, constants.p1 };
+	const float tail[4] = { constants.p2, constants.pad0, constants.pad1, constants.pad2 };
+	SetTexture( legacy, POST_SRC_TEXTURE, source.texture );
+	SetTexture( legacy, POST_DST_TEXTURE, destination.texture );
+	SetInt( legacy, POST_SRC_MIP, srcMip );
+	SetInt( legacy, POST_DST_MIP, dstMip );
+	SetVector4( legacy, POST_SIZES, sizes );
+	SetVector4( legacy, POST_PARAMS0, first );
+	SetVector4( legacy, POST_PARAMS1, tail );
+	if ( secondSource )
+	{
+		SetTexture( legacy, POST_SRC_TEXTURE2, extra.texture );
+		SetInt( legacy, POST_SRC_MIP2, extraMip );
+	}
+	if ( secondDestination )
+	{
+		SetTexture( legacy, POST_DST_TEXTURE2, extra.texture );
+		SetInt( legacy, POST_DST_MIP2, extraMip );
+	}
+	ctx->DrawScreenSpaceRectangle( legacy.m_Material, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1 );
 }
 }
 
@@ -413,25 +501,42 @@ void PostProcessDX12_CreateRenderTargets( IMaterialSystem *pMaterialSystem, IMat
 		return;
 	s_bRebaseBloom = s_pShaderAPIDX12 && s_pShaderAPIDX12->AdapterPerformanceTier() == SHADERAPIDX12_ADAPTER_TIER_LOW &&
 		!CommandLine()->CheckParm( "-dx12novramfit" );
-	s_PostScene.Init( pMaterialSystem->CreateNamedRenderTargetTextureEx2( "_rt_PostFXScene", 1, 1, RT_SIZE_FULL_FRAME_BUFFER,
-		IMAGE_FORMAT_RGBA16161616F, MATERIAL_RT_DEPTH_NONE, TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT | TEXTUREFLAGS_POINTSAMPLE | TEXTUREFLAGS_NOMIP, 0 ) );
-	s_BloomDown.Init( pMaterialSystem->CreateNamedRenderTargetTextureEx2( s_bRebaseBloom ? "_rt_PostFXBloomDownHalf" : "_rt_PostFXBloomDown", 1, 1, RT_SIZE_FULL_FRAME_BUFFER,
-		IMAGE_FORMAT_RGBA16161616F, MATERIAL_RT_DEPTH_NONE, TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT, 0 ) );
-	s_BloomUp.Init( pMaterialSystem->CreateNamedRenderTargetTextureEx2( s_bRebaseBloom ? "_rt_PostFXBloomUpHalf" : "_rt_PostFXBloomUp", 1, 1, RT_SIZE_FULL_FRAME_BUFFER,
-		IMAGE_FORMAT_RGBA16161616F, MATERIAL_RT_DEPTH_NONE, TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT, 0 ) );
-	s_FlareInput.Init( pMaterialSystem->CreateNamedRenderTargetTextureEx2( "_rt_PostFXFlareInput", 1, 1, RT_SIZE_HDR,
-		IMAGE_FORMAT_RGBA16161616F, MATERIAL_RT_DEPTH_NONE, TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT, 0 ) );
-	s_Flare.Init( pMaterialSystem->CreateNamedRenderTargetTextureEx2( "_rt_PostFXFlare", 1, 1, RT_SIZE_HDR,
-		IMAGE_FORMAT_RGBA16161616F, MATERIAL_RT_DEPTH_NONE, TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT, 0 ) );
-	s_Glare.Init( pMaterialSystem->CreateNamedRenderTargetTextureEx2( "_rt_PostFXGlare", 1, 1, RT_SIZE_HDR,
-		IMAGE_FORMAT_RGBA16161616F, MATERIAL_RT_DEPTH_NONE, TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT, 0 ) );
-	s_GlareBounds.Init( pMaterialSystem->CreateNamedRenderTargetTextureEx2( "_rt_PostFXGlareBounds", kGlareBoundsSize, kGlareBoundsSize, RT_SIZE_LITERAL,
-		IMAGE_FORMAT_RGBA16161616F, MATERIAL_RT_DEPTH_NONE, TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT | TEXTUREFLAGS_POINTSAMPLE, 0 ) );
+	s_pPostSystem = static_cast<IMaterialSystemDX12 *>(
+		pMaterialSystem->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) );
+	const auto createTarget = [&]( const char *name, RenderTargetSizeMode_t mode, uint32 textureFlags,
+		uint32 gpuFlags, int width = 1, int height = 1, ImageFormat format = IMAGE_FORMAT_RGBA16161616F ) {
+		if ( s_pPostSystem && gpuFlags )
+			return s_pPostSystem->CreateRenderTarget( { name, width, height, mode, format,
+				MATERIAL_RT_DEPTH_NONE, textureFlags, 0, gpuFlags } );
+		return pMaterialSystem->CreateNamedRenderTargetTextureEx2( name, width, height, mode, format,
+			MATERIAL_RT_DEPTH_NONE, textureFlags, 0 );
+	};
+	const uint32 clampFlags = TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT;
+	const uint32 pointFlags = clampFlags | TEXTUREFLAGS_POINTSAMPLE;
+	const uint32 uav = RenderTargetDescDX12::AllowUAV, chain = uav | RenderTargetDescDX12::FullMipChain;
+	int bloomWidth = 1, bloomHeight = 1;
+	const bool compactNative = s_pPostSystem && s_bRebaseBloom;
+	if ( compactNative )
+	{
+		pMaterialSystem->GetRenderTargetFrameBufferDimensions( bloomWidth, bloomHeight );
+		bloomWidth = MAX( 1, bloomWidth >> 1 );
+		bloomHeight = MAX( 1, bloomHeight >> 1 );
+	}
+	const RenderTargetSizeMode_t bloomMode = compactNative ? RT_SIZE_LITERAL : RT_SIZE_FULL_FRAME_BUFFER;
+	s_PostScene.Init( createTarget( "_rt_PostFXScene", RT_SIZE_FULL_FRAME_BUFFER, pointFlags | TEXTUREFLAGS_NOMIP, uav ) );
+	s_BloomDown.Init( createTarget( s_bRebaseBloom ? "_rt_PostFXBloomDownHalf" : "_rt_PostFXBloomDown",
+		bloomMode, clampFlags, chain, bloomWidth, bloomHeight ) );
+	s_BloomUp.Init( createTarget( s_bRebaseBloom ? "_rt_PostFXBloomUpHalf" : "_rt_PostFXBloomUp",
+		bloomMode, clampFlags, chain, bloomWidth, bloomHeight ) );
+	s_FlareInput.Init( createTarget( "_rt_PostFXFlareInput", RT_SIZE_HDR, clampFlags, chain ) );
+	s_Flare.Init( createTarget( "_rt_PostFXFlare", RT_SIZE_HDR, clampFlags, chain ) );
+	s_Glare.Init( createTarget( "_rt_PostFXGlare", RT_SIZE_HDR, clampFlags, uav ) );
+	s_GlareBounds.Init( createTarget( "_rt_PostFXGlareBounds", RT_SIZE_LITERAL, pointFlags, chain,
+		kGlareBoundsSize, kGlareBoundsSize ) );
 	for ( int i = 0; i < ARRAYSIZE( s_AwbState ); ++i )
-		s_AwbState[i].Init( pMaterialSystem->CreateNamedRenderTargetTextureEx2( CFmtStr( "_rt_PostFXAwbState%d", i ), 1, 1, RT_SIZE_LITERAL,
-			IMAGE_FORMAT_RGBA32323232F, MATERIAL_RT_DEPTH_NONE, TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT | TEXTUREFLAGS_POINTSAMPLE, 0 ) );
-	s_Composite.Init( pMaterialSystem->CreateNamedRenderTargetTextureEx2( "_rt_PostFXComposite", 1, 1, RT_SIZE_FULL_FRAME_BUFFER,
-		IMAGE_FORMAT_RGBA16161616F, MATERIAL_RT_DEPTH_NONE, TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT, 0 ) );
+		s_AwbState[i].Init( createTarget( CFmtStr( "_rt_PostFXAwbState%d", i ), RT_SIZE_LITERAL, pointFlags,
+			uav, 1, 1, IMAGE_FORMAT_RGBA32323232F ) );
+	s_Composite.Init( createTarget( "_rt_PostFXComposite", RT_SIZE_FULL_FRAME_BUFFER, clampFlags, 0 ) );
 	s_LensDirt.Init( pMaterialSystem->FindTexture( "effects/lensdirt", TEXTURE_GROUP_OTHER, true ) );
 	if ( s_LensDirt.IsValid() && s_LensDirt->IsError() )
 		s_LensDirt.Shutdown();
@@ -443,56 +548,59 @@ void PostProcessDX12_CreateRenderTargets( IMaterialSystem *pMaterialSystem, IMat
 		return;
 	}
 
-	CreatePassMaterial( s_BloomFirst, pMaterialSystem, "dx12/postfx_bloom_first", 7 );
+	const bool shadersReady = !s_pPostSystem || Load( *s_pPostSystem, s_PostShaders, kPostShaders );
+	CreatePassMaterial( s_BloomFirst, pMaterialSystem, "dx12/postfx_bloom_first", PostBloomFirst );
 	for ( int i = 0; i < ARRAYSIZE( s_BloomDownsample ); ++i )
-		CreatePassMaterial( s_BloomDownsample[i], pMaterialSystem, CFmtStr( "dx12/postfx_downsample_%d", i ), 0 );
+		CreatePassMaterial( s_BloomDownsample[i], pMaterialSystem, CFmtStr( "dx12/postfx_downsample_%d", i ), PostDownsample );
 	for ( int i = 0; i < ARRAYSIZE( s_BloomUpsample ); ++i )
-		CreatePassMaterial( s_BloomUpsample[i], pMaterialSystem, CFmtStr( "dx12/postfx_upsample_%d", i ), 1 );
-	CreatePassMaterial( s_FlareThreshold, pMaterialSystem, "dx12/postfx_flare_threshold", 2 );
-	CreatePassMaterial( s_FlareInputBlurDown, pMaterialSystem, "dx12/postfx_flare_input_blur_down", 4 );
-	CreatePassMaterial( s_FlareInputBlurUp, pMaterialSystem, "dx12/postfx_flare_input_blur_up", 5 );
-	CreatePassMaterial( s_FlareMaterial, pMaterialSystem, "dx12/postfx_flare", 3 );
-	CreatePassMaterial( s_FlareBlurDown, pMaterialSystem, "dx12/postfx_flare_blur_down", 4 );
-	CreatePassMaterial( s_FlareBlurUp, pMaterialSystem, "dx12/postfx_flare_blur_up", 5 );
-	CreatePassMaterial( s_GlareMaterial, pMaterialSystem, "dx12/postfx_glare", 6 );
-	CreatePassMaterial( s_GlareReduce, pMaterialSystem, "dx12/postfx_glare_reduce", 8 );
-	CreatePassMaterial( s_AwbReduce, pMaterialSystem, "dx12/postfx_awb_reduce", 9 );
-	CreatePassMaterial( s_BodycamJpeg, pMaterialSystem, "dx12/postfx_bodycam_jpeg", 10 );
-	CreatePassMaterial( s_DOFInput, pMaterialSystem, "dx12/postfx_dof_input", 11 );
+		CreatePassMaterial( s_BloomUpsample[i], pMaterialSystem, CFmtStr( "dx12/postfx_upsample_%d", i ), PostUpsample );
+	CreatePassMaterial( s_FlareThreshold, pMaterialSystem, "dx12/postfx_flare_threshold", PostFlareThreshold );
+	CreatePassMaterial( s_FlareInputBlurDown, pMaterialSystem, "dx12/postfx_flare_input_blur_down", PostKawaseDown );
+	CreatePassMaterial( s_FlareInputBlurUp, pMaterialSystem, "dx12/postfx_flare_input_blur_up", PostKawaseUp );
+	CreatePassMaterial( s_FlareMaterial, pMaterialSystem, "dx12/postfx_flare", PostFlare );
+	CreatePassMaterial( s_FlareBlurDown, pMaterialSystem, "dx12/postfx_flare_blur_down", PostKawaseDown );
+	CreatePassMaterial( s_FlareBlurUp, pMaterialSystem, "dx12/postfx_flare_blur_up", PostKawaseUp );
+	CreatePassMaterial( s_GlareMaterial, pMaterialSystem, "dx12/postfx_glare", PostGlare );
+	CreatePassMaterial( s_GlareReduce, pMaterialSystem, "dx12/postfx_glare_reduce", PostGlareReduce );
+	CreatePassMaterial( s_AwbReduce, pMaterialSystem, "dx12/postfx_awb_reduce", PostAwb );
+	CreatePassMaterial( s_BodycamJpeg, pMaterialSystem, "dx12/postfx_bodycam_jpeg", PostJpeg );
+	CreatePassMaterial( s_DOFInput, pMaterialSystem, "dx12/postfx_dof_input", PostDof );
 	CreateMaterial( s_CompositeMaterial, pMaterialSystem, "dx12/postfx_composite", new KeyValues( "DX12_PostFXComposite" ),
 		s_CompositeVarNames, ARRAYSIZE( s_CompositeVarNames ) );
 	CreateMaterial( s_RcasMaterial, pMaterialSystem, "dx12/postfx_rcas", new KeyValues( "DX12_PostFXRcas" ),
 		s_RcasVarNames, ARRAYSIZE( s_RcasVarNames ) );
-	s_bMaterialsReady = MaterialValid( s_FlareThreshold ) && MaterialValid( s_FlareInputBlurDown ) && MaterialValid( s_FlareInputBlurUp ) &&
-		MaterialValid( s_FlareMaterial ) && MaterialValid( s_FlareBlurDown ) && MaterialValid( s_FlareBlurUp ) &&
-		MaterialValid( s_GlareMaterial ) && MaterialValid( s_CompositeMaterial ) && MaterialValid( s_RcasMaterial ) &&
-		MaterialValid( s_BloomFirst ) && MaterialValid( s_GlareReduce );
-	for ( int i = 0; i < ARRAYSIZE( s_BloomDownsample ); ++i )
-		s_bMaterialsReady = s_bMaterialsReady && MaterialValid( s_BloomDownsample[i] );
-	for ( int i = 0; i < ARRAYSIZE( s_BloomUpsample ); ++i )
-		s_bMaterialsReady = s_bMaterialsReady && MaterialValid( s_BloomUpsample[i] );
+	s_bMaterialsReady = shadersReady && PassValid( s_FlareThreshold ) && PassValid( s_FlareInputBlurDown ) &&
+		PassValid( s_FlareInputBlurUp ) && PassValid( s_FlareMaterial ) && PassValid( s_FlareBlurDown ) &&
+		PassValid( s_FlareBlurUp ) && PassValid( s_GlareMaterial ) && MaterialValid( s_CompositeMaterial ) &&
+		MaterialValid( s_RcasMaterial ) && PassValid( s_BloomFirst ) && PassValid( s_GlareReduce );
+	for ( PostComputePass &pass : s_BloomDownsample )
+		s_bMaterialsReady = s_bMaterialsReady && PassValid( pass );
+	for ( PostComputePass &pass : s_BloomUpsample )
+		s_bMaterialsReady = s_bMaterialsReady && PassValid( pass );
 	if ( !s_bMaterialsReady )
 		Warning( "DX12 post: materials unavailable; the legacy engine post runs instead\n" );
 }
 
 void PostProcessDX12_Shutdown()
 {
-	s_BloomFirst.m_Material.Shutdown();
-	for ( int i = 0; i < ARRAYSIZE( s_BloomDownsample ); ++i )
-		s_BloomDownsample[i].m_Material.Shutdown();
-	for ( int i = 0; i < ARRAYSIZE( s_BloomUpsample ); ++i )
-		s_BloomUpsample[i].m_Material.Shutdown();
-	s_FlareThreshold.m_Material.Shutdown();
-	s_FlareInputBlurDown.m_Material.Shutdown();
-	s_FlareInputBlurUp.m_Material.Shutdown();
-	s_FlareMaterial.m_Material.Shutdown();
-	s_FlareBlurDown.m_Material.Shutdown();
-	s_FlareBlurUp.m_Material.Shutdown();
-	s_GlareMaterial.m_Material.Shutdown();
-	s_GlareReduce.m_Material.Shutdown();
-	s_AwbReduce.m_Material.Shutdown();
-	s_BodycamJpeg.m_Material.Shutdown();
-	s_DOFInput.m_Material.Shutdown();
+	Release( s_PostShaders );
+	s_pPostSystem = nullptr;
+	s_BloomFirst.m_Legacy.m_Material.Shutdown();
+	for ( PostComputePass &pass : s_BloomDownsample )
+		pass.m_Legacy.m_Material.Shutdown();
+	for ( PostComputePass &pass : s_BloomUpsample )
+		pass.m_Legacy.m_Material.Shutdown();
+	s_FlareThreshold.m_Legacy.m_Material.Shutdown();
+	s_FlareInputBlurDown.m_Legacy.m_Material.Shutdown();
+	s_FlareInputBlurUp.m_Legacy.m_Material.Shutdown();
+	s_FlareMaterial.m_Legacy.m_Material.Shutdown();
+	s_FlareBlurDown.m_Legacy.m_Material.Shutdown();
+	s_FlareBlurUp.m_Legacy.m_Material.Shutdown();
+	s_GlareMaterial.m_Legacy.m_Material.Shutdown();
+	s_GlareReduce.m_Legacy.m_Material.Shutdown();
+	s_AwbReduce.m_Legacy.m_Material.Shutdown();
+	s_BodycamJpeg.m_Legacy.m_Material.Shutdown();
+	s_DOFInput.m_Legacy.m_Material.Shutdown();
 	s_CompositeMaterial.m_Material.Shutdown();
 	s_RcasMaterial.m_Material.Shutdown();
 	s_PostScene.Shutdown();
@@ -554,17 +662,19 @@ void PostProcessDX12_SubmitFrameConfig()
 
 bool PostProcessDX12_HasDOFInput()
 {
-	return s_bDX12 && s_bRenderTargetsReady && MaterialValid( s_DOFInput );
+	return s_bDX12 && s_bRenderTargetsReady && PassValid( s_DOFInput ) &&
+		( !s_pPostSystem || s_PostShaders[PostDofMSAA] );
 }
 
 void PostProcessDX12_PrepareDOFInput( IMatRenderContext *ctx, ITexture *full, int x, int y, int w, int h, float nearZ, float farZ )
 {
+	IMatRenderContextDX12 *native = PostComputeContext( ctx );
+	if ( s_pPostSystem && !native )
+		return;
 	Rect_t area = { x, y, w, h };
 	ctx->CopyRenderTargetToTextureEx( s_PostScene, 0, &area, &area );
-	SetPostPass( s_DOFInput, s_PostScene, 0, full, 0, nearZ, farZ );
 	const float rect[4] = { (float)x, (float)y, (float)w, (float)h };
-	SetVector4( s_DOFInput, POST_PARAMS1, rect );
-	DrawCompute( ctx, s_DOFInput );
+	RunPostPass( ctx, native, s_DOFInput, { s_PostScene }, { full }, nearZ, farZ, 1, {}, rect );
 }
 
 bool PostProcessDX12_CanFuseGrade( int x, int y, int w, int h, float flBloomScale )
@@ -584,15 +694,14 @@ ITexture *PostProcessDX12_ReduceTemporal( IMatRenderContext *context, int w, int
 		( w & 7 ) || ( h & 7 ) || s_FlareInput->IsError() ||
 		s_FlareInput->GetActualWidth() != w / 4 || s_FlareInput->GetActualHeight() != h / 4 )
 		return NULL;
+	IMatRenderContextDX12 *native = PostComputeContext( context );
+	if ( s_pPostSystem && !native )
+		return nullptr;
 	// Compact grade excludes flare: its quarter-size target is free for metering.
 	PIXEVENT( context, "TAAU bloom and meter" );
-	SetPostPass( s_BloomFirst, s_PostScene, 0, s_BloomDown, 3, exp2f( mat_postfx_exposure.GetFloat() ),
-		BloomThreshold(), 4 );
 	const float extract[4] = { mat_postfx_bloom_boost.GetFloat(), 1.f, 1.f, 0.f };
-	SetVector4( s_BloomFirst, POST_PARAMS1, extract );
-	SetTexture( s_BloomFirst, POST_DST_TEXTURE2, s_FlareInput );
-	SetInt( s_BloomFirst, POST_DST_MIP2, 0 );
-	DrawCompute( context, s_BloomFirst );
+	RunPostPass( context, native, s_BloomFirst, { s_PostScene }, { s_BloomDown, 3 },
+		exp2f( mat_postfx_exposure.GetFloat() ), BloomThreshold(), 4, { s_FlareInput }, extract );
 	return s_FlareInput;
 }
 
@@ -601,6 +710,9 @@ void PostProcessDX12_Render( IMatRenderContext *pRenderContext, int x, int y, in
 	ITexture *pExposureCopy, bool reduced )
 {
 	if ( !PostProcessDX12_Active() || w <= 0 || h <= 0 )
+		return;
+	IMatRenderContextDX12 *native = PostComputeContext( pRenderContext );
+	if ( s_pPostSystem && !native )
 		return;
 
 	// The ordinary histogram copy is reusable only for the direct compact draw.
@@ -630,7 +742,7 @@ void PostProcessDX12_Render( IMatRenderContext *pRenderContext, int x, int y, in
 	const bool bGlare = !bBodycam && ( bComposite || nDebugView == 3 ) && flFlareIntensity != 0.f && flGlareIntensity != 0.f;
 	const bool bSlowAwb = bBodycam && mat_postfx_bodycam_cct.GetFloat() == 0.f;
 	const bool bAwb = ( bSlowAwb || ( bComposite && !bBodycam && mat_postfx_awb.GetBool() && mat_postfx_awb_strength.GetFloat() > 0.f ) ) &&
-		s_AwbState[0].IsValid() && s_AwbState[1].IsValid() && MaterialValid( s_AwbReduce );
+		s_AwbState[0].IsValid() && s_AwbState[1].IsValid() && PassValid( s_AwbReduce );
 	const bool bFlareInput = bFlare || bGlare;
 	const float flBodycamK = bBodycam ? mat_postfx_bodycam_distortion.GetFloat() : 0.f;
 	const bool bPrefilter = bBodycam && ( flBodycamK > 0.f || mat_postfx_bodycam_field_curvature.GetFloat() > 0.f || mat_postfx_bodycam_astigmatism.GetFloat() > 0.f );
@@ -651,30 +763,20 @@ void PostProcessDX12_Render( IMatRenderContext *pRenderContext, int x, int y, in
 		if ( bBodycam )
 		{
 			// Reuse the ordinary unthresholded downsample for a unit-gain scattering pyramid.
-			PostMaterial_t &first = s_BloomDownsample[nFirstMip - 1];
-			SetPostPass( first, s_PostScene, 0, s_BloomDown, nFirstMip, flExposure, 0.f, 1 << nDropFinest );
-			DrawCompute( pRenderContext, first );
+			RunPostPass( pRenderContext, native, s_BloomDownsample[nFirstMip - 1],
+				{ s_PostScene }, { s_BloomDown, nFirstMip }, flExposure, 0.f, 1 << nDropFinest );
 		}
 		else if ( !reduced )
 		{
-			PostMaterial_t &first = s_BloomFirst;
-			SetPostPass( first, pScene, 0, s_BloomDown, nFirstMip, flExposure, BloomThreshold(), 1 << nDropFinest,
-				mat_postfx_bloom_boost.GetFloat() );
-			if ( pGrade )
-			{
-				const float extract[4] = { mat_postfx_bloom_boost.GetFloat(), 1.f, 0.f, 0.f };
-				SetVector4( first, POST_PARAMS1, extract );
-			}
-			SetTexture( first, POST_DST_TEXTURE2, s_BloomUp );
-			SetInt( first, POST_DST_MIP2, NativePostMip( s_BloomUp, nFirstMip ) );
-			DrawCompute( pRenderContext, first );
+			const float extract[4] = { mat_postfx_bloom_boost.GetFloat(), pGrade ? 1.f : 0.f, 0.f, 0.f };
+			RunPostPass( pRenderContext, native, s_BloomFirst, { pScene }, { s_BloomDown, nFirstMip },
+				flExposure, BloomThreshold(), 1 << nDropFinest, { s_BloomUp, nFirstMip }, extract );
 		}
 		const int nLastDownMip = bBloom ? kBloomLevels : nFirstMip;
 		for ( int nMip = nFirstMip; nMip < nLastDownMip; ++nMip )
 		{
-			PostMaterial_t &material = s_BloomDownsample[nMip - 1];
-			SetPostPass( material, s_BloomDown, nMip, s_BloomDown, nMip + 1, 1.f, 0.f );
-			DrawCompute( pRenderContext, material );
+			RunPostPass( pRenderContext, native, s_BloomDownsample[nMip - 1], { s_BloomDown, nMip },
+				{ s_BloomDown, nMip + 1 }, 1.f, 0.f );
 		}
 	}
 
@@ -690,18 +792,14 @@ void PostProcessDX12_Render( IMatRenderContext *pRenderContext, int x, int y, in
 		const bool bMeterMip = bBloom || bFlareInput || bPrefilter;
 		ITexture *pMeterSource = bMeterMip ? ( bSlowAwb ? static_cast<ITexture *>( s_BloomDown ) : static_cast<ITexture *>( s_BloomUp ) ) :
 			static_cast<ITexture *>( s_PostScene );
-		SetPostPass( s_AwbReduce, pMeterSource, bMeterMip ? nFirstMip : 0, s_AwbState[nCurrent], 0, 0.f, 0.f );
 		const float meterRect[4] = { (float)x / s_PostScene->GetActualWidth(), (float)y / s_PostScene->GetActualHeight(),
 			(float)w / s_PostScene->GetActualWidth(), (float)h / s_PostScene->GetActualHeight() };
-		SetVector4( s_AwbReduce, POST_PARAMS1, meterRect );
 		const float adaptation[4] = { flAdaptation, bSlowAwb ? 1.f : 0.f,
 			bSlowAwb ? ( bMeterMip ? 1.f / flBodycamExposure : flExposure / flBodycamExposure ) : ( bMeterMip ? 1.f : flExposure ),
 			bSlowAwb ? mat_postfx_bodycam_fullwell.GetFloat() / flBodycamExposure :
 				( mat_postfx_sensor.GetBool() ? mat_postfx_sensor_fullwell.GetFloat() : 1.5f ) };
-		SetVector4( s_AwbReduce, POST_PARAMS0, adaptation );
-		SetTexture( s_AwbReduce, POST_SRC_TEXTURE2, s_AwbState[s_nAwbState] );
-		SetInt( s_AwbReduce, POST_SRC_MIP2, 0 );
-		DrawCompute( pRenderContext, s_AwbReduce );
+		RunPostPass( pRenderContext, native, s_AwbReduce, { pMeterSource, bMeterMip ? nFirstMip : 0 },
+			{ s_AwbState[nCurrent] }, 0.f, 0.f, 1, { s_AwbState[s_nAwbState] }, meterRect, adaptation );
 		s_nAwbState = nCurrent;
 	}
 	s_bAwbStateValid = bAwb;
@@ -713,37 +811,28 @@ void PostProcessDX12_Render( IMatRenderContext *pRenderContext, int x, int y, in
 	if ( bFlareInput )
 	{
 		PIXEVENT( pRenderContext, "Flare" );
-		SetPostPass( s_FlareThreshold, s_BloomUp, nFirstMip, s_FlareInput, 0, mat_postfx_lensflare_threshold.GetFloat(),
-			MAX( mat_postfx_lensflare_threshold_range.GetFloat(), 0.01f ) );
-		DrawCompute( pRenderContext, s_FlareThreshold );
-		SetPostPass( s_FlareInputBlurDown, s_FlareInput, 0, s_FlareInput, 1, 0.f, 0.f );
-		DrawCompute( pRenderContext, s_FlareInputBlurDown );
-	if ( bFlare )
-	{
-		// Glare reads mip 1 directly; this upsample is only needed by ghosts and halo.
-		SetPostPass( s_FlareInputBlurUp, s_FlareInput, 1, s_FlareInput, 0, 0.f, 0.f );
-		DrawCompute( pRenderContext, s_FlareInputBlurUp );
-		SetPostPass( s_FlareMaterial, s_FlareInput, 0, s_Flare, 0, 0.f, 0.f );
-		DrawCompute( pRenderContext, s_FlareMaterial );
-		SetPostPass( s_FlareBlurDown, s_Flare, 0, s_Flare, 1, 0.f, 0.f );
-		DrawCompute( pRenderContext, s_FlareBlurDown );
-		SetPostPass( s_FlareBlurUp, s_Flare, 1, s_Flare, 0, 0.f, 0.f );
-		DrawCompute( pRenderContext, s_FlareBlurUp );
-	}
-	if ( bGlare )
-	{
-		// Exact FP16 component maxima bound every filtered input tap. Reducing to
-		// 16x16 then 1x1 is independent of render size and leaves the glare sum intact.
-		SetPostPass( s_GlareReduce, s_FlareInput, 1, s_GlareBounds, 0, 0.f, 0.f );
-		DrawCompute( pRenderContext, s_GlareReduce );
-		SetPostPass( s_GlareReduce, s_GlareBounds, 0, s_GlareBounds, kGlareBoundsMip, 0.f, 0.f );
-		DrawCompute( pRenderContext, s_GlareReduce );
-		SetPostPass( s_GlareMaterial, s_FlareInput, 1, s_Glare, 0, flGlareIntensity, MAX( mat_postfx_glare_divider.GetFloat(), 0.01f ) );
-		SetTexture( s_GlareMaterial, POST_SRC_TEXTURE2, s_GlareBounds );
-		SetInt( s_GlareMaterial, POST_SRC_MIP2, kGlareBoundsMip );
-		DrawCompute( pRenderContext, s_GlareMaterial );
-	}
-
+		RunPostPass( pRenderContext, native, s_FlareThreshold, { s_BloomUp, nFirstMip }, { s_FlareInput },
+			mat_postfx_lensflare_threshold.GetFloat(), MAX( mat_postfx_lensflare_threshold_range.GetFloat(), 0.01f ) );
+		RunPostPass( pRenderContext, native, s_FlareInputBlurDown, { s_FlareInput }, { s_FlareInput, 1 }, 0.f, 0.f );
+		if ( bFlare )
+		{
+			// Glare reads mip 1 directly; this upsample is only needed by ghosts and halo.
+			RunPostPass( pRenderContext, native, s_FlareInputBlurUp, { s_FlareInput, 1 }, { s_FlareInput }, 0.f, 0.f );
+			RunPostPass( pRenderContext, native, s_FlareMaterial, { s_FlareInput }, { s_Flare }, 0.f, 0.f );
+			RunPostPass( pRenderContext, native, s_FlareBlurDown, { s_Flare }, { s_Flare, 1 }, 0.f, 0.f );
+			RunPostPass( pRenderContext, native, s_FlareBlurUp, { s_Flare, 1 }, { s_Flare }, 0.f, 0.f );
+		}
+		if ( bGlare )
+		{
+			// Exact FP16 component maxima bound every filtered input tap. Reducing to
+			// 16x16 then 1x1 is independent of render size and leaves the glare sum intact.
+			RunPostPass( pRenderContext, native, s_GlareReduce, { s_FlareInput, 1 }, { s_GlareBounds }, 0.f, 0.f );
+			RunPostPass( pRenderContext, native, s_GlareReduce, { s_GlareBounds },
+				{ s_GlareBounds, kGlareBoundsMip }, 0.f, 0.f );
+			RunPostPass( pRenderContext, native, s_GlareMaterial, { s_FlareInput, 1 }, { s_Glare },
+				flGlareIntensity, MAX( mat_postfx_glare_divider.GetFloat(), 0.01f ), 1,
+				{ s_GlareBounds, kGlareBoundsMip } );
+		}
 	}
 
 	// MagicBloom's layer sum: up[last] = down[last], up[n] = down[n] + tent( up[n + 1] ), so mip 1 holds all layers.
@@ -756,14 +845,10 @@ void PostProcessDX12_Render( IMatRenderContext *pRenderContext, int x, int y, in
 			const int nMip = ARRAYSIZE( s_BloomUpsample ) - i;
 			if ( nMip < nCompositeMip )
 				break;
-			PostMaterial_t &material = s_BloomUpsample[i];
-			if ( nMip < nFirstMip )
-				SetPostPass( material, s_BloomUp, nMip + 1, s_BloomUp, nMip, 0.f, 0.f );
-			else
-				SetPostPass( material, s_BloomDown, nMip, s_BloomUp, nMip, 1.f, 0.f );
-			SetTexture( material, POST_SRC_TEXTURE2, i == 0 ? s_BloomDown : s_BloomUp );
-			SetInt( material, POST_SRC_MIP2, NativePostMip( s_BloomUp, nMip + 1 ) );
-			DrawCompute( pRenderContext, material );
+			const bool carried = nMip < nFirstMip;
+			const PostImage source = carried ? PostImage{ s_BloomUp, nMip + 1 } : PostImage{ s_BloomDown, nMip };
+			RunPostPass( pRenderContext, native, s_BloomUpsample[i], source, { s_BloomUp, nMip },
+				carried ? 0.f : 1.f, 0.f, 1, { i == 0 ? s_BloomDown : s_BloomUp, nMip + 1 } );
 		}
 	}
 	if ( pGrade )
@@ -771,10 +856,8 @@ void PostProcessDX12_Render( IMatRenderContext *pRenderContext, int x, int y, in
 		// Pack the two smooth fields at quarter size. Sampling mip zero of this
 		// texture lets the final draw use the hardware bilinear filter for both.
 		PIXEVENT( pRenderContext, "Local contrast base" );
-		SetPostPass( s_FlareInputBlurDown, s_BloomDown, nFirstMip, s_Flare, 0, 4.f, flBloomExposure / nLayers );
-		SetTexture( s_FlareInputBlurDown, POST_SRC_TEXTURE2, s_BloomUp );
-		SetInt( s_FlareInputBlurDown, POST_SRC_MIP2, NativePostMip( s_BloomUp, nFirstMip ) );
-		DrawCompute( pRenderContext, s_FlareInputBlurDown );
+		RunPostPass( pRenderContext, native, s_FlareInputBlurDown, { s_BloomDown, nFirstMip }, { s_Flare },
+			4.f, flBloomExposure / nLayers, 1, { s_BloomUp, nFirstMip } );
 	}
 	const int nStatus = DisplayStatus();
 	const bool bHdr = mat_hdr_output.GetBool() && SHADERAPIDX12_HDR_DISPLAY_TYPE( nStatus ) == SHADERAPIDX12_HDR_DISPLAY_HDR && s_pShaderAPIDX12->HdrOutputCapable();
@@ -891,7 +974,7 @@ void PostProcessDX12_Render( IMatRenderContext *pRenderContext, int x, int y, in
 
 	// Bodycam handles luma sharpening in its composite, without a second full-screen pass.
 	const int nJpegQuality = bBodycam ? mat_postfx_bodycam_jpeg_quality.GetInt() : 0;
-	const bool bJpeg = nJpegQuality > 0 && MaterialValid( s_BodycamJpeg );
+	const bool bJpeg = nJpegQuality > 0 && PassValid( s_BodycamJpeg );
 	const int nTextureWidth = s_PostScene->GetActualWidth();
 	const int nTextureHeight = s_PostScene->GetActualHeight();
 	pRenderContext->EnableColorCorrection( bColorCorrection );
@@ -907,9 +990,8 @@ void PostProcessDX12_Render( IMatRenderContext *pRenderContext, int x, int y, in
 		{
 			PIXEVENT( pRenderContext, "Bodycam JPEG" );
 			// The composite finished reading s_PostScene. Reuse it as the JPEG decode target.
-			SetPostPass( s_BodycamJpeg, s_Composite, 0, s_PostScene, 0, static_cast<float>( nJpegQuality ), flOutScale );
-			SetVector4( s_BodycamJpeg, POST_PARAMS1, viewRect );
-			DrawCompute( pRenderContext, s_BodycamJpeg );
+			RunPostPass( pRenderContext, native, s_BodycamJpeg, { s_Composite }, { s_PostScene },
+				static_cast<float>( nJpegQuality ), flOutScale, 1, {}, viewRect );
 		}
 		const float texelSize[4] = { 1.f / nTextureWidth, 1.f / nTextureHeight, 0.f, 0.f };
 		PostMaterial_t &rcas = s_RcasMaterial;
