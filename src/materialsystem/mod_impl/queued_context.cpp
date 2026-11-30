@@ -170,9 +170,8 @@ public:
 	void ClearColor4ub( unsigned char r, unsigned char g, unsigned char b, unsigned char a ) override;
 	void ClearBuffersObeyStencilEx( bool color, bool alpha, bool depth ) override;
 	void ClearStencilBufferRectangle( int x0, int y0, int x1, int y1, int value ) override;
-	void DrawScreenSpaceQuad( IMaterial *material ) override;
-	void DrawScreenSpaceRectangle( IMaterial *material, int x, int y, int w, int h, float sx0, float sy0,
-	                               float sx1, float sy1, int sw, int sh, void *proxy, int dx, int dy ) override;
+	// The base screen helpers call these virtual setters and GetDynamicMesh on the producer.
+	// Their geometry takes the same slot path as other draws, never a lazy immediate mesh on replay.
 
 	void PushMatrix() override;
 	void PopMatrix() override;
@@ -481,24 +480,6 @@ void CQueuedContext::ClearBuffersObeyStencilEx( bool color, bool alpha, bool dep
 void CQueuedContext::ClearStencilBufferRectangle( int x0, int y0, int x1, int y1, int value )
 {
 	Queue( Tag::ClearStencilRect, StencilRect{ x0, y0, x1, y1, value } );
-}
-
-void CQueuedContext::DrawScreenSpaceQuad( IMaterial *material )
-{
-	material = BindMaterial( material, nullptr );
-	SetResolvedMaterial( material, nullptr );
-	Queue( Tag::DrawScreenQuad, packet::Bind{ material } );
-}
-
-void CQueuedContext::DrawScreenSpaceRectangle( IMaterial *material, int x, int y, int w, int h, float sx0, float sy0,
-                                              float sx1, float sy1, int sw, int sh, void *proxy, int dx, int dy )
-{
-	if ( !material || w <= 0 || h <= 0 || sw <= 0 || sh <= 0 )
-		return;
-	material = BindMaterial( material, proxy );
-	SetResolvedMaterial( material, proxy );
-	Queue( Tag::DrawScreenRect, packet::DrawScreenRect{ material, { x, y, w, h }, sx0, sy0, sx1, sy1,
-	                                                   sw, sh, dx, dy } );
 }
 
 struct BoneMatrix

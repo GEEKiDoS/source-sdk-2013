@@ -113,12 +113,6 @@ void ReplayPacket( const PacketHeader &header, void *immediate )
 		context.ClearStencilBufferRectangle( p.x0, p.y0, p.x1, p.y1, p.value );
 		break;
 	}
-	case Tag::DrawScreenQuad:
-		ContextAccess::DrawScreenQuadResolved( context, Read<packet::Bind>( header ).material );
-		break;
-	case Tag::DrawScreenRect:
-		ContextAccess::DrawScreenRectResolved( context, Read<packet::DrawScreenRect>( header ) );
-		break;
 	case Tag::PushMatrix: context.PushMatrix(); break;
 	case Tag::PopMatrix: context.PopMatrix(); break;
 	case Tag::LoadMatrix: context.LoadMatrix( Read<VMatrix>( header ) ); break;
