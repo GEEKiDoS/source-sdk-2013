@@ -8,6 +8,7 @@
 #define SHADERAPI_DX12_H
 #pragma once
 
+#include "common/studio_draw_dx12.h"
 #include "materialsystem/shaderapidx12/native_cbuffer_dx12.h"
 #include "materialsystem/shaderapidx12/native_engine_cbuffers_dx12.h"
 #include "shaderapi/ishaderapi.h"
@@ -142,11 +143,14 @@ protected:
 //-----------------------------------------------------------------------------
 // Purpose: The DX12 shader API: IShaderAPI, IDebugTextureInfo and IShaderAPIDX12 on top of the native device
 //-----------------------------------------------------------------------------
-class CShaderAPIDX12 final : public CShaderDynamicDX12, public IShaderAPI, public IDebugTextureInfo, public IShaderAPIDX12, public IShaderAPIDX12Compute, public IShaderAPIDX12ScreenSpace
+class CShaderAPIDX12 final : public CShaderDynamicDX12, public IShaderAPI, public IDebugTextureInfo,
+	public IShaderAPIDX12, public IShaderAPIDX12Compute, public IShaderAPIDX12ScreenSpace, public IStudioDrawDX12
 {
 public:
 	CShaderAPIDX12();
 	~CShaderAPIDX12();
+	bool SubmitCaster( const CStudioCasterStrip &strip, const matrix3x4_t *pSlotMatrices, int count ) override;
+	bool SubmitPropRange( const CStudioPropRange &range, const CStudioPropInstance *pInstances, int count ) override;
 	void ProcessPendingTextureDeletes();
 	void SetViewports( int nCount, const ShaderViewport_t *pViewports ) override;
 	int GetViewports( ShaderViewport_t *pViewports, int nMax ) const override;

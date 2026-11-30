@@ -32,6 +32,12 @@ static ConVar r_dx12_prop_replay_instanced( "r_dx12_prop_replay_instanced", "1",
 
 namespace shaderapidx12
 {
+bool CShaderAPIDX12::SubmitPropRange( const CStudioPropRange &, const CStudioPropInstance *, int )
+{
+	AssertMsg( false, "Studio prop submission is not implemented" );
+	return false;
+}
+
 namespace
 {
 // pbr_helper.cpp kModelEyePosRegister: the eye position pbr_model_ps51 rebuilds the world position from.

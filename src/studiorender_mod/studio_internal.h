@@ -1,0 +1,302 @@
+// Prepared studio geometry and immutable producer-to-recording-owner packets.
+#pragma once
+
+#include "cmodel.h"
+#include "istudiorender.h"
+#include "mathlib/lightdesc.h"
+#include "mathlib/vmatrix.h"
+#include "tier0/threadtools.h"
+
+class IFileSystem;
+class IStudioDrawDX12;
+class IMaterialSystemHardwareConfig;
+
+namespace studio
+{
+constexpr int kAmbientFaces = 6;
+constexpr int kLocalLights = 4;
+constexpr int kPaletteBones = 53;
+
+struct CStudioRange
+{
+	int m_First;
+	int m_Count;
+};
+
+struct CPreparedVertex
+{
+	Vector m_Position, m_Normal;
+	Vector4D m_Tangent;
+	Vector2D m_TexCoord;
+	float m_BoneWeights[3];
+	unsigned char m_Bones[3];
+	unsigned char m_BoneCount;
+};
+
+struct CPreparedFlexDelta
+{
+	Vector m_Position, m_Normal;
+	unsigned short m_Vertex;
+	unsigned char m_Speed, m_Side;
+};
+
+struct CPreparedFlex
+{
+	CStudioRange m_Deltas;
+	int m_Weight, m_PairWeight;
+	float m_Target[4];
+};
+
+struct CPreparedEye
+{
+	int m_Bone, m_MaterialSlot;
+	Vector m_Origin, m_Up, m_Forward;
+	float m_ZOffset, m_Radius, m_IrisScale;
+	int m_UpperFlex[3], m_LowerFlex[3], m_UpperLid, m_LowerLid;
+	float m_UpperTarget[3], m_LowerTarget[3];
+	bool m_NonFACS;
+};
+
+struct CPreparedMouth
+{
+	int m_Bone, m_Flex;
+	Vector m_Forward;
+};
+
+struct CPreparedMesh
+{
+	CStudioRange m_Vertices, m_Flexes;
+	int m_MaterialSlot, m_Eye;
+};
+
+struct CPreparedSubmodel
+{
+	CStudioRange m_Meshes, m_Eyes;
+};
+
+struct CPreparedBodyPart
+{
+	CStudioRange m_Submodels;
+	int m_Base;
+};
+
+struct CPreparedStrip
+{
+	IMesh *m_pMesh;
+	VertexFormat_t m_VertexFormat;
+	MaterialPrimitiveType_t m_Primitive;
+	int m_FirstIndex, m_IndexCount;
+	int m_Mesh, m_Group, m_ColorMeshID, m_MaterialSlot, m_Flags, m_BoneWeights;
+	CStudioRange m_Palette;       // local hardware slot -> unsigned global bone
+	CStudioRange m_VertexRemap;   // draw vertex -> source mesh vertex
+	CStudioRange m_SourceIndices; // triangle list in draw-vertex indices, for CPU consumers
+};
+
+struct CPreparedLod
+{
+	CStudioRange m_SubmodelStrips; // one range per submodel, in model order
+	CStudioRange m_SkinMaterials;  // equally sized material-slot tables, one per skin
+	CStudioRange m_PoseBones;      // global bone indices needed by this LOD
+};
+
+struct CStudioFlexVertex
+{
+	Vector m_Position, m_Normal;
+	Vector4D m_Tangent;
+};
+
+struct CStudioEyeState
+{
+	Vector m_Origin, m_Forward, m_Up, m_Right;
+	Vector4D m_IrisU, m_IrisV, m_GlintU, m_GlintV;
+};
+
+struct CStudioScratch
+{
+	// Model-sized storage, allocated at admission. Only the recording owner mutates it after publication.
+	CUtlVector<matrix3x4_t> m_Pose;
+	CUtlVector<CStudioFlexVertex> m_FlexVertices, m_TransientVertices;
+	CUtlVector<float> m_FlexWeights, m_FlexDelayedWeights;
+	CUtlVector<CStudioEyeState> m_Eyes;
+	int m_FlexedMesh = -1;
+};
+
+struct CPreparedModel
+{
+	CPreparedModel() = default;
+	~CPreparedModel();
+	CPreparedModel( const CPreparedModel & ) = delete;
+	CPreparedModel &operator=( const CPreparedModel & ) = delete;
+
+	mutable CInterlockedInt m_Refs{ 1 };
+	// Owns the SDK tree. The engine's studiohwdata_t is a copy of these published fields, not an owner.
+	studiohwdata_t m_Hardware{};
+	IMaterialSystem *m_pMeshOwner = nullptr;
+	int m_Flags = 0;
+	int m_MaterialSlotCount = 0, m_SkinCount = 0, m_ColorMeshCount = 0, m_FlexCount = 0;
+	CUtlVector<CPreparedLod> m_Lods;
+	CUtlVector<CPreparedBodyPart> m_BodyParts;
+	CUtlVector<CPreparedSubmodel> m_Submodels;
+	CUtlVector<CStudioRange> m_SubmodelStrips;
+	CUtlVector<CPreparedStrip> m_Strips;
+	CUtlVector<IMaterial *> m_SkinMaterials;
+	CUtlVector<CPreparedMesh> m_Meshes;
+	CUtlVector<CPreparedVertex> m_Vertices;
+	CUtlVector<unsigned short> m_VertexRemap, m_SourceIndices;
+	CUtlVector<unsigned char> m_Palettes, m_PoseBones;
+	CUtlVector<matrix3x4_t> m_InverseBinds;
+	CUtlVector<CPreparedFlex> m_Flexes;
+	CUtlVector<CPreparedFlexDelta> m_FlexDeltas;
+	CUtlVector<CPreparedEye> m_Eyes;
+	CPreparedMouth m_Mouth{ -1, -1, Vector( 0, 0, 0 ) };
+	mutable CStudioScratch m_Scratch;
+};
+
+struct CPreparedList
+{
+	const CPreparedModel *m_pModel;
+	int m_Lod, m_Body, m_Skin;
+
+	int Submodel( int bodyPart ) const;
+	CStudioRange Strips( int bodyPart ) const;
+	IMaterial *Material( int materialSlot ) const;
+};
+
+struct CStudioState
+{
+	StudioRenderConfig_t m_Config{};
+	Vector m_EyeTarget{ 0, 0, 0 };
+	Vector m_ViewOrigin{ 0, 0, 0 }, m_ViewRight{ 0, 0, 0 }, m_ViewUp{ 0, 0, 0 }, m_ViewNormal{ 0, 0, 0 };
+	Vector m_Color{ 1, 1, 1 };
+	float m_Alpha = 1;
+	IMaterial *m_pForcedMaterial = nullptr;
+	OverrideType_t m_OverrideType = OVERRIDE_NORMAL;
+	Vector4D m_AmbientCube[kAmbientFaces]{
+		{ 0, 0, 0, 1 }, { 0, 0, 0, 1 }, { 0, 0, 0, 1 }, { 0, 0, 0, 1 }, { 0, 0, 0, 1 }, { 0, 0, 0, 1 }
+	};
+	LightDesc_t m_LocalLights[kLocalLights]{};
+	int m_LocalLightCount = 0;
+};
+
+struct CStudioColorMesh
+{
+	IMesh *m_pMesh;
+	int m_OffsetInBytes, m_VertexCount;
+	ITexture *m_pLightmap;
+};
+
+struct CStudioDecalList;
+
+struct CStudioDecalHandle
+{
+	CInterlockedInt m_Refs{ 1 };
+	CPreparedModel *m_pModel;       // stable generation retained through ordered destruction
+	CStudioDecalList *m_pList;       // recording-owner data
+};
+
+struct CStudioDecalProjection
+{
+	Ray_t m_Ray;
+	Vector m_Up;
+	IMaterial *m_pMaterial;        // already resolved through $modelmaterial
+	float m_Radius;
+	int m_MaxLOD;
+	bool m_NoPokethru;
+};
+
+struct CStudioDecalLighting
+{
+	Vector m_AmbientCube[kAmbientFaces];
+	LightDesc_t m_LocalLights[kLocalLights];
+	int m_LocalLightCount;
+};
+
+struct CStudioShadow
+{
+	IMaterial *m_pMaterial;
+	FlashlightState_t m_Flashlight;
+	VMatrix m_WorldToTexture;
+	ITexture *m_pDepthTexture;
+	bool m_IsFlashlight;
+};
+
+enum class StudioOp : unsigned char
+{
+	DrawModel,
+	DrawStaticProp,
+	DrawArray,
+	DrawDecals,
+	DrawShadows,
+	AddDecal,
+};
+
+struct CStudioPacket
+{
+	StudioOp m_Op;
+	CPreparedList m_List;
+	CStudioState m_State;
+	int m_Flags, m_HitboxSet;
+	const matrix3x4_t *m_pBones; // flat instance-major rows, m_BoneCount matrices per instance
+	int m_BoneCount, m_InstanceCount;
+	const float *m_pFlexWeights, *m_pFlexDelayedWeights;
+	int m_FlexCount;
+	CStudioDecalHandle *m_pDecals;
+	const CStudioColorMesh *m_pColors; // indexed by selected strip's m_ColorMeshID; other entries are empty
+	const CStudioDecalProjection *m_pProjection;
+	const CStudioDecalLighting *m_pDecalLighting;
+	Vector m_Origin;
+	float m_PixelWidth; // submitting view; arrays compute per-instance width from current view on replay
+	bool m_StaticLighting;
+};
+
+// App-system dependencies; access on the producer or current recording owner only.
+IMaterialSystem &Materials();
+IMaterialSystemHardwareConfig &HardwareConfig();
+IStudioDataCache &StudioDataCache();
+IMDLCache &ModelCache();
+IFileSystem &FileSystem();
+IStudioDrawDX12 *StudioDrawDX12();
+
+// Loader owns the SDK layout, mesh/material resources and all CPU data that outlives MDL/VVD residency.
+bool BuildModel( studiohdr_t &hdr, const void *pVtx, studiohwdata_t &hw, CPreparedModel &out );
+void RefreshModelHeader( studiohdr_t &hdr, const CPreparedModel &model );
+CPreparedList SelectList( const CPreparedModel &model, int lod, int body, int skin );
+void GetPerfStats( DrawModelResults_t &out, const CPreparedList &list, CUtlBuffer *pSpew );
+void GetTriangles( const CPreparedList &list, const matrix3x4_t *pBones, GetTriangles_Output_t &out );
+int GetMaterialList( const CPreparedList &list, int count, IMaterial **ppMaterials );
+int GetMaterialList( const studiohdr_t &hdr, int count, IMaterial **ppMaterials );
+
+void AddModelRef( const CPreparedModel &model );
+void ReleaseModel( const CPreparedModel &model );
+void RetireModel( CPreparedModel &model );
+void SubmitDraw( const CStudioPacket &packet );
+void ReplayDraw( IMatRenderContext &ctx, const CStudioPacket &draw );
+void SubmitStudioFrame( bool begin );
+void SubmitStudioShadow( const CStudioShadow &shadow );
+void SubmitClearStudioShadows();
+void SubmitDestroyDecalList( CStudioDecalHandle &handle );
+
+// Replay helpers share the prepared geometry and the current recording-owner scratch.
+void BuildPose( const CPreparedModel &model, int lod, const matrix3x4_t *pBones, matrix3x4_t *pPose );
+void EvaluateFace( const CStudioPacket &draw, int submodel, CStudioScratch &scratch );
+void FlexMesh( const CStudioPacket &draw, int mesh, CStudioScratch &scratch );
+void DrawSurface( IMatRenderContext &ctx, const CStudioPacket &draw, const CPreparedStrip &strip,
+	CStudioScratch &scratch );
+void DrawDecals( IMatRenderContext &ctx, const CStudioPacket &draw, CStudioScratch &scratch );
+void DrawStudioDepth( IMatRenderContext &ctx, const CStudioPacket &draw, CStudioScratch &scratch );
+void DrawProps( IMatRenderContext &ctx, const CStudioPacket &draw );
+
+CStudioDecalList *CreateDecalStorage( const CPreparedModel &model );
+void DestroyDecalStorage( CStudioDecalList *pList );
+void ProjectDecal( IMatRenderContext &ctx, const CStudioPacket &draw, CStudioScratch &scratch );
+void InitStudioResources();
+void ShutdownStudioResources();
+void ReleaseStudioResources();
+void RestoreStudioResources( int changeFlags );
+void ReplayStudioFrame( IMatRenderContext &ctx, bool begin );
+void ReplayStudioShadow( IMatRenderContext &ctx, const CStudioShadow &shadow );
+void ClearStudioShadows( IMatRenderContext &ctx );
+void ComputeLighting( const Vector *pAmbient, int lightCount, const LightDesc_t *pLights,
+	const Vector &point, const Vector &normal, Vector &lighting, float directionalAmount );
+
+} // namespace studio
