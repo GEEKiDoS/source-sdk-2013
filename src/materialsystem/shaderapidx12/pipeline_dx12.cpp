@@ -5,6 +5,7 @@
 //=============================================================================//
 
 #include "pipeline_dx12.h"
+#include "shader_reflect_dx12.h"
 #include "shaderapi/ishadershadow.h"
 #include "shaderapi/ishaderapidx12lighting.h"
 #include "tier0/dbg.h"
@@ -1501,6 +1502,11 @@ ID3D12PipelineState *CPipelineCacheDX12::FallbackPipeline( const PipelineKeyDX12
 	for ( const FallbackEntry &entry : m_Fallbacks )
 		if ( entry.key == shape )
 			return entry.pso.Get();
+	// Replacing only the PS must preserve the bytecode model of the remaining graphics stages.
+	const auto model = ClassifyShaderBytecodeDX12( m_FallbackPixelShader.data(), m_FallbackPixelShader.size() );
+	if ( ClassifyShaderBytecodeDX12( vs.pShaderBytecode, vs.BytecodeLength ) != model ||
+		( gs.BytecodeLength && ClassifyShaderBytecodeDX12( gs.pShaderBytecode, gs.BytecodeLength ) != model ) )
+		return nullptr;
 	D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
 	DescribePipeline( key, vs, { m_FallbackPixelShader.data(), m_FallbackPixelShader.size() }, gs, layout, desc );
 	for ( UINT i = 1; i < ARRAYSIZE( desc.BlendState.RenderTarget ); ++i )
