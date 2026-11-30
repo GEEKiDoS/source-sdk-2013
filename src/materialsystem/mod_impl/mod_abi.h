@@ -179,7 +179,7 @@ public:
 	void ResumeTextureStreaming() override;
 };
 
-class CMatRenderContext final : public IMatRenderContext
+class CMatRenderContext : public IMatRenderContext
 {
 public:
 	explicit CMatRenderContext( MaterialContextType_t type );
