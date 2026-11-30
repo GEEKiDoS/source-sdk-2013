@@ -72,10 +72,6 @@ public:
 	void ReplayShadowCaster( uint64 key ) override;
 	int ShadowCasterReplayState( uint64 signature ) override;
 	void ResetShadowCasterReplay() override;
-	void RegisterRetainedCaster( uint32 id, uint32 generation, const DX12RetainedCasterDesc &desc ) override;
-	void DrawRetainedCaster( uint32 id, const float *poseToWorld, uint32 boneCount ) override;
-	uint32 RetainedCasterGeneration() override;
-	uint32 RetainedCasterTemplates() override;
 	void DrainShadowQueueIfNeeded( IMatRenderContext *context ) override;
 	void CopyShadowDepthRect( DX12ShadowTarget_t dst, DX12ShadowTarget_t src, int dstX, int dstY, int srcX, int srcY, int width, int height ) override;
 	void EndView() override;
@@ -143,7 +139,6 @@ public:
 private:
 	LightingPacketDX12 *Packet( int operation );
 	void Enqueue( LightingPacketDX12 *packet );
-	void FlushPendingRetained();             // enqueues the main thread's coalesced RetainedDraw packet
 	bool PrepareViewTables( LightingViewStateDX12 &scope, bool receiverVisibility, bool cheapAuxiliary, CPipelineCacheDX12::BindingInputDX12 &input );
 	struct Impl;
 	Impl *m_Impl;
