@@ -83,6 +83,7 @@ $Project "materialsystem_mod"
 	{
 		$File "abi_surface.h"
 		$File "abi_methods.inc"
+		$File "context_internal.h"
 		$File "material_internal.h"
 		$File "mod_abi.h"
 		$File "mod_core.h"

@@ -34,7 +34,6 @@ IMaterialSystemHardwareConfig *g_pMaterialSystemHardwareConfig = nullptr;
 
 // Remove each guard and its missing-package link bodies when the real package lands.
 #define STAGE4_MISSING_LIGHTMAPS
-#define STAGE4_MISSING_CONTEXTS
 #define STAGE4_MISSING_QUEUE
 
 namespace materialsystem_mod
@@ -1404,91 +1403,6 @@ void ShutdownLightmaps() {}
 void ReleaseLightmapPages() {}
 
 void RestoreLightmapPages() {}
-#endif
-
-#if defined( STAGE4_MISSING_CONTEXTS )
-
-bool InitContexts()
-{
-	MissingPackage( "InitContexts" );
-}
-
-void ReleaseContextResources()
-{
-	MissingPackage( "ReleaseContextResources" );
-}
-
-void RestoreContextResources()
-{
-	MissingPackage( "RestoreContextResources" );
-}
-
-void ResetImmediateState()
-{
-	MissingPackage( "ResetImmediateState" );
-}
-
-void SetImmediateFrameTime( float )
-{
-	MissingPackage( "SetImmediateFrameTime" );
-}
-
-void SyncImmediateMatrices()
-{
-	MissingPackage( "SyncImmediateMatrices" );
-}
-
-void SyncImmediateMatrix( MaterialMatrixMode_t )
-{
-	MissingPackage( "SyncImmediateMatrix" );
-}
-
-int ImmediateLightmapPage()
-{
-	MissingPackage( "ImmediateLightmapPage" );
-}
-
-StandardTextureView ImmediateLightmapTexture()
-{
-	MissingPackage( "ImmediateLightmapTexture" );
-}
-
-MorphFormat_t ImmediateMorphFormat()
-{
-	MissingPackage( "ImmediateMorphFormat" );
-}
-
-bool ImmediateFullFrameDepthValid()
-{
-	return false; // No frame-depth image exists in the device-only path.
-}
-
-ITexture *ImmediateRenderTarget( int )
-{
-	MissingPackage( "ImmediateRenderTarget" );
-}
-
-void DrawImmediateClearQuad( unsigned char, unsigned char, unsigned char, unsigned char, bool, bool, bool )
-{
-	MissingPackage( "DrawImmediateClearQuad" );
-}
-
-IMatRenderContext *ImmediateContext()
-{
-	return nullptr;
-}
-
-IMatRenderContext *ThreadContext()
-{
-	return nullptr;
-}
-
-IMatRenderContext *SetThreadContext( IMatRenderContext * )
-{
-	return nullptr;
-}
-
-void ShutdownContexts() {}
 #endif
 
 #if defined( STAGE4_MISSING_QUEUE )
