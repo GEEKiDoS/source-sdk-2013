@@ -1,4 +1,4 @@
-// Win64 pass-through to the SDK material system, with ABI call counts.
+// Own the DX12 host in this target; the stage-0 SDK forwarding path remains default until cutover.
 $Macro SRCDIR "..\.."
 $Macro OUTBINNAME "materialsystem_mod"
 $Macro OUTBINDIR "$SRCDIR\..\game\bin"
@@ -12,6 +12,7 @@ $Configuration
 		$ForceIncludes " "
 		$AdditionalOptions "$BASE /std:c++17"
 		$PreprocessorDefinitions "$BASE;NOMINMAX"
+		$AdditionalIncludeDirectories "$BASE;$SRCDIR"
 	}
 	$Linker
 	{
@@ -26,6 +27,45 @@ $Project "materialsystem_mod"
 		-$File "$SRCDIR\public\tier0\memoverride.cpp"
 		$File "materialsystem_mod.cpp"
 		$File "abi_surface.cpp"
+		$File "system.cpp"
+		$File "shader_util.cpp"
+		$File "material.cpp"
+		$File "vmt.cpp"
+		$File "material_var.cpp"
+		$File "material_proxy.cpp"
+		$File "shader_system.cpp"
+		$File "texture.cpp"
+		$File "texture_upload.cpp"
+		$File "render_targets.cpp"
+		$File "color_correction.cpp"
+		$File "lightmaps.cpp"
+		$File "context.cpp"
+		$File "mesh.cpp"
+		$File "queued_context.cpp"
+		$File "frame_pool.cpp"
+		$File "vtf_reader.cpp"
+		$File "$SRCDIR\thirdparty\miniz\miniz_tinfl.c"
+		{
+			$Configuration
+			{
+				$Compiler
+				{
+					$CompileAs "Compile as C Code (/TC)"
+					$AdditionalOptions "/std:c11"
+				}
+			}
+		}
+		$File "$SRCDIR\thirdparty\zstd\zstddeclib.c"
+		{
+			$Configuration
+			{
+				$Compiler
+				{
+					$CompileAs "Compile as C Code (/TC)"
+					$AdditionalOptions "/std:c11"
+				}
+			}
+		}
 		$File "abi_entry.asm"
 		{
 			$Configuration
@@ -43,5 +83,10 @@ $Project "materialsystem_mod"
 	{
 		$File "abi_surface.h"
 		$File "abi_methods.inc"
+		$File "mod_abi.h"
+		$File "mod_core.h"
+		$File "mod_dx12_host.h"
+		$File "mod_queue.h"
+		$File "vtf_reader.h"
 	}
 }
