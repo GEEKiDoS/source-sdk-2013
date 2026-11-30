@@ -761,6 +761,7 @@ CShaderAPIDX12::~CShaderAPIDX12()
 	{
 		delete m_NamedShaderFiles[entry];
 	}
+	m_ExtraShaderFiles.PurgeAndDeleteElements();
 	for ( uint32_t entry = m_FixedShaders.FirstInorder(); entry != m_FixedShaders.InvalidIndex(); entry = m_FixedShaders.NextInorder( entry ) )
 	{
 		delete m_FixedShaders[entry];
@@ -778,7 +779,8 @@ ShaderVcsFile *CShaderAPIDX12::OpenNamedShader( const char *pszName, bool bPixel
 	{
 		ShaderVcsFile *pNewFile = new ShaderVcsFile;
 		CUtlString error;
-		if ( !pNewFile->Open( *g_pShaderDeviceMgrDX12->HostFileSystem(), pszName, bPixel ? VcsStage::Pixel : VcsStage::Vertex, error ) )
+		if ( !pNewFile->Open( *g_pShaderDeviceMgrDX12->HostFileSystem(), pszName,
+		         bPixel ? VcsStage::Pixel : VcsStage::Vertex, error ) )
 		{
 			Warning( "ShaderAPIDX12: unable to load named shader %s: %s\n", pszName, error.Get() );
 			delete pNewFile;
@@ -793,6 +795,74 @@ ShaderVcsFile *CShaderAPIDX12::OpenNamedShader( const char *pszName, bool bPixel
 		hShaderFile = m_NamedShaderFiles.Insert( fileKey.String(), pNewFile );
 	}
 	return m_NamedShaderFiles[hShaderFile];
+}
+
+const CShaderAPIDX12::ExtraShaderDX12 *CShaderAPIDX12::ResolveExtraShader( const char *pName, int nStaticIndex,
+    VcsStage stage )
+{
+	if ( !*pName )
+		return nullptr;
+	const InternedNameDX12 name = InternShaderNameDX12( pName );
+	const ExtraShaderDX12 *sameFile = nullptr;
+	for ( int i = 0; i < m_ExtraShaders.Count(); ++i )
+	{
+		const ExtraShaderDX12 &cached = m_ExtraShaders[i];
+		if ( cached.name == name && cached.stage == stage )
+		{
+			if ( cached.staticIndex == nStaticIndex )
+				return &cached;
+			sameFile = &cached;
+		}
+	}
+
+	ExtraShaderDX12 &record = m_ExtraShaders[m_ExtraShaders.AddToTail()];
+	record.name = name;
+	record.staticIndex = nStaticIndex;
+	record.stage = stage;
+	CUtlString error;
+	if ( sameFile )
+		record.file = sameFile->file;
+	else
+	{
+		auto *file = new ShaderVcsFile;
+		if ( !file->Open( *g_pShaderDeviceMgrDX12->HostFileSystem(), pName, stage, error ) )
+		{
+			Warning( "ShaderAPIDX12: unable to load graphics stage %s: %s\n", pName, error.Get() );
+			delete file;
+			return &record;
+		}
+		m_ExtraShaderFiles.AddToTail( file );
+		record.file = file;
+		static const bool s_bLogNamedShaders = CommandLine() && CommandLine()->CheckParm( "-dx12shaderlog" );
+		if ( s_bLogNamedShaders )
+			Msg( "ShaderAPIDX12: %s shader %s from %s\n", kVcsStageNames[static_cast<int>( stage )], pName, file->Path() );
+	}
+	if ( !record.file )
+		return &record;
+	const uint32_t combo = static_cast<uint32_t>( nStaticIndex );
+	const VcsPayload *pPayload = record.file->LoadStaticCombo( combo, error ) ?
+	    record.file->DynamicPayload( combo, 0 ) :
+	    nullptr;
+	if ( !pPayload )
+	{
+		Warning( "ShaderAPIDX12: %s static %d combo zero unavailable: %s\n", pName, nStaticIndex, error.Get() );
+		return &record;
+	}
+
+	const D3D12_SHADER_BYTECODE code{ pPayload->tokens.Base(), static_cast<SIZE_T>( pPayload->tokens.Count() ) };
+	Microsoft::WRL::ComPtr<ID3D12ShaderReflection> reflection;
+	D3D12_SHADER_DESC desc{};
+	ExtraStageReflectionDX12 extra;
+	if ( FAILED( ReflectShaderDX12( code.pShaderBytecode, code.BytecodeLength, &reflection ) ) ||
+	    FAILED( reflection->GetDesc( &desc ) ) || !ReflectExtraStageDX12( *reflection.Get(), desc, extra ) )
+	{
+		Warning( "ShaderAPIDX12: invalid native graphics stage %s static %d\n", pName, nStaticIndex );
+		return &record;
+	}
+	record.bytecode = code;
+	record.floatRegisters = extra.floatRegisters;
+	record.inputControlPoints = extra.inputControlPoints;
+	return &record;
 }
 
 static bool ReflectRecordInputsDX12( ShaderRecordDX12 *record );
@@ -1432,6 +1502,12 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	m_ReplayRun.valid = false; // only a draw that completes below can be continued (ReplayRunDraw)
 	if ( !m_pDevice || m_bDisallowAccess || !m_pDevice->CommandList() || !m_pDevice->NativeDevice() || !bindings[0].buffer || firstIndex < 0 || indexCount <= 0 )
 		return;
+	if ( !m_ActiveSnapshot.extraStagesValid )
+		return;
+	const ExtraShaderDX12 *geometryShader = m_ActiveSnapshot.geometryShader;
+	const ExtraShaderDX12 *hullShader = m_ActiveSnapshot.hullShader;
+	const ExtraShaderDX12 *domainShader = m_ActiveSnapshot.domainShader;
+	const bool extraStages = geometryShader || hullShader;
 	const bool shadowPass = m_pDevice->Lighting().ShadowPassActive();
 	const bool depthPrepass = !shadowPass && m_bDepthPrepass;
 	// Normal opaque submission also emits decals/overlays and ancillary model passes. They do not occlude the
@@ -1443,6 +1519,9 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	// A relight pass has no caster, motion or depth-replay contribution: in a shadow pass it would lose its EQUAL test
 	// and its cutout (it never alpha tests).
 	if ( ( shadowPass || MotionPassActive() ) && AdditiveRelightSnapshot() )
+		return;
+	// The engine substitutes its own VS for the motion pass, which lacks the material's stage interfaces.
+	if ( extraStages && !shadowPass && MotionPassActive() )
 		return;
 	if ( m_PropPrepass.capturing && ( depthPrepass || m_PropPrepass.captureColour ) )
 		CapturePropPrepassDraw( bindings, indices, indexOffset, primitive, firstIndex, indexCount, meshStreams, meshToken, mesh );
@@ -1553,7 +1632,8 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	// Batched shadow casters: an opaque depthwrite draw of a static mesh inside an open caster batch is captured (its
 	// cModel[0] rows, or the whole bone palette when skinned) and emitted later as one instanced draw per mesh range;
 	// see FlushShadowCasterBatch.
-	if ( m_CasterBatch.active && !m_CasterEmit.active && shadowPass && opaqueCaster && meshStreams && indexed && primitive == MATERIAL_TRIANGLES && m_hActiveSnapshotId >= 0 )
+	if ( m_CasterBatch.active && !m_CasterEmit.active && shadowPass && opaqueCaster && meshStreams && indexed &&
+	    primitive == MATERIAL_TRIANGLES && m_hActiveSnapshotId >= 0 && !extraStages )
 	{
 		if ( m_hActiveSnapshotId != m_CasterBatch.lastSnapshot )
 		{
@@ -2235,7 +2315,8 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		signature.snapshot = m_hActiveSnapshotId;
 		signature.vs = reinterpret_cast<uint64_t>( vsRecord );
 		signature.ps = reinterpret_cast<uint64_t>( psRecord );
-		signature.gs = reinterpret_cast<uint64_t>( m_hBoundGS );
+		signature.gs = geometryShader ? reinterpret_cast<uint64_t>( geometryShader ) :
+		                                reinterpret_cast<uint64_t>( m_hBoundGS );
 		signature.textureTypes = textureTypesPacked;
 		signature.format = static_cast<uint64_t>( format );
 		signature.layoutKey = m_nSourceLayoutTranslationKey;
@@ -2440,14 +2521,19 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 			if ( sunCoordinateInput || m_pDevice->Lighting().ReceiverFeatureGeneration() ) m_pDevice->Lighting().FailRecording( SHADOWMAP_ERR_SHADER_UNAVAILABLE );
 			return;
 		}
-		if ( m_hBoundGS != GEOMETRY_SHADER_HANDLE_INVALID )
+		if ( geometryShader )
+		{
+			geometryCode = geometryShader->bytecode;
+			geometryIdentity = reinterpret_cast<uint64_t>( geometryShader );
+		}
+		else if ( m_hBoundGS != GEOMETRY_SHADER_HANDLE_INVALID )
 		{
 			const ShaderRecordDX12 *geometry = reinterpret_cast<ShaderRecordDX12 *>( m_hBoundGS );
 			geometryCode = geometry->Bytecode();
 			geometryIdentity = geometry->identity;
 			geometryVariant = geometry->activeVariantKey;
 		}
-		else if ( raster.fillMode == 1 && raster.primitiveType >= 4 )
+		else if ( !hullShader && raster.fillMode == 1 && raster.primitiveType >= 4 )
 		{
 			const uint32_t rasterKey = raster.primitiveType | ( raster.fillMode << 4 ) | ( raster.clipPlaneMask << 8 );
 			CUtlBlockVector<ShaderRecordDX12::GeometryVariant> &variants = vsRecord->geometryVariants;
@@ -2658,7 +2744,15 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 			record->constantLayoutVariant = record->activeVariantKey;
 			record->constantLayoutValid = true;
 		}
-		const uint32_t( &counts )[3] = record->constantCounts;
+		uint32_t floatCount = record->constantCounts[0];
+		if ( !pixel && extraStages )
+		{
+			if ( geometryShader )
+				floatCount = MAX( floatCount, geometryShader->floatRegisters );
+			if ( hullShader )
+				floatCount = MAX( floatCount, MAX( hullShader->floatRegisters, domainShader->floatRegisters ) );
+		}
+		const uint32_t counts[] = { floatCount, record->constantCounts[1], record->constantCounts[2] };
 		if ( pixel && m_LegacyRowMask && ( counts[0] > 40 || record->gameRegisters ) ) MaterializeLegacyRows();
 		const uint32_t inlineMask = record->inlineConstantMask;
 		ShaderRecordDX12::DerivedConstants &derived = record->derived;
@@ -2841,7 +2935,8 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	// offset plus jitter); .zw is the jitter alone for generated fixed-function shaders, which have no half-pixel offset.
 	// Generated point-expansion geometry shaders also scale point size by .xy, so those draws stay unjittered.
 	float viewportScale[4] = { viewport.Width > 0 ? 1.f / viewport.Width : 1.f, viewport.Height > 0 ? -1.f / viewport.Height : -1.f, 0.f, 0.f };
-	if ( !geometryStage && UpscalerJitterActive( motionActive ) && viewport.Width > 0 && viewport.Height > 0 )
+	const bool legacyGeometryStage = geometryStage && !geometryShader;
+	if ( !legacyGeometryStage && UpscalerJitterActive( motionActive ) && viewport.Width > 0 && viewport.Height > 0 )
 	{
 		viewportScale[2] = 2.f * m_UpscalerJitter[0] / viewport.Width;
 		viewportScale[3] = -2.f * m_UpscalerJitter[1] / viewport.Height;
@@ -2884,7 +2979,8 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	if ( motionActive )
 		CommitTransforms();
 	// Native records read engine state from space-1 blocks built from the same values the legacy registers hold.
-	AssignNativeBlocks( vsRecord, psRecord, geometryStage, motionActive, drawClipMask, raster.fog, depthPrepass );
+	AssignNativeBlocks( vsRecord, psRecord, legacyGeometryStage, motionActive, drawClipMask, raster.fog,
+		depthPrepass && !extraStages );
 	bindingInput.constantData[3] = &m_PreviousVertexExtension;
 	bindingInput.constantSizes[3] = sizeof( m_PreviousVertexExtension );
 	bindingInput.constantData[7] = &m_PreviousPixelExtension;
@@ -2898,6 +2994,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		bindingInput.constantVersions[6 + bank] = m_ExtensionVersions[bank];
 	bindingInput.vertexTextures = vertexSamplers != 0;
 	bindingInput.geometryStage = geometryStage;
+	bindingInput.tessellationStage = hullShader != nullptr;
 	bindingInput.lightingVisibilityRequired = !highresMap && !cheapAuxiliary;
 	if ( highresMap && !shadowPass && psRecord && psRecord->sunVisibilityAbi )
 	{
@@ -2974,8 +3071,21 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 			return;
 		}
 	}
-	const D3D12_PRIMITIVE_TOPOLOGY_TYPE topologyType = primitive == MATERIAL_POINTS ? D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT : ( primitive == MATERIAL_LINES || primitive == MATERIAL_LINE_STRIP || primitive == MATERIAL_LINE_LOOP ? D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE : D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE );
-	const D3D12_PRIMITIVE_TOPOLOGY iaTopology = primitive == MATERIAL_POINTS ? D3D_PRIMITIVE_TOPOLOGY_POINTLIST : ( primitive == MATERIAL_LINES ? D3D_PRIMITIVE_TOPOLOGY_LINELIST : ( primitive == MATERIAL_LINE_STRIP ? D3D_PRIMITIVE_TOPOLOGY_LINESTRIP : ( primitive == MATERIAL_TRIANGLE_STRIP ? D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP : D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST ) ) );
+	D3D12_PRIMITIVE_TOPOLOGY_TYPE topologyType = primitive == MATERIAL_POINTS ? D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT :
+	    ( primitive == MATERIAL_LINES || primitive == MATERIAL_LINE_STRIP || primitive == MATERIAL_LINE_LOOP ) ?
+	                                                                            D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE :
+	                                                                            D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+	D3D12_PRIMITIVE_TOPOLOGY iaTopology = primitive == MATERIAL_POINTS ? D3D_PRIMITIVE_TOPOLOGY_POINTLIST :
+	    primitive == MATERIAL_LINES                                    ? D3D_PRIMITIVE_TOPOLOGY_LINELIST :
+	    primitive == MATERIAL_LINE_STRIP                               ? D3D_PRIMITIVE_TOPOLOGY_LINESTRIP :
+	    primitive == MATERIAL_TRIANGLE_STRIP                           ? D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP :
+	                                                                     D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+	if ( hullShader )
+	{
+		topologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH;
+		iaTopology = static_cast<D3D12_PRIMITIVE_TOPOLOGY>(
+		    D3D_PRIMITIVE_TOPOLOGY_1_CONTROL_POINT_PATCHLIST + hullShader->inputControlPoints - 1u );
+	}
 	const UINT instanceCount = bindings[0].repetitions;
 	const int stencilReference = skyboxDraw ? kSkyboxStencilBit : ( gbufferStencil ? ( gbufferTargets ? kGBufferStencilBit : 0 ) : ( m_bStencilEnabled ? m_nStencilRef : m_ActiveSnapshot.stencilReference ) );
 	RecordedPipelineDX12 *drawPipeline = nullptr;
@@ -2998,6 +3108,16 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		{
 			return record && record->dxil;
 		};
+		if ( extraStages && ( !isDxil( vs ) || ( !depthOnly && !isDxil( ps ) ) || ( !geometryShader && geometryCode.BytecodeLength && ClassifyShaderBytecodeDX12( geometryCode.pShaderBytecode, geometryCode.BytecodeLength ) != ShaderBytecodeKindDX12::Dxil ) ) )
+		{
+			static bool s_bReported = false;
+			if ( !s_bReported )
+			{
+				s_bReported = true;
+				Warning( "ShaderAPIDX12: extra graphics stages require native DXIL throughout the pipeline\n" );
+			}
+			return;
+		}
 		if ( ps && isDxil( vs ) != isDxil( ps ) )
 		{
 			if ( depthOnly )
@@ -3124,6 +3244,8 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		key.psVariant = ps ? ps->activeVariantKey : 0;
 		key.gs = geometryIdentity;
 		key.gsVariant = geometryVariant;
+		key.hs = reinterpret_cast<uint64_t>( hullShader );
+		key.ds = reinterpret_cast<uint64_t>( domainShader );
 		key.input = layoutKey;
 		key.topology = topologyType;
 		key.color = target.colorFormat;
@@ -3292,7 +3414,10 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		RecordedPipelineDX12 *pso = nullptr;
 		{
 			ZoneNamedN( ___tracy_scoped_zone, "DX12 GetOrCreatePSO", DX12_DRAW_ZONES_ACTIVE );
-			pso = m_Pipeline.CapturePipeline( key, vs->Bytecode(), ps ? ps->Bytecode() : D3D12_SHADER_BYTECODE{}, geometryCode, input, retireFence );
+			const GraphicsStagesDX12 stages{ vs->Bytecode(), ps ? ps->Bytecode() : D3D12_SHADER_BYTECODE{},
+			    geometryCode, hullShader ? hullShader->bytecode : D3D12_SHADER_BYTECODE{},
+			    domainShader ? domainShader->bytecode : D3D12_SHADER_BYTECODE{} };
+			pso = m_Pipeline.CapturePipeline( key, stages, input, retireFence );
 		}
 		pipelineCreationFailed = !pso;
 		if ( pso )
@@ -3371,10 +3496,11 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	if ( modelCubeBlend )
 		for ( unsigned i = 0; i < ARRAYSIZE( kCubeSlots ); ++i )
 			cubeAsSelected = cubeAsSelected && blendedTextures[kCubeSlots[i]] == cubeHandles[i];
-	run.valid = memoSlot && meshStreams && indexed && highresMap && !cheapAuxiliary && !generatedVS && !generatedPS && !geometryStage && !sunCoordinateInput && !motionActive &&
-		!contactReplay && !skyboxDraw && !shadowPass && !m_CasterEmit.active && !m_PropInstances.instances && !bindingInput.highresAbi && cubeAsSelected && !cubeViewModel && m_ActiveOcclusionQueries.IsEmpty() &&
-		vsRecord->legacyBytecode.IsEmpty() && !vsRecord->inlineConstantMask && !vsRecord->constantCounts[2] &&
-		( !psRecord || ( psRecord->legacyBytecode.IsEmpty() && !psRecord->inlineConstantMask && !psRecord->constantCounts[2] ) );
+	run.valid = memoSlot && meshStreams && indexed && highresMap && !cheapAuxiliary && !generatedVS && !generatedPS &&
+	    !geometryStage && !hullShader && !sunCoordinateInput && !motionActive &&
+	    !contactReplay && !skyboxDraw && !shadowPass && !m_CasterEmit.active && !m_PropInstances.instances && !bindingInput.highresAbi && cubeAsSelected && !cubeViewModel && m_ActiveOcclusionQueries.IsEmpty() &&
+	    vsRecord->legacyBytecode.IsEmpty() && !vsRecord->inlineConstantMask && !vsRecord->constantCounts[2] &&
+	    ( !psRecord || ( psRecord->legacyBytecode.IsEmpty() && !psRecord->inlineConstantMask && !psRecord->constantCounts[2] ) );
 	if ( !run.valid )
 		return;
 	run.vs = vsRecord;
@@ -5905,6 +6031,12 @@ static uint64_t SnapshotFieldDX12( InternedNameDX12 value )
 	return reinterpret_cast<uintptr_t>( value.text );
 }
 
+template <typename T>
+static uint64_t SnapshotFieldDX12( const T *value )
+{
+	return reinterpret_cast<uintptr_t>( value );
+}
+
 template <typename Visitor>
 void CShaderAPIDX12::Snapshot::VisitIdentity( const Snapshot &other, Visitor &&visit ) const
 {
@@ -5945,6 +6077,9 @@ void CShaderAPIDX12::Snapshot::VisitIdentity( const Snapshot &other, Visitor &&v
 	SNAPSHOT_FIELD( pixelShaderName );
 	SNAPSHOT_FIELD( staticVertexIndex );
 	SNAPSHOT_FIELD( staticPixelIndex );
+	SNAPSHOT_FIELD( geometryShader );
+	SNAPSHOT_FIELD( hullShader );
+	SNAPSHOT_FIELD( domainShader );
 	SNAPSHOT_FIELD( morph );
 	SNAPSHOT_FIELD( comparisonSamplerMask );
 	SNAPSHOT_FIELD( srgbReadMask );
@@ -6050,6 +6185,14 @@ StateSnapshot_t CShaderAPIDX12::TakeSnapshot()
 		snapshot.pixelShaderName = InternShaderNameDX12( shadow.PixelShaderName().Get() );
 		snapshot.staticVertexIndex = shadow.StaticVertexIndex();
 		snapshot.staticPixelIndex = shadow.StaticPixelIndex();
+		const ShadowShaderDX12 &gs = shadow.GeometryShader(), &hs = shadow.HullShader(), &ds = shadow.DomainShader();
+		snapshot.geometryShader = ResolveExtraShader( gs.name.Get(), gs.staticIndex, VcsStage::Geometry );
+		snapshot.hullShader = ResolveExtraShader( hs.name.Get(), hs.staticIndex, VcsStage::Hull );
+		snapshot.domainShader = ResolveExtraShader( ds.name.Get(), ds.staticIndex, VcsStage::Domain );
+		snapshot.extraStagesValid = ( !!snapshot.hullShader == !!snapshot.domainShader ) &&
+		    ( !snapshot.geometryShader || snapshot.geometryShader->bytecode.BytecodeLength ) &&
+		    ( !snapshot.hullShader || snapshot.hullShader->bytecode.BytecodeLength ) &&
+		    ( !snapshot.domainShader || snapshot.domainShader->bytecode.BytecodeLength );
 		snapshot.shaders = !snapshot.vertexShaderName.empty() && !snapshot.pixelShaderName.empty();
 		snapshot.format = shadow.VertexFormat();
 		snapshot.usage = snapshot.format;
@@ -6122,6 +6265,8 @@ StateSnapshot_t CShaderAPIDX12::TakeSnapshot()
 	const UtlHashHandle_t existing = m_SnapshotIndex.Find( key );
 	if ( existing != m_SnapshotIndex.InvalidHandle() )
 		return m_SnapshotIndex[existing];
+	if ( !!snapshot.hullShader != !!snapshot.domainShader )
+		Warning( "ShaderAPIDX12: tessellation requires both a hull and a domain shader\n" );
 	// StateSnapshot_t is a signed short. Never reset live handles on a level change,
 	// and never let exhaustion propagate -1 into material vertex-format/mesh creation.
 	if ( m_Snapshots.Count() >= SHRT_MAX )

@@ -1,0 +1,17 @@
+// Clip-space rectangle reduced to a centered region so missing geometry is visible in comparisons.
+// STATIC: "TESSELLATED" "0..1"
+#include "dx12_stage_test.hlsli"
+
+#if TESSELLATED
+StageTestControlPoint main( float3 position : POSITION )
+{
+	StageTestControlPoint output;
+	output.position = position.xy * 0.625f;
+	return output;
+}
+#else
+float4 main( float3 position : POSITION ) : SV_Position
+{
+	return float4( position.xy * 0.625f, 0.5f, 1.0f );
+}
+#endif

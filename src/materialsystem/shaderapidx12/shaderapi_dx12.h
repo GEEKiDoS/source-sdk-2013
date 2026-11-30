@@ -1422,6 +1422,22 @@ private:
 	bool UploadTextureRegion( TextureRecord &texture, int nSubresource, int nFace, int nLevel, int x, int y, int z, int width, int height );
 	CUtlVector<unsigned char> m_TextureRegionScratch;
 
+	struct ExtraShaderDX12
+	{
+		InternedNameDX12 name;
+		VcsStage stage;
+		int staticIndex;
+		ShaderVcsFile *file = nullptr;
+		D3D12_SHADER_BYTECODE bytecode{};
+		uint32_t floatRegisters = 0;
+		uint32_t inputControlPoints = 0;
+	};
+
+	// Material snapshot creation owns this cache; draws only read stable records and VCS payloads.
+	CUtlBlockVector<ExtraShaderDX12> m_ExtraShaders;
+	CUtlVector<ShaderVcsFile *> m_ExtraShaderFiles;
+	const ExtraShaderDX12 *ResolveExtraShader( const char *pName, int nStaticIndex, VcsStage stage );
+
 	struct Snapshot
 	{
 		bool translucent = false, alphaTest = false, depthWrite = true, depthTest = true, shaders = false, colorWrites = true, alphaWrites = true, culling = true, stencil = false, alphaToCoverage = false, separateAlpha = false, srgbWrite = false, fogGammaDisabled = false;
@@ -1437,6 +1453,8 @@ private:
 		VertexFormat_t format = 0, usage = 0;
 		InternedNameDX12 vertexShaderName, pixelShaderName;
 		int staticVertexIndex = 0, staticPixelIndex = 0;
+		const ExtraShaderDX12 *geometryShader = nullptr, *hullShader = nullptr, *domainShader = nullptr;
+		bool extraStagesValid = true;
 		MorphFormat_t morph = 0;
 		uint16_t comparisonSamplerMask = 0, srgbReadMask = 0;
 		FixedFunctionStateDX12 fixed{};

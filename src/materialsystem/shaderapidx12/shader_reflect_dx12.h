@@ -31,6 +31,18 @@ ShaderBytecodeKindDX12 ClassifyShaderBytecodeDX12( const void *pBytes, size_t nB
 // without it the call fails with ERROR_MOD_NOT_FOUND.
 HRESULT ReflectShaderDX12( const void *pBytes, size_t nBytes, ID3D12ShaderReflection **ppReflection );
 
+// Extra graphics stages can read the VS float register bank through b0, space0.
+inline constexpr uint32_t kExtraStageMaxFloatRegistersDX12 = 256;
+
+struct ExtraStageReflectionDX12
+{
+	uint32_t floatRegisters = 0;
+	uint32_t inputControlPoints = 0;
+};
+
+bool ReflectExtraStageDX12( ID3D12ShaderReflection &reflection, const D3D12_SHADER_DESC &desc,
+    ExtraStageReflectionDX12 &stage );
+
 // True when dxcompiler.dll beside the calling module loaded and created its IDxcUtils.
 bool DxilReflectionAvailableDX12();
 

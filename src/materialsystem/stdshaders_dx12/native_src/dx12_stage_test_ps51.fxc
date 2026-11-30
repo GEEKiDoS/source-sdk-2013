@@ -1,0 +1,5 @@
+// Flat test color isolates coverage from interpolation and leaves the map visible outside the overlay.
+float4 main() : SV_Target
+{
+	return float4( 0.0625f, 0.75f, 0.375f, 1.0f );
+}

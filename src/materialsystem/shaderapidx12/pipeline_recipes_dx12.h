@@ -8,8 +8,8 @@
 namespace shaderapidx12
 {
 // Descriptor schema for GetOrCreate (not a dump of a pointer-bearing D3D descriptor).
-// Bump the magic if this schema or the root-signature ABIs change. Shader bytes are
-// interned, so several hundred blend/layout variants do not duplicate a shader.
+// Shader bytes are interned, so several hundred blend/layout variants do not duplicate a shader.
+// Patch recipes have two extra shader IDs following State; older shipped seeds only contain non-patch recipes.
 class CPipelineRecipesDX12
 {
 	using Bytes = std::vector<unsigned char>;
@@ -28,7 +28,13 @@ class CPipelineRecipesDX12
 		D3D12_BLEND_DESC blend;
 		D3D12_DEPTH_STENCIL_DESC depth;
 	};
-	struct Recipe { State state; std::vector<Element> layout; };
+
+	struct Recipe
+	{
+		State state;
+		uint64_t tessStages[2]{};
+		std::vector<Element> layout;
+	};
 	std::map<uint64_t, Bytes> m_Blobs;
 	using Digest = std::array<unsigned char, 16>;
 	std::set<Digest> m_ObservedShaders;
@@ -65,6 +71,14 @@ class CPipelineRecipesDX12
 			Recipe r; State &s = r.state;
 			if ( !fread( &s, sizeof( s ), 1, f ) || s.root > 2 || s.colors > 8 || s.elements > 32 ) return false;
 			for ( auto id : s.stages ) if ( id && !m_Blobs.count( id ) ) return false;
+			if ( s.topology == D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH )
+			{
+				if ( !fread( r.tessStages, sizeof( r.tessStages ), 1, f ) )
+					return false;
+				for ( uint64_t id : r.tessStages )
+					if ( !id || !m_Blobs.count( id ) )
+						return false;
+			}
 			r.layout.resize( s.elements );
 			if ( fread( r.layout.data(), sizeof( Element ), s.elements, f ) != s.elements ) return false;
 			for ( const Element &el : r.layout ) if ( !memchr( el.name, 0, sizeof( el.name ) ) ) return false;
@@ -107,7 +121,10 @@ public:
 				for ( const auto &it : m_Recipes )
 				{
 					const Recipe &r = it.second;
-					ok = ok && fwrite( &r.state, sizeof( State ), 1, f ) && fwrite( r.layout.data(), sizeof( Element ), r.layout.size(), f ) == r.layout.size();
+					ok = ok && fwrite( &r.state, sizeof( State ), 1, f );
+					if ( r.state.topology == D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH )
+						ok = ok && fwrite( r.tessStages, sizeof( r.tessStages ), 1, f );
+					ok = ok && fwrite( r.layout.data(), sizeof( Element ), r.layout.size(), f ) == r.layout.size();
 				}
 				if ( !fclose( f ) && ok ) MoveFileExW( tmp, m_Path, MOVEFILE_REPLACE_EXISTING );
 				DeleteFileW( tmp );
@@ -136,12 +153,16 @@ public:
 			strcpy_s( out.name, el.SemanticName ); r.layout.push_back( out );
 		}
 		unsigned i = 0;
-		for ( auto stage : { d.VS, d.PS, d.GS } )
+		for ( auto stage : { d.VS, d.PS, d.GS, d.HS, d.DS } )
 		{
 			if ( stage.BytecodeLength )
 			{
 				auto *bytes = static_cast<const unsigned char *>( stage.pShaderBytecode );
-				auto id = s.stages[i] = Hash( bytes, stage.BytecodeLength );
+				const auto id = Hash( bytes, stage.BytecodeLength );
+				if ( i < ARRAYSIZE( s.stages ) )
+					s.stages[i] = id;
+				else
+					r.tessStages[i - ARRAYSIZE( s.stages )] = id;
 				if ( !m_Blobs.count( id ) )
 				{
 					if ( stage.BytecodeLength > kBytes - m_Bytes || m_Blobs.size() >= kLimit ) return;
@@ -163,8 +184,18 @@ private:
 	{
 		const State &s = r.state;
 		d.pRootSignature = root;
-		D3D12_SHADER_BYTECODE *stages[] = { &d.VS, &d.PS, &d.GS };
-		for ( unsigned i = 0; i < 3; ++i ) if ( s.stages[i] ) { const Bytes &b = m_Blobs.at( s.stages[i] ); *stages[i] = { b.data(), b.size() }; }
+		const auto restore = [&]( uint64_t id ) -> D3D12_SHADER_BYTECODE
+		{
+			if ( !id )
+				return {};
+			const Bytes &blob = m_Blobs.at( id );
+			return { blob.data(), blob.size() };
+		};
+		d.VS = restore( s.stages[0] );
+		d.PS = restore( s.stages[1] );
+		d.GS = restore( s.stages[2] );
+		d.HS = restore( r.tessStages[0] );
+		d.DS = restore( r.tessStages[1] );
 		for ( size_t i = 0; i < input.size(); ++i ) { const auto &el = input[i]; layout[i] = { el.name, el.index, DXGI_FORMAT( el.format ), el.slot, el.offset, D3D12_INPUT_CLASSIFICATION( el.classification ), el.step }; }
 		d.InputLayout = { layout, UINT( input.size() ) }; d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE( s.topology );
 		d.NumRenderTargets = s.colors; memcpy( d.RTVFormats, s.rt, sizeof( s.rt ) ); d.DSVFormat = s.ds; d.SampleDesc = s.samples; d.SampleMask = UINT_MAX;
