@@ -37,10 +37,11 @@ const CStudioColorMesh *PropColors( const CStudioPacket &draw, const CPreparedSt
 	return &draw.m_pColors[strip.m_ColorMeshID];
 }
 
+template<int Capacity>
 bool DrawNativeRange( const CStudioPacket &draw, const CPreparedStrip &strip, IMaterial &material,
 	const CStudioColorMesh *pColor, int first, int count )
 {
-	CStudioPropInstance instances[kPropRun];
+	CStudioPropInstance instances[Capacity];
 	for ( int i = 0; i < count; ++i )
 	{
 		auto &instance = instances[i];
@@ -90,7 +91,10 @@ void DrawPropGroup( IMatRenderContext &ctx, const CStudioPacket &draw, int submo
 		if ( pMaterial )
 		{
 			const int count = MIN( kPropRun, draw.m_InstanceCount - i );
-			if ( DrawNativeRange( draw, pStrips[firstStrip], *pMaterial, pColors, i, count ) )
+			const bool nativeDrawn = count == 1 ?
+				DrawNativeRange<1>( draw, pStrips[firstStrip], *pMaterial, pColors, i, count ) :
+				DrawNativeRange<kPropRun>( draw, pStrips[firstStrip], *pMaterial, pColors, i, count );
+			if ( nativeDrawn )
 			{
 				i += count;
 				continue;
