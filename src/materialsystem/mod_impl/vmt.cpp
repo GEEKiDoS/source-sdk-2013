@@ -46,18 +46,36 @@ constexpr const char *kMaterialFlags[] = {
 };
 static_assert( ( 1u << ( ARRAYSIZE( kMaterialFlags ) - 1 ) ) == MATERIAL_VAR_IGNORE_ALPHA_MODULATION );
 
+bool HasMountQualifier( const char *path )
+{
+	return path[0] == '/' && path[1] == '/';
+}
+
+const char *MaterialMountContents( const char *path )
+{
+	if ( !HasMountQualifier( path ) )
+		return path;
+	const char *separator = strchr( path + 2, '/' );
+	return separator ? separator + 1 : "";
+}
+
 bool NormalizeMountedPath( const char *name, char *out, int capacity )
 {
 	if ( !name )
 		return false;
+	const char *start = name;
 	while ( *name == '/' || *name == '\\' )
 		++name;
-	if ( !*name || V_strlen( name ) >= capacity || strchr( name, ':' ) )
+	const int prefix = name - start == 2 ? 2 : 0;
+	if ( !*name || V_strlen( name ) >= capacity - prefix || strchr( name, ':' ) )
 		return false;
-	V_strncpy( out, name, capacity );
-	V_FixSlashes( out, '/' );
-	V_strlower( out );
-	return V_RemoveDotSlashes( out, '/' ) && *out;
+	char *contents = out + prefix;
+	V_strncpy( contents, name, capacity - prefix );
+	V_FixSlashes( contents, '/' );
+	V_strlower( contents );
+	if ( prefix )
+		out[0] = out[1] = '/';
+	return V_RemoveDotSlashes( contents, '/' ) && *contents;
 }
 
 // KeyValues invokes the filesystem again for its own #include and #base directives. Bound that
@@ -73,7 +91,7 @@ public:
 	{
 		char path[kMaterialNameLength + 16];
 		if ( ++m_Reads > kMaxIncludeReads || !NormalizeMountedPath( name, path, sizeof( path ) ) ||
-		     V_strncmp( path, "materials/", 10 ) )
+		     V_strncmp( MaterialMountContents( path ), "materials/", 10 ) )
 		{
 			m_Failed = true;
 			return FILESYSTEM_INVALID_HANDLE;
@@ -82,7 +100,8 @@ public:
 		const FileNameHandle_t identity = FindOrAddFileName( path );
 		if ( !m_Files.HasElement( identity ) )
 			m_Files.AddToTail( identity );
-		const FileHandle_t file = CFileSystemPassThru::Open( path, options, "GAME" );
+		const char *pathId = HasMountQualifier( path ) ? nullptr : "GAME";
+		const FileHandle_t file = CFileSystemPassThru::Open( path, options, pathId );
 		m_Failed |= file == FILESYSTEM_INVALID_HANDLE;
 		return file;
 	}
@@ -173,8 +192,8 @@ KeyValues *ResolveVmt( CVmtFilesystem &fs, const char *name, const VmtParent *pa
 	if ( !definition )
 	{
 		char path[kMaterialNameLength + 16];
-		V_snprintf( path, sizeof( path ), "materials/%s.vmt", name );
-		if ( !keys->LoadFromFile( &fs, path, "GAME" ) || fs.Failed() || !*keys->GetName() )
+		const char *pathId = FormatMaterialAssetPath( name, "vmt", path, sizeof( path ) );
+		if ( !keys->LoadFromFile( &fs, path, pathId ) || fs.Failed() || !*keys->GetName() )
 		{
 			keys->deleteThis();
 			return nullptr;
@@ -235,9 +254,18 @@ bool GpuCondition( const char *key, int length, int gpuLevel, bool &enabled )
 }
 } // namespace
 
+const char *FormatMaterialAssetPath( const char *name, const char *extension, char *out, int capacity )
+{
+	const bool qualified = HasMountQualifier( name );
+	V_snprintf( out, capacity, "%s%s.%s", qualified ? "" : "materials/", name, extension );
+	return qualified ? nullptr : "GAME";
+}
+
 bool NormalizeMaterialName( const char *name, char ( &out )[kMaterialNameLength] )
 {
 	if ( !NormalizeMountedPath( name, out, sizeof( out ) ) )
+		return false;
+	if ( HasMountQualifier( out ) && V_strncmp( MaterialMountContents( out ), "materials/", 10 ) )
 		return false;
 	if ( !V_strncmp( out, "materials/", 10 ) )
 		memmove( out, out + 10, V_strlen( out + 10 ) + 1 );

@@ -214,8 +214,8 @@ struct CMaterial::State
 		if ( fileEntry && !definition && !files.IsEmpty() )
 		{
 			char path[kMaterialNameLength + 16];
-			V_snprintf( path, sizeof( path ), "materials/%s.vmt", name );
-			g_pFullFileSystem->NotifyFileUnloaded( path, "GAME" );
+			const char *pathId = FormatMaterialAssetPath( name, "vmt", path, sizeof( path ) );
+			g_pFullFileSystem->NotifyFileUnloaded( path, pathId );
 		}
 		files.RemoveAll();
 	}
@@ -1409,8 +1409,8 @@ bool ReadPreview( const IMaterial &material, CUtlBuffer &data, CVtfReader &reade
 	const char *name =
 	    state.representative && !state.representative->IsError() ? state.representative->GetName() : material.GetName();
 	char path[kMaterialNameLength + 16];
-	V_snprintf( path, sizeof( path ), "materials/%s.vtf", name );
-	return g_pFullFileSystem->ReadFile( path, "GAME", data ) && !reader.Load( data.Base(), data.TellMaxPut() );
+	const char *pathId = FormatMaterialAssetPath( name, "vtf", path, sizeof( path ) );
+	return g_pFullFileSystem->ReadFile( path, pathId, data ) && !reader.Load( data.Base(), data.TellMaxPut() );
 }
 } // namespace
 
