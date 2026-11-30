@@ -6622,29 +6622,23 @@ void ShadowMapDepthFootprint_t::AddQuad( const Vector v[4] )
 	AddTriangle(v[0],v[2],v[3]);
 }
 
-// Shadow caster reuse: a studio model caster is drawn through the engine into the first chart of a frame that needs it
-// while the backend records its batched draws; later charts of the frame add that recording to their batch instead of
-// drawing it again. Only for models whose every capture went entirely into batches (retained casters always do;
-// on the engine path alpha test, flex or dynamic geometry does not); the first frame of a model, and any other, draws
-// through the engine in every chart.
-static ConVar r_shadowmap_caster_reuse( "r_shadowmap_caster_reuse", "1", FCVAR_NONE, "Draw each moving shadow caster through the engine once per frame and depth view kind and reuse its recorded draws in the other charts" );
+// Replay only when this renderable's capture completed in this frame and depth-view kind.
+// A pending or incomplete capture leaves the engine draw intact in subsequent charts.
+static ConVar r_shadowmap_caster_reuse( "r_shadowmap_caster_reuse", "1", FCVAR_NONE,
+	"Reuse completed moving-caster draws in later shadow charts of the same frame and depth-view kind" );
 struct ShadowCasterReuse_t
 {
 	int frame = -1;
 	CUtlHashtable<uint64> captured;
 };
 static ShadowCasterReuse_t s_ShadowCasterReuse;
-// The keys of a caster: the renderable in this depth-view kind (the first-person body draws differently in the
-// viewmodel's), and how it draws. 0 when it is not reusable.
-static uint64 ShadowCasterReuseKeys( IClientRenderable *renderable, const model_t *model, uint64 &signature )
+static uint64 ShadowCasterReuseKey( IClientRenderable *renderable )
 {
 	IClientUnknown *unknown = renderable->GetIClientUnknown();
 	C_BaseEntity *entity = unknown ? unknown->GetBaseEntity() : NULL;
 	C_BaseAnimating *animating = entity ? entity->GetBaseAnimating() : NULL;
 	if ( !animating ) return 0;
 	const uint64 context = ShadowMapsDX12_InViewModelDepthView() ? 1 : 0;
-	struct { uintp model; int skin, body; uint64 context; } drawn = { (uintp)model, animating->GetSkin(), animating->GetBody(), context };
-	signature = MurmurHash64( &drawn, sizeof( drawn ), 0 );
 	return ( uint64( (uintp)renderable ) << 1 ) | context;
 }
 struct ShadowDrawCandidate_t
@@ -6868,19 +6862,18 @@ public:
 					const model_t *model = caster.renderable->GetModel();
 					const bool modelCaster = model && modelinfo->GetModelType( model ) == mod_studio;
 					if ( s.skyClip ) s.lighting->SetShadowCasterSkyClipExempt( modelCaster && caster.skyRegion >= 0 && caster.skyRegion == s.skyRegion );
-					uint64 signature = 0;
 					const uint64 key = modelCaster && s.instanceCasters && r_shadowmap_caster_reuse.GetBool() ?
-						ShadowCasterReuseKeys( caster.renderable, model, signature ) : 0;
+						ShadowCasterReuseKey( caster.renderable ) : 0;
 					ShadowCasterReuse_t &reuse = s_ShadowCasterReuse;
 					if ( reuse.frame != gpGlobals->framecount ) { reuse.frame = gpGlobals->framecount; reuse.captured.RemoveAll(); }
-					const int state = key ? s.lighting->ShadowCasterReplayState( signature ) : 2;
+					const int state = key ? s.lighting->ShadowCasterReplayState( key, gpGlobals->framecount ) : 2;
 					const bool captured = key && reuse.captured.Find( key ) != reuse.captured.InvalidHandle();
 					if ( captured && state == 1 )
 						s.lighting->ReplayShadowCaster( key );
 					else
 					{
 						const bool capture = key && !captured && state != 2;
-						if ( capture ) s.lighting->BeginShadowCasterCapture( key, signature, gpGlobals->framecount );
+						if ( capture ) s.lighting->BeginShadowCasterCapture( key, gpGlobals->framecount );
 						DrawOpaqueRenderable( caster.renderable, modelinfo->IsTranslucentTwoPass(caster.renderable->GetModel()), DEPTH_MODE_SHADOW );
 						if ( capture ) { s.lighting->EndShadowCasterCapture(); reuse.captured.Insert( key ); }
 					}

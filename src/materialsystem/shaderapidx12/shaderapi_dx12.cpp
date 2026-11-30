@@ -1447,8 +1447,6 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	if ( m_PropPrepass.capturing && ( depthPrepass || m_PropPrepass.captureColour ) )
 		CapturePropPrepassDraw( bindings, indices, indexOffset, primitive, firstIndex, indexCount, meshStreams, meshToken, mesh );
 	const bool opaqueCaster = shadowPass && !m_ActiveSnapshot.alphaTest;
-	if ( shadowPass && !m_CasterEmit.active )
-		LearnDepthWriteTemplate();
 	const int nViewFlags = m_RenderingInts[INT_RENDERPARM_DX12_VIEW_FLAGS];
 	const bool cheapAuxiliary = ( nViewFlags & DX12_VIEW_FLAG_REFLECTION ) != 0;
 	// Auxiliary water views deliberately use the original BSP lightmap route.
@@ -1522,8 +1520,14 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		if ( highresMap && !m_ActiveSnapshot.vertexShaderName.empty() )
 			m_bNamedVertexShaderDirty = true;
 	}
-	// Batched-caster emission binds the instanced VS record directly; FlushShadowCasterBatch re-marks it dirty afterwards.
-	if ( m_bNamedVertexShaderDirty && !m_CasterEmit.active )
+	if ( m_CasterEmit.active )
+	{
+		m_hBoundVS = reinterpret_cast<VertexShaderHandle_t>( m_CasterEmit.vertexShader );
+		m_bBoundVertexShaderIsNamed = true;
+		m_BoundNamedCombos[0] = nullptr;
+		m_bNamedVertexShaderDirty = false;
+	}
+	else if ( m_bNamedVertexShaderDirty )
 	{
 		ShaderRecordDX12 *record = ResolveActiveNamedShader( false, m_nVertexShaderIndex );
 		m_hBoundVS = reinterpret_cast<VertexShaderHandle_t>( record );
@@ -3811,330 +3815,6 @@ bool CShaderAPIDX12::ReplayRunDraw( const VertexBindingDX12 ( &bindings )[16], C
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: Opens a shadow-caster batch scope (BatchBegin replay). Resolves the instanced depthwrite VS for every
-//          dynamic index the captured draws can carry (COMPRESSED_VERTS + 2*SKINNING); false when any is unavailable.
-//-----------------------------------------------------------------------------
-bool CShaderAPIDX12::BeginShadowCasterBatch()
-{
-	CasterBatchDX12 &batch = m_CasterBatch;
-	batch.active = false;
-	batch.groupCount = batch.instanceCount = batch.paletteCount = 0;
-	batch.lastSnapshot = static_cast<StateSnapshot_t>( -1 );
-	memset( batch.slots, 0, sizeof( batch.slots ) );
-	for ( int dynamic = 0; dynamic < ARRAYSIZE( batch.instancedVS ); ++dynamic )
-		if ( !( batch.instancedVS[dynamic] = ResolveNamedShader( "depthwrite_instanced_vs51", false, 0, dynamic ) ) )
-			return false;
-	batch.active = true;
-	return true;
-}
-
-//-----------------------------------------------------------------------------
-// Purpose: Defers one eligible caster draw: the exact cModel rows CommitTransforms wrote (cModel[0], or every loaded
-//          bone when skinned), linked onto the group keyed by (mesh, index range, snapshot, VS dynamic index). Inside a
-//          tagged caster the draw is also recorded for replay.
-//-----------------------------------------------------------------------------
-void CShaderAPIDX12::CaptureShadowCaster( uint64 meshToken, const CMeshDX12 *mesh, const VertexBindingDX12 &stream0, CIndexBufferDX12 *indices, int firstIndex, int indexCount )
-{
-	const int vsDynamicIndex = m_nVertexShaderIndex & 3;
-	COMPILE_TIME_ASSERT( kCasterPaletteBones == NUM_MODEL_TRANSFORMS );
-	// The bones a non-batched draw would upload (CommitTransforms); the rest of the palette is never indexed.
-	const int rowFloats = ( vsDynamicIndex & 2 ) ? clamp( MAX( m_nMaxBoneLoaded + 1, m_nMotionBoneRows ), 1, int( kCasterPaletteBones ) ) * 12 : 12;
-	const float *rows = m_VsFloat[VERTEX_SHADER_MODEL];
-	AddShadowCasterInstance( meshToken, mesh, stream0, indices, firstIndex, indexCount, m_hActiveSnapshotId, vsDynamicIndex, rows, rowFloats );
-	if ( !m_TaggedCasters.active )
-		return;
-	TaggedCasterDrawDX12 &draw = m_TaggedCasters.draws[m_TaggedCasters.draws.AddToTail()];
-	draw.meshToken = meshToken;
-	draw.mesh = mesh;
-	draw.stream0 = stream0;
-	draw.indices = indices;
-	draw.firstIndex = firstIndex;
-	draw.indexCount = indexCount;
-	draw.snapshot = m_hActiveSnapshotId;
-	draw.vsDynamicIndex = vsDynamicIndex;
-	draw.rowFirst = static_cast<uint32>( m_TaggedCasters.rows.Count() );
-	draw.rowFloats = static_cast<uint32>( rowFloats );
-	draw.retainedList = 0;
-	m_TaggedCasters.rows.AddMultipleToTail( rowFloats, rows );
-	++m_TaggedCasters.current.count;
-}
-
-//-----------------------------------------------------------------------------
-// Purpose: Links one instance onto the group keyed by (mesh, index range, snapshot, VS dynamic index, sky-clip
-//          exemption, alpha-tested texture and reference). Capacity overflow emits and keeps the scope open.
-//-----------------------------------------------------------------------------
-void CShaderAPIDX12::AddShadowCasterInstance( uint64 meshToken, const CMeshDX12 *mesh, const VertexBindingDX12 &stream0, CIndexBufferDX12 *indices,
-	int firstIndex, int indexCount, StateSnapshot_t snapshot, int vsDynamicIndex, const float *rows, int rowFloats, const CasterAlphaDX12 &alpha )
-{
-	CasterBatchDX12 &batch = m_CasterBatch;
-	if ( batch.instanceCount == kCasterInstances )
-		FlushShadowCasterBatch( false );
-	const bool skyClipExempt = m_pDevice->Lighting().ShadowCasterSkyClipExempt();
-	uint32_t alphaRefBits;
-	memcpy( &alphaRefBits, &alpha.alphaRef, sizeof( alphaRefBits ) );
-	const uint32_t hash = Mix32HashFunctor()( static_cast<uint32_t>( meshToken >> 4 ) ^ static_cast<uint32_t>( firstIndex ) * 0x9E3779B1u ^ static_cast<uint32_t>( indexCount ) * 0x85EBCA6Bu ^
-		( static_cast<uint32_t>( snapshot ) << 1 ) ^ static_cast<uint32_t>( vsDynamicIndex ) ^ ( skyClipExempt ? 0xD1B54A35u : 0u ) ^
-		static_cast<uint32_t>( alpha.texture ) * 0xC2B2AE35u ^ alphaRefBits );
-	CasterGroupDX12 *group = nullptr;
-	for ( ;; )
-	{
-		uint32_t slot = hash & ( kCasterGroupSlots - 1 );
-		for ( ; batch.slots[slot]; slot = ( slot + 1 ) & ( kCasterGroupSlots - 1 ) )
-		{
-			CasterGroupDX12 &candidate = batch.groups[batch.slots[slot] - 1];
-			if ( candidate.meshToken == meshToken && candidate.firstIndex == firstIndex && candidate.indexCount == indexCount && candidate.snapshot == snapshot && candidate.vsDynamicIndex == vsDynamicIndex && candidate.skyClipExempt == skyClipExempt &&
-				candidate.alphaTemplate == alpha.alphaTemplate && candidate.alphaTexture == alpha.texture && candidate.alphaRef == alpha.alphaRef )
-			{
-				group = &candidate;
-				break;
-			}
-		}
-		if ( group )
-			break;
-		if ( batch.groupCount == kCasterGroups )
-		{
-			// Emits and clears the table; the probe repeats on the empty table.
-			FlushShadowCasterBatch( false );
-			continue;
-		}
-		group = &batch.groups[batch.groupCount];
-		batch.slots[slot] = static_cast<uint16_t>( ++batch.groupCount );
-		group->meshToken = meshToken;
-		group->firstIndex = firstIndex;
-		group->indexCount = indexCount;
-		group->snapshot = snapshot;
-		group->vsDynamicIndex = vsDynamicIndex;
-		group->skyClipExempt = skyClipExempt;
-		group->alphaTemplate = alpha.alphaTemplate;
-		group->alphaTexture = alpha.texture;
-		group->alphaRef = alpha.alphaRef;
-		group->mesh = mesh;
-		group->vertices = stream0.buffer;
-		group->indices = indices;
-		group->byteOffset = stream0.byteOffset;
-		group->firstVertex = stream0.firstVertex;
-		group->vertexCount = stream0.vertexCount;
-		group->format = stream0.format;
-		group->head = group->tail = 0xFFFF;
-		group->count = 0;
-		break;
-	}
-	const uint16_t instance = static_cast<uint16_t>( batch.instanceCount++ );
-	if ( vsDynamicIndex & 2 )
-	{
-		if ( batch.palettes.Count() < int( ( batch.paletteCount + 1 ) * kCasterPaletteFloats ) )
-			batch.palettes.SetCount( ( batch.paletteCount + 1 ) * kCasterPaletteFloats );
-		memcpy( &batch.palettes[batch.paletteCount * kCasterPaletteFloats], rows, MIN( rowFloats, int( kCasterPaletteFloats ) ) * sizeof( float ) );
-		batch.palette[instance] = static_cast<uint16_t>( batch.paletteCount++ );
-	}
-	else
-		memcpy( batch.rows[instance], rows, sizeof( batch.rows[instance] ) );
-	batch.next[instance] = 0xFFFF;
-	if ( group->tail == 0xFFFF )
-		group->head = instance;
-	else
-		batch.next[group->tail] = instance;
-	group->tail = instance;
-	++group->count;
-}
-
-//-----------------------------------------------------------------------------
-// Purpose: Shadow caster reuse (BeginShadowCasterCapture packet). The first capture of a new frame drops the
-//          recordings of the previous one.
-//-----------------------------------------------------------------------------
-void CShaderAPIDX12::BeginTaggedCaster( uint64 key, int frame )
-{
-	TaggedCasterStateDX12 &tagged = m_TaggedCasters;
-	if ( tagged.frame != frame )
-	{
-		tagged.frame = frame;
-		tagged.casters.RemoveAll();
-		tagged.draws.RemoveAll();
-		tagged.rows.RemoveAll();
-	}
-	tagged.active = true;
-	tagged.key = key;
-	tagged.current = TaggedCasterDX12();
-	tagged.current.first = static_cast<uint32>( tagged.draws.Count() );
-}
-
-bool CShaderAPIDX12::EndTaggedCaster()
-{
-	TaggedCasterStateDX12 &tagged = m_TaggedCasters;
-	if ( !tagged.active )
-		return false;
-	tagged.active = false;
-	tagged.casters[tagged.casters.Insert( tagged.key )] = tagged.current;
-	return tagged.current.complete;
-}
-
-//-----------------------------------------------------------------------------
-// Purpose: Adds a caster recorded earlier this frame to the open batch of the current chart, as the engine draw would
-//          have: same meshes, ranges, snapshots and rows; the sky-clip exemption is the current one.
-//-----------------------------------------------------------------------------
-void CShaderAPIDX12::ReplayTaggedCaster( uint64 key )
-{
-	TaggedCasterStateDX12 &tagged = m_TaggedCasters;
-	const UtlHashHandle_t handle = tagged.casters.Find( key );
-	if ( handle == tagged.casters.InvalidHandle() || !tagged.casters[handle].complete || !m_CasterBatch.active )
-	{
-		++m_DrawStats.casterReplayMisses;
-		return;
-	}
-	const TaggedCasterDX12 caster = tagged.casters[handle];
-	for ( uint32 i = 0; i < caster.count; ++i )
-	{
-		const TaggedCasterDrawDX12 &draw = tagged.draws[caster.first + i];
-		if ( draw.retainedList )
-			DrawRetainedCaster( draw.retainedList, &tagged.rows[draw.rowFirst], draw.rowFloats / 12 );
-		else
-			AddShadowCasterInstance( draw.meshToken, draw.mesh, draw.stream0, draw.indices, draw.firstIndex, draw.indexCount, draw.snapshot,
-				draw.vsDynamicIndex, &tagged.rows[draw.rowFirst], int( draw.rowFloats ) );
-	}
-	m_DrawStats.casterReplays += caster.count;
-}
-
-static ConVar r_dx12_caster_runs( "r_dx12_caster_runs", "1", FCVAR_NONE,
-	"Batched shadow casters that resolve to the same pipeline and bindings are emitted back to back, the first resolved in full and the others with only their geometry and instance transforms. 0: every group resolved in full." );
-
-//-----------------------------------------------------------------------------
-// Purpose: Emits every captured group as one instanced draw: one transient upload each of the group-contiguous rigid
-//          rows and skinned palettes, bound as the VS space-7 root SRV, then per run of groups (CasterRunKeyLess) an
-//          ordinary DrawBuffers for the first with its snapshot re-activated, the instanced VS record bound and the
-//          m_CasterEmit override supplying instance count + rows, and ContinueCasterRun for the rest. Caller-visible
-//          shader state is restored afterwards. close=false keeps the scope open (capacity overflow inside capture).
-//-----------------------------------------------------------------------------
-void CShaderAPIDX12::FlushShadowCasterBatch( bool close )
-{
-	CasterBatchDX12 &batch = m_CasterBatch;
-	if ( batch.instanceCount )
-	{
-		uint32_t rigid = 0, skinned = 0;
-		if ( batch.paletteStaging.Count() < int( batch.paletteCount * kCasterPaletteFloats ) )
-			batch.paletteStaging.SetCount( batch.paletteCount * kCasterPaletteFloats );
-		for ( uint32_t g = 0; g < batch.groupCount; ++g )
-		{
-			CasterGroupDX12 &group = batch.groups[g];
-			if ( group.vsDynamicIndex & 2 )
-			{
-				group.first = skinned;
-				for ( uint16_t i = group.head; i != 0xFFFF; i = batch.next[i] )
-					memcpy( &batch.paletteStaging[skinned++ * kCasterPaletteFloats], &batch.palettes[batch.palette[i] * kCasterPaletteFloats], kCasterPaletteFloats * sizeof( float ) );
-			}
-			else
-			{
-				group.first = rigid;
-				for ( uint16_t i = group.head; i != 0xFFFF; i = batch.next[i] )
-					memcpy( batch.staging[rigid++], batch.rows[i], sizeof( batch.rows[i] ) );
-			}
-		}
-		const size_t rigidBytes = static_cast<size_t>( rigid ) * sizeof( batch.staging[0] );
-		const size_t paletteBytes = kCasterPaletteFloats * sizeof( float ), skinnedBytes = static_cast<size_t>( skinned ) * paletteBytes;
-		D3D12_GPU_VIRTUAL_ADDRESS rigidBase = 0, skinnedBase = 0;
-		if ( ( rigid && !m_Pipeline.UploadTransient( batch.staging, rigidBytes, rigidBytes, D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT, m_pDevice->NextFenceValue(), rigidBase ) ) ||
-			( skinned && !m_Pipeline.UploadTransient( batch.paletteStaging.Base(), skinnedBytes, skinnedBytes, D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT, m_pDevice->NextFenceValue(), skinnedBase ) ) )
-		{
-			m_pDevice->Lighting().FailRecording( SHADOWMAP_ERR_RESIDENCY );
-		}
-		else
-		{
-			const StateSnapshot_t savedSnapshot = m_hActiveSnapshotId;
-			const VertexShaderHandle_t savedVS = m_hBoundVS;
-			const bool savedNamed = m_bBoundVertexShaderIsNamed;
-			NamedShaderComboDX12 *const savedCombo = m_BoundNamedCombos[0];
-			const int savedVertexIndex = m_nVertexShaderIndex, savedPixelIndex = m_nPixelShaderIndex;
-			const ShaderAPITextureHandle_t savedTexture = m_BoundTextures[0];
-			bool alphaBound = false;
-			const bool savedSkyClipExempt = m_pDevice->Lighting().ShadowCasterSkyClipExempt();
-			m_CasterEmit.active = true;
-			VertexBindingDX12 streams[16];
-			// Groups that resolve to the same pipeline and bindings are emitted back to back (depth-only output does not
-			// depend on draw order): the first of a run goes through DrawBuffers, the others only move the instance
-			// transforms and the geometry.
-			uint16_t order[kCasterGroups];
-			for ( uint32_t g = 0; g < batch.groupCount; ++g )
-				order[g] = static_cast<uint16_t>( g );
-			std::sort( order, order + batch.groupCount, [&]( uint16_t a, uint16_t b ) { return CasterRunKeyLess( batch.groups[a], batch.groups[b] ); } );
-			const CasterGroupDX12 *runFirst = nullptr;
-			for ( uint32_t i = 0; i < batch.groupCount; ++i )
-			{
-				const CasterGroupDX12 &group = batch.groups[order[i]];
-				m_CasterEmit.instances = group.count;
-				m_CasterEmit.transforms = ( group.vsDynamicIndex & 2 ) ? skinnedBase + static_cast<D3D12_GPU_VIRTUAL_ADDRESS>( group.first ) * paletteBytes :
-					rigidBase + static_cast<D3D12_GPU_VIRTUAL_ADDRESS>( group.first ) * sizeof( batch.staging[0] );
-				streams[0] = { group.vertices, group.byteOffset, group.firstVertex, group.vertexCount, 1, group.format };
-				if ( runFirst && r_dx12_caster_runs.GetBool() && !CasterRunKeyLess( *runFirst, group ) && ContinueCasterRun( streams, group ) )
-				{
-					++m_DrawStats.casterInstancedDraws;
-					++m_DrawStats.casterRunDraws;
-					continue;
-				}
-				runFirst = nullptr;
-				m_CasterEmit.runReady = false;
-				m_pDevice->Lighting().SetShadowCasterSkyClipExemptForDraw( group.skyClipExempt );
-				BeginPass( group.snapshot );
-				// An alpha-tested retained strip whose template or texture is gone is not drawn.
-				if ( group.alphaTemplate >= 0 )
-				{
-					alphaBound = true;
-					if ( !ApplyRetainedAlphaState( group ) )
-						continue;
-				}
-				m_nVertexShaderIndex = group.vsDynamicIndex;
-				m_hBoundVS = reinterpret_cast<VertexShaderHandle_t>( batch.instancedVS[group.vsDynamicIndex] );
-				m_bBoundVertexShaderIsNamed = true;
-				m_BoundNamedCombos[0] = nullptr;
-				m_bNamedVertexShaderDirty = false;
-				DrawBuffers( streams, group.indices, 0, MATERIAL_TRIANGLES, group.firstIndex, group.indexCount, true, group.meshToken, group.mesh );
-				if ( m_CasterEmit.runReady )
-					runFirst = &group;
-				++m_DrawStats.casterInstancedDraws;
-			}
-			m_CasterEmit = {};
-			if ( savedSnapshot >= 0 )
-				BeginPass( savedSnapshot );
-			m_hBoundVS = savedVS;
-			m_bBoundVertexShaderIsNamed = savedNamed;
-			m_BoundNamedCombos[0] = savedCombo;
-			m_nVertexShaderIndex = savedVertexIndex;
-			if ( alphaBound )
-			{
-				m_nPixelShaderIndex = savedPixelIndex;
-				BindTexture( SHADER_SAMPLER0, savedTexture );
-				m_bNamedPixelShaderDirty = true;
-			}
-			// The next ordinary draw re-resolves its named VS (same post-condition the Pass packet establishes).
-			m_bNamedVertexShaderDirty = true;
-			m_pDevice->Lighting().SetShadowCasterSkyClipExemptForDraw( savedSkyClipExempt );
-		}
-	}
-	batch.groupCount = batch.instanceCount = batch.paletteCount = 0;
-	batch.lastSnapshot = static_cast<StateSnapshot_t>( -1 );
-	memset( batch.slots, 0, sizeof( batch.slots ) );
-	if ( close )
-		batch.active = false;
-}
-
-//-----------------------------------------------------------------------------
-// Purpose: Orders caster groups so that the ones DrawBuffers resolves identically are adjacent: the snapshot, VS
-//          variant and vertex layout fix the pipeline; the sky-clip exemption and alpha texture/reference the bindings.
-//          Equal under this order: the same pipeline and bindings, only geometry and transforms differ.
-//-----------------------------------------------------------------------------
-bool CShaderAPIDX12::CasterRunKeyLess( const CasterGroupDX12 &a, const CasterGroupDX12 &b )
-{
-	if ( a.snapshot != b.snapshot ) return a.snapshot < b.snapshot;
-	if ( a.vsDynamicIndex != b.vsDynamicIndex ) return a.vsDynamicIndex < b.vsDynamicIndex;
-	if ( a.format != b.format ) return a.format < b.format;
-	if ( a.skyClipExempt != b.skyClipExempt ) return b.skyClipExempt;
-	if ( a.alphaTemplate != b.alphaTemplate ) return a.alphaTemplate < b.alphaTemplate;
-	if ( a.alphaTexture != b.alphaTexture ) return a.alphaTexture < b.alphaTexture;
-	uint32_t ra, rb;
-	memcpy( &ra, &a.alphaRef, sizeof( ra ) );
-	memcpy( &rb, &b.alphaRef, sizeof( rb ) );
-	return ra < rb;
-}
-
-//-----------------------------------------------------------------------------
 // Purpose: Emits a group of the current run from what its first group's DrawBuffers resolved (m_CasterEmit.run and
 //          the last bindings packet). False, with nothing recorded, when the group needs the full path.
 //-----------------------------------------------------------------------------
@@ -4764,8 +4444,8 @@ void CShaderAPIDX12::ResetNativeState()
 	m_hBoundPS = PIXEL_SHADER_HANDLE_INVALID;
 	m_BoundNamedCombos[0] = m_BoundNamedCombos[1] = nullptr;
 	m_hActiveSnapshotId = static_cast<StateSnapshot_t>( -1 );
-	m_CasterBatch.active = false;
-	m_CasterBatch.groupCount = m_CasterBatch.instanceCount = 0;
+	ClearCasterBatch();
+	ClearTaggedCasters();
 	m_CasterEmit = {};
 	m_bSkyboxPass = false;
 	m_bDepthPrepass = false;
@@ -5773,6 +5453,7 @@ void CShaderAPIDX12::ClearColor4ub( unsigned char r, unsigned char g, unsigned c
 void CShaderAPIDX12::ShutdownDeviceResources()
 {
 	SetShaderPrecacheAccepting( false );
+	ClearStudioCasters();
 	InvalidatePropPrepass();
 	// Ends the generation thread: a running thread keeps this module loaded (the CRT pins it), and the statics would
 	// then be destroyed at process exit, after dxcompiler.dll is gone.
@@ -5825,6 +5506,7 @@ bool CShaderAPIDX12::InitializeDeviceResources( CShaderDeviceDX12 *pDevice )
 {
 	ShutdownDeviceResources();
 	SetDevice( pDevice );
+	InitializeCasterStorage();
 	SetShaderUtil( g_pShaderDeviceMgrDX12 ? g_pShaderDeviceMgrDX12->HostShaderUtil() : nullptr );
 	ConVarRef pixelFog( "r_pixelfog", true );
 	m_pPixelFogConVar = pixelFog.IsValid() ? static_cast<ConVar *>( pixelFog.GetLinkedConVar() ) : nullptr;
@@ -6571,12 +6253,6 @@ void CShaderAPIDX12::EndFrame()
 				Msg( "ShaderAPIDX12 prop replay instanced/frame: draws %.1f instances %.1f\n", m_DrawStats.prepassPropInstancedDraws / n, m_DrawStats.prepassPropInstances / n );
 			if ( m_DrawStats.casterReplays || m_DrawStats.casterReplayMisses )
 				Msg( "ShaderAPIDX12 shadow caster reuse/frame: replayed draws %.1f misses %.2f\n", m_DrawStats.casterReplays / n, m_DrawStats.casterReplayMisses / n );
-			if ( m_Retained.drawn || m_Retained.misses )
-			{
-				Msg( "ShaderAPIDX12 retained shadow casters/frame: strips %.1f triangles %.0f misses %.2f | lists %d templates 0x%x\n", m_Retained.drawn / n,
-					m_Retained.triangles / n, m_Retained.misses / n, m_Retained.lists.Count(), RetainedCasterTemplates() );
-				m_Retained.drawn = m_Retained.triangles = m_Retained.misses = 0;
-			}
 			if ( m_DrawStats.prepassPropLodDraws )
 				Msg( "ShaderAPIDX12 prop LOD/frame: draws %.1f triangles %.0f -> %.0f\n", m_DrawStats.prepassPropLodDraws / n,
 				    m_DrawStats.prepassPropLodTriangles[0] / n, m_DrawStats.prepassPropLodTriangles[1] / n );
