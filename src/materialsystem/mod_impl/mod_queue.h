@@ -163,9 +163,10 @@ void ReleaseContextRenderData( CMatRenderContext &context );
 // Package 1 applies policy at the boundary; package 7 owns context hand-off. Drain finishes the old job
 // and producer prefix, and hands the device to the caller without discarding the producer mirror.
 // This is not SDK ExecuteQueued, which doesn't promise a drain.
-void BeginQueuedFrame( MaterialThreadMode_t mode, int serviceThread );
+void BeginQueuedFrame( MaterialThreadMode_t mode, int serviceThread, float frameTime );
 void SealQueuedFrame();
 void DrainQueuedPrefix();
+void FinishQueuedTransaction(); // Import immediate changes before restoring the producer TLS selection.
 void ShutdownQueue();
 IMatRenderContext *CreateQueuedContext(); // Returns an added reference to a new context.
 bool IsRenderOwner();
@@ -178,4 +179,5 @@ void QueueStaticPrimitive( IMesh *mesh, MaterialPrimitiveType_t primitive );
 void QueueFlush();
 // The texture package executes these tags directly on the immediate LUT bank, even on a main-thread prefix drain.
 void ReplayColorCorrectionPacket( const PacketHeader &header );
+void ReplayLightmapPacket( const PacketHeader &header );
 } // namespace materialsystem_mod

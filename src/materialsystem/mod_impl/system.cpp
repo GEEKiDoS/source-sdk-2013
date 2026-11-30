@@ -939,6 +939,8 @@ void EndMaterialTransaction()
 	Assert( s_TransactionDepth > 0 );
 	if ( --s_TransactionDepth != 0 )
 		return;
+	if ( ThreadInMainThread() && s_SavedMode == MATERIAL_QUEUED_THREADED )
+		FinishQueuedTransaction();
 	if ( s_ChangedContext )
 	{
 		if ( IMatRenderContext *previous = SetThreadContext( s_SavedContext ) )
@@ -1047,7 +1049,7 @@ void CMaterialSystem::BeginFrame( float frameTime )
 	s_InFrame = true;
 	if ( queued )
 	{
-		BeginQueuedFrame( s_ActualMode, s_ServiceThread );
+		BeginQueuedFrame( s_ActualMode, s_ServiceThread, frameTime );
 		void *payload = AppendPacket( ProducerFrame(), PacketTag::BeginFrame, sizeof( packet::Float ) );
 		new ( payload ) packet::Float{ frameTime };
 	}
@@ -1086,13 +1088,12 @@ void CMaterialSystem::SwapBuffers()
 		ReplayPresent();
 		return;
 	}
-	if ( s_InFrame )
+	QueuePresent();
+	if ( !s_InFrame )
 	{
-		QueuePresent();
-		return;
+		// Loading-screen presents must not wait for the first game frame.
+		CMaterialTransaction transaction;
 	}
-	CMaterialTransaction transaction;
-	ReplayPresent();
 }
 
 void CMaterialSystem::ClearBuffers( bool color, bool depth, bool stencil )
@@ -1492,7 +1493,7 @@ void ShutdownContexts() {}
 
 #if defined( STAGE4_MISSING_QUEUE )
 
-void BeginQueuedFrame( MaterialThreadMode_t, int )
+void BeginQueuedFrame( MaterialThreadMode_t, int, float )
 {
 	MissingPackage( "BeginQueuedFrame" );
 }
@@ -1530,6 +1531,11 @@ void RetainPacketTexture( CFrameSlot &, ITexture * )
 void DrainQueuedPrefix()
 {
 	MissingPackage( "DrainQueuedPrefix" );
+}
+
+void FinishQueuedTransaction()
+{
+	MissingPackage( "FinishQueuedTransaction" );
 }
 
 void QueuePresent()
