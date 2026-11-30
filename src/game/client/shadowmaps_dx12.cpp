@@ -4702,7 +4702,7 @@ void ShadowMapsDX12_LevelShutdown()
 	// CPU queues drain at the early CHLClient boundary; backend leases/fences
 	// separately retire destroyed GPU storage (also safe for resource reset).
 	if ( g_Lighting && g_MapGeneration ) g_Lighting->UnloadMap(g_MapGeneration);
-	// Caster reuse signatures name this level's model pointers.
+	// Caster replay keys name renderables that will be recycled at level teardown.
 	if ( g_Lighting ) g_Lighting->ResetShadowCasterReplay();
 	g_MapGeneration=0; ShadowMapsDX12_InvalidateStatic(); g_Error[0]='\0'; ResetMapState();
 	g_MapName[0]='\0'; g_DeviceResetPending=false; g_DeviceRestoreComplete=false;

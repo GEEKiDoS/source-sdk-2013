@@ -4444,8 +4444,7 @@ void CShaderAPIDX12::ResetNativeState()
 	m_hBoundPS = PIXEL_SHADER_HANDLE_INVALID;
 	m_BoundNamedCombos[0] = m_BoundNamedCombos[1] = nullptr;
 	m_hActiveSnapshotId = static_cast<StateSnapshot_t>( -1 );
-	ClearCasterBatch();
-	ClearTaggedCasters();
+	ClearStudioCasters();
 	m_CasterEmit = {};
 	m_bSkyboxPass = false;
 	m_bDepthPrepass = false;
