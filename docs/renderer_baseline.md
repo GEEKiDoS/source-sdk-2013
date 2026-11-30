@@ -148,3 +148,41 @@ Frame and GPU time repeated within 3% at each setting. Render-candidate CPU did 
 a different queue-dependent worker. Keep those values as diagnostic data; do not use them as a render-thread
 regression threshold without identifying the thread by stack. All measured thread IDs and times are in
 each run's `profile.json`. Both image manifests and all six timing manifests agree on the loaded binary hashes.
+
+## Recording-thread allocation counter
+
+With `sv_cheats 1` on a local replay, set `mat_dx12_alloc_count 1` to count SDK tier0 `Alloc`/`Realloc`
+requests from shader API `BeginFrame` to device `Present` on the DX12 recording owner. That is the
+material-queue worker when queued, or the main thread in immediate mode. A nested allocator call is not a
+second request. The counter excludes allocations that bypass tier0 (including direct CRT/Win32 heap
+calls) and work on other threads. It counts frame-wide requests, not just requests made during draws.
+
+The native allocator keeps its state and all other vtable entries. Only the opt-in counter interposes
+the four allocation entries of the recognized SDK 2013 MP x64 ABI. Changes apply at the next recording
+frame boundary. When disabled (the default), the native vtable is used, with no per-allocation interception.
+The first opt-in holds an extra loader reference until renderer shutdown so restoring the vtable
+does not invalidate an in-flight wrapper call.
+
+`mat_dx12_alloc_stats [frames]` requests min/average/max over the last 120 recorded frames by default
+(up to 1024). It reports on the recording owner at the next Present and lists the top five modules by
+sampled immediate return address (every 64 requests, up to 32 samples per frame). A module is not a full
+allocation stack. With `-dx12stats`, each periodic report also includes a `render alloc/frame` line.
+`profile_demo.py --alloc-count` aggregates the interior reports and uses their recording thread ID
+instead of the queue-toggle estimate for CPU timing.
+
+```bash
+export L4D2_JOB_ROOT=C:/l4d2_scratch/Rewrite/AllocCounter
+py -3.12 -B C:/l4d2_work/tools/gpurun.py --quiet-cpu --deploy C:/l4d2_wt/AllocCounter -- \
+  py -3.12 -B scripts/rewrite/profile_demo.py --alloc-count alloc4_baseline 4 -- \
+    -stockmaterialsystem -stockstudiorender
+```
+
+At four resident lights with stock materialsystem/studiorender and `mat_queue_mode -1`, the timed window
+recorded **343.45 requests/frame** (131 min, 1,045 max; 51,517 requests over 150 interior frames).
+The recording owner was TID 15128, distinct from main TID 16680. The explicit recent-frame report
+sampled 685 requests in `shaderapidx12.dll` and 3 in `studiorender.dll`.
+
+The `mat_queue_mode 0` check counted on main TID 17284 (1,351.94 requests/frame). It includes
+main-thread work that the queued run excludes, so it is not a like-for-like allocation target.
+Both runs confirmed the disabled report and exited cleanly, including a quit after re-enabling
+the counter in immediate mode. Raw results: `alloc4_baseline/` and `alloc4_mode0_lifetime/`.
