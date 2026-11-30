@@ -1401,7 +1401,7 @@ static bool InstallHooks(HMODULE stockMaterial)
     { RemoveHooks(); V_strncpy(g.compatibility, "High-resolution lightmaps: atomic entry-hook activation failed", sizeof(g.compatibility)); return false; }
     return true;
 }
-extern "C" __declspec(dllexport) bool HlightBridge_EarlyInstall(HMODULE stockMaterial)
+extern "C" __declspec(dllexport) bool HlightBridge_EarlyInstall_002(HMODULE stockMaterial)
 {
     g.installed = InstallHooks(stockMaterial);
     return g.installed;
