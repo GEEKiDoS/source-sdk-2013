@@ -204,6 +204,8 @@ template<typename T> void SubmitCommand( const T &data )
 		data.Replay( *ctx );
 }
 
+// The SDK color cache protects the non-refcounted mesh through its ordered draw/unlock boundary.
+// Only the per-group descriptors and lightmap references need to be retained here.
 void CopyColors( const CPreparedList &list, CStudioColorMesh *pOut, const ColorMeshInfo_t *pSource )
 {
 	const auto &model = *list.m_pModel;
