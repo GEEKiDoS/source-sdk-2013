@@ -63,6 +63,7 @@ struct PropLodFrameDX12
 };
 // Recording owner accumulates the frame; the console command only reads published counts.
 PropLodFrameDX12 s_PropLodFrame[2];
+float s_PropLodError[2]; // recording-owner settings, fixed until the next frame
 std::atomic<uint64> s_PropLodReport[2];
 
 CON_COMMAND( r_dx12_prop_lod_report, "Reports native static-prop triangles before and after generated LOD." )
@@ -333,6 +334,11 @@ const CShaderAPIDX12::PropLodDX12 *CShaderAPIDX12::FindPropLod( const CMeshDX12 
 	return found != m_PropLods->entries.end() && found->second->ready ? found->second.get() : nullptr;
 }
 
+float NativePropLodError( bool alphaTested )
+{
+	return s_PropLodError[alphaTested];
+}
+
 void RecordNativePropLod( bool depth, unsigned authored, unsigned drawn )
 {
 	auto &pass = s_PropLodFrame[depth ? 0 : 1];
@@ -343,6 +349,8 @@ void RecordNativePropLod( bool depth, unsigned authored, unsigned drawn )
 // Publish before either pass records, so both see the same index levels for the entire frame.
 void CShaderAPIDX12::PublishPropLods()
 {
+	s_PropLodError[0] = r_dx12_prop_autolod.GetFloat();
+	s_PropLodError[1] = r_dx12_prop_autolod_alphatest.GetBool() ? s_PropLodError[0] : 0.f;
 	for ( int pass = 0; pass < 2; ++pass )
 	{
 		auto &frame = s_PropLodFrame[pass];
