@@ -41,6 +41,7 @@ void RecomputeMaterialSnapshots();
 void ReloadMaterialFiles( IFileList &files );
 void RebindMaterialProxies();
 void AssignMaterialEnumerationIDs();
+bool MaterialHasReferences( IMaterial &material );
 void ReplayMaterialVarDelta( const packet::MaterialVarDelta &delta );
 void SetMaterialReplayActive( bool active );
 void SetMaterialVarLocalCubemap( IMaterialVar &var );
@@ -121,6 +122,7 @@ IColorCorrectionSystem &ColorCorrectionInterface();
 void ShutdownLightmaps();
 void ReleaseLightmapPages();
 void RestoreLightmapPages();
+void FlushLightmapPage( int page ); // Recording owner only, before sampling; metadata queries don't flush.
 void SetLightmapFiltering( bool enabled );
 LightmapAtlasView BorrowLightmapAtlas();
 StandardTextureView ResolveLightmapTexture( StandardTextureId_t id, int page );
