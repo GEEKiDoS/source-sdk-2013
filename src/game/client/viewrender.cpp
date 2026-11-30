@@ -5172,11 +5172,6 @@ static void DrawOpaqueRenderables_DrawBrushModels( CClientRenderablesList::CEntr
 	}
 }
 
-// Set while the main view's opaque depth prepass submits its entities (not the contact-depth replay).
-static bool s_bOpaqueDepthPrepass = false;
-// Set while the main view submits its opaque entities for colour after that prepass.
-static bool s_bOpaqueColourPass = false;
-
 static void DrawOpaqueRenderables_DrawStaticProps( CClientRenderablesList::CEntry *pEntitiesBegin, CClientRenderablesList::CEntry *pEntitiesEnd, ERenderDepthMode DepthMode, bool bContactDepthReplay = false )
 {
 	if ( pEntitiesEnd == pEntitiesBegin )
@@ -5190,11 +5185,6 @@ static void DrawOpaqueRenderables_DrawStaticProps( CClientRenderablesList::CEntr
 	IClientRenderable *pStatics[ MAX_STATICS_PER_BATCH ];
 	
 	int numScheduled = 0, numAvailable = MAX_STATICS_PER_BATCH;
-	// Props whose draws the renderer replays itself: the prepass (r_dx12_prop_prepass_replay) and the colour pass after
-	// it (r_dx12_prop_color_replay).
-	const bool bPropColour = s_bOpaqueColourPass && !bContactDepthReplay;
-	IShaderAPIDX12ScreenSpace *pPropReplay = ( s_bOpaqueDepthPrepass || bPropColour ) && DepthMode == DEPTH_MODE_NORMAL ? ScreenSpaceDX12_DepthPrepass() : nullptr;
-	CUtlVectorFixedGrowable< DX12PropReplaySlot, 1024 > replaySlots;
 	CMatRenderContextPtr pRenderContext( materials );
 
 	for( CClientRenderablesList::CEntry *itEntity = pEntitiesBegin; itEntity < pEntitiesEnd; ++ itEntity )
@@ -5222,25 +5212,6 @@ static void DrawOpaqueRenderables_DrawStaticProps( CClientRenderablesList::CEntr
 			ShadowMapsDX12_PrepareStaticPropReceiver( itEntity->m_pRenderable );
 		if ( DepthMode == DEPTH_MODE_NORMAL && ShadowMapsDX12_PropCulled( itEntity->m_pRenderable, pRenderContext ) )
 			continue;
-		if ( pPropReplay )
-		{
-			DX12PropReplaySlot slot = { 0, 0.0f };
-			uint32 epoch = 0;
-			IClientRenderable *pProp = itEntity->m_pRenderable;
-			const PropPrepassRoute_t route = ShadowMapsDX12_PropPrepassRoute( pProp, pRenderContext, bPropColour, slot, epoch );
-			if ( route == PROP_PREPASS_REPLAY )
-			{
-				replaySlots.AddToTail( slot );
-				continue;
-			}
-			if ( route != PROP_PREPASS_ENGINE )
-			{
-				pPropReplay->PrepassPropCapture( slot.slot, epoch, true, route == PROP_PREPASS_VERIFY );
-				staticpropmgr->DrawStaticProps( &pProp, 1, DepthMode, false );
-				pPropReplay->PrepassPropCapture( slot.slot, epoch, false, route == PROP_PREPASS_VERIFY );
-				continue;
-			}
-		}
 		pStatics[ numScheduled ++ ] = itEntity->m_pRenderable;
 		if ( -- numAvailable > 0 )
 			continue; // place a hint for compiler to predict more common case in the loop
@@ -5252,8 +5223,6 @@ static void DrawOpaqueRenderables_DrawStaticProps( CClientRenderablesList::CEntr
 	
 	if ( numScheduled )
 		staticpropmgr->DrawStaticProps( pStatics, numScheduled, DepthMode, vcollide_wireframe.GetBool() );
-	if ( replaySlots.Count() )
-		pPropReplay->PrepassPropReplay( replaySlots.Base(), replaySlots.Count() );
 }
 
 static void DrawOpaqueRenderables_Range( CClientRenderablesList::CEntry *pEntitiesBegin, CClientRenderablesList::CEntry *pEntitiesEnd, ERenderDepthMode DepthMode, bool bSkipNPCs = false )
@@ -6841,11 +6810,7 @@ public:
 			s.lighting->DrainShadowQueueIfNeeded( context );
 			render->SetColorModulation( white );
 			if ( s.skyClip ) s.lighting->SetShadowCasterSkyClipExempt( exempt );
-			// Retained static props go into the open caster batch; the engine draws the rest.
-			int engineCount = 0;
-			for ( int i = 0; i < batchCount; ++i )
-				if ( !ShadowMapsDX12_DrawRetainedStaticProp( props[i], context ) ) props[engineCount++] = props[i];
-			if ( engineCount ) staticpropmgr->DrawStaticProps( props, engineCount, DEPTH_MODE_SHADOW, false );
+			staticpropmgr->DrawStaticProps( props, batchCount, DEPTH_MODE_SHADOW, false );
 			batchCount = 0;
 		};
 		ShadowMapInfluenceVolume_t volume;
@@ -6858,7 +6823,6 @@ public:
 		// Rigid opaque depthwrite casters inside the markers are batched into instanced draws by the backend
 		// (r_shadowmap_instancing); ropes/particles and detail casters below use other shaders and stay outside.
 		if ( s.instanceCasters ) s.lighting->BeginShadowCasterBatch();
-		ShadowMapsDX12_SetRetainedCasterScope( s.instanceCasters );
 		{
 			VPROF_BUDGET( "CFeatureShadowDepthView::Draw.Casters", "Shadowmaps" );
 			RopeManager()->ResetRenderCache();
@@ -6927,7 +6891,6 @@ public:
 			drawStaticBatch( statics, count, false );
 			drawStaticBatch( exemptStatics, exemptCount, true );
 		}
-		ShadowMapsDX12_SetRetainedCasterScope( false );
 		if ( s.instanceCasters ) s.lighting->EndShadowCasterBatch();
 		if ( s.skyClip ) s.lighting->SetShadowCasterSkyClipExempt( false );
 		{
@@ -7496,11 +7459,7 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 				render->DrawWorldLists( m_pWorldRenderList, flags, waterZAdjust );
 			}
 			if ( bDrawEntities )
-			{
-				s_bOpaqueDepthPrepass = true;
 				DrawOpaqueRenderables( DEPTH_MODE_NORMAL, true );
-				s_bOpaqueDepthPrepass = false;
-			}
 			pDepthPrepass->EndDepthPrepass();
 			pPrepassScope = pDepthPrepass;
 		}
@@ -7561,9 +7520,7 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 		{
 			CMatRenderContextPtr pPass( materials );
 			PIXEVENT( pPass, "Opaque renderables" );
-			s_bOpaqueColourPass = pPrepassScope != nullptr;
 			DrawOpaqueRenderables( DepthMode );
-			s_bOpaqueColourPass = false;
 		}
 		else
 			DrawOpaqueRenderables( DepthMode );
