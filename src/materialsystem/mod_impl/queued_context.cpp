@@ -992,8 +992,9 @@ bool IsRenderOwner()
 IMatRenderContext *CreateQueuedContext()
 {
 	auto *context = new CQueuedContext;
-	auto *source = s_Producer ? static_cast<CMatRenderContext *>( s_Producer )
-	                         : static_cast<CMatRenderContext *>( ImmediateContext() );
+	CMatRenderContext *source = SelectedQueue();
+	if ( !source )
+		source = static_cast<CMatRenderContext *>( ImmediateContext() );
 	context->Seed( *source, false );
 	return context;
 }
