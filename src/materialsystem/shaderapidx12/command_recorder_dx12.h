@@ -145,7 +145,7 @@ public:
 	{
 		ID3D12RootSignature *root;
 		ID3D12DescriptorHeap *heaps[2];
-		uint64_t used, tables, srvs, uavs, values[36];
+		uint64_t used, tables, srvs, uavs, values[38];
 		void Set( unsigned slot, uint64_t value ) { used |= uint64_t( 1 ) << slot; values[slot] = value; }
 	};
 	DrawBindings &CaptureBindings()
@@ -317,10 +317,36 @@ public:
 
 	void ResourceBarrier( UINT count, const D3D12_RESOURCE_BARRIER *barriers )
 	{
+		if ( !count )
+			return;
 		++m_nBarrierCalls;
 		unsigned char *p = Begin( Op::ResourceBarrier, 4 + count * sizeof( D3D12_RESOURCE_BARRIER ) );
 		Put( p, count );
 		PutArray( p, barriers, count );
+	}
+
+	// Reserve at a playback boundary so a following run of packets never acquires a chunk.
+	void PrepareBytes( size_t bytes )
+	{
+		if ( HasBytes( bytes ) )
+			return;
+		Flush();
+		m_pChunk = TakeEmptyChunk();
+		if ( !m_pChunk )
+			m_pChunk = m_pfnAcquireChunk( m_pChunkContext );
+	}
+
+	bool HasBytes( size_t bytes ) const { return m_pChunk && bytes <= kChunkBytes - m_nUsed; }
+	const unsigned char *CurrentChunk() const { return m_pChunk; }
+
+	static constexpr size_t BarrierPacketBytes( size_t count )
+	{
+		return count ? ( sizeof( Header ) + 4 + count * sizeof( D3D12_RESOURCE_BARRIER ) + 7 ) & ~size_t( 7 ) : 0;
+	}
+
+	static constexpr size_t ExternalPacketBytes( size_t bytes )
+	{
+		return ( sizeof( Header ) + sizeof( ExternalFnDX12 ) + 8 + bytes + 7 ) & ~size_t( 7 );
 	}
 
 	void CopyBufferRegion( ID3D12Resource *dst, UINT64 dstOffset, ID3D12Resource *src, UINT64 srcOffset, UINT64 bytes )

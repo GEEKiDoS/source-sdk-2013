@@ -548,11 +548,17 @@ static bool ReflectNative( const VcsPayload &payload, VcsStage stage, const char
 		return false;
 	}
 	const UINT nType = D3D12_SHVER_GET_TYPE( desc.Version );
-	const UINT expectedType = stage == VcsStage::Vertex ? D3D12_SHVER_VERTEX_SHADER :
-	                          stage == VcsStage::Pixel ? D3D12_SHVER_PIXEL_SHADER : D3D12_SHVER_COMPUTE_SHADER;
-	if ( nType != expectedType )
+	if ( nType != static_cast<UINT>( stage ) )
 	{
 		error = "DXBC stage does not match the VCS stage";
+		return false;
+	}
+	if ( ExtraGraphicsVcsStageDX12( stage ) )
+	{
+		ExtraStageReflectionDX12 extra;
+		if ( ReflectExtraStageDX12( *reflection.Get(), desc, extra ) )
+			return true;
+		error = "invalid extra graphics stage (only b0 space0 VS floats)";
 		return false;
 	}
 	CUtlVector<ShaderInputElementDX12> inputs;
@@ -653,7 +659,7 @@ static PrecacheCounts ValidateFile( IFileSystem &filesystem, const char *pszName
 		return counts;
 	}
 	++counts.m_nFiles;
-	const char *pszStage = stage == VcsStage::Vertex ? "vs" : stage == VcsStage::Pixel ? "ps" : "cs";
+	const char *pszStage = kVcsStageNames[static_cast<int>( stage )];
 	uint32_t nStaticIndex = 0;
 	bool bFoundStatic = nOnlyStatic < 0;
 	for ( size_t nOrdinal = 0; file.StaticComboIndex( nOrdinal, nStaticIndex ); ++nOrdinal )
@@ -705,8 +711,7 @@ static PrecacheCounts ValidateFile( IFileSystem &filesystem, const char *pszName
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: Logical names from the published native manifest mapping (generated/meta equivalent at
-//          runtime): every file present under shaders/vsh, shaders/psh, and shaders/csh.
+// Purpose: Enumerates logicals in a published native shader-stage directory.
 //-----------------------------------------------------------------------------
 static void ForEachPublished( IFileSystem &filesystem, const char *pszPattern, VcsStage stage, PrecacheCounts &total )
 {
@@ -767,19 +772,27 @@ void CShaderAPIDX12::ProcessShaderPrecacheRequests()
 		PrecacheCounts total;
 		if ( !V_stricmp( request.name.String(), "all" ) )
 		{
-			ForEachPublished( *pFileSystem, "shaders/vsh/*.vcs", VcsStage::Vertex, total );
-			ForEachPublished( *pFileSystem, "shaders/psh/*.vcs", VcsStage::Pixel, total );
-			ForEachPublished( *pFileSystem, "shaders/csh/*.vcs", VcsStage::Compute, total );
+			for ( int stage = 0; stage < ARRAYSIZE( kVcsStageDirectories ); ++stage )
+			{
+				char pattern[32];
+				V_snprintf( pattern, sizeof( pattern ), "shaders/%s/*.vcs", kVcsStageDirectories[stage] );
+				ForEachPublished( *pFileSystem, pattern, static_cast<VcsStage>( stage ), total );
+			}
 		}
 		else
 		{
-			// A logical name identifies a stage by its _vs/_ps/_cs token; resolve both graphics stages when ambiguous.
+			// Native-only logicals identify their stage by suffix. Ambiguous legacy names still try both VS and PS.
 			const char *pszName = request.name.String();
 			const bool bVertex = V_strstr( pszName, "_vs" ) != nullptr;
 			const bool bPixel = V_strstr( pszName, "_ps" ) != nullptr;
-			if ( V_strstr( pszName, "_cs" ) )
+			const char *suffix = V_strrchr( pszName, '_' );
+			VcsStage stage = VcsStage::Pixel;
+			for ( int index = static_cast<int>( VcsStage::Geometry ); index < ARRAYSIZE( kVcsStageNames ); ++index )
+				if ( suffix && !V_strncmp( suffix + 1, kVcsStageNames[index], 2 ) )
+					stage = static_cast<VcsStage>( index );
+			if ( !LegacyVcsStageDX12( stage ) )
 			{
-				total.Add( ValidateFile( *pFileSystem, pszName, VcsStage::Compute, request.staticIndex, request.dynamicIndex ) );
+				total.Add( ValidateFile( *pFileSystem, pszName, stage, request.staticIndex, request.dynamicIndex ) );
 			}
 			else
 			{

@@ -16,6 +16,7 @@
 #include <dxcapi.h>
 #include <wrl/client.h>
 #include "LzmaLib.h"
+#include "shader_vcs_dx12.h"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -520,7 +521,7 @@ std::string ComboInclude( const std::string &base, const std::string &stage, con
 	}
 	lines.push_back( "#pragma once" );
 	lines.push_back( "#include \"shaderlib/cshader.h\"" );
-	const std::string prefix = stage == "vs" ? "vsh" : stage == "ps" ? "psh" : "csh";
+	const std::string prefix = std::string( 1, stage[0] ) + "sh";
 	const struct { const char *kind; const std::vector<Combo> *combos; uint64_t stride; } classes[] = {
 		{ "Static", &layout.statics, layout.DynamicCount() }, { "Dynamic", &layout.dynamics, 1 } };
 	for ( const auto &cls : classes )
@@ -779,10 +780,10 @@ std::string CompiledBase( const std::string &source, const std::string &stage )
 {
 	std::string stem = fs::path( source ).stem().string();
 	static const char *const suffixes[] = { "2x", "20b", "20", "30", "40", "41", "50", "51", "xx" };
-	for ( const char *s : { "_vs", "_ps", "_cs" } )
+	for ( const char *s : shaderapidx12::kVcsStageNames )
 		for ( const char *v : suffixes )
 		{
-			const std::string tail = std::string( s ) + v;
+			const std::string tail = std::string( "_" ) + s + v;
 			if ( stem.size() > tail.size() && !stem.compare( stem.size() - tail.size(), tail.size(), tail ) )
 				return stem.substr( 0, stem.size() - tail.size() ) + "_" + stage + "51";
 		}
@@ -826,7 +827,8 @@ std::vector<ManifestItem> ReadManifests( const fs::path &root )
 			if ( !( fields >> item.source >> item.stage >> item.logical >> item.profile ) ) continue;
 			fields >> item.legacy;
 			if ( fields >> extra || fs::path( item.source ).extension() != ".fxc" ||
-			     ( item.stage != "vs" && item.stage != "ps" && item.stage != "cs" ) ||
+			     std::none_of( std::begin( shaderapidx12::kVcsStageNames ), std::end( shaderapidx12::kVcsStageNames ),
+			         [&]( const char *stage ) { return item.stage == stage; } ) ||
 			     ( item.profile != "20b" && item.profile != "20" && item.profile != "30" && item.profile != "native" ) )
 				continue; // nativeshaderpack validation reports malformed lines
 			if ( item.profile == "native" ) item.legacy.clear();

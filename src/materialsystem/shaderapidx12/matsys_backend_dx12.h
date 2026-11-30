@@ -1,0 +1,68 @@
+// Private recording-owner bridge from the mod material system to shaderapidx12.
+#pragma once
+
+#include "materialsystem/mod_impl/imatgpu_dx12.h"
+#include "shaderapi/ishaderapi.h"
+#include <d3d12.h>
+
+#define MATSYS_BACKEND_DX12_INTERFACE_VERSION "MatSysBackendDX12_001"
+
+namespace shaderapidx12
+{
+// Borrowed lowering of a pinned backing generation. Neither these pointers nor descriptor handles belong in packets.
+struct ResolvedComputeViewDX12
+{
+	ID3D12Resource *resource = nullptr;
+	D3D12_RESOURCE_STATES *states = nullptr;
+	uint64 *bufferFence = nullptr; // buffers decay to COMMON between ExecuteCommandLists calls
+	D3D12_RESOURCE_STATES readState =
+		D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	bool *sampledStateValid = nullptr;
+	unsigned char *gpuAuthoritative = nullptr;
+	UINT firstSubresource = 0, mipCount = 1, arrayCount = 1, arrayStride = 1;
+	bool wholeResource = false;
+	D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+	D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};
+};
+
+struct ResolvedComputeBindingsDX12
+{
+	const ResolvedComputeViewDX12 *srvs;
+	const ResolvedComputeViewDX12 *uavs;
+	uint32 srvCount;
+	uint32 uavCount;
+};
+
+struct SceneComputeViewsDX12
+{
+	ResolvedComputeViewDX12 color, depth, stencil, contactDepth;
+	ResolvedComputeViewDX12 normal, specular, albedo, environment, response, directSpecular, specularDistance;
+	uint32 sampleCount, sampleQuality;
+	int width, height;
+};
+
+class IMatSysBackendDX12
+{
+public:
+	// Physical size is already resolved by the material system. Flags are ordinary TEXTURE_CREATE_* flags.
+	virtual ShaderAPITextureHandle_t CreateMaterialRenderTarget( int width, int height, ImageFormat format,
+		int mipLevels, int flags, bool allowUAV, const char *name, const char *group ) = 0;
+	virtual IComputeShader *LoadComputeShader( const char *name, int staticIndex, int dynamicIndex ) = 0;
+	virtual IComputeBuffer *CreateComputeBuffer( uint64 byteSize, uint32 stride, bool allowUAV,
+		const void *initialBytes ) = 0;
+
+	// Resolve on the recording owner after preceding uploads. Scene views refer to the actual existing attachments.
+	virtual bool ResolveComputeTexture( ShaderAPITextureHandle_t handle, uint32 firstMip, uint32 mipCount,
+		bool srgb, bool writable, ResolvedComputeViewDX12 &out ) = 0;
+	virtual SceneComputeViewsDX12 ResolveSceneComputeViews() = 0;
+	virtual bool ResolveComputeBuffer( const ComputeBufferView &view, bool writable, ResolvedComputeViewDX12 &out ) = 0;
+
+	// Reserve on the recording owner before a dispatch batch on the current submission. Upload bytes
+	// include each pass's 256-byte padding. Resolve and consume scene views within their ordered view scope.
+	// Reserve recorder bytes before each contiguous dispatch span; the barrier bound includes touched subresources.
+	virtual bool PrepareComputeDispatches( uint32 dispatchCount, uint32 uploadBytes ) = 0;
+	virtual void PrepareComputeRecorder( uint32 dispatchCount, uint32 barrierUpperBound ) = 0;
+	virtual bool ExecuteDispatch( IComputeShader *shader, const ResolvedComputeBindingsDX12 &bindings,
+		ConstantBytes constants, GroupCount groups ) = 0;
+};
+} // namespace shaderapidx12
