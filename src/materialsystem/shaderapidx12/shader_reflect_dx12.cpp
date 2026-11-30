@@ -121,4 +121,29 @@ HRESULT ReflectShaderDX12( const void *pBytes, size_t nBytes, ID3D12ShaderReflec
 	}
 }
 
+bool ReflectExtraStageDX12( ID3D12ShaderReflection &reflection, const D3D12_SHADER_DESC &desc,
+    ExtraStageReflectionDX12 &stage )
+{
+	if ( D3D12_SHVER_GET_TYPE( desc.Version ) == D3D12_SHVER_HULL_SHADER )
+	{
+		// cControlPoints is the hull shader's OUTPUT count, not the IA patch size.
+		if ( desc.InputPrimitive < D3D_PRIMITIVE_1_CONTROL_POINT_PATCH ||
+		    desc.InputPrimitive > D3D_PRIMITIVE_32_CONTROL_POINT_PATCH )
+			return false;
+		stage.inputControlPoints = desc.InputPrimitive - D3D_PRIMITIVE_1_CONTROL_POINT_PATCH + 1u;
+	}
+	for ( UINT i = 0; i < desc.BoundResources; ++i )
+	{
+		D3D12_SHADER_INPUT_BIND_DESC binding{};
+		D3D12_SHADER_BUFFER_DESC buffer{};
+		if ( FAILED( reflection.GetResourceBindingDesc( i, &binding ) ) ||
+		    binding.Type != D3D_SIT_CBUFFER || binding.Space != 0 || binding.BindPoint != 0 ||
+		    binding.BindCount != 1 ||
+		    FAILED( reflection.GetConstantBufferByName( binding.Name )->GetDesc( &buffer ) ) ||
+		    buffer.Size > kExtraStageMaxFloatRegistersDX12 * 16 )
+			return false;
+		stage.floatRegisters = ( buffer.Size + 15 ) / 16;
+	}
+	return true;
+}
 }

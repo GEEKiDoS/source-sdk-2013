@@ -1,0 +1,18 @@
+// Emits the input triangle unchanged with stageConstants.y = 1.
+#include "dx12_stage_test.hlsli"
+
+struct StageTestPosition
+{
+	float4 position : SV_Position;
+};
+
+[maxvertexcount(3)]
+void main( triangle StageTestPosition vertices[3], inout TriangleStream<StageTestPosition> stream )
+{
+	for ( uint i = 0; i < 3; ++i )
+	{
+		StageTestPosition vertex = vertices[i];
+		vertex.position.xy *= stageConstants.y;
+		stream.Append( vertex );
+	}
+}

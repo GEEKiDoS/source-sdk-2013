@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <string>
 #include "filesystem.h"
+#include "shader_vcs_dx12.h"
 
 namespace shaderapidx12
 {
@@ -32,7 +33,7 @@ public:
 		uint64_t pack;
 		if ( !filesystem || !PackIdentity( *filesystem, pack ) )
 			return;
-		swprintf_s( m_RecipePath, L"%s\\graphics-v1-%016llx.recipes", dir, pack );
+		swprintf_s( m_RecipePath, L"%s\\graphics-v2-%016llx.recipes", dir, pack );
 		Microsoft::WRL::ComPtr<ID3D12Device1> device1;
 		if ( FAILED( device->QueryInterface( IID_PPV_ARGS( &device1 ) ) ) )
 			return;
@@ -49,7 +50,7 @@ public:
 		DXGI_ADAPTER_DESC desc{};
 		if ( FAILED( adapter->GetDesc( &desc ) ) )
 			return;
-		swprintf_s( m_Prefix, L"%s\\pipeline-v1-%04x-%04x-%08x-", dir, desc.VendorId, desc.DeviceId, desc.SubSysId );
+		swprintf_s( m_Prefix, L"%s\\pipeline-v2-%04x-%04x-%08x-", dir, desc.VendorId, desc.DeviceId, desc.SubSysId );
 		swprintf_s( m_Path, L"%s%016llx-%016llx.bin", m_Prefix, driver.QuadPart, pack );
 		// A legacy name can only be attributed to this adapter for its current LUID.
 		swprintf_s( m_LegacyPrefix, L"%s\\pipeline-v1-%08x%08x-", dir, id.HighPart, id.LowPart );
@@ -135,7 +136,7 @@ public:
 	{
 		uint64_t hash = 14695981039346656037ull;
 		Mix( hash, &root, sizeof( root ) );
-		for ( const D3D12_SHADER_BYTECODE *stage : { &desc.VS, &desc.PS, &desc.GS } )
+		for ( const D3D12_SHADER_BYTECODE *stage : { &desc.VS, &desc.PS, &desc.GS, &desc.HS, &desc.DS } )
 		{
 			Mix( hash, stage->pShaderBytecode, stage->BytecodeLength );
 		}
@@ -154,6 +155,8 @@ public:
 		canonical.VS.BytecodeLength = desc.VS.BytecodeLength;
 		canonical.PS.BytecodeLength = desc.PS.BytecodeLength;
 		canonical.GS.BytecodeLength = desc.GS.BytecodeLength;
+		canonical.HS.BytecodeLength = desc.HS.BytecodeLength;
+		canonical.DS.BytecodeLength = desc.DS.BytecodeLength;
 		canonical.InputLayout.NumElements = desc.InputLayout.NumElements;
 		canonical.PrimitiveTopologyType = desc.PrimitiveTopologyType;
 		canonical.NumRenderTargets = desc.NumRenderTargets;
@@ -216,13 +219,14 @@ private:
 		// Directory enumeration order isn't stable. Hash the mounted native pack
 		// metadata in path order; entry keys still include the exact bytecode.
 		std::set<std::string> paths;
-		for ( const char *dir : { "shaders/vsh/", "shaders/psh/", "shaders/csh/" } )
+		for ( const char *stage : kVcsStageDirectories )
 		{
-			const std::string pattern = std::string( dir ) + "*.vcs";
+			const std::string dir = std::string( "shaders/" ) + stage + "/";
+			const std::string pattern = dir + "*.vcs";
 			FileFindHandle_t find = FILESYSTEM_INVALID_FIND_HANDLE;
 			for ( const char *name = fs.FindFirstEx( pattern.c_str(), "GAME", &find ); name; name = fs.FindNext( find ) )
 				if ( !fs.FindIsDirectory( find ) )
-					paths.insert( std::string( dir ) + name );
+					paths.insert( dir + name );
 			if ( find != FILESYSTEM_INVALID_FIND_HANDLE )
 				fs.FindClose( find );
 		}

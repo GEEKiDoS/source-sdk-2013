@@ -1,0 +1,6 @@
+// Developer extra-stage comparison shader (r_screenoverlay).
+dx12_stage_test_vs51.fxc vs dx12_stage_test_vs51 native -
+dx12_stage_test_ps51.fxc ps dx12_stage_test_ps51 native -
+dx12_stage_test_gs51.fxc gs dx12_stage_test_gs51 native -
+dx12_stage_test_hs51.fxc hs dx12_stage_test_hs51 native -
+dx12_stage_test_ds51.fxc ds dx12_stage_test_ds51 native -

@@ -16,12 +16,29 @@ class IFileSystem;
 namespace shaderapidx12
 {
 
+// Values are the program kinds in the DXIL/DXBC version token and D3D12 shader reflection.
 enum class VcsStage
 {
-	Vertex,
-	Pixel,
-	Compute
+	Pixel = 0,
+	Vertex = 1,
+	Geometry = 2,
+	Hull = 3,
+	Domain = 4,
+	Compute = 5
 };
+
+inline constexpr const char *kVcsStageNames[] = { "ps", "vs", "gs", "hs", "ds", "cs" };
+inline constexpr const char *kVcsStageDirectories[] = { "psh", "vsh", "gsh", "hsh", "dsh", "csh" };
+
+constexpr bool LegacyVcsStageDX12( VcsStage stage )
+{
+	return stage == VcsStage::Vertex || stage == VcsStage::Pixel;
+}
+
+constexpr bool ExtraGraphicsVcsStageDX12( VcsStage stage )
+{
+	return stage == VcsStage::Geometry || stage == VcsStage::Hull || stage == VcsStage::Domain;
+}
 
 struct ComboFoldDimensionDX12
 {
@@ -79,7 +96,7 @@ public:
 	ShaderVcsFile( const ShaderVcsFile & ) = delete;
 	ShaderVcsFile &operator=( const ShaderVcsFile & ) = delete;
 
-	// The first existing GAME path is authoritative (shaders/vsh|psh|csh, then shaders/fxc for vertex/pixel names);
+	// The first existing GAME path is authoritative (per-stage shader directory, then shaders/fxc for VS/PS);
 	// an invalid file is an error, not a reason to search the other location.
 	bool Open( IFileSystem &filesystem, const char *pszName, VcsStage stage, CUtlString &error );
 

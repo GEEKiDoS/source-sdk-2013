@@ -647,8 +647,9 @@ bool CShaderDeviceDX12::BeginRecording()
 	}
 	{
 		ZoneNamedN( ___tracy_scoped_zone, "DX12 BeginRecording Retained Release", DX12_ZONES_ACTIVE );
-		for ( int i = 0; i < frame.retained.Count(); ++i )
-			frame.retained[i]->Release();
+		for ( ID3D12Pageable *resource : frame.retained )
+			if ( resource )
+				resource->Release();
 		frame.retained.RemoveAll();
 		frame.modelRows.clear();
 		frame.fence = 0;
@@ -679,6 +680,23 @@ void CShaderDeviceDX12::RetainResource( ID3D12Pageable *pResource )
 		pResource->AddRef();
 		m_Frames[m_nFrameIndex].retained.AddToTail( pResource );
 	}
+}
+
+int CShaderDeviceDX12::ReserveRetainedResources( int count )
+{
+	auto &retained = m_Frames[m_nFrameIndex].retained;
+	const int first = retained.AddMultipleToTail( count );
+	for ( int i = 0; i < count; ++i )
+		retained[first + i] = nullptr;
+	return first;
+}
+
+void CShaderDeviceDX12::RetainReservedResource( int index, ID3D12Pageable *resource )
+{
+	ID3D12Pageable *&slot = m_Frames[m_nFrameIndex].retained[index];
+	Assert( !slot && resource );
+	resource->AddRef();
+	slot = resource;
 }
 
 //-----------------------------------------------------------------------------
@@ -925,16 +943,40 @@ void CShaderDeviceDX12::TransitionSceneColor( D3D12_RESOURCE_STATES state )
 
 void CShaderDeviceDX12::TransitionSceneDepth( D3D12_RESOURCE_STATES state )
 {
-	if ( !m_pCurrentView || !SceneDepth() || !CommandList() || m_pCurrentView->sceneDepthState == state )
+	if ( !m_pCurrentView || !SceneDepth() || !CommandList() )
 		return;
-	D3D12_RESOURCE_BARRIER barrier{};
-	barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-	barrier.Transition.pResource = SceneDepth();
-	barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-	barrier.Transition.StateBefore = m_pCurrentView->sceneDepthState;
-	barrier.Transition.StateAfter = state;
-	m_Recorder.ResourceBarrier( 1, &barrier );
-	m_pCurrentView->sceneDepthState = state;
+	auto *previous = m_pCurrentView->sceneDepthStates;
+	if ( previous[0] == state && previous[1] == state )
+		return;
+	D3D12_RESOURCE_BARRIER barriers[2]{};
+	UINT count = 0;
+	if ( previous[0] == previous[1] )
+	{
+		barriers[count].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		barriers[count++].Transition = { SceneDepth(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, previous[0], state };
+	}
+	else
+	{
+		for ( UINT plane = 0; plane < ARRAYSIZE( m_pCurrentView->sceneDepthStates ); ++plane )
+		{
+			if ( previous[plane] == state )
+				continue;
+			barriers[count].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+			barriers[count++].Transition = { SceneDepth(), plane, previous[plane], state };
+		}
+	}
+	m_Recorder.ResourceBarrier( count, barriers );
+	previous[0] = previous[1] = state;
+}
+
+D3D12_RESOURCE_STATES CShaderDeviceDX12::SceneDepthState()
+{
+	if ( !m_pCurrentView )
+		return D3D12_RESOURCE_STATE_DEPTH_WRITE;
+	const auto *planes = m_pCurrentView->sceneDepthStates;
+	if ( planes[0] != planes[1] )
+		TransitionSceneDepth( planes[0] );
+	return planes[0];
 }
 
 //-----------------------------------------------------------------------------
@@ -1011,7 +1053,7 @@ bool CShaderDeviceDX12::CreateViewTargets( View &view )
 		Warning( "ShaderAPIDX12: Create scene depth failed (0x%08x)\n", static_cast<unsigned>( hr ) );
 		return false;
 	}
-	view.sceneDepthState = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+	view.sceneDepthStates[0] = view.sceneDepthStates[1] = D3D12_RESOURCE_STATE_DEPTH_WRITE;
 	view.sceneDSVStart = view.sceneDSVHeap->GetCPUDescriptorHandleForHeapStart();
 	D3D12_DEPTH_STENCIL_VIEW_DESC dsv{};
 	dsv.Format = SceneDepthFormat();
@@ -2329,8 +2371,9 @@ void CShaderDeviceDX12::ShutdownDevice()
 		frame.list.Reset();
 		for ( auto &list : frame.extraLists ) list.Reset();
 		for ( auto &allocator : frame.extraAllocators ) allocator.Reset();
-		for ( int i = 0; i < frame.retained.Count(); ++i )
-			frame.retained[i]->Release();
+		for ( ID3D12Pageable *resource : frame.retained )
+			if ( resource )
+				resource->Release();
 		frame.retained.RemoveAll();
 		frame.allocator.Reset();
 		frame.modelRows.clear();

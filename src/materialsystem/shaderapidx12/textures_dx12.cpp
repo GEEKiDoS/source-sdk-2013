@@ -72,7 +72,29 @@ bool IsDepthFormat( ImageFormat format )
 
 bool IsFloatFormat( ImageFormat format )
 {
-	return format == IMAGE_FORMAT_RGB323232F || format == IMAGE_FORMAT_RGBA32323232F || format == IMAGE_FORMAT_RGBA16161616F || format == IMAGE_FORMAT_R32F;
+	return format == IMAGE_FORMAT_RGB323232F || format == IMAGE_FORMAT_RGBA32323232F ||
+	    format == IMAGE_FORMAT_RGBA16161616F || format == IMAGE_FORMAT_R32F || format == IMAGE_FORMAT_R16F ||
+	    format == IMAGE_FORMAT_RG1616F || format == IMAGE_FORMAT_BC6H_SF16 || format == IMAGE_FORMAT_BC6H_UF16;
+}
+
+size_t BlockBytes( ImageFormat format )
+{
+	switch ( format )
+	{
+	case IMAGE_FORMAT_DXT1:
+	case IMAGE_FORMAT_DXT1_ONEBITALPHA:
+	case IMAGE_FORMAT_ATI1N:
+		return 8;
+	case IMAGE_FORMAT_DXT3:
+	case IMAGE_FORMAT_DXT5:
+	case IMAGE_FORMAT_ATI2N:
+	case IMAGE_FORMAT_BC7:
+	case IMAGE_FORMAT_BC6H_SF16:
+	case IMAGE_FORMAT_BC6H_UF16:
+		return 16;
+	default:
+		return 0;
+	}
 }
 
 //-----------------------------------------------------------------------------
@@ -147,8 +169,8 @@ ImageFormat CShaderAPIDX12::GetNearestRenderTargetFormat( ImageFormat format ) c
 	}
 	const ImageFormat selected = GetNearestSupportedFormat( format, false );
 	const DXGI_FORMAT native = ImageFormatToDXGI12( selected );
-	if ( native == DXGI_FORMAT_BC1_TYPELESS || native == DXGI_FORMAT_BC2_TYPELESS || native == DXGI_FORMAT_BC3_TYPELESS || native == DXGI_FORMAT_BC4_UNORM || native == DXGI_FORMAT_BC5_UNORM )
-		return IMAGE_FORMAT_RGBA8888;
+	if ( BlockBytes( selected ) )
+		return IsFloatFormat( selected ) ? IMAGE_FORMAT_RGBA16161616F : IMAGE_FORMAT_RGBA8888;
 	if ( !m_pDevice || !m_pDevice->NativeDevice() )
 		return selected;
 	D3D12_FEATURE_DATA_FORMAT_SUPPORT support{};
@@ -178,11 +200,13 @@ size_t BytesPerPixel( ImageFormat format )
 	case IMAGE_FORMAT_A8:
 	case IMAGE_FORMAT_I8:
 	case IMAGE_FORMAT_P8:
+	case IMAGE_FORMAT_R8:
 		return 1;
 	case IMAGE_FORMAT_NV_DST16:
 	case IMAGE_FORMAT_ATI_DST16:
 		return 2;
 	case IMAGE_FORMAT_IA88:
+	case IMAGE_FORMAT_R16F:
 	case IMAGE_FORMAT_RGB565:
 	case IMAGE_FORMAT_BGR565:
 	case IMAGE_FORMAT_BGRA5551:
@@ -200,6 +224,8 @@ size_t BytesPerPixel( ImageFormat format )
 	case IMAGE_FORMAT_RGBA32323232F:
 		return 16;
 	case IMAGE_FORMAT_R32F:
+	case IMAGE_FORMAT_RG1616F:
+	case IMAGE_FORMAT_RGBA1010102:
 		return 4;
 	default:
 		return 4;
@@ -208,7 +234,7 @@ size_t BytesPerPixel( ImageFormat format )
 
 bool IsBlockCompressed( ImageFormat format )
 {
-	return format == IMAGE_FORMAT_DXT1 || format == IMAGE_FORMAT_DXT1_ONEBITALPHA || format == IMAGE_FORMAT_DXT3 || format == IMAGE_FORMAT_DXT5 || format == IMAGE_FORMAT_ATI1N || format == IMAGE_FORMAT_ATI2N;
+	return BlockBytes( format ) != 0;
 }
 
 //-----------------------------------------------------------------------------
@@ -216,10 +242,9 @@ bool IsBlockCompressed( ImageFormat format )
 //-----------------------------------------------------------------------------
 size_t MipBytes( int nWidth, int nHeight, int nDepth, ImageFormat format )
 {
-	if ( IsBlockCompressed( format ) )
+	if ( const size_t nBlockBytes = BlockBytes( format ) )
 	{
 		const int nBlocksWide = MAX( 1, ( nWidth + 3 ) / 4 ), nBlocksHigh = MAX( 1, ( nHeight + 3 ) / 4 );
-		const size_t nBlockBytes = ( format == IMAGE_FORMAT_DXT1 || format == IMAGE_FORMAT_DXT1_ONEBITALPHA || format == IMAGE_FORMAT_ATI1N ) ? 8u : 16u;
 		return static_cast<size_t>( nBlocksWide ) * nBlocksHigh * nBlockBytes * MAX( 1, nDepth );
 	}
 	return static_cast<size_t>( MAX( 1, nWidth ) ) * MAX( 1, nHeight ) * MAX( 1, nDepth ) * BytesPerPixel( format );
@@ -323,9 +348,46 @@ DXGI_FORMAT SRVFormat( DXGI_FORMAT format, bool bSRGB, bool bDepth )
 		return bSRGB ? DXGI_FORMAT_BC2_UNORM_SRGB : DXGI_FORMAT_BC2_UNORM;
 	case DXGI_FORMAT_BC3_TYPELESS:
 		return bSRGB ? DXGI_FORMAT_BC3_UNORM_SRGB : DXGI_FORMAT_BC3_UNORM;
+	case DXGI_FORMAT_BC7_TYPELESS:
+		return bSRGB ? DXGI_FORMAT_BC7_UNORM_SRGB : DXGI_FORMAT_BC7_UNORM;
 	default:
 		return format;
 	}
+}
+
+D3D12_SHADER_RESOURCE_VIEW_DESC DescribeTextureSRV( const CShaderAPIDX12::TextureRecord &texture, bool srgb,
+	UINT firstMip, UINT mipCount )
+{
+	D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+	srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+	srv.Format = SRVFormat( texture.resource->GetDesc().Format, srgb, ( texture.flags & TEXTURE_CREATE_DEPTHBUFFER ) != 0 );
+	if ( texture.flags & TEXTURE_CREATE_CUBEMAP )
+	{
+		srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+		srv.TextureCube.MostDetailedMip = firstMip;
+		srv.TextureCube.MipLevels = mipCount;
+	}
+	else if ( texture.depth > 1 )
+	{
+		srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
+		srv.Texture3D.MostDetailedMip = firstMip;
+		srv.Texture3D.MipLevels = mipCount;
+	}
+	else
+	{
+		srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+		srv.Texture2D.MostDetailedMip = firstMip;
+		srv.Texture2D.MipLevels = mipCount;
+	}
+	const auto r = D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_0, one = D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1;
+	if ( texture.format == IMAGE_FORMAT_BGRX8888 )
+		srv.Shader4ComponentMapping = D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING( r,
+			D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_1, D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_2, one );
+	else if ( texture.format == IMAGE_FORMAT_A8 )
+		srv.Shader4ComponentMapping = D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING( one, one, one, r );
+	else if ( texture.format == IMAGE_FORMAT_I8 )
+		srv.Shader4ComponentMapping = D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING( r, r, r, one );
+	return srv;
 }
 
 //-----------------------------------------------------------------------------
@@ -423,17 +485,29 @@ DXGI_FORMAT ImageFormatToDXGI12( ImageFormat format, int nFlags, bool bDepth )
 		return DXGI_FORMAT_BC4_UNORM;
 	case IMAGE_FORMAT_ATI2N:
 		return DXGI_FORMAT_BC5_UNORM;
+	case IMAGE_FORMAT_BC7:
+		return DXGI_FORMAT_BC7_TYPELESS;
+	case IMAGE_FORMAT_BC6H_SF16:
+		return DXGI_FORMAT_BC6H_SF16;
+	case IMAGE_FORMAT_BC6H_UF16:
+		return DXGI_FORMAT_BC6H_UF16;
 	case IMAGE_FORMAT_RGBA16161616F:
 		return DXGI_FORMAT_R16G16B16A16_FLOAT;
 	case IMAGE_FORMAT_RGBA16161616:
 		return DXGI_FORMAT_R16G16B16A16_UNORM;
+	case IMAGE_FORMAT_RG1616F:
+		return DXGI_FORMAT_R16G16_FLOAT;
+	case IMAGE_FORMAT_R16F:
+		return DXGI_FORMAT_R16_FLOAT;
+	case IMAGE_FORMAT_RGBA1010102:
+		return DXGI_FORMAT_R10G10B10A2_UNORM;
 	case IMAGE_FORMAT_R32F:
 		return DXGI_FORMAT_R32_FLOAT;
 	case IMAGE_FORMAT_RGBA32323232F:
 		return DXGI_FORMAT_R32G32B32A32_FLOAT;
 	case IMAGE_FORMAT_A8:
-		return DXGI_FORMAT_R8_UNORM;
 	case IMAGE_FORMAT_I8:
+	case IMAGE_FORMAT_R8:
 		return DXGI_FORMAT_R8_UNORM;
 	case IMAGE_FORMAT_RGB565:
 		return DXGI_FORMAT_B5G6R5_UNORM;
@@ -473,6 +547,20 @@ ImageFormat DXGI12ToImageFormat( DXGI_FORMAT format )
 		return IMAGE_FORMAT_ATI1N;
 	case DXGI_FORMAT_BC5_UNORM:
 		return IMAGE_FORMAT_ATI2N;
+	case DXGI_FORMAT_BC7_TYPELESS:
+	case DXGI_FORMAT_BC7_UNORM:
+	case DXGI_FORMAT_BC7_UNORM_SRGB:
+		return IMAGE_FORMAT_BC7;
+	case DXGI_FORMAT_BC6H_SF16:
+		return IMAGE_FORMAT_BC6H_SF16;
+	case DXGI_FORMAT_BC6H_UF16:
+		return IMAGE_FORMAT_BC6H_UF16;
+	case DXGI_FORMAT_R16G16_FLOAT:
+		return IMAGE_FORMAT_RG1616F;
+	case DXGI_FORMAT_R16_FLOAT:
+		return IMAGE_FORMAT_R16F;
+	case DXGI_FORMAT_R10G10B10A2_UNORM:
+		return IMAGE_FORMAT_RGBA1010102;
 	case DXGI_FORMAT_R16G16B16A16_UNORM:
 		return IMAGE_FORMAT_RGBA16161616;
 	case DXGI_FORMAT_R8_UNORM:
@@ -836,7 +924,7 @@ bool CShaderAPIDX12::RefreshTextureStaging( TextureRecord &texture, int nFace, i
 	Microsoft::WRL::ComPtr<ID3D12Resource> pReadback;
 	if ( FAILED( CreateCommittedResourceDX12( m_pDevice->NativeDevice(), &heap, D3D12_HEAP_FLAG_NONE, &buffer, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS( &pReadback ), "readback", "Texture readback" ) ) )
 		return false;
-	D3D12_RESOURCE_STATES &state = texture.subresourceStates[nIndex];
+	D3D12_RESOURCE_STATES &state = texture.subresourceStates[texture.StateBase( Faces( texture ) ) + nSub];
 	texture.sampledStateValid = false;
 	++m_nTextureStateEpoch;
 	if ( state != D3D12_RESOURCE_STATE_COPY_SOURCE )
@@ -998,7 +1086,8 @@ bool CShaderAPIDX12::AllocateNativeTexture( TextureRecord &texture )
 		}
 		texture.dsv.ptr = start.ptr + static_cast<SIZE_T>( texture.currentCopy ) * nIncrement;
 	}
-	texture.subresourceStates.SetCount( texture.copies * Faces( texture ) * texture.mipLevels );
+	texture.statePlanes = format == DXGI_FORMAT_R24G8_TYPELESS ? 2 : 1;
+	texture.subresourceStates.SetCount( texture.copies * Faces( texture ) * texture.mipLevels * texture.statePlanes );
 	texture.subresourceStates.FillWithValue( initial );
 	texture.resourceResident = true;
 	return true;
@@ -1146,6 +1235,20 @@ void CShaderAPIDX12::SelectMapCubemaps( ShaderAPITextureHandle_t original, const
 //-----------------------------------------------------------------------------
 ShaderAPITextureHandle_t CShaderAPIDX12::CreateTexture( int width, int height, int depth, ImageFormat format, int mipLevels, int copies, int flags, const char *debugName, const char *pTextureGroupName )
 {
+	return CreateTextureInternal( width, height, depth, format, mipLevels, copies, flags, debugName,
+		pTextureGroupName, false, false );
+}
+
+ShaderAPITextureHandle_t CShaderAPIDX12::CreateMaterialRenderTarget( int width, int height, ImageFormat format,
+	int mipLevels, int flags, bool allowUAV, const char *name, const char *group )
+{
+	return CreateTextureInternal( width, height, 1, format, mipLevels, 1, flags | TEXTURE_CREATE_RENDERTARGET,
+		name, group, true, allowUAV );
+}
+
+ShaderAPITextureHandle_t CShaderAPIDX12::CreateTextureInternal( int width, int height, int depth, ImageFormat format,
+	int mipLevels, int copies, int flags, const char *debugName, const char *pTextureGroupName, bool explicitRT, bool allowUAV )
+{
 	ZoneNamedN( ___tracy_scoped_zone, "DX12 CreateTexture", DX12_ZONES_ACTIVE );
 	// Source's shadow-depth render targets are allocated through InitRenderTarget with
 	// MATERIAL_RT_DEPTH_NONE, while their vendor format still identifies them as depth.
@@ -1158,11 +1261,20 @@ ShaderAPITextureHandle_t CShaderAPIDX12::CreateTexture( int width, int height, i
 	                                                                                                                             GetNearestSupportedFormat( format );
 	if ( nativeFormat == IMAGE_FORMAT_UNKNOWN || ( nativeFormat != format && IsBlockCompressed( nativeFormat ) ) )
 		return 0;
+	if ( allowUAV )
+	{
+		D3D12_FEATURE_DATA_FORMAT_SUPPORT support{ SRVFormat( ImageFormatToDXGI12( nativeFormat, flags, false ),
+			false, false ), {}, {} };
+		if ( ( flags & ( TEXTURE_CREATE_DEPTHBUFFER | TEXTURE_CREATE_CUBEMAP ) ) ||
+			FAILED( m_pDevice->NativeDevice()->CheckFeatureSupport( D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof( support ) ) ) ||
+			!( support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE ) )
+			return 0;
+	}
 	const bool bRenderTarget = ( flags & ( TEXTURE_CREATE_RENDERTARGET | TEXTURE_CREATE_DEPTHBUFFER ) ) != 0;
 	const bool bVramFit = m_pDevice->PerformanceTier() == SHADERAPIDX12_ADAPTER_TIER_LOW &&
 		!CommandLine()->CheckParm( "-dx12novramfit" );
 	// The client rebases all accesses to these two private chains by one mip.
-	if ( bRenderTarget && debugName && ( !V_stricmp( debugName, "_rt_PostFXBloomDownHalf" ) ||
+	if ( !explicitRT && bRenderTarget && debugName && ( !V_stricmp( debugName, "_rt_PostFXBloomDownHalf" ) ||
 		!V_stricmp( debugName, "_rt_PostFXBloomUpHalf" ) ) )
 	{
 		width = MAX( 1, width >> 1 );
@@ -1189,31 +1301,34 @@ ShaderAPITextureHandle_t CShaderAPIDX12::CreateTexture( int width, int height, i
 	pRecord->format = nativeFormat;
 	pRecord->requestedFormat = format;
 	pRecord->flags = flags;
+	pRecord->gpuOnly = explicitRT;
 	pRecord->name = debugName ? debugName : "";
 	pRecord->lodBiasEligible = IsUpscalerLodBiasEligible( flags, pRecord->mipLevels, debugName, pTextureGroupName );
 	const int nFaces = Faces( *pRecord ), nSubresources = nFaces * pRecord->mipLevels;
-	size_t nTotal = 0;
-	for ( int nFace = 0; nFace < nFaces; ++nFace )
+	if ( !explicitRT )
 	{
-		for ( int nMip = 0; nMip < pRecord->mipLevels; ++nMip )
-			nTotal += MipBytes( MAX( 1, width >> nMip ), MAX( 1, height >> nMip ), nFaces == 1 ? MAX( 1, depth >> nMip ) : 1, nativeFormat );
+		size_t total = 0;
+		for ( int face = 0; face < nFaces; ++face )
+			for ( int mip = 0; mip < pRecord->mipLevels; ++mip )
+				total += MipBytes( MAX( 1, width >> mip ), MAX( 1, height >> mip ),
+					nFaces == 1 ? MAX( 1, depth >> mip ) : 1, nativeFormat );
+		if ( total > static_cast<size_t>( INT_MAX ) / pRecord->copies )
+		{
+			delete pRecord;
+			return 0;
+		}
+		pRecord->bytesPerCopy = total;
+		pRecord->pixels.SetCount( static_cast<int>( total * pRecord->copies ) );
+		memset( pRecord->pixels.Base(), 0, total * pRecord->copies );
 	}
-	if ( nTotal > static_cast<size_t>( INT_MAX ) / pRecord->copies )
-	{
-		delete pRecord;
-		return 0;
-	}
-	pRecord->bytesPerCopy = nTotal;
-	pRecord->pixels.SetCount( static_cast<int>( nTotal * pRecord->copies ) );
-	memset( pRecord->pixels.Base(), 0, nTotal * pRecord->copies );
 	pRecord->dirtySubresources.SetCount( nSubresources * pRecord->copies );
 	pRecord->dirtySubresources.FillWithValue( 0 );
 	pRecord->initializedSubresources.SetCount( nSubresources * pRecord->copies );
 	pRecord->initializedSubresources.FillWithValue( 0 );
 	pRecord->gpuAuthoritativeSubresources.SetCount( nSubresources * pRecord->copies );
 	pRecord->gpuAuthoritativeSubresources.FillWithValue( 0 );
-	const bool postScene = bRenderTarget && debugName && !V_stricmp( debugName, "_rt_PostFXScene" );
-	pRecord->uavCapable = postScene && nativeFormat == IMAGE_FORMAT_RGBA16161616F;
+	const bool postScene = !explicitRT && bRenderTarget && debugName && !V_stricmp( debugName, "_rt_PostFXScene" );
+	pRecord->uavCapable = allowUAV || ( postScene && nativeFormat == IMAGE_FORMAT_RGBA16161616F );
 	if ( !AllocateNativeTexture( *pRecord ) )
 	{
 		delete pRecord;
@@ -1509,7 +1624,7 @@ void CShaderAPIDX12::TexSubImage2D( int level, int face, int x, int y, int z, in
 {
 	(void)tiled;
 	TextureRecord *pRecord = FindTexture( m_hModifiedTexture );
-	if ( pRecord == nullptr || !data )
+	if ( pRecord == nullptr || pRecord->gpuOnly || !data )
 		return;
 	TextureRecord &t = *pRecord;
 	level -= t.firstSourceMip;
@@ -1518,7 +1633,7 @@ void CShaderAPIDX12::TexSubImage2D( int level, int face, int x, int y, int z, in
 	AdvanceTextureCopy( t );
 	t.sampledStateValid = false;
 	++m_nTextureStateEpoch;
-	const bool bCompressed = IsBlockCompressed( t.format );
+	const size_t nBlockBytes = BlockBytes( t.format );
 	const size_t nDstBpp = BytesPerPixel( t.format ), nSrcBpp = BytesPerPixel( srcFormat );
 	const int nMipWidth = MAX( 1, t.width >> level ), nMipHeight = MAX( 1, t.height >> level );
 	const size_t nBase = SubresourceOffset( t, face, level );
@@ -1528,11 +1643,10 @@ void CShaderAPIDX12::TexSubImage2D( int level, int face, int x, int y, int z, in
 		if ( !RefreshTextureStaging( t, face, level ) )
 			return;
 	}
-	if ( bCompressed )
+	if ( nBlockBytes )
 	{
 		if ( srcFormat != t.format || ( x & 3 ) || ( y & 3 ) || ( ( width & 3 ) && x + width != nMipWidth ) || ( ( height & 3 ) && y + height != nMipHeight ) )
 			return;
-		const size_t nBlockBytes = ( t.format == IMAGE_FORMAT_DXT1 || t.format == IMAGE_FORMAT_DXT1_ONEBITALPHA || t.format == IMAGE_FORMAT_ATI1N ) ? 8 : 16;
 		const size_t nDstPitch = static_cast<size_t>( MAX( 1, ( nMipWidth + 3 ) / 4 ) ) * nBlockBytes, nRowBytes = static_cast<size_t>( MAX( 1, ( width + 3 ) / 4 ) ) * nBlockBytes;
 		if ( srcStride <= 0 )
 			srcStride = static_cast<int>( nRowBytes );
@@ -1551,7 +1665,9 @@ void CShaderAPIDX12::TexSubImage2D( int level, int face, int x, int y, int z, in
 			for ( int nRow = 0; nRow < height; ++nRow )
 				memcpy( pDst + static_cast<size_t>( nRow ) * nMipWidth * nDstBpp, static_cast<const unsigned char *>( data ) + static_cast<size_t>( nRow ) * srcStride, static_cast<size_t>( width ) * nDstBpp );
 		}
-		else if ( !m_pShaderUtil || !m_pShaderUtil->ConvertImageFormat( static_cast<unsigned char *>( data ), srcFormat, pDst, t.format, width, height, srcStride, static_cast<int>( nMipWidth * nDstBpp ) ) )
+		else if ( srcFormat >= IMAGE_FORMAT_R8 || t.format >= IMAGE_FORMAT_R8 || !m_pShaderUtil ||
+		    !m_pShaderUtil->ConvertImageFormat( static_cast<unsigned char *>( data ), srcFormat, pDst, t.format,
+		        width, height, srcStride, static_cast<int>( nMipWidth * nDstBpp ) ) )
 			return;
 	}
 	t.gpuAuthoritativeSubresources[nSubresource] = 0;
@@ -1559,20 +1675,22 @@ void CShaderAPIDX12::TexSubImage2D( int level, int face, int x, int y, int z, in
 	// A subresource already dirty (an upload deferred while not resident) or rotated to another copy needs every texel.
 	if ( t.depth > 1 )
 		++t.volumeUploadVersion;
-	const bool bRegion = !bCompressed && t.copies == 1 && !t.dirtySubresources[nSubresource];
+	const bool bRegion = !nBlockBytes && t.copies == 1 && !t.dirtySubresources[nSubresource];
 	t.dirtySubresources[nSubresource] = 1;
 	t.initializedSubresources[nSubresource] = 1;
 	t.gpuDirty = true;
 	if ( !EnsureTextureResident( t ) || !m_pDevice || !m_pDevice->CommandList() )
 		return;
-	if ( bRegion && t.resource && UploadTextureRegion( t, nSubresource, face, level, x, y, z, width, height ) )
+	if ( bRegion && t.resource && UploadTextureRegion( t, face, level, x, y, z, width, height ) )
 	{
 		t.dirtySubresources[nSubresource] = 0;
 		t.gpuDirty = HasDirtySubresource( t );
 		return;
 	}
 	const size_t nFullBytes = MipBytes( nMipWidth, nMipHeight, Faces( t ) == 1 ? MAX( 1, t.depth >> level ) : 1, t.format );
-	if ( CreateUpload( m_pDevice->NativeDevice(), m_pDevice->CommandList(), t.resource.Get(), t.pixels.Base() + nBase, nFullBytes, nSub, t.subresourceStates[nSubresource], m_pDevice ) )
+	auto &state = t.subresourceStates[t.StateBase( Faces( t ) ) + nSub];
+	if ( CreateUpload( m_pDevice->NativeDevice(), m_pDevice->CommandList(), t.resource.Get(),
+		t.pixels.Base() + nBase, nFullBytes, nSub, state, m_pDevice ) )
 	{
 		t.dirtySubresources[nSubresource] = 0;
 		PinTextureMemory( nFullBytes, t.name.Get(), false );
@@ -1586,7 +1704,8 @@ void CShaderAPIDX12::TexSubImage2D( int level, int face, int x, int y, int z, in
 // Purpose: Copies an uncompressed rectangle of one subresource slice from the CPU staging copy into the texture
 //          through the pooled transient upload pages (retained through the recording's fence)
 //-----------------------------------------------------------------------------
-bool CShaderAPIDX12::UploadTextureRegion( TextureRecord &t, int nSubresource, int nFace, int nLevel, int x, int y, int z, int width, int height )
+bool CShaderAPIDX12::UploadTextureRegion( TextureRecord &t, int nFace, int nLevel, int x, int y, int z,
+	int width, int height )
 {
 	CCommandRecorderDX12 *pList = m_pDevice ? m_pDevice->CommandList() : nullptr;
 	const size_t nBpp = BytesPerPixel( t.format );
@@ -1607,7 +1726,7 @@ bool CShaderAPIDX12::UploadTextureRegion( TextureRecord &t, int nSubresource, in
 	if ( !m_Pipeline.UploadStructured( m_TextureRegionScratch.Base(), nBytes, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, nFence, &pUpload, &nOffset ) )
 		return false;
 	const UINT nSub = static_cast<UINT>( nFace * t.mipLevels + nLevel );
-	D3D12_RESOURCE_STATES &state = t.subresourceStates[nSubresource];
+	D3D12_RESOURCE_STATES &state = t.subresourceStates[t.StateBase( Faces( t ) ) + nSub];
 	D3D12_RESOURCE_BARRIER barrier{};
 	barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
 	barrier.Transition.pResource = t.resource.Get();
@@ -1641,13 +1760,15 @@ bool CShaderAPIDX12::UploadTextureRegion( TextureRecord &t, int nSubresource, in
 void CShaderAPIDX12::TexImageFromVTF( IVTFTexture *vtf, int frame )
 {
 	TextureRecord *pRecord = FindTexture( m_hModifiedTexture );
-	if ( pRecord == nullptr || !vtf || frame < 0 || frame >= vtf->FrameCount() )
+	if ( pRecord == nullptr || pRecord->gpuOnly || !vtf || frame < 0 || frame >= vtf->FrameCount() )
 		return;
 	TextureRecord &texture = *pRecord;
 	// Legacy VTF cubemaps include a seventh fallback spheremap; native cubes upload only the six directional faces.
 	const int nFaces = Faces( texture );
+	const ImageFormat sourceFormat = vtf->Format();
+	const bool bLegacyFormat = sourceFormat < IMAGE_FORMAT_R8;
 	if ( ( vtf->FaceCount() != nFaces && !( nFaces == 6 && vtf->FaceCount() == CUBEMAP_FACE_COUNT ) ) ||
-		vtf->MipCount() < texture.mipLevels + texture.firstSourceMip || vtf->Format() == IMAGE_FORMAT_UNKNOWN )
+	    vtf->MipCount() < texture.mipLevels + texture.firstSourceMip || sourceFormat == IMAGE_FORMAT_UNKNOWN )
 		return;
 	AdvanceTextureCopy( texture );
 	if ( texture.depth > 1 )
@@ -1666,11 +1787,18 @@ void CShaderAPIDX12::TexImageFromVTF( IVTFTexture *vtf, int frame )
 				return;
 			const int nSubresource = nFace * texture.mipLevels + nMip, nIndex = texture.currentCopy * nCount + nSubresource;
 			const size_t nDestBytes = MipBytes( nWidth, nHeight, nDepth, texture.format );
-			const int nSourceBytes = m_pShaderUtil ? m_pShaderUtil->GetMemRequired( nWidth, nHeight, nDepth, vtf->Format(), false ) : vtf->ComputeMipSize( nSourceMip );
-			if ( nSourceBytes <= 0 || vtf->ComputeMipSize( nSourceMip ) < nSourceBytes || ( m_pShaderUtil && !m_pShaderUtil->ImageFormatInfo( vtf->Format() ).m_pName ) )
+			const int nVtfBytes = vtf->ComputeMipSize( nSourceMip );
+			int nSourceBytes = nVtfBytes;
+			if ( m_pShaderUtil && bLegacyFormat )
+			{
+				nSourceBytes = m_pShaderUtil->GetMemRequired( nWidth, nHeight, nDepth, sourceFormat, false );
+				if ( !m_pShaderUtil->ImageFormatInfo( sourceFormat ).m_pName )
+					return;
+			}
+			if ( nSourceBytes <= 0 || nVtfBytes < nSourceBytes )
 				return;
 			unsigned char *pDest = texture.pixels.Base() + SubresourceOffset( texture, nFace, nMip );
-			if ( vtf->Format() == texture.format )
+			if ( sourceFormat == texture.format )
 			{
 				if ( static_cast<size_t>( nSourceBytes ) < nDestBytes )
 					return;
@@ -1681,13 +1809,16 @@ void CShaderAPIDX12::TexImageFromVTF( IVTFTexture *vtf, int frame )
 			}
 			else
 			{
-				if ( !m_pShaderUtil || IsBlockCompressed( texture.format ) )
+				if ( !bLegacyFormat || texture.format >= IMAGE_FORMAT_R8 || !m_pShaderUtil || IsBlockCompressed( texture.format ) )
 					return;
 				const int nDestStride = nWidth * static_cast<int>( BytesPerPixel( texture.format ) );
+				const int nSourceStride = vtf->RowSizeInBytes( nSourceMip );
 				for ( int nSlice = 0; nSlice < nDepth; ++nSlice )
 				{
 					unsigned char *pSource = vtf->ImageData( frame, nFace, nSourceMip, 0, 0, nSlice );
-					if ( !pSource || !m_pShaderUtil->ConvertImageFormat( pSource, vtf->Format(), pDest + static_cast<size_t>( nSlice ) * nHeight * nDestStride, texture.format, nWidth, nHeight, vtf->RowSizeInBytes( nSourceMip ), nDestStride ) )
+					unsigned char *pSlice = pDest + static_cast<size_t>( nSlice ) * nHeight * nDestStride;
+					if ( !pSource || !m_pShaderUtil->ConvertImageFormat( pSource, sourceFormat, pSlice, texture.format,
+					        nWidth, nHeight, nSourceStride, nDestStride ) )
 						return;
 				}
 			}
@@ -1696,7 +1827,9 @@ void CShaderAPIDX12::TexImageFromVTF( IVTFTexture *vtf, int frame )
 			texture.gpuAuthoritativeSubresources[nIndex] = 0;
 			if ( !EnsureTextureResident( texture ) || !m_pDevice->CommandList() )
 				return;
-			if ( !CreateUpload( m_pDevice->NativeDevice(), m_pDevice->CommandList(), texture.resource.Get(), pDest, nDestBytes, nSubresource, texture.subresourceStates[nIndex], m_pDevice ) )
+			auto &state = texture.subresourceStates[texture.StateBase( nFaces ) + nSubresource];
+			if ( !CreateUpload( m_pDevice->NativeDevice(), m_pDevice->CommandList(), texture.resource.Get(), pDest,
+				nDestBytes, nSubresource, state, m_pDevice ) )
 				return;
 			texture.dirtySubresources[nIndex] = 0;
 			PinTextureMemory( nDestBytes, texture.name.Get(), false );
@@ -1713,7 +1846,8 @@ void CShaderAPIDX12::TexImageFromVTF( IVTFTexture *vtf, int frame )
 bool CShaderAPIDX12::TexLock( int level, int face, int x, int y, int width, int height, CPixelWriter &writer )
 {
 	TextureRecord *pRecord = FindTexture( m_hModifiedTexture );
-	if ( pRecord == nullptr || level < 0 || level >= pRecord->mipLevels || face < 0 || face >= Faces( *pRecord ) || IsBlockCompressed( pRecord->format ) || pRecord->lockLevel >= 0 )
+	if ( pRecord == nullptr || pRecord->gpuOnly || level < 0 || level >= pRecord->mipLevels ||
+		face < 0 || face >= Faces( *pRecord ) || IsBlockCompressed( pRecord->format ) || pRecord->lockLevel >= 0 )
 		return false;
 	TextureRecord &t = *pRecord;
 	const int nMipWidth = MAX( 1, t.width >> level ), nMipHeight = MAX( 1, t.height >> level );
@@ -2023,6 +2157,40 @@ bool CShaderAPIDX12::PrepareSampledTexture( ShaderAPITextureHandle_t hTexture, b
 	return PrepareSampledTextureDX12( *this, hTexture, bSRGB, ppResource, srv, sampler, pSource, bComparison, nFirstMip, nMipCount );
 }
 
+bool CShaderAPIDX12::ResolveComputeTexture( ShaderAPITextureHandle_t handle, uint32 firstMip, uint32 mipCount,
+	bool srgb, bool writable, ResolvedComputeViewDX12 &out )
+{
+	TextureRecord *texture = FindTexture( handle );
+	if ( !texture || !texture->resourceResident || firstMip >= static_cast<uint32>( texture->mipLevels ) )
+		return false;
+	const UINT remaining = texture->mipLevels - firstMip;
+	if ( mipCount > remaining || ( writable && ( mipCount != 1 || srgb || !texture->uavCapable ) ) )
+		return false;
+	out = {};
+	out.resource = texture->resource.Get();
+	out.arrayCount = Faces( *texture );
+	out.arrayStride = texture->mipLevels;
+	out.firstSubresource = firstMip;
+	out.mipCount = mipCount ? mipCount : remaining;
+	const int dataBase = texture->currentCopy * out.arrayCount * out.arrayStride;
+	for ( UINT face = 0; face < out.arrayCount; ++face )
+		for ( UINT mip = firstMip; mip < firstMip + out.mipCount; ++mip )
+			if ( texture->dirtySubresources[dataBase + face * out.arrayStride + mip] )
+				return false;
+	out.states = texture->subresourceStates.Base() + texture->StateBase( out.arrayCount );
+	out.sampledStateValid = &texture->sampledStateValid;
+	if ( writable )
+	{
+		out.gpuAuthoritative = texture->gpuAuthoritativeSubresources.Base() + dataBase;
+		out.uav.Format = SRVFormat( out.resource->GetDesc().Format, false, false );
+		out.uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+		out.uav.Texture2D.MipSlice = firstMip;
+	}
+	else
+		out.srv = DescribeTextureSRV( *texture, srgb, firstMip, out.mipCount );
+	return true;
+}
+
 bool CShaderAPIDX12::PrepareRenderTargets( RenderTargetBindingDX12 &binding, bool bEncodeSRGB )
 {
 	return PrepareRenderTargetsDX12( *this, binding, bEncodeSRGB );
@@ -2117,24 +2285,26 @@ bool PrepareSampledTextureDX12( CShaderAPIDX12 &api, ShaderAPITextureHandle_t hT
 			{
 				const int nSub = nFace * t.mipLevels + nMip;
 				const int nStateIndex = t.currentCopy * nCount + nSub;
+				auto &state = t.subresourceStates[t.StateBase( nFaces ) + nSub];
 				if ( t.dirtySubresources[nStateIndex] )
 				{
 					const size_t nBytes = MipBytes( MAX( 1, t.width >> nMip ), MAX( 1, t.height >> nMip ), nFaces == 1 ? MAX( 1, t.depth >> nMip ) : 1, t.format );
-					if ( !CreateUpload( api.m_pDevice->NativeDevice(), api.m_pDevice->CommandList(), t.resource.Get(), t.pixels.Base() + SubresourceOffset( t, nFace, nMip ), nBytes, nSub, t.subresourceStates[nStateIndex], api.m_pDevice ) )
+					if ( !CreateUpload( api.m_pDevice->NativeDevice(), api.m_pDevice->CommandList(), t.resource.Get(),
+						t.pixels.Base() + SubresourceOffset( t, nFace, nMip ), nBytes, nSub, state, api.m_pDevice ) )
 						return false;
 					t.dirtySubresources[nStateIndex] = 0;
 				}
 				const D3D12_RESOURCE_STATES sampledState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-				if ( t.subresourceStates[nStateIndex] != sampledState )
+				if ( ( state & sampledState ) != sampledState )
 				{
 					D3D12_RESOURCE_BARRIER barrier{};
 					barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
 					barrier.Transition.pResource = t.resource.Get();
-					barrier.Transition.StateBefore = t.subresourceStates[nStateIndex];
+					barrier.Transition.StateBefore = state;
 					barrier.Transition.StateAfter = sampledState;
 					barrier.Transition.Subresource = nSub;
 					api.m_pDevice->CommandList()->ResourceBarrier( 1, &barrier );
-					t.subresourceStates[nStateIndex] = sampledState;
+					state = sampledState;
 				}
 			}
 		}
@@ -2152,35 +2322,7 @@ bool PrepareSampledTextureDX12( CShaderAPIDX12 &api, ShaderAPITextureHandle_t hT
 	}
 	else
 	{
-		srv = {};
-		srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-		const bool bDepth = ( t.flags & TEXTURE_CREATE_DEPTHBUFFER ) != 0;
-		srv.Format = SRVFormat( t.resource->GetDesc().Format, bSRGB, bDepth );
-		if ( t.flags & TEXTURE_CREATE_CUBEMAP )
-		{
-			srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
-			srv.TextureCube.MipLevels = t.mipLevels;
-		}
-		else if ( t.depth > 1 )
-		{
-			srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
-			srv.Texture3D.MipLevels = t.mipLevels;
-		}
-		else
-		{
-			srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-			srv.Texture2D.MipLevels = t.mipLevels;
-		}
-		if ( t.format == IMAGE_FORMAT_BGRX8888 || t.format == IMAGE_FORMAT_I8 || t.format == IMAGE_FORMAT_A8 )
-		{
-			const D3D12_SHADER_COMPONENT_MAPPING r = D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_0, one = D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1;
-			if ( t.format == IMAGE_FORMAT_BGRX8888 )
-				srv.Shader4ComponentMapping = D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING( D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_0, D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_1, D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_2, one );
-			else if ( t.format == IMAGE_FORMAT_A8 )
-				srv.Shader4ComponentMapping = D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING( one, one, one, r );
-			else
-				srv.Shader4ComponentMapping = D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING( r, r, r, one );
-		}
+		srv = DescribeTextureSRV( t, bSRGB, 0, t.mipLevels );
 		if ( pSource )
 		{
 			// A recorded table copy may still read the old view; never rewrite a published source slot in place.
@@ -2385,26 +2527,35 @@ bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &bin
 		if ( !texture.dirtySubresources[nIndex] )
 			return true;
 		const size_t nBytes = MipBytes( texture.width, texture.height, 1, texture.format );
-		if ( !CreateUpload( api.m_pDevice->NativeDevice(), api.m_pDevice->CommandList(), texture.resource.Get(), texture.pixels.Base() + SubresourceOffset( texture, 0, 0 ), nBytes, 0, texture.subresourceStates[nIndex], api.m_pDevice ) )
+		auto &state = texture.subresourceStates[texture.StateBase( Faces( texture ) )];
+		if ( !CreateUpload( api.m_pDevice->NativeDevice(), api.m_pDevice->CommandList(), texture.resource.Get(),
+			texture.pixels.Base() + SubresourceOffset( texture, 0, 0 ), nBytes, 0, state, api.m_pDevice ) )
 			return false;
 		texture.dirtySubresources[nIndex] = 0;
 		return true;
 	};
 	auto transition = [&]( CShaderAPIDX12::TextureRecord &texture, D3D12_RESOURCE_STATES desired )
 	{
-		D3D12_RESOURCE_STATES &state = texture.subresourceStates[texture.currentCopy * Faces( texture ) * texture.mipLevels];
-		if ( state == desired )
-			return;
-		texture.sampledStateValid = false;
-		++api.m_nTextureStateEpoch;
-		D3D12_RESOURCE_BARRIER barrier{};
-		barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-		barrier.Transition.pResource = texture.resource.Get();
-		barrier.Transition.Subresource = 0;
-		barrier.Transition.StateBefore = state;
-		barrier.Transition.StateAfter = desired;
-		api.m_pDevice->CommandList()->ResourceBarrier( 1, &barrier );
-		state = desired;
+		const int faces = Faces( texture ), base = texture.StateBase( faces );
+		D3D12_RESOURCE_BARRIER barriers[2]{};
+		UINT count = 0;
+		for ( int plane = 0; plane < texture.statePlanes; ++plane )
+		{
+			const UINT sub = plane * faces * texture.mipLevels;
+			D3D12_RESOURCE_STATES &state = texture.subresourceStates[base + sub];
+			if ( state == desired )
+				continue;
+			D3D12_RESOURCE_BARRIER &barrier = barriers[count++];
+			barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+			barrier.Transition = { texture.resource.Get(), sub, state, desired };
+			state = desired;
+		}
+		if ( count )
+		{
+			texture.sampledStateValid = false;
+			++api.m_nTextureStateEpoch;
+			api.m_pDevice->CommandList()->ResourceBarrier( count, barriers );
+		}
 	};
 	for ( int index = 0; index < binding.colorCount; ++index )
 	{
@@ -2811,9 +2962,11 @@ void CShaderAPIDX12::ReadPixels( Rect_t *srcRect, Rect_t *dstRect, unsigned char
 	{
 		const unsigned char *pSourceRow = pBase + static_cast<size_t>( readRect.y + nRow ) * fp.Footprint.RowPitch + static_cast<size_t>( readRect.x ) * nSrcPixelBytes;
 		unsigned char *pDestRow = data + static_cast<size_t>( dstRect->y + nRow ) * stride + static_cast<size_t>( dstRect->x ) * nDstPixelBytes;
-		if ( format == nativeFormat )
+		if ( format == nativeFormat || ( format == IMAGE_FORMAT_R8 && nativeFormat == IMAGE_FORMAT_I8 ) )
 			memcpy( pDestRow, pSourceRow, static_cast<size_t>( dstRect->width ) * nDstPixelBytes );
-		else if ( !m_pShaderUtil || !m_pShaderUtil->ConvertImageFormat( const_cast<unsigned char *>( pSourceRow ), nativeFormat, pDestRow, format, dstRect->width, 1, static_cast<int>( fp.Footprint.RowPitch ), stride ) )
+		else if ( nativeFormat >= IMAGE_FORMAT_R8 || format >= IMAGE_FORMAT_R8 || !m_pShaderUtil ||
+		    !m_pShaderUtil->ConvertImageFormat( const_cast<unsigned char *>( pSourceRow ), nativeFormat, pDestRow,
+		        format, dstRect->width, 1, static_cast<int>( fp.Footprint.RowPitch ), stride ) )
 		{
 			pReadback->Unmap( 0, nullptr );
 			return;
@@ -3310,7 +3463,10 @@ void CShaderAPIDX12::CopyTextureToTexture( ShaderAPITextureHandle_t source, Shad
 					continue;
 				const int nMip = nSubresource % src.mipLevels, nFace = nSubresource / src.mipLevels;
 				const size_t nBytes = MipBytes( MAX( 1, src.width >> nMip ), MAX( 1, src.height >> nMip ), Faces( src ) == 1 ? MAX( 1, src.depth >> nMip ) : 1, src.format );
-				if ( !CreateUpload( m_pDevice->NativeDevice(), m_pDevice->CommandList(), src.resources[nCopy].resource.Get(), src.pixels.Base() + SubresourceOffset( src, nFace, nMip, nCopy ), nBytes, nSubresource, src.subresourceStates[nStateIndex], m_pDevice ) )
+				auto &state = src.subresourceStates[nCopy * nCount * src.statePlanes + nSubresource];
+				if ( !CreateUpload( m_pDevice->NativeDevice(), m_pDevice->CommandList(),
+					src.resources[nCopy].resource.Get(), src.pixels.Base() + SubresourceOffset( src, nFace, nMip, nCopy ),
+					nBytes, nSubresource, state, m_pDevice ) )
 					return;
 				src.dirtySubresources[nStateIndex] = 0;
 			}
@@ -3318,7 +3474,7 @@ void CShaderAPIDX12::CopyTextureToTexture( ShaderAPITextureHandle_t source, Shad
 	}
 	auto transition = [&]( TextureRecord &texture, int nCopy, int nSubresource, D3D12_RESOURCE_STATES next )
 	{
-		D3D12_RESOURCE_STATES &state = texture.subresourceStates[nCopy * nCount + nSubresource];
+		D3D12_RESOURCE_STATES &state = texture.subresourceStates[nCopy * nCount * texture.statePlanes + nSubresource];
 		if ( state == next )
 			return;
 		texture.sampledStateValid = false;
@@ -3334,13 +3490,14 @@ void CShaderAPIDX12::CopyTextureToTexture( ShaderAPITextureHandle_t source, Shad
 	};
 	for ( int nCopy = 0; nCopy < src.copies; ++nCopy )
 	{
-		for ( int nSubresource = 0; nSubresource < nCount; ++nSubresource )
+		const int physicalSubresources = nCount * src.statePlanes;
+		for ( int nSubresource = 0; nSubresource < physicalSubresources; ++nSubresource )
 		{
 			transition( src, nCopy, nSubresource, D3D12_RESOURCE_STATE_COPY_SOURCE );
 			transition( dst, nCopy, nSubresource, D3D12_RESOURCE_STATE_COPY_DEST );
 		}
 		m_pDevice->CommandList()->CopyResource( dst.resources[nCopy].resource.Get(), src.resources[nCopy].resource.Get() );
-		for ( int nSubresource = 0; nSubresource < nCount; ++nSubresource )
+		for ( int nSubresource = 0; nSubresource < physicalSubresources; ++nSubresource )
 			transition( dst, nCopy, nSubresource, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE );
 	}
 	dst.gpuDirty = false;

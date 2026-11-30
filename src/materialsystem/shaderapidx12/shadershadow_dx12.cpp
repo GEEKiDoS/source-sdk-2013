@@ -194,6 +194,24 @@ void CShaderShadowDX12::SetPixelShader( const char *pFileName, int nStaticPshInd
 	m_nStaticPixelIndex = nStaticPshIndex;
 }
 
+void CShaderShadowDX12::SetGeometryShader( const char *pName, int nStaticIndex )
+{
+	m_GeometryShader.name = pName ? pName : "";
+	m_GeometryShader.staticIndex = nStaticIndex;
+}
+
+void CShaderShadowDX12::SetHullShader( const char *pName, int nStaticIndex )
+{
+	m_HullShader.name = pName ? pName : "";
+	m_HullShader.staticIndex = nStaticIndex;
+}
+
+void CShaderShadowDX12::SetDomainShader( const char *pName, int nStaticIndex )
+{
+	m_DomainShader.name = pName ? pName : "";
+	m_DomainShader.staticIndex = nStaticIndex;
+}
+
 //-----------------------------------------------------------------------------
 // Purpose: Fixed-function and texture stage state
 //-----------------------------------------------------------------------------
