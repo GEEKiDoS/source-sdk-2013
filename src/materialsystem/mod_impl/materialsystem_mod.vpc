@@ -96,6 +96,7 @@ $Project "materialsystem_mod"
 	$Folder "Link Libraries"
 	{
 		$Lib bitmap
+		$Lib tier2
 		$Lib mathlib
 		$Lib vtf
 	}

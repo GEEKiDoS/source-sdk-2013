@@ -1077,11 +1077,6 @@ void CMaterialSystem::DebugPrintUsedTextures()
 	}
 }
 
-ImageFormat CMaterialSystem::GetNullTextureFormat()
-{
-	return g_pShaderAPI->GetNullTextureFormat();
-}
-
 void CMaterialSystem::SetAsyncTextureLoadCache( void *cache )
 {
 	s_FileCache = cache;
