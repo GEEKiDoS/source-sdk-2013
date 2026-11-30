@@ -468,49 +468,51 @@ void CStudioRender::DrawModel( DrawModelResults_t *pResults, const DrawModelInfo
 	if ( !pModel || !pBones )
 		return;
 
+	CMatRenderContextPtr ctx( &Materials() );
+	const float pixels = info.m_Lod == -1 ? ctx->ComputePixelWidthOfSphere( origin, 0.5f ) : 0;
+	float metric;
+	const auto list = SelectDrawList( *pModel, info, pixels, metric );
 	const bool accurate = ( flags & STUDIORENDER_DRAW_ACCURATETIME ) != 0;
 	MaterialLock_t lock = 0;
 	if ( accurate )
 	{
+		ctx.SafeRelease();
 		lock = Materials().Lock();
 		Materials().Flush( true );
+		ctx = Materials().GetRenderContext();
 	}
 	if ( pResults )
 		pResults->m_RenderTime.Start();
-	{
-		CMatRenderContextPtr ctx( &Materials() );
-		const float pixels = info.m_Lod == -1 ? ctx->ComputePixelWidthOfSphere( origin, 0.5f ) : 0;
-		float metric;
-		const auto list = SelectDrawList( *pModel, info, pixels, metric );
-		auto draw = DrawPacket( list, StudioOp::DrawModel, flags, pBones, pModel->m_InverseBinds.Count(), 1, origin, pixels );
-		draw.m_HitboxSet = info.m_HitboxSet;
-		draw.m_pFlexWeights = pFlex;
-		draw.m_pFlexDelayedWeights = pDelayed;
-		draw.m_FlexCount = pModel->m_FlexCount;
-		draw.m_pDecals = reinterpret_cast<CStudioDecalHandle *>( info.m_Decals );
-		draw.m_StaticLighting = info.m_bStaticLighting;
-		CStudioDecalLighting decalLighting{};
-		GetDecalLighting( draw, info, decalLighting );
-		if ( ctx->GetCallQueue() )
-			ApplyProxies( list, info.m_pClientEntity );
-		else
-			draw.m_pImmediateProxyData = info.m_pClientEntity;
-		SubmitDraw( *ctx, draw, info.m_pColorMeshes, 0 );
-		if ( pResults )
-		{
-			if ( flags & ( STUDIORENDER_DRAW_GET_PERF_STATS | STUDIORENDER_GENERATE_STATS ) )
-				studio::GetPerfStats( *pResults, list, nullptr, m_State.m_pForcedMaterial );
-			pResults->m_nLODUsed = list.m_Lod;
-			pResults->m_flLODMetric = static_cast<int>( metric );
-		}
-	}
+
+	auto draw = DrawPacket( list, StudioOp::DrawModel, flags, pBones, pModel->m_InverseBinds.Count(), 1, origin, pixels );
+	draw.m_HitboxSet = info.m_HitboxSet;
+	draw.m_pFlexWeights = pFlex;
+	draw.m_pFlexDelayedWeights = pDelayed;
+	draw.m_FlexCount = pModel->m_FlexCount;
+	draw.m_pDecals = reinterpret_cast<CStudioDecalHandle *>( info.m_Decals );
+	draw.m_StaticLighting = info.m_bStaticLighting;
+	CStudioDecalLighting decalLighting{};
+	GetDecalLighting( draw, info, decalLighting );
+	if ( ctx->GetCallQueue() || ( accurate && Materials().GetThreadMode() != MATERIAL_SINGLE_THREADED ) )
+		ApplyProxies( list, info.m_pClientEntity );
+	else
+		draw.m_pImmediateProxyData = info.m_pClientEntity;
+	SubmitDraw( *ctx, draw, info.m_pColorMeshes, 0 );
+
 	if ( accurate )
 	{
+		ctx.SafeRelease();
 		Materials().Flush( true );
 		Materials().Unlock( lock );
 	}
 	if ( pResults )
+	{
 		pResults->m_RenderTime.End();
+		if ( flags & ( STUDIORENDER_DRAW_GET_PERF_STATS | STUDIORENDER_GENERATE_STATS ) )
+			studio::GetPerfStats( *pResults, list, nullptr, m_State.m_pForcedMaterial );
+		pResults->m_nLODUsed = list.m_Lod;
+		pResults->m_flLODMetric = static_cast<int>( metric );
+	}
 }
 
 void CStudioRender::SubmitProp( const DrawModelInfo_t &info, const matrix3x4_t &matrix, int flags, StudioOp op )
