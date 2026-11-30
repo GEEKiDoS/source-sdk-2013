@@ -8,7 +8,7 @@ class IMaterial;
 class IMesh;
 class ITexture;
 
-#define STUDIO_DRAW_DX12_INTERFACE_VERSION "StudioDrawDX12_001"
+#define STUDIO_DRAW_DX12_INTERFACE_VERSION "StudioDrawDX12_002"
 
 struct CStudioTreeSway
 {
@@ -102,4 +102,8 @@ public:
 	virtual void FlushCasterBatch() = 0;
 	// Quiescent lifecycle boundary, while the renderer and all ownership callbacks are still live.
 	virtual void ClearStudioCasters() = 0;
+	// Recording-owner admission; captures geometry for offline simplification, not draw-time state.
+	virtual void RegisterPropLod( IMesh *pMesh, int firstIndex, int indexCount, bool alphaTested ) = 0;
+	// Ordered retirement or quiescent discard, before the registered mesh is destroyed.
+	virtual void RetirePropLods( IMesh *pMesh ) = 0;
 };

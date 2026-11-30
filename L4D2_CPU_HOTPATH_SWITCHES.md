@@ -4,6 +4,10 @@ Branch `perf/CpuHotPath`, commits `c98d1c97` .. `97428d0b` (2026-11-27 and 28). 
 from that work, the cvar that switches each one, what it measured and what it risks, for deciding the defaults.
 Method, profiles and findings are in `L4D2_CPU_HOTPATH_PLAN.md`, section 7.
 
+With the DX12 studio renderer replacement, the experimental prop replay and retained-caster switches below are
+historical. Set `-stockstudiorender` to compare SDK studio rendering; it does not restore the old client
+renderer bypasses. Generated prop LOD and small-prop culling remain separate opt-in controls.
+
 ## Where the numbers come from
 
 - Dev PC: i5-9400F + GTX 1050 2 GB. **Nothing here was measured on the Ryzen 7 7700 + 4070 SUPER.**

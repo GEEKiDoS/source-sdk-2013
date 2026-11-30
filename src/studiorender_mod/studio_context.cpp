@@ -15,6 +15,7 @@ namespace studio
 namespace
 {
 IMaterialSystem *s_pMaterials;
+IMaterialSystem *s_pDefaultMaterials;
 IMaterialSystemHardwareConfig *s_pHardwareConfig;
 IStudioDataCache *s_pStudioDataCache;
 IMDLCache *s_pModelCache;
@@ -156,6 +157,7 @@ bool CStudioRender::Connect( CreateInterfaceFn factory )
 		s_pMaterials = nullptr;
 		return false;
 	}
+	s_pDefaultMaterials = s_pMaterials;
 	ConnectTier1Libraries( &factory, 1 );
 	return true;
 }
@@ -167,6 +169,7 @@ void CStudioRender::Disconnect()
 	s_pModelCache = nullptr;
 	s_pStudioDataCache = nullptr;
 	s_pHardwareConfig = nullptr;
+	s_pDefaultMaterials = nullptr;
 	s_pMaterials = nullptr;
 }
 
@@ -195,7 +198,11 @@ void CStudioRender::Shutdown()
 	ShutdownStudioResources();
 	ConVar_Unregister();
 	FOR_EACH_MAP_FAST( m_Models, i )
-		ReleaseModel( *m_Models[i] );
+	{
+		CPreparedModel &model = *m_Models[i];
+		RetireModelPropLods( model );
+		ReleaseModel( model );
+	}
 	m_Models.Purge();
 	s_pStudioDraw = nullptr;
 }
@@ -241,6 +248,7 @@ bool CStudioRender::LoadModel( studiohdr_t *pHdr, void *pVtx, studiohwdata_t *pH
 	*pHW = {};
 	auto *pModel = new CPreparedModel;
 	pModel->m_pMeshOwner = s_pMaterials;
+	pModel->m_pNativeDraw = StudioDrawDX12();
 	if ( !BuildModel( *pHdr, pVtx, *pHW, *pModel ) )
 	{
 		ReleaseModel( *pModel );
@@ -249,6 +257,8 @@ bool CStudioRender::LoadModel( studiohdr_t *pHdr, void *pVtx, studiohwdata_t *pH
 	}
 	pModel->m_Hardware = *pHW;
 	m_Models.Insert( pHW, pModel );
+	if ( pModel->m_pNativeDraw && ( pModel->m_Flags & STUDIOHDR_FLAGS_STATIC_PROP ) )
+		SubmitRegisterModelPropLods( *pModel );
 	return true;
 }
 
@@ -708,7 +718,7 @@ IMaterialSystemHardwareConfig &HardwareConfig() { return *s_pHardwareConfig; }
 IStudioDataCache &StudioDataCache() { return *s_pStudioDataCache; }
 IMDLCache &ModelCache() { return *s_pModelCache; }
 IFileSystem &FileSystem() { return *s_pFileSystem; }
-IStudioDrawDX12 *StudioDrawDX12() { return s_pStudioDraw; }
+IStudioDrawDX12 *StudioDrawDX12() { return s_pMaterials == s_pDefaultMaterials ? s_pStudioDraw : nullptr; }
 } // namespace studio
 
 using studio::CStudioRender;

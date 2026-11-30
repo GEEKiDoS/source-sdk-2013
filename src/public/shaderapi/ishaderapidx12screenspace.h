@@ -24,8 +24,8 @@
 
 #include "tier1/interface.h"
 
-// _012: DX12ScreenSpaceViewConstants 256 -> 272 bytes (contactLights), DX12ScreenSpaceViewDesc::contactLocalLights.
-#define SHADERAPIDX12_SCREENSPACE_INTERFACE_VERSION "ShaderAPIDX12ScreenSpace_012"
+// _013 retires the client static-prop capture/replay protocol in favor of studio submission.
+#define SHADERAPIDX12_SCREENSPACE_INTERFACE_VERSION "ShaderAPIDX12ScreenSpace_013"
 
 // Byte-identical to HLSL cbuffer DX12ScreenSpaceView (b0 space6, native_src/screenspace_view.hlsli).
 struct alignas( 16 ) DX12ScreenSpaceViewConstants	// 272 bytes
@@ -82,13 +82,6 @@ static_assert( sizeof( DX12SSRSettings ) == 20, "DX12SSRSettings layout" );
 static_assert( sizeof( DX12VolumetricSettings ) == 64, "DX12VolumetricSettings layout" );
 static_assert( sizeof( DX12VolumetricConstants ) == 80, "DX12VolumetricConstants must match HLSL DX12Volumetric" );
 
-// One entry of a prop replay list (IShaderAPIDX12ScreenSpace::PrepassPropReplay).
-struct DX12PropReplaySlot
-{
-	uint32 slot;
-	float pixelsPerUnit;
-};
-
 abstract_class IShaderAPIDX12ScreenSpace
 {
 public:
@@ -120,24 +113,6 @@ public:
 	// EndContactDepth makes the result readable; EndViewModelContacts closes the receiver scope.
 	virtual void BeginViewModelContacts( bool reuseMainDepth ) = 0;
 	virtual void EndViewModelContacts() = 0;
-	// Replay of static-prop draws (experimental, r_dx12_prop_prepass_replay / r_dx12_prop_color_replay). A slot is one
-	// prop at one LOD in one pass: ( ( ordinal * 8 + LOD ) << 1 ) | pass, pass 0 the opaque depth prepass, 1 the main
-	// view's colour pass. The client brackets a prop's ordinary engine draw in that pass with
-	// PrepassPropCapture( slot, epoch, true / false ); in later frames it passes ready slots to PrepassPropReplay
-	// instead of submitting those props through the engine. Replay draws whatever capture the slot holds: with queued
-	// rendering the client chose it from a status a frame old, and a capture made since under another epoch is still
-	// that prop. pixelsPerUnit (the pixels one world unit covers at the prop) lets replay pick a generated level of
-	// detail (r_dx12_prop_autolod); 0 draws the prop in full, which the client asks for unless it replays BOTH passes
-	// of the prop this frame: the depth prepass and the colour pass must draw the same triangles.
-	// verify compares the bracketed engine draw with the slot's existing capture and counts differences.
-	// PrepassPropStatus returns kPrepassPropSlots words for the process lifetime, written by the recording thread:
-	// epoch + 1 when a capture of that epoch is ready, that value | 0x80000000 when the prop cannot be replayed, else 0.
-	// PrepassPropFlush drops every capture (level shutdown: captures name materials and meshes).
-	enum { kPrepassPropSlots = 32768 * 16 };
-	virtual void PrepassPropCapture( uint32 slot, uint32 epoch, bool begin, bool verify ) = 0;
-	virtual void PrepassPropReplay( const DX12PropReplaySlot *slots, uint32 count ) = 0;
-	virtual const volatile uint32 *PrepassPropStatus() = 0;
-	virtual void PrepassPropFlush() = 0;
 };
 
 #endif // ISHADERAPIDX12SCREENSPACE_H

@@ -1395,33 +1395,6 @@ static bool ReflectRecordInputsDX12( ShaderRecordDX12 *pRecord )
 	return true;
 }
 
-// Prop replay fast path, verification (r_dx12_prop_replay_fast 2): what PrepareBindings and the draw read of a
-// binding input, hashed by group. The prop constants are left out: every preparation uploads them again.
-static void DigestReplayBinding( const CPipelineCacheDX12::BindingInputDX12 &input, const RecordedPipelineDX12 *pipeline, uint64_t ( &digest )[8] )
-{
-	const auto mix = []( uint64_t &hash, const void *data, size_t bytes )
-	{
-		const unsigned char *p = static_cast<const unsigned char *>( data );
-		for ( size_t i = 0; i < bytes; ++i )
-			hash = ( hash ^ p[i] ) * 1099511628211ull;
-	};
-	for ( uint64_t &hash : digest )
-		hash = 14695981039346656037ull;
-#define DIGEST( group, field ) mix( digest[group], &input.field, sizeof( input.field ) )
-	DIGEST( 0, constantData ); DIGEST( 0, constantSizes ); DIGEST( 0, constantVersions ); DIGEST( 0, constantShaderIds ); DIGEST( 0, consumedRegisters );
-	DIGEST( 1, nativeData ); DIGEST( 1, nativeSizes ); DIGEST( 1, nativeCopyBytes ); DIGEST( 1, nativeVersions ); DIGEST( 1, nativeStage ); DIGEST( 1, nativeCBufferMask );
-	DIGEST( 2, rows ); DIGEST( 2, rowsOffset ); DIGEST( 2, rowsMask );
-	DIGEST( 3, textures ); DIGEST( 3, srvSources ); DIGEST( 3, samplerIds ); DIGEST( 3, samplerTables.pixel.gpu.ptr ); DIGEST( 3, samplerTables.vertex.gpu.ptr );
-	DIGEST( 4, propTriangles );
-	DIGEST( 5, lightingAbi ); DIGEST( 5, lightingVisibilityRequired ); DIGEST( 5, lightingViewTable.gpu.ptr ); DIGEST( 5, lightingVisibilityTable.gpu.ptr );
-	DIGEST( 5, lightingViewConstants ); DIGEST( 5, highresAbi ); DIGEST( 5, pbrSpotsTable.count ); DIGEST( 5, pbrSpotsTable.gpu.ptr );
-	DIGEST( 6, probeAbi ); DIGEST( 6, probeTable.gpu.ptr ); DIGEST( 6, probeConstants );
-	DIGEST( 6, screenSpaceTable.count ); DIGEST( 6, screenSpaceTable.gpu.ptr ); DIGEST( 6, screenSpaceView ); DIGEST( 6, volumetricConstants );
-	DIGEST( 6, shadowSkyClipConstants ); DIGEST( 6, instanceTransforms ); DIGEST( 6, retireFence ); DIGEST( 6, vertexTextures ); DIGEST( 6, geometryStage );
-#undef DIGEST
-	mix( digest[7], &pipeline, sizeof( pipeline ) );
-}
-
 //-----------------------------------------------------------------------------
 // Purpose: Validates the stream/index ranges, resolves translation, input layout, PSO, bindings and
 //          constants for the current state and records one draw
@@ -1444,8 +1417,6 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	// and its cutout (it never alpha tests).
 	if ( ( shadowPass || MotionPassActive() ) && AdditiveRelightSnapshot() )
 		return;
-	if ( m_PropPrepass.capturing && ( depthPrepass || m_PropPrepass.captureColour ) )
-		CapturePropPrepassDraw( bindings, indices, indexOffset, primitive, firstIndex, indexCount, meshStreams, meshToken, mesh );
 	const bool opaqueCaster = shadowPass && !m_ActiveSnapshot.alphaTest;
 	const int nViewFlags = m_RenderingInts[INT_RENDERPARM_DX12_VIEW_FLAGS];
 	const bool cheapAuxiliary = ( nViewFlags & DX12_VIEW_FLAG_REFLECTION ) != 0;
@@ -3345,21 +3316,6 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	const DrawEmitDX12 emit{ indices, indexOffset, indexBytes, sunCoordinateInput ? sunCoordinates.values : nullptr, sunCoordinateBytes, iaTopology, drawPipeline,
 		stencilReference, firstIndex, indexCount, m_PropInstances.instances ? m_PropInstances.instances : instanceCount, indexed, zeroInput, depthOnly, shadowPass, depthPrepass };
 	ReplayRunDX12 &run = m_ReplayRun;
-	if ( run.verifyPending )
-	{
-		// r_dx12_prop_replay_fast 2: ReplayRunDraw has just prepared this same draw from the run.
-		run.verifyPending = false;
-		uint64_t digest[ARRAYSIZE( run.verifyDigest )];
-		DigestReplayBinding( bindingInput, drawPipeline, digest );
-		for ( size_t i = 0; i < ARRAYSIZE( digest ); ++i )
-			if ( digest[i] != run.verifyDigest[i] )
-			{
-				static const char *const groups[] = { "register banks", "native blocks", "model rows", "textures and samplers", "prop triangles", "lighting view tables", "probe and screen-space inputs", "pipeline" };
-				if ( !m_DrawStats.replayRunMismatches++ )
-					Warning( "ShaderAPIDX12 prop replay: a continued draw differs in its %s (material %s)\n", groups[i], m_pBoundMaterial ? m_pBoundMaterial->GetName() : "?" );
-				break;
-			}
-	}
 	const bool emitted = EmitDraw( bindings, emit );
 	if ( emitted && m_CasterEmit.active )
 	{
@@ -3683,16 +3639,17 @@ void CShaderAPIDX12::AssignNativeBlocks( ShaderRecordDX12 *vsRecord, ShaderRecor
 // Purpose: Issues a replayed prop draw from what DrawBuffers resolved for the replayed draw before it (ReplayRunDX12).
 //          The caller changed nothing but the prop's own constant blocks, model matrix, lighting origin and geometry;
 //          this repeats the steps of DrawBuffers that depend on those, in its order. False when the run cannot be
-//          continued: the caller then draws through DrawBuffers. With `emit` false nothing is drawn and the bindings
-//          are left hashed for that DrawBuffers call to compare with its own.
+//          continued: the caller then draws through DrawBuffers.
 //-----------------------------------------------------------------------------
-bool CShaderAPIDX12::ReplayRunDraw( const VertexBindingDX12 ( &bindings )[16], CIndexBufferDX12 *indices, int firstIndex, int indexCount, uint64 meshToken, const CMeshDX12 *mesh, bool emit )
+bool CShaderAPIDX12::ReplayRunDraw( const VertexBindingDX12 ( &bindings )[16], CIndexBufferDX12 *indices,
+	int firstIndex, int indexCount, uint64 meshToken, const CMeshDX12 *mesh )
 {
 	ReplayRunDX12 &run = m_ReplayRun;
 	CPipelineCacheDX12::BindingInputDX12 &input = m_DrawBindingInput;
 	if ( !run.valid || !indices || firstIndex < 0 || indexCount <= 0 || run.fence != m_pDevice->NextFenceValue() || run.heapGeneration != m_Pipeline.ResourceHeapGeneration() ||
 		run.memoEpoch != m_nPipelineMemoEpoch || run.psoEpoch != m_Pipeline.PipelineEpoch() || run.textureEpoch != m_nTextureStateEpoch || run.resolveEpoch != m_nNamedResolveEpoch ||
-		m_PropPrepass.capturing || m_MotionPassState == MotionPassStateDX12::Suppressed || m_pDevice->Highres().Rejected() || m_pDevice->Lighting().PresentationBlocked() )
+		m_MotionPassState == MotionPassStateDX12::Suppressed || m_pDevice->Highres().Rejected() ||
+		m_pDevice->Lighting().PresentationBlocked() )
 		return false;
 	const size_t indexBytes = static_cast<size_t>( indices->WrittenCount() ) * indices->IndexSize();
 	if ( indexBytes > UINT_MAX || !RangeFitsDX12( static_cast<uint32_t>( firstIndex ), static_cast<uint32_t>( indexCount ), indices->IndexSize(), indexBytes ) )
@@ -3784,12 +3741,6 @@ bool CShaderAPIDX12::ReplayRunDraw( const VertexBindingDX12 ( &bindings )[16], C
 		return false;
 	input.texturesUnchanged = true;
 	RecordedPipelineDX12 *pipeline = m_Pipeline.UseCachedPipeline( run.pipelineIndex, run.fence );
-	if ( !emit )
-	{
-		DigestReplayBinding( input, pipeline, run.verifyDigest );
-		run.verifyPending = true;
-		return false;
-	}
 	if ( !m_Pipeline.PrepareBindings( m_pDevice->CommandList(), input ) )
 		return false;
 	DrawEmitDX12 draw = run.emit;
@@ -4444,8 +4395,7 @@ void CShaderAPIDX12::ResetNativeState()
 	m_hBoundPS = PIXEL_SHADER_HANDLE_INVALID;
 	m_BoundNamedCombos[0] = m_BoundNamedCombos[1] = nullptr;
 	m_hActiveSnapshotId = static_cast<StateSnapshot_t>( -1 );
-	ClearCasterBatch();
-	ClearTaggedCasters();
+	ClearStudioCasters();
 	m_CasterEmit = {};
 	m_bSkyboxPass = false;
 	m_bDepthPrepass = false;
@@ -5454,7 +5404,6 @@ void CShaderAPIDX12::ShutdownDeviceResources()
 {
 	SetShaderPrecacheAccepting( false );
 	ClearStudioCasters();
-	InvalidatePropPrepass();
 	// Ends the generation thread: a running thread keeps this module loaded (the CRT pins it), and the statics would
 	// then be destroyed at process exit, after dxcompiler.dll is gone.
 	m_PropLods.reset();
@@ -6019,6 +5968,8 @@ void CShaderAPIDX12::RenderPass( int nPass, int nPassCount )
 {
 	if ( !m_pRenderMesh || nPass < 0 || nPass >= nPassCount )
 		return;
+	if ( m_pPropRangeDraw && RenderPropPass( *m_pRenderMesh ) )
+		return;
 	DrawMesh( m_pRenderMesh, m_nRenderFirstIndex, m_nRenderIndexCount );
 	for ( int i = 0; i < m_nRenderMore; ++i )
 		DrawMesh( m_pRenderMesh, m_pRenderMore[i].m_FirstIndex, m_pRenderMore[i].m_NumIndices );
@@ -6159,6 +6110,7 @@ void CShaderAPIDX12::BeginFrame()
 	if ( m_pDevice )
 		m_pDevice->SetGpuTimingEnabled( m_nGpuTimingEnabled != 0 );
 	m_Pipeline.BeginUploadFrame( m_nFrameCounter );
+	PublishPropLods();
 	ConsumeUpscalerReplays( false );
 	ConsumeFrameGenReplays( false );
 	m_UpscalerFrameJitter[0] = m_UpscalerFrameJitter[1] = 0.f;
@@ -6240,17 +6192,12 @@ void CShaderAPIDX12::EndFrame()
 			    m_DrawStats.textureUploadBytes / n / ( 1024.0 * 1024.0 ), m_DrawStats.prepassReadOnlyDraws / n,
 			    m_DrawStats.prepassNullPSDraws / n, m_DrawStats.prepassShadedDraws / n, m_DrawStats.motionStaticSkips / n,
 			    ( p.pipelineBinds + binds( CCommandRecorderDX12::Pipelines ) ) / n, binds( CCommandRecorderDX12::Root ) / n, binds( CCommandRecorderDX12::Heaps ) / n );
-			if ( m_DrawStats.prepassPropReplays || m_DrawStats.prepassPropCaptures || m_DrawStats.prepassPropMisses )
-				Msg( "ShaderAPIDX12 prop prepass/frame: replayedDraws %.1f captures %.2f misses %.2f | verify differences geometry %llu state %llu matrix %llu vertexBlock %llu | slots replayable %u, not: shader %u proxy %u skinned %u mesh %u lights %u eye %u ambient %u\n",
-				    m_DrawStats.prepassPropReplays / n, m_DrawStats.prepassPropCaptures / n, m_DrawStats.prepassPropMisses / n,
-				    static_cast<unsigned long long>( m_DrawStats.prepassPropMismatches[0] ), static_cast<unsigned long long>( m_DrawStats.prepassPropMismatches[1] ),
-				    static_cast<unsigned long long>( m_DrawStats.prepassPropMismatches[2] ), static_cast<unsigned long long>( m_DrawStats.prepassPropMismatches[3] ),
-				    m_PropPrepass.reasons[0], m_PropPrepass.reasons[1], m_PropPrepass.reasons[2], m_PropPrepass.reasons[3], m_PropPrepass.reasons[4], m_PropPrepass.reasons[5], m_PropPrepass.reasons[6], m_PropPrepass.reasons[7] );
-			if ( m_DrawStats.replayRunDraws || m_DrawStats.replayRunMismatches )
-				Msg( "ShaderAPIDX12 prop replay fast path/frame: continued draws %.1f | verify differences %llu\n", m_DrawStats.replayRunDraws / n,
-				    static_cast<unsigned long long>( m_DrawStats.replayRunMismatches ) );
+			if ( m_DrawStats.nativePropPassDraws || m_DrawStats.replayRunDraws )
+				Msg( "ShaderAPIDX12 native prop/frame: pass draws %.1f continued draws %.1f\n",
+				    m_DrawStats.nativePropPassDraws / n, m_DrawStats.replayRunDraws / n );
 			if ( m_DrawStats.prepassPropInstancedDraws )
-				Msg( "ShaderAPIDX12 prop replay instanced/frame: draws %.1f instances %.1f\n", m_DrawStats.prepassPropInstancedDraws / n, m_DrawStats.prepassPropInstances / n );
+				Msg( "ShaderAPIDX12 prop prepass instanced/frame: draws %.1f instances %.1f\n",
+				    m_DrawStats.prepassPropInstancedDraws / n, m_DrawStats.prepassPropInstances / n );
 			if ( m_DrawStats.casterReplays || m_DrawStats.casterReplayMisses )
 				Msg( "ShaderAPIDX12 shadow caster reuse/frame: replayed draws %.1f misses %.2f\n", m_DrawStats.casterReplays / n, m_DrawStats.casterReplayMisses / n );
 			if ( m_DrawStats.prepassPropLodDraws )
@@ -6409,7 +6356,7 @@ void CShaderAPIDX12::ClearSnapshots()
 	m_FixedShaders.RemoveAll();
 	m_SnapshotIndex.RemoveAll();
 	m_Snapshots.RemoveAll();
-	InvalidatePropPrepass();
+	m_ReplayRun.valid = false;
 	m_ActiveSnapshot = Snapshot{};
 	m_hActiveSnapshotId = static_cast<StateSnapshot_t>( -1 );
 	m_bFogDirty = true;

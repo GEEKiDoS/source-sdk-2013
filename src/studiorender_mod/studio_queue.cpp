@@ -131,13 +131,31 @@ struct CClearShadowsCommand
 	void Replay( IMatRenderContext &ctx ) const { ClearStudioShadows( ctx ); }
 };
 
+struct CRegisterModelPropLodsCommand
+{
+	explicit CRegisterModelPropLodsCommand( const CPreparedModel &model ) : m_Model( model )
+	{
+		AddModelRef( model );
+	}
+	CRegisterModelPropLodsCommand( const CRegisterModelPropLodsCommand &other ) :
+		CRegisterModelPropLodsCommand( other.m_Model ) {}
+	~CRegisterModelPropLodsCommand() { ReleaseModel( m_Model ); }
+	void Replay( IMatRenderContext & ) const { RegisterModelPropLods( m_Model ); }
+	const CPreparedModel &m_Model;
+};
+
 struct CRetireModelCommand
 {
-	explicit CRetireModelCommand( CPreparedModel &model ) : m_Model( model ) { AddModelRef( model ); }
-	CRetireModelCommand( const CRetireModelCommand &other ) : CRetireModelCommand( other.m_Model ) {}
-	~CRetireModelCommand() { ReleaseModel( m_Model ); }
+	// Takes the registry's reference, including if the command is discarded without replay.
+	explicit CRetireModelCommand( const CPreparedModel &model ) : m_Model( model ) {}
+	CRetireModelCommand( const CRetireModelCommand & ) = delete;
+	~CRetireModelCommand()
+	{
+		RetireModelPropLods( m_Model );
+		ReleaseModel( m_Model );
+	}
 	void Replay( IMatRenderContext &ctx ) const { ctx.Flush( false ); }
-	CPreparedModel &m_Model;
+	const CPreparedModel &m_Model;
 };
 
 struct CDestroyDecalsCommand
@@ -239,10 +257,25 @@ void ReleaseModel( const CPreparedModel &model )
 		delete &model;
 }
 
+void SubmitRegisterModelPropLods( const CPreparedModel &model )
+{
+	SubmitCommand( CRegisterModelPropLodsCommand( model ) );
+}
+
 void RetireModel( CPreparedModel &model )
 {
-	SubmitCommand( CRetireModelCommand( model ) );
-	ReleaseModel( model );
+	CMatRenderContextPtr ctx( &Materials() );
+	if ( ICallQueue *pQueue = ctx->GetCallQueue() )
+	{
+		ctx->Flush( false );
+		CFrameStorage storage( *ctx, sizeof( CStudioFunctor<CRetireModelCommand> ) );
+		Enqueue( *pQueue, storage.At<CStudioFunctor<CRetireModelCommand>>( 0 ), model );
+	}
+	else
+	{
+		CRetireModelCommand retire( model );
+		retire.Replay( *ctx );
+	}
 }
 
 void SubmitDraw( const CStudioPacket &packet )

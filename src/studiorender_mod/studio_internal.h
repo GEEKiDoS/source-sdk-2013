@@ -151,6 +151,7 @@ struct CPreparedModel
 	// Owns the SDK tree. The engine's studiohwdata_t is a copy of these published fields, not an owner.
 	studiohwdata_t m_Hardware{};
 	IMaterialSystem *m_pMeshOwner = nullptr;
+	IStudioDrawDX12 *m_pNativeDraw = nullptr;
 	int m_Flags = 0;
 	int m_MaterialSlotCount = 0, m_SkinCount = 0, m_ColorMeshCount = 0, m_FlexCount = 0;
 	CUtlVector<CPreparedLod> m_Lods;
@@ -286,6 +287,9 @@ IStudioDrawDX12 *StudioDrawDX12();
 
 // Loader owns the SDK layout, mesh/material resources and all CPU data that outlives MDL/VVD residency.
 bool BuildModel( studiohdr_t &hdr, const void *pVtx, studiohwdata_t &hw, CPreparedModel &out );
+void RegisterModelPropLods( const CPreparedModel &model );
+void RetireModelPropLods( const CPreparedModel &model );
+void SubmitRegisterModelPropLods( const CPreparedModel &model );
 void RefreshModelHeader( studiohdr_t &hdr, const CPreparedModel &model );
 CPreparedList SelectList( const CPreparedModel &model, int lod, int body, int skin );
 void GetPerfStats( DrawModelResults_t &out, const CPreparedList &list, CUtlBuffer *pSpew,
