@@ -53,9 +53,15 @@ constexpr UINT DX12_SCREENSPACE_B_SHADOW_SKY_CLIP = 2;
 // Backend-only factor for the second pixel output of a single-target dual-source blend.
 constexpr uint32_t kBlendSecondSourceColor = 0x100;
 
+struct GraphicsStagesDX12
+{
+	D3D12_SHADER_BYTECODE vs{}, ps{}, gs{}, hs{}, ds{};
+};
+
 struct PipelineKeyDX12
 {
-	uint64_t vs = 0, ps = 0, gs = 0, input = 0, vsVariant = 0, psVariant = 0, gsVariant = 0;
+	uint64_t vs = 0, ps = 0, gs = 0, hs = 0, ds = 0;
+	uint64_t input = 0, vsVariant = 0, psVariant = 0, gsVariant = 0;
 	DXGI_FORMAT color = DXGI_FORMAT_B8G8R8A8_UNORM, depth = DXGI_FORMAT_D24_UNORM_S8_UINT;
 	uint32_t samples = 1, topology = 3, blend = 0, depthState = 0, raster = 0;
 	// Sized like RenderTargetBindingDX12::kMaxColorTargets; D3D12 allows eight simultaneous render targets.
@@ -80,7 +86,28 @@ struct PipelineKeyDX12
 	bool gbufferPass = false;
 	// Contact-depth replay (section 3): private DSV, RTV0 kept with zero write masks; an ordinary cached PSO must not match.
 	bool contactReplay = false;
-	bool operator==( const PipelineKeyDX12 &o ) const { return vs == o.vs && ps == o.ps && gs == o.gs && vsVariant == o.vsVariant && psVariant == o.psVariant && gsVariant == o.gsVariant && input == o.input && color == o.color && !memcmp( colorFormats, o.colorFormats, sizeof( colorFormats ) ) && colorCount == o.colorCount && sampleQuality == o.sampleQuality && depth == o.depth && samples == o.samples && topology == o.topology && blend == o.blend && depthState == o.depthState && raster == o.raster && blendSource == o.blendSource && blendDestination == o.blendDestination && blendAlphaSource == o.blendAlphaSource && blendAlphaDestination == o.blendAlphaDestination && blendOperation == o.blendOperation && blendAlphaOperation == o.blendAlphaOperation && separateAlpha == o.separateAlpha && depthFunction == o.depthFunction && stencilFunction == o.stencilFunction && stencilFail == o.stencilFail && stencilDepthFail == o.stencilDepthFail && stencilPass == o.stencilPass && stencilReadMask == o.stencilReadMask && stencilWriteMask == o.stencilWriteMask && depthTest == o.depthTest && depthWrite == o.depthWrite && culling == o.culling && colorWrites == o.colorWrites && alphaWrites == o.alphaWrites && alphaToCoverage == o.alphaToCoverage && stencil == o.stencil && frontCounterClockwise == o.frontCounterClockwise && wireframe == o.wireframe && scissor == o.scissor && depthBias == o.depthBias && depthBiasValue == o.depthBiasValue && slopeScaledDepthBias == o.slopeScaledDepthBias && lightingAbi == o.lightingAbi && highresAbi == o.highresAbi && gbuffer == o.gbuffer && nonEnvmapSsrPayload == o.nonEnvmapSsrPayload && relightPayload == o.relightPayload && gbufferPass == o.gbufferPass && contactReplay == o.contactReplay; }
+
+	bool operator==( const PipelineKeyDX12 &o ) const
+	{
+		return vs == o.vs && ps == o.ps && gs == o.gs && hs == o.hs && ds == o.ds &&
+		    vsVariant == o.vsVariant && psVariant == o.psVariant && gsVariant == o.gsVariant &&
+		    input == o.input && color == o.color && !memcmp( colorFormats, o.colorFormats, sizeof( colorFormats ) ) &&
+		    colorCount == o.colorCount && sampleQuality == o.sampleQuality && depth == o.depth &&
+		    samples == o.samples && topology == o.topology && blend == o.blend && depthState == o.depthState &&
+		    raster == o.raster && blendSource == o.blendSource && blendDestination == o.blendDestination &&
+		    blendAlphaSource == o.blendAlphaSource && blendAlphaDestination == o.blendAlphaDestination &&
+		    blendOperation == o.blendOperation && blendAlphaOperation == o.blendAlphaOperation &&
+		    separateAlpha == o.separateAlpha && depthFunction == o.depthFunction && stencilFunction == o.stencilFunction &&
+		    stencilFail == o.stencilFail && stencilDepthFail == o.stencilDepthFail && stencilPass == o.stencilPass &&
+		    stencilReadMask == o.stencilReadMask && stencilWriteMask == o.stencilWriteMask &&
+		    depthTest == o.depthTest && depthWrite == o.depthWrite && culling == o.culling &&
+		    colorWrites == o.colorWrites && alphaWrites == o.alphaWrites && alphaToCoverage == o.alphaToCoverage &&
+		    stencil == o.stencil && frontCounterClockwise == o.frontCounterClockwise && wireframe == o.wireframe &&
+		    scissor == o.scissor && depthBias == o.depthBias && depthBiasValue == o.depthBiasValue &&
+		    slopeScaledDepthBias == o.slopeScaledDepthBias && lightingAbi == o.lightingAbi && highresAbi == o.highresAbi &&
+		    gbuffer == o.gbuffer && nonEnvmapSsrPayload == o.nonEnvmapSsrPayload && relightPayload == o.relightPayload &&
+		    gbufferPass == o.gbufferPass && contactReplay == o.contactReplay;
+	}
 };
 
 // Owned by the recording thread, like the command list it fills: every entry point runs on the current
@@ -189,6 +216,7 @@ public:
 		uint64_t retireFence = 0;
 		// Whether the draw samples vertex textures / runs a geometry stage; unused root parameters may stay stale.
 		bool vertexTextures = true, geometryStage = true;
+		bool tessellationStage = false;
 		// Caller guarantees textures/srvSources equal the previous PrepareBindings call's input in this recording.
 		bool texturesUnchanged = false;
 	};
@@ -367,7 +395,8 @@ public:
 	D3D12_CPU_DESCRIPTOR_HANDLE AcquireResourceDescriptor( uint64_t nLastUseFence );
 	void ReleaseResourceDescriptor( D3D12_CPU_DESCRIPTOR_HANDLE descriptor, uint64_t nRetireFence );
 	void NotifyShaderDestroyed( uint64_t nShaderIdentity );
-	RecordedPipelineDX12 *CapturePipeline( const PipelineKeyDX12 &key, const D3D12_SHADER_BYTECODE &vs, const D3D12_SHADER_BYTECODE &ps, const D3D12_SHADER_BYTECODE &gs, const D3D12_INPUT_LAYOUT_DESC &layout, uint64_t nRetireFence );
+	RecordedPipelineDX12 *CapturePipeline( const PipelineKeyDX12 &key, const GraphicsStagesDX12 &stages,
+	    const D3D12_INPUT_LAYOUT_DESC &layout, uint64_t nRetireFence );
 	void InvalidateDirectPipeline() { m_pBoundPipeline = nullptr; }
 	// Memo indices are valid only while PipelineEpoch matches. Reuse is a new GPU use, not just a CPU lookup.
 	int LastPipelineIndex() const { return m_nLastPipelineIndex; }
@@ -388,7 +417,17 @@ private:
 		PipelineKeyDX12 key;
 		struct Source
 		{
-			std::vector<unsigned char> stages[3];
+			std::vector<unsigned char> stages[5];
+
+			GraphicsStagesDX12 Bytecode() const
+			{
+				const auto bytes = [this]( unsigned i ) -> D3D12_SHADER_BYTECODE
+				{
+					const auto &stage = stages[i];
+					return { stage.empty() ? nullptr : stage.data(), stage.size() };
+				};
+				return { bytes( 0 ), bytes( 1 ), bytes( 2 ), bytes( 3 ), bytes( 4 ) };
+			}
 			std::vector<D3D12_INPUT_ELEMENT_DESC> elements;
 			std::vector<std::string> semantics;
 		};
@@ -400,11 +439,12 @@ private:
 		ID3D12PipelineState *Resolve() override;
 		ID3D12PipelineState *ResolveForDraw() override;
 	};
-	void DescribePipeline( const PipelineKeyDX12 &key, const D3D12_SHADER_BYTECODE &vs, const D3D12_SHADER_BYTECODE &ps,
-		const D3D12_SHADER_BYTECODE &gs, const D3D12_INPUT_LAYOUT_DESC &layout, D3D12_GRAPHICS_PIPELINE_STATE_DESC &desc ) const;
+
+	void DescribePipeline( const PipelineKeyDX12 &key, const GraphicsStagesDX12 &stages,
+	    const D3D12_INPUT_LAYOUT_DESC &layout, D3D12_GRAPHICS_PIPELINE_STATE_DESC &desc ) const;
 	// create=false: only the resident recipes or the disk library, and only if the recipe lock is free; NULL otherwise.
-	Microsoft::WRL::ComPtr<ID3D12PipelineState> ResolvePipeline( const PipelineKeyDX12 &key, const D3D12_SHADER_BYTECODE &vs,
-		const D3D12_SHADER_BYTECODE &ps, const D3D12_SHADER_BYTECODE &gs, const D3D12_INPUT_LAYOUT_DESC &layout, bool create = true );
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> ResolvePipeline( const PipelineKeyDX12 &key,
+	    const GraphicsStagesDX12 &stages, const D3D12_INPUT_LAYOUT_DESC &layout, bool create = true );
 	bool EnqueueAsync( std::shared_ptr<PipelineRequest> request );
 	void AsyncWorker();
 	void StopAsync();
@@ -467,9 +507,14 @@ private:
 	// 0-3 SRV/sampler tables, 4-7 VS b0-b3, 8-13 PS b0-b5, 14-17 GS b0-b3 root CBVs (space 0); 18/19 VS/PS space-1 CBV tables; 20 PS space-5 PBR projected-light table;
 	// 21 PS space-6 screen-space table, 22/23/24 PS space-6 b0/b1/b2 root CBVs; 25 VS space-7 instance-row root SRV.
 	static constexpr UINT kRootVertexConstants = 4, kRootPixelConstants = 8, kRootGeometryConstants = 14, kRootNativeVertex = 18, kRootNativePixel = 19, kRootPbrSpots = 20;
-	static constexpr UINT kRootScreenSpaceTable = 21, kRootScreenSpaceView = 22, kRootVolumetricConstants = 23, kRootShadowSkyClipConstants = 24, kRootInstanceTransforms = 25, kRootParameterCount = 26;
-	static constexpr UINT kRootLightingView = 26, kRootLightingViewConstants = 27, kRootLightingVisibility = 28, kRootPropDraw = 29, kRootPropTriangles = 30, kRootProbeTable = 31, kRootProbeConstants = 32, kLightingRootParameterCount = 33;
-	static constexpr UINT kRootHighresTable = 33, kRootHighresConstants = 34, kRootHighresFailure = 35, kHighresRootParameterCount = 36;
+	static constexpr UINT kRootScreenSpaceTable = 21, kRootScreenSpaceView = 22, kRootVolumetricConstants = 23;
+	static constexpr UINT kRootShadowSkyClipConstants = 24, kRootInstanceTransforms = 25;
+	static constexpr UINT kRootHullConstants = 26, kRootDomainConstants = 27, kRootParameterCount = 28;
+	static constexpr UINT kRootLightingView = 28, kRootLightingViewConstants = 29, kRootLightingVisibility = 30;
+	static constexpr UINT kRootPropDraw = 31, kRootPropTriangles = 32, kRootProbeTable = 33, kRootProbeConstants = 34;
+	static constexpr UINT kLightingRootParameterCount = 35;
+	static constexpr UINT kRootHighresTable = 35, kRootHighresConstants = 36, kRootHighresFailure = 37;
+	static constexpr UINT kHighresRootParameterCount = 38;
 	// Typed-null space-6 table for draws without screen-space inputs; rebuilt per recording fence / heap generation.
 	bool PrepareScreenSpaceNullTable( uint64_t nRetireFence );
 	bool AllocateUploadLocked( const void *pData, size_t nBytes, size_t nAllocationBytes, size_t nAlignment, uint64_t nRetireFence, D3D12_GPU_VIRTUAL_ADDRESS &nGpuAddress, ID3D12Resource **ppSource, size_t *pSourceOffset, const uint32_t *pSwapOffsets, size_t nSwapCount, size_t nVertexStride, unsigned char **ppMapped = nullptr );

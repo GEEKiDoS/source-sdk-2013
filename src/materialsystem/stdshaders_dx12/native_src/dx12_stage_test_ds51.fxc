@@ -1,0 +1,10 @@
+// Interpolates the three original corners, with no displacement at either tessellation factor.
+#include "dx12_stage_test.hlsli"
+
+[domain("tri")]
+float4 main( StageTestPatchFactors factors, float3 uvw : SV_DomainLocation,
+	const OutputPatch<StageTestControlPoint, 4> points ) : SV_Position
+{
+	float2 position = points[0].position * uvw.x + points[1].position * uvw.y + points[2].position * uvw.z;
+	return float4( position * stageConstants.y, 0.5f, 1.0f );
+}
