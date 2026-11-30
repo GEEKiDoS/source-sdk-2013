@@ -1,3 +1,0 @@
-; Keep cvar an alias of the stock data, not a separate pointer with a copied value.
-EXPORTS
-	cvar=studiorender.cvar DATA
