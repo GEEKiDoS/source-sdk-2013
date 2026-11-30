@@ -13,6 +13,7 @@
 #include "tracy_dx12.h"
 #include "filesystem.h"
 #include "icvar.h"
+#include "materialsystem/mod_impl/mod_dx12_host.h"
 #include "shaderapi/ishaderutil.h"
 #include "tier0/dbg.h"
 #include "tier0/icommandline.h"
@@ -4081,6 +4082,8 @@ bool CShaderDeviceMgrDX12::Connect( CreateInterfaceFn factory )
 		m_pShaderUtil = nullptr;
 		return false;
 	}
+	g_pShaderAPIDX12->SetMaterialHost( static_cast<materialsystem_mod::IMaterialSystemDX12Host *>(
+	    factory( materialsystem_mod::kDX12HostVersion, nullptr ) ) );
 	ConnectTier1Libraries( &factory, 1 );
 	ConnectTier2Libraries( &factory, 1 );
 	// Registers this module's development commands (shader_precache, dx12_memreport) with the host cvar system. FCVAR_CHEAT gates
@@ -4107,6 +4110,7 @@ bool CShaderDeviceMgrDX12::Connect( CreateInterfaceFn factory )
 void CShaderDeviceMgrDX12::Disconnect()
 {
 	Shutdown();
+	g_pShaderAPIDX12->SetMaterialHost( nullptr );
 	m_DxSupport.Clear();
 	if ( m_pfnHostFactory )
 	{

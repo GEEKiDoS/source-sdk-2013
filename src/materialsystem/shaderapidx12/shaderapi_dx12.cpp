@@ -14,6 +14,7 @@
 #include "shadowmap_bsp.h"
 #include "tracy_dx12.h"
 #include "materialsystem/stdshaders/common_hlsl_cpp_consts.h"
+#include "materialsystem/mod_impl/mod_dx12_host.h"
 #include "model_coverage_strides.h"
 #include "texture_group_names.h"
 
@@ -693,11 +694,9 @@ static bool IsUpscalerLodBiasMaterialEligible( const IMaterial *pMaterial )
 		V_strnicmp( name, "ui/", 3 ) && V_strnicmp( name, "_rt_", 4 );
 }
 
-
-// The installed x64 material runtime implements these virtuals after the public
-// IMaterial prefix. DrawMesh is slot 71 for both CMaterial and CMaterialSubRect;
-// no engine function addresses or exported interface headers are changed.
-class IMaterialDrawDX12 : public IMaterial
+// The stock x64 runtime appends DrawMesh at slot 71 on both CMaterial and CMaterialSubRect.
+// The owned host does not implement this private layout.
+class IStockMaterialDrawDX12 : public IMaterial
 {
 public:
 	virtual int GetReferenceCount() const = 0;
@@ -1382,7 +1381,11 @@ void CShaderAPIDX12::DrawMaterialMesh( CMeshDX12 *pMesh, int nFirstIndex, int nI
 		m_pDevice->Lighting().StaticPropLightingOrigin( uint64( reinterpret_cast<uintptr_t>( static_cast<IMesh *>( pMesh ) ) ), m_VsFloat[VERTEX_SHADER_MODEL], m_LightingOrigin );
 	{
 		ZoneNamedN( materialDispatch, "DX12 MaterialShaderDispatch", DX12_DRAW_ZONES_ACTIVE );
-		reinterpret_cast<IMaterialDrawDX12 *>( m_pBoundMaterial )->DrawMesh( CompressionType( pMesh->GetVertexFormat() ) );
+		const VertexCompressionType_t compression = CompressionType( pMesh->GetVertexFormat() );
+		if ( m_pMaterialHost )
+			m_pMaterialHost->DrawMaterial( m_pBoundMaterial, compression );
+		else
+			reinterpret_cast<IStockMaterialDrawDX12 *>( m_pBoundMaterial )->DrawMesh( compression );
 	}
 	m_pRenderMesh = pPreviousMesh;
 	m_nRenderFirstIndex = nPreviousFirst;

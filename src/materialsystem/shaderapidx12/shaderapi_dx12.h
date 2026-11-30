@@ -43,6 +43,11 @@
 class IShaderUtil;
 class ConVar;
 
+namespace materialsystem_mod
+{
+class IMaterialSystemDX12Host;
+}
+
 namespace shaderapidx12
 {
 // Pointer-identity string from a process-lifetime intern pool (see InternShaderNameDX12).
@@ -432,6 +437,8 @@ public:
 	bool GetSceneFogRadial() override;
 
 	void SetShaderUtil( IShaderUtil *pShaderUtil ) { m_pShaderUtil = pShaderUtil; }
+
+	void SetMaterialHost( materialsystem_mod::IMaterialSystemDX12Host *host ) { m_pMaterialHost = host; }
 
 	bool InitializeDeviceResources( CShaderDeviceDX12 *pDevice );
 	void WarmLevelShaderCombos();
@@ -1698,6 +1705,8 @@ private:
 	uint64_t m_nDebugListFrame = 0;
 	KeyValues *m_pDebugTextureEntries = nullptr;
 	IShaderUtil *m_pShaderUtil = nullptr;
+	// Borrowed for the device manager connection; read only by the recording owner.
+	materialsystem_mod::IMaterialSystemDX12Host *m_pMaterialHost = nullptr;
 	CSelectionStateDX12 m_Selection;
 	int m_nStencilRef = 0;
 	uint8_t m_nStencilReadMask = 0xff, m_nStencilWriteMask = 0xff;
