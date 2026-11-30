@@ -169,8 +169,8 @@ void DrawStudioDepth( IMatRenderContext &ctx, const CStudioPacket &draw, CStudio
 					FlexMesh( draw, lastMesh, scratch );
 				}
 				if ( backend && !draw.m_State.m_Config.bNoHardware &&
-					strip.m_pMesh && strip.m_Primitive == MATERIAL_TRIANGLES &&
-					!StudioDepthNeedsDynamicGeometry( draw, strip, scratch, *caster.m_pDepthMaterial ) )
+				    strip.m_pMesh && strip.m_Primitive == MATERIAL_TRIANGLES &&
+				    !StudioDepthNeedsDynamicGeometry( draw, strip, scratch, *caster.m_pDepthMaterial ) )
 				{
 					const int count = strip.m_BoneWeights ? strip.m_Palette.m_Count : 1;
 					const auto *palette = strip.m_Palette.m_Count ? &model.m_Palettes[strip.m_Palette.m_First] : nullptr;

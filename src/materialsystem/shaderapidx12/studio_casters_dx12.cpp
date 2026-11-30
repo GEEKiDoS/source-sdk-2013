@@ -15,7 +15,7 @@ constexpr int kTaggedDraws = 16384;
 constexpr int kTaggedFloats = 4 * 1024 * 1024;
 
 ConVar r_dx12_caster_runs( "r_dx12_caster_runs", "1", FCVAR_NONE,
-	"Reuse the resolved pipeline and bindings for compatible non-studio shadow caster draws." );
+    "Reuse the resolved pipeline and bindings for compatible non-studio shadow caster draws." );
 
 void AddCasterRefs( const CStudioCasterStrip &strip )
 {
@@ -40,9 +40,9 @@ void ReleaseCasterRefs( const CStudioCasterStrip &strip )
 bool SameCasterMaterial( const CStudioCasterStrip &a, const CStudioCasterStrip &b )
 {
 	if ( a.m_pDepthMaterial != b.m_pDepthMaterial || a.m_pBaseTexture != b.m_pBaseTexture ||
-		a.m_BaseTextureFrame != b.m_BaseTextureFrame || a.m_AlphaRef != b.m_AlphaRef ||
-		a.m_BoneWeights != b.m_BoneWeights || a.m_AlphaTest != b.m_AlphaTest || a.m_NoCull != b.m_NoCull ||
-		a.m_Sway.m_Mode != b.m_Sway.m_Mode || a.m_Sway.m_Static != b.m_Sway.m_Static )
+	    a.m_BaseTextureFrame != b.m_BaseTextureFrame || a.m_AlphaRef != b.m_AlphaRef ||
+	    a.m_BoneWeights != b.m_BoneWeights || a.m_AlphaTest != b.m_AlphaTest || a.m_NoCull != b.m_NoCull ||
+	    a.m_Sway.m_Mode != b.m_Sway.m_Mode || a.m_Sway.m_Static != b.m_Sway.m_Static )
 		return false;
 	if ( a.m_Sway.m_Mode )
 		for ( const CStudioSwayParam &param : kStudioSwayParams )
@@ -114,10 +114,9 @@ bool CShaderAPIDX12::SubmitCaster( const CStudioCasterStrip &strip, const matrix
 		return false;
 	const int vsDynamic = int( strip.m_Compressed ) + ( strip.m_BoneWeights ? 2 : 0 );
 	const CasterDrawDX12 draw{
-		uint64( reinterpret_cast<uintptr_t>( strip.m_pMesh ) ), mesh, &mesh->DrawVertices(), &mesh->DrawIndices(),
-		0, 0, uint32( mesh->DrawVertices().WrittenCount() ), mesh->GetVertexFormat(),
-		strip.m_FirstIndex, strip.m_IndexCount, -1, vsDynamic, strip
-	};
+	    uint64( reinterpret_cast<uintptr_t>( strip.m_pMesh ) ), mesh, &mesh->DrawVertices(), &mesh->DrawIndices(),
+	    0, 0, uint32( mesh->DrawVertices().WrittenCount() ), mesh->GetVertexFormat(),
+	    strip.m_FirstIndex, strip.m_IndexCount, -1, vsDynamic, strip };
 	COMPILE_TIME_ASSERT( sizeof( matrix3x4_t ) == 12 * sizeof( float ) );
 	const int floats = count * 12;
 	AddShadowCasterInstance( draw, slots->Base(), floats );
@@ -130,16 +129,16 @@ bool CShaderAPIDX12::SubmitCaster( const CStudioCasterStrip &strip, const matrix
 }
 
 void CShaderAPIDX12::CaptureShadowCaster( uint64 meshToken, const CMeshDX12 *mesh, const VertexBindingDX12 &stream0,
-	CIndexBufferDX12 *indices, int firstIndex, int indexCount )
+    CIndexBufferDX12 *indices, int firstIndex, int indexCount )
 {
 	const int vsDynamicIndex = m_nVertexShaderIndex & 3;
 	COMPILE_TIME_ASSERT( kCasterPaletteBones == NUM_MODEL_TRANSFORMS );
 	const int rows = vsDynamicIndex & 2 ? clamp( MAX( m_nMaxBoneLoaded + 1, m_nMotionBoneRows ), 1,
-		int( kCasterPaletteBones ) ) : 1;
+	                                          int( kCasterPaletteBones ) ) :
+	                                      1;
 	const CasterDrawDX12 draw{
-		meshToken, mesh, stream0.buffer, indices, stream0.byteOffset, stream0.firstVertex, stream0.vertexCount,
-		stream0.format, firstIndex, indexCount, m_hActiveSnapshotId, vsDynamicIndex, {}
-	};
+	    meshToken, mesh, stream0.buffer, indices, stream0.byteOffset, stream0.firstVertex, stream0.vertexCount,
+	    stream0.format, firstIndex, indexCount, m_hActiveSnapshotId, vsDynamicIndex, {} };
 	const float *transforms = m_VsFloat[VERTEX_SHADER_MODEL];
 	float saved[kCasterPaletteFloats];
 	if ( m_CasterBatch.instanceCount == kCasterInstances || m_CasterBatch.groupCount == kCasterGroups )
@@ -161,9 +160,9 @@ void CShaderAPIDX12::AddShadowCasterInstance( const CasterDrawDX12 &draw, const 
 	uint32 alphaBits;
 	memcpy( &alphaBits, &draw.studio.m_AlphaRef, sizeof( alphaBits ) );
 	const uint32 hash = Mix32HashFunctor()( uint32( draw.meshToken >> 4 ) ^ uint32( draw.firstIndex ) * 0x9E3779B1u ^
-		uint32( draw.indexCount ) * 0x85EBCA6Bu ^ ( uint32( draw.snapshot ) << 1 ) ^ uint32( draw.vsDynamicIndex ) ^
-		( exempt ? 0xD1B54A35u : 0u ) ^ uint32( reinterpret_cast<uintptr_t>( draw.studio.m_pBaseTexture ) >> 4 ) ^
-		uint32( draw.studio.m_BaseTextureFrame ) * 0xC2B2AE35u ^ alphaBits );
+	    uint32( draw.indexCount ) * 0x85EBCA6Bu ^ ( uint32( draw.snapshot ) << 1 ) ^ uint32( draw.vsDynamicIndex ) ^
+	    ( exempt ? 0xD1B54A35u : 0u ) ^ uint32( reinterpret_cast<uintptr_t>( draw.studio.m_pBaseTexture ) >> 4 ) ^
+	    uint32( draw.studio.m_BaseTextureFrame ) * 0xC2B2AE35u ^ alphaBits );
 
 	CasterGroupDX12 *group;
 	for ( ;; )
@@ -173,9 +172,9 @@ void CShaderAPIDX12::AddShadowCasterInstance( const CasterDrawDX12 &draw, const 
 		{
 			CasterGroupDX12 &candidate = batch.groups[batch.slots[slot] - 1];
 			if ( candidate.meshToken == draw.meshToken && candidate.firstIndex == draw.firstIndex &&
-				candidate.indexCount == draw.indexCount && candidate.snapshot == draw.snapshot &&
-				candidate.vsDynamicIndex == draw.vsDynamicIndex && candidate.skyClipExempt == exempt &&
-				SameCasterMaterial( candidate.studio, draw.studio ) )
+			    candidate.indexCount == draw.indexCount && candidate.snapshot == draw.snapshot &&
+			    candidate.vsDynamicIndex == draw.vsDynamicIndex && candidate.skyClipExempt == exempt &&
+			    SameCasterMaterial( candidate.studio, draw.studio ) )
 				break;
 		}
 		if ( batch.slots[slot] )
@@ -351,7 +350,7 @@ void CShaderAPIDX12::FlushShadowCasterBatch( bool close )
 			group.first = skinned;
 			for ( uint16 j = group.head; j != 0xFFFF; j = batch.next[j] )
 				memcpy( &batch.paletteStaging[skinned++ * kCasterPaletteFloats],
-					&batch.palettes[batch.palette[j] * kCasterPaletteFloats], kCasterPaletteFloats * sizeof( float ) );
+				    &batch.palettes[batch.palette[j] * kCasterPaletteFloats], kCasterPaletteFloats * sizeof( float ) );
 		}
 		else
 		{
@@ -364,10 +363,8 @@ void CShaderAPIDX12::FlushShadowCasterBatch( bool close )
 	const size_t rigidBytes = rigid * rigidStride, skinnedBytes = skinned * paletteStride;
 	const uint64_t fence = m_pDevice->NextFenceValue();
 	D3D12_GPU_VIRTUAL_ADDRESS rigidBase = 0, skinnedBase = 0;
-	if ( ( rigid && !m_Pipeline.UploadTransient( batch.staging, rigidBytes, rigidBytes,
-			D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT, fence, rigidBase ) ) ||
-		( skinned && !m_Pipeline.UploadTransient( batch.paletteStaging.Base(), skinnedBytes, skinnedBytes,
-			D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT, fence, skinnedBase ) ) )
+	if ( ( rigid && !m_Pipeline.UploadTransient( batch.staging, rigidBytes, rigidBytes, D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT, fence, rigidBase ) ) ||
+	    ( skinned && !m_Pipeline.UploadTransient( batch.paletteStaging.Base(), skinnedBytes, skinnedBytes, D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT, fence, skinnedBase ) ) )
 	{
 		m_pDevice->Lighting().FailRecording( SHADOWMAP_ERR_RESIDENCY );
 		ClearCasterBatch();
@@ -410,14 +407,18 @@ void CShaderAPIDX12::FlushShadowCasterBatch( bool close )
 	for ( uint32 i = 0; i < batch.groupCount; ++i )
 		order[i] = uint16( i );
 	std::sort( order, order + batch.groupCount,
-		[&]( uint16 a, uint16 b ) { return CasterRunKeyLess( batch.groups[a], batch.groups[b] ); } );
+	    [&]( uint16 a, uint16 b )
+	    {
+		    return CasterRunKeyLess( batch.groups[a], batch.groups[b] );
+	    } );
 	const CasterGroupDX12 *runFirst = nullptr;
 	for ( uint32 i = 0; i < batch.groupCount; ++i )
 	{
 		const CasterGroupDX12 &group = batch.groups[order[i]];
 		m_CasterEmit.instances = group.count;
 		m_CasterEmit.transforms = group.vsDynamicIndex & 2 ?
-			skinnedBase + group.first * paletteStride : rigidBase + group.first * rigidStride;
+		    skinnedBase + group.first * paletteStride :
+		    rigidBase + group.first * rigidStride;
 		m_CasterEmit.vertexShader = batch.instancedVS[group.studio.m_Sway.m_Mode][group.vsDynamicIndex];
 		if ( group.studio.m_pDepthMaterial )
 		{
@@ -450,7 +451,7 @@ void CShaderAPIDX12::FlushShadowCasterBatch( bool close )
 			streams[0] = { group.vertices, group.byteOffset, group.firstVertex, group.vertexCount, 1, group.format };
 			m_CasterEmit.active = true;
 			if ( runFirst && r_dx12_caster_runs.GetBool() && !CasterRunKeyLess( *runFirst, group ) &&
-				ContinueCasterRun( streams, group ) )
+			    ContinueCasterRun( streams, group ) )
 			{
 				++m_DrawStats.casterRunDraws;
 			}
@@ -461,7 +462,7 @@ void CShaderAPIDX12::FlushShadowCasterBatch( bool close )
 				BeginPass( group.snapshot );
 				m_nVertexShaderIndex = group.vsDynamicIndex;
 				DrawBuffers( streams, group.indices, 0, MATERIAL_TRIANGLES, group.firstIndex, group.indexCount, true,
-					group.meshToken, group.mesh );
+				    group.meshToken, group.mesh );
 				runFirst = m_CasterEmit.runReady ? &group : nullptr;
 			}
 			m_CasterEmit.active = false;
@@ -481,7 +482,14 @@ void CShaderAPIDX12::FlushShadowCasterBatch( bool close )
 		++m_ConstantVersions[3];
 	}
 	Bind( savedMaterial );
-	BeginPass( savedSnapshot );
+	if ( savedSnapshot >= 0 )
+		BeginPass( savedSnapshot );
+	else
+	{
+		m_hActiveSnapshotId = savedSnapshot;
+		m_ActiveSnapshot = {};
+		m_bFogDirty = true;
+	}
 	m_hBoundVS = savedVS;
 	m_hBoundPS = savedPS;
 	m_bBoundVertexShaderIsNamed = savedNamedVS;
