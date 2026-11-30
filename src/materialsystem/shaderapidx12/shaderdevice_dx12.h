@@ -374,10 +374,14 @@ public:
 
 	void TransitionSceneColor( D3D12_RESOURCE_STATES state );
 	void TransitionSceneDepth( D3D12_RESOURCE_STATES state );
+	// Recording-owner state belongs to the backing allocation, not to its logical texture views.
+	D3D12_RESOURCE_STATES &SceneColorBackingState() { return m_pCurrentView->sceneColorState; }
+	D3D12_RESOURCE_STATES *SceneDepthBackingStates() { return m_pCurrentView->sceneDepthStates; }
 
 	D3D12_RESOURCE_STATES SceneColorState() const { return m_pCurrentView ? m_pCurrentView->sceneColorState : D3D12_RESOURCE_STATE_RENDER_TARGET; }
 
-	D3D12_RESOURCE_STATES SceneDepthState() const { return m_pCurrentView ? m_pCurrentView->sceneDepthState : D3D12_RESOURCE_STATE_DEPTH_WRITE; }
+	// Legacy providers issue whole-resource barriers; join the two planes at their handoff.
+	D3D12_RESOURCE_STATES SceneDepthState();
 
 	// Records the states an external command leaves the scene resources in (it issued its own barriers).
 	void SetSceneStatesAfterExternal( D3D12_RESOURCE_STATES color, D3D12_RESOURCE_STATES depth )
@@ -385,11 +389,14 @@ public:
 		if ( m_pCurrentView )
 		{
 			m_pCurrentView->sceneColorState = color;
-			m_pCurrentView->sceneDepthState = depth;
+			m_pCurrentView->sceneDepthStates[0] = m_pCurrentView->sceneDepthStates[1] = depth;
 		}
 	}
 
 	void RetainResource( ID3D12Pageable *pResource );
+	int ReserveRetainedResources( int count );
+	void RetainReservedResource( int index, ID3D12Pageable *resource );
+	int RetainedResourceCapacity() const { return m_Frames[m_nFrameIndex].retained.NumAllocated(); }
 	// Workers enqueue handles only; the recording owner drains at public API boundaries.
 	void QueueTextureDeletion( uintptr_t hTexture );
 	void TakeTextureDeletionRequests( CUtlVector<uintptr_t> &handles );
@@ -476,7 +483,7 @@ private:
 		CUtlVector<ID3D12Resource *> backBuffers;
 		Microsoft::WRL::ComPtr<ID3D12Resource> sceneColor, sceneDepth;
 		D3D12_RESOURCE_STATES sceneColorState = D3D12_RESOURCE_STATE_RENDER_TARGET;
-		D3D12_RESOURCE_STATES sceneDepthState = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+		D3D12_RESOURCE_STATES sceneDepthStates[2] = { D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_DEPTH_WRITE };
 		int width = 0, height = 0;
 		uint64_t lastFence = 0;
 		bool suspended = false, occluded = false;

@@ -2075,6 +2075,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 				return;
 			target.depth = m_ContactDepth.resource.Get();
 			target.dsv = m_ContactDepth.dsv;
+			TransitionContactDepth( D3D12_RESOURCE_STATE_DEPTH_WRITE );
 			target.depthFormat = m_pDevice->SceneDepthFormat();
 		}
 		// PBR G-buffer: only an opaque main-view draw whose native PS declares eight SV_Targets gets the extra targets;
@@ -2112,6 +2113,9 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 				target.colorFormats[7] = GBufferFormat( kGBufferAlbedoTarget );
 				target.colorCount = 8;
 			}
+			const uint32 mask = ( ( 1u << gbufferCount ) - 1 ) |
+				( target.colorCount == 8 ? 1u << kGBufferAlbedoTarget : 0 );
+			TransitionGBufferTargets( mask, D3D12_RESOURCE_STATE_RENDER_TARGET );
 			gbufferTargets = true;
 			ssrPayloadTargets = ssrPayload;
 		}
@@ -5795,6 +5799,7 @@ void CShaderAPIDX12::ShutdownDeviceResources()
 		page.Reset();
 	m_OcclusionReadbackFreeSlots.Purge();
 	m_nOcclusionReadbackSlots = 0;
+	ReleaseNativeCompute();
 	m_pComputeRoot.Reset();
 	m_ComputePipelines.RemoveAll();
 	for ( ShaderRecordDX12 *pRecord : m_ComputeShaderRecords )
@@ -5840,6 +5845,7 @@ bool CShaderAPIDX12::InitializeDeviceResources( CShaderDeviceDX12 *pDevice )
 		m_Pipeline.SetFallbackPixelShader( fallback->Bytecode() );
 	else
 		DevWarning( "ShaderAPIDX12: pso_fallback_ps51 missing; draws whose pipeline is compiling are skipped\n" );
+	InitializeNativeCompute();
 	pDevice->Lighting().Initialize( pDevice, this );
 	SetShaderPrecacheAccepting( true );
 	return true;
@@ -6546,6 +6552,13 @@ void CShaderAPIDX12::EndFrame()
 			const CPipelineCacheDX12::StatsDX12 &p = m_Pipeline.Stats();
 			const auto binds = [this]( CCommandRecorderDX12::BindCounter c ) { return m_pDevice ? m_pDevice->TakeBindCount( c ) : 0; };
 			const double n = static_cast<double>( m_nDrawStatsFrames );
+			if ( m_nNativeComputeDispatches )
+			{
+				Msg( "ShaderAPIDX12 native compute: %llu dispatches, %llu recording arena growths\n",
+					static_cast<unsigned long long>( m_nNativeComputeDispatches ),
+					static_cast<unsigned long long>( m_nNativeComputeGrowth ) );
+				m_nNativeComputeDispatches = m_nNativeComputeGrowth = 0;
+			}
 			Msg( "ShaderAPIDX12 stats/frame: draws %.1f memoHits %.1f srvTableHits %.1f srvTableCopies %.1f constHits %.1f constUploads %.1f transientConst %.1f rootCbvSets %.1f rootTableSets %.1f rootSrvSets %.1f shadowDraws %.1f casterInstances %.1f casterInstancedDraws %.1f (continued %.1f)\n",
 			    m_DrawStats.draws / n, m_DrawStats.memoHits / n, ( p.srvTableHits + binds( CCommandRecorderDX12::SrvHits ) ) / n, binds( CCommandRecorderDX12::SrvCopies ) / n, p.constantHits / n, p.constantUploads / n, p.transientConstants / n, binds( CCommandRecorderDX12::Cbvs ) / n, binds( CCommandRecorderDX12::Tables ) / n, binds( CCommandRecorderDX12::Srvs ) / n,
 			    m_DrawStats.shadowDraws / n, m_DrawStats.casterInstances / n, m_DrawStats.casterInstancedDraws / n, m_DrawStats.casterRunDraws / n );
