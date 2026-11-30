@@ -367,14 +367,19 @@ void FlexMesh( const CStudioPacket &draw, int meshIndex, CStudioScratch &scratch
 	for ( int i = mesh.m_Flexes.m_First; i < mesh.m_Flexes.m_First + mesh.m_Flexes.m_Count; ++i )
 	{
 		const auto &flex = model.m_Flexes[i];
-		const float current = Ramp( flex.m_Target, Weight( pCurrent, weightCount, flex.m_Weight ) );
-		const float delayed = Ramp( flex.m_Target, Weight( pDelayed, weightCount, flex.m_Weight ) );
-		const float rightCurrent = flex.m_PairWeight >= 0 ?
-		    Ramp( flex.m_Target, Weight( pCurrent, weightCount, flex.m_PairWeight ) ) :
-		    current;
-		const float rightDelayed = flex.m_PairWeight >= 0 ?
-		    Ramp( flex.m_Target, Weight( pDelayed, weightCount, flex.m_PairWeight ) ) :
-		    delayed;
+		const float currentWeight = Weight( pCurrent, weightCount, flex.m_Weight );
+		const float delayedWeight = Weight( pDelayed, weightCount, flex.m_Weight );
+		const float rightCurrentWeight = flex.m_PairWeight >= 0 ?
+		    Weight( pCurrent, weightCount, flex.m_PairWeight ) : currentWeight;
+		const float rightDelayedWeight = flex.m_PairWeight >= 0 ?
+		    Weight( pDelayed, weightCount, flex.m_PairWeight ) : delayedWeight;
+		if ( currentWeight == 0.0f && delayedWeight == 0.0f && rightCurrentWeight == 0.0f &&
+		     rightDelayedWeight == 0.0f && ( flex.m_Target[0] >= 0.0f || flex.m_Target[3] <= 0.0f ) )
+			continue;
+		const float current = Ramp( flex.m_Target, currentWeight );
+		const float delayed = Ramp( flex.m_Target, delayedWeight );
+		const float rightCurrent = Ramp( flex.m_Target, rightCurrentWeight );
+		const float rightDelayed = Ramp( flex.m_Target, rightDelayedWeight );
 		if ( Max( Max( current, delayed ), Max( rightCurrent, rightDelayed ) ) < 0.001f )
 			continue;
 
