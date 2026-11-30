@@ -114,17 +114,10 @@ struct ContextState
 	int m_RenderDepth = 0;
 };
 
-namespace packet
-{
-struct DrawScreenRect;
-}
-
 struct ContextAccess
 {
 	static ContextState &Logical( CMatRenderContext &context );
 	static void BindResolved( CMatRenderContext &context, IMaterial *material, void *proxyData );
-	static void DrawScreenRectResolved( CMatRenderContext &context, const packet::DrawScreenRect &draw );
-	static void DrawScreenQuadResolved( CMatRenderContext &context, IMaterial *material );
 };
 
 // Only read the backend's pure layout queries. These helpers never take recording ownership.

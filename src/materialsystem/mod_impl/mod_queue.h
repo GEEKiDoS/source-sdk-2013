@@ -25,7 +25,7 @@ enum class PacketTag : uint16
 	BindMaterial, MaterialVarDelta, MaterialFlags, MaterialModulation, BindTexture, BindLightmapPage,
 	UpdateLightmap, BeginLightmapUpdates, EndLightmapUpdates, TextureUpload,
 	PushTargets, PopTargets, SetTarget, Viewport, DepthRange, CopyTargetToTexture, CopyTextureToTarget,
-	Clear, ClearStencilRect, DrawScreenRect, ClearColor, FrameBufferCopy, FullScreenDepthValid,
+	Clear, ClearStencilRect, ClearColor, FrameBufferCopy, FullScreenDepthValid,
 	MatrixMode, PushMatrix, PopMatrix, LoadMatrix, MultMatrix, MultMatrixLocal, LoadIdentity, LoadBoneMatrix,
 	CullMode, ClipMode, ClipHeight, PushClipPlane, PopClipPlane, EnableClipping, ClipTransformEnable, ClipTransform,
 	FogMode, FogStart, FogEnd, FogZ, FogColor, FogMaxDensity, FogRadial,
@@ -38,7 +38,7 @@ enum class PacketTag : uint16
 	BindVertexBuffer, BindIndexBuffer, DrawBuffers, BeginBatch, BindBatch, DrawBatch, EndBatch,
 	ColorCorrectionEnable, ColorCorrectionWeight, ResetColorCorrectionWeights, ColorCorrectionResettable,
 	ColorCorrectionUpload, PacifierTexture, TempFullscreenBuffer,
-	DisableLocalLights, DrawScreenQuad, NonInteractiveMode, RefreshNonInteractive, SyncToken,
+	DisableLocalLights, NonInteractiveMode, RefreshNonInteractive, SyncToken,
 	ClearSelectionNames, LoadSelectionName, PushSelectionName, PopSelectionName,
 	FlexWeights, PushDeformation, PopDeformation, MeshMarkDrawn, Print,
 };
@@ -98,13 +98,6 @@ struct CopyTarget
 	bool hasSource, hasDestination;
 };
 struct Clear { bool color, alpha, depth, stencil, obeyStencil; };
-struct DrawScreenRect
-{
-	IMaterial *material;
-	Rect destination;
-	float srcX0, srcY0, srcX1, srcY1;
-	int srcWidth, srcHeight, xDice, yDice;
-};
 struct Light { int index; FrameSpan description; };
 struct Flashlight { FrameSpan state; Matrix worldToTexture; ITexture *depthTexture; };
 struct LightmapUpdate { int page, width, height, x, y; FrameSpan planes[4]; };
@@ -149,7 +142,6 @@ FrameSpan CopyFrameBytes( CFrameSlot &slot, const void *data, size_t size, size_
 void *AllocateGeometry( CFrameSlot &slot, size_t size, size_t alignment );
 void RetainPacketMaterial( CFrameSlot &slot, IMaterial *material );
 void RetainPacketTexture( CFrameSlot &slot, ITexture *texture );
-void RetainPacketMesh( CFrameSlot &slot, IMesh *mesh );
 FrameSpan PinOrCopyFrameBytes( CFrameSlot &slot, const void *data, size_t size, size_t alignment );
 
 // Lock grants one pin, Unlock removes it. Per-span pins accept interior pointers. The pointerless SDK

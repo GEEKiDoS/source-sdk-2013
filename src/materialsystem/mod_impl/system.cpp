@@ -32,9 +32,6 @@ IMaterialSystem *g_pMaterialSystem = nullptr;
 IMaterialSystem *materials = nullptr;
 IMaterialSystemHardwareConfig *g_pMaterialSystemHardwareConfig = nullptr;
 
-// Remove each guard and its missing-package link bodies when the real package lands.
-#define STAGE4_MISSING_QUEUE
-
 namespace materialsystem_mod
 {
 namespace
@@ -65,11 +62,6 @@ int s_ServiceThread = -1;
 MaterialThreadMode_t s_IdealMode = MATERIAL_SINGLE_THREADED;
 MaterialThreadMode_t s_ActualMode = MATERIAL_SINGLE_THREADED;
 bool s_AllowThreading;
-#if defined( STAGE4_MISSING_QUEUE )
-constexpr bool kQueueAvailable = false;
-#else
-constexpr bool kQueueAvailable = true;
-#endif
 bool s_CompatibleAPI = true;
 bool s_Initialized;
 bool s_MaterialsReady;
@@ -928,7 +920,7 @@ void CMaterialSystem::ExecuteQueued() {}
 bool CMaterialSystem::AllowThreading( bool allow, int serviceThread )
 {
 	const bool previous = s_AllowThreading;
-	s_AllowThreading = kQueueAvailable && allow && CommandLine()->ParmValue( "-threads", 2 ) >= 2 &&
+	s_AllowThreading = allow && CommandLine()->ParmValue( "-threads", 2 ) >= 2 &&
 	    GetCPUInformation()->m_nPhysicalProcessors >= 2;
 	SetThreadMode( s_AllowThreading ? MATERIAL_QUEUED_THREADED : MATERIAL_SINGLE_THREADED, serviceThread );
 	return previous;
@@ -1004,12 +996,7 @@ IMatRenderContext *CMaterialSystem::GetRenderContext()
 
 IMatRenderContext *CMaterialSystem::CreateRenderContext( MaterialContextType_t type )
 {
-#if defined( STAGE4_MISSING_QUEUE )
-	( void )type;
-	return nullptr;
-#else
 	return type == MATERIAL_QUEUED_CONTEXT ? CreateQueuedContext() : nullptr;
-#endif
 }
 
 IMatRenderContext *CMaterialSystem::SetRenderContext( IMatRenderContext *context )
@@ -1065,6 +1052,7 @@ void CMaterialSystem::BeginFrame( float frameTime )
 				previous->Release();
 		}
 		s_ActualMode = nextMode;
+		TraceOwnedBoot( queued ? "render mode selected: queued" : "render mode selected: immediate" );
 	}
 	s_InFrame = true;
 	if ( queued )
@@ -1332,105 +1320,4 @@ RenderBackend_t CMaterialSystem::GetRenderBackend() const
 {
 	return RENDER_BACKEND_D3D9;
 }
-
-// Device-only bring-up linkage. No missing slot is forwarded to the SDK or reports successful work.
-namespace
-{
-[[maybe_unused, noreturn]] void MissingPackage( const char *operation )
-{
-	TraceOwnedBoot( operation );
-	Error( "MaterialSystem: %s requires a stage-4 package not linked into this bring-up build\n", operation );
-	abort();
-}
-} // namespace
-
-#if defined( STAGE4_MISSING_QUEUE )
-
-void BeginQueuedFrame( MaterialThreadMode_t, int, float )
-{
-	MissingPackage( "BeginQueuedFrame" );
-}
-
-void SealQueuedFrame()
-{
-	MissingPackage( "SealQueuedFrame" );
-}
-
-CFrameSlot &ProducerFrame()
-{
-	MissingPackage( "ProducerFrame" );
-}
-
-void *AppendPacket( CFrameSlot &, PacketTag, size_t )
-{
-	MissingPackage( "AppendPacket" );
-}
-
-FrameSpan CopyFrameBytes( CFrameSlot &, const void *, size_t, size_t )
-{
-	MissingPackage( "CopyFrameBytes" );
-}
-
-void RetainPacketMaterial( CFrameSlot &, IMaterial * )
-{
-	MissingPackage( "RetainPacketMaterial" );
-}
-
-void RetainPacketTexture( CFrameSlot &, ITexture * )
-{
-	MissingPackage( "RetainPacketTexture" );
-}
-
-void DrainQueuedPrefix()
-{
-	MissingPackage( "DrainQueuedPrefix" );
-}
-
-void FinishQueuedTransaction()
-{
-	MissingPackage( "FinishQueuedTransaction" );
-}
-
-void QueuePresent()
-{
-	MissingPackage( "QueuePresent" );
-}
-
-void QueueStaticDraw( IMesh *, int, int )
-{
-	MissingPackage( "QueueStaticDraw" );
-}
-
-void QueueStaticDraw( IMesh *, const CPrimList *, int )
-{
-	MissingPackage( "QueueStaticDraw" );
-}
-
-void QueueStaticFlexMesh( IMesh *, IMesh *, int )
-{
-	MissingPackage( "QueueStaticFlexMesh" );
-}
-
-void QueueStaticColorMesh( IMesh *, IMesh *, int )
-{
-	MissingPackage( "QueueStaticColorMesh" );
-}
-
-void QueueStaticPrimitive( IMesh *, MaterialPrimitiveType_t )
-{
-	MissingPackage( "QueueStaticPrimitive" );
-}
-
-void QueueFlush()
-{
-	MissingPackage( "QueueFlush" );
-}
-
-bool IsRenderOwner()
-{
-	return ThreadInMainThread();
-}
-
-void ShutdownQueue() {}
-#endif
 } // namespace materialsystem_mod
