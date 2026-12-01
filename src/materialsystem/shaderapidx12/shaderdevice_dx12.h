@@ -42,6 +42,7 @@ namespace shaderapidx12
 {
 class CPipelineCacheDX12;
 class CWarmPipelinesDX12;
+class CWorkerSegmentRefDX12;
 
 struct ShaderRecordDX12
 {
@@ -281,7 +282,7 @@ public:
 		std::atomic<HRESULT> result{ S_OK }; // Worker publishes before signalling ready.
 		uint64_t fence = 0;
 		unsigned afterSceneList = 0; // Ordered owner: index of the serial scene list preceding this placeholder.
-		bool queued = false;
+		CWorkerSegmentRefDX12 *job = nullptr;
 	};
 
 	bool PrepareWorkerRecording( unsigned lanes, unsigned segmentsPerSubmission );
@@ -293,7 +294,7 @@ public:
 	CWorkerRecordingLaneDX12 *BeginWorkerSegment( WorkerSegment &segment, unsigned lane );
 	void EndWorkerSegment( WorkerSegment &segment, CWorkerRecordingLaneDX12 &lane );
 	// Split only between native query scopes. The packet owner must invalidate its ordinary graphics memo afterwards.
-	void QueueWorkerSegment( WorkerSegment &segment, class CWorkerSegmentRefDX12 *job );
+	void QueueWorkerSegment( WorkerSegment &segment, CWorkerSegmentRefDX12 *job );
 
 	bool ParallelRecording() const { return m_RecordLanes[0].thread != nullptr; }
 
@@ -668,7 +669,7 @@ private:
 		uint64_t laneEnds[2]{};
 		WorkerSegment *const *segments = nullptr;
 		unsigned segmentCount = 0;
-		CWorkerSegmentRefDX12 *workerJob = nullptr;
+		unsigned segmentSequence = 0; // WorkerSegmentRef: immutable slot number within this submission.
 		// Present only: frame id for the provider's present markers, and whether this present interpolates.
 		uint32_t frameId = 0;
 		bool framegenActive = false;
@@ -750,8 +751,7 @@ private:
 		Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> extraLists[2];
 		CCommandRecorderDX12::ConstantState constants[3];
 		CUtlVector<WorkerSegment *> workerSlots;
-		CUtlVector<WorkerSegment *> workerOrder;
-		int workerUsed = 0;
+		int workerUsed = 0, workerQueued = 0;
 		uint64_t fence = 0;
 		CUtlVector<ID3D12Pageable *> retained;
 	};

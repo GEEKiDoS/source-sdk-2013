@@ -13,25 +13,34 @@ namespace
 {
 std::atomic<uint64_t> s_Segments{}, s_Draws{}, s_CountedDraws{}, s_Requests{};
 std::atomic<DWORD> s_Owner{};
+std::atomic<uint64_t> s_PassDraws[3]{};
+std::atomic<uint64_t> s_ResolvedRanges{}, s_ResolverRequests{};
 } // namespace
 
-void ObserveCasterRecordingOwner()
+void ObserveRecordingOwner()
 {
 	const DWORD id = GetCurrentThreadId();
 	if ( s_Owner.load( std::memory_order_relaxed ) != id )
 		s_Owner.store( id, std::memory_order_relaxed );
 }
 
-CON_COMMAND( dx12_worker_stats, "Report cumulative model-worker draws and tier0 allocations in counted ranges." )
+void CountModelResolverAllocations( unsigned requests )
 {
-	Msg( "Stage6 workers: owner %lu segments %llu draws %llu countedDraws %llu allocations %llu\n",
-	    s_Owner.load(), s_Segments.load(), s_Draws.load(), s_CountedDraws.load(), s_Requests.load() );
+	s_ResolvedRanges.fetch_add( 1, std::memory_order_relaxed );
+	s_ResolverRequests.fetch_add( requests, std::memory_order_relaxed );
 }
 
-void RecordPreparedModelRange( CWorkerRecordingLaneDX12 &lane, const PreparedModelViewDX12 &view,
-    const PreparedModelDrawDX12 *draws, unsigned count, const D3D12_RESOURCE_BARRIER *exitBarriers, unsigned exits )
+CON_COMMAND( dx12_worker_stats, "Report cumulative model-worker draws and tier0 allocations in counted ranges." )
 {
-	auto &commands = lane.Commands();
+	Msg( "Stage6 workers: owner %lu segments %llu draws %llu countedDraws %llu allocations %llu "
+	     "casters %llu opaque %llu depth %llu countedResolverRanges %llu resolverAllocations %llu\n", s_Owner.load(),
+	     s_Segments.load(), s_Draws.load(), s_CountedDraws.load(), s_Requests.load(), s_PassDraws[0].load(),
+	     s_PassDraws[1].load(), s_PassDraws[2].load(), s_ResolvedRanges.load(), s_ResolverRequests.load() );
+}
+
+void EmitPreparedModelRange( CCommandRecorderDX12 &commands, const PreparedModelViewDX12 &view,
+    const PreparedModelDrawDX12 *draws, unsigned count )
+{
 	commands.OMSetRenderTargets( view.colorCount, view.rtvs, FALSE, view.dsv.ptr ? &view.dsv : nullptr );
 	commands.RSSetViewports( 1, &view.viewport );
 	commands.RSSetScissorRects( 1, &view.scissor );
@@ -53,6 +62,12 @@ void RecordPreparedModelRange( CWorkerRecordingLaneDX12 &lane, const PreparedMod
 		commands.IASetIndexBuffer( draw.command.indexed ? &draw.indices : nullptr );
 		draw.command.Emit( commands );
 	}
+}
+
+void RecordPreparedModelRange( CWorkerRecordingLaneDX12 &lane, const PreparedModelViewDX12 &view,
+    const PreparedModelDrawDX12 *draws, unsigned count, const D3D12_RESOURCE_BARRIER *exitBarriers, unsigned exits )
+{
+	EmitPreparedModelRange( lane.Commands(), view, draws, count );
 	for ( unsigned i = 0; i < exits; ++i )
 		lane.Barrier( exitBarriers[i] );
 }
@@ -70,16 +85,17 @@ public:
 	unsigned m_Lane;
 	bool m_Published = false;
 
-	void Join()
+	bool TryRecycle()
 	{
 		if ( !m_Published )
-			return;
-		AccessEvent()->Wait();
-		Lock();
+			return true;
+		if ( !AccessEvent()->Check() || !TryLock() )
+			return false;
 		SlamStatus( JOB_STATUS_UNSERVICED );
 		AccessEvent()->Reset();
 		Unlock();
 		m_Published = false;
+		return true;
 	}
 
 private:
@@ -109,7 +125,7 @@ private:
 				}
 			}
 			if ( m_Range.count )
-				RecordPreparedModelRange( *lane, m_Range.view, m_Range.draws, m_Range.count, m_ExitBarriers, m_Exits );
+				RecordPreparedModelRange( *lane, m_Range.view, m_Range.draws.get(), m_Range.count, m_ExitBarriers, m_Exits );
 			m_Device->EndWorkerSegment( *m_Segment, *lane );
 			unsigned requests;
 			if ( EndWorkerAllocScope( scope, requests ) )
@@ -119,6 +135,7 @@ private:
 			}
 			s_Segments.fetch_add( 1, std::memory_order_relaxed );
 			s_Draws.fetch_add( m_Range.count, std::memory_order_relaxed );
+			s_PassDraws[static_cast<unsigned>( m_Range.pass )].fetch_add( m_Range.count, std::memory_order_relaxed );
 		}
 		return JOB_OK;
 	}
@@ -152,7 +169,8 @@ void CParallelRecordingDX12::Shutdown()
 	{
 		if ( job )
 		{
-			job->Join();
+			if ( job->m_Published )
+				job->AccessEvent()->Wait();
 			job->Release();
 			job = nullptr;
 		}
@@ -164,15 +182,19 @@ PreparedModelRangeDX12 *CParallelRecordingDX12::Begin( CShaderDeviceDX12 &device
 {
 	if ( !g_pThreadPool || !g_pThreadPool->NumThreads() )
 		return nullptr;
-	auto &job = *m_Jobs[m_Next];
-	// Admission must not stall the owner behind FIFO descriptor writes for an older range.
-	// If the lane is still busy, record this range in its original place on the ordered list.
-	if ( job.m_Published && !job.AccessEvent()->Check() )
-		return nullptr;
+	// A later, shorter job can finish first. Never wait on a busy slot while preparing the next ordered range.
+	unsigned lane = m_Next;
+	while ( !m_Jobs[lane]->TryRecycle() )
+	{
+		lane = ( lane + 1 ) % ARRAYSIZE( m_Jobs );
+		if ( lane == m_Next )
+			return nullptr;
+	}
 	auto *segment = device.ReserveWorkerSegment( pipeline, {}, 0, uploadBytes );
 	if ( !segment )
 		return nullptr;
-	job.Join();
+	m_Next = lane;
+	auto &job = *m_Jobs[lane];
 	job.m_Segment = segment;
 	job.m_Range.count = 0;
 	job.m_Range.copyCount = 0;

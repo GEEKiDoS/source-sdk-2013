@@ -655,10 +655,9 @@ bool CShaderDeviceDX12::BeginRecording()
 				resource->Release();
 		frame.retained.RemoveAll();
 		frame.fence = 0;
-		for ( WorkerSegment *segment : frame.workerOrder )
-			segment->pipelines.reset();
-		frame.workerUsed = 0;
-		frame.workerOrder.RemoveAll();
+		for ( int i = 0; i < frame.workerQueued; ++i )
+			frame.workerSlots[i]->pipelines.reset();
+		frame.workerUsed = frame.workerQueued = 0;
 	}
 	{
 		// The allocator's previous list completed on the GPU (fence above); reset runs in submission order.
@@ -757,9 +756,9 @@ uint64_t CShaderDeviceDX12::Submit( bool bWait )
 		op.extraLists[i] = frame.extraLists[i].Get();
 		op.laneEnds[i] = m_RecordLanes[i].head;
 	}
-	op.segments = frame.workerOrder.Base();
-	Assert( frame.workerUsed == frame.workerOrder.Count() );
-	op.segmentCount = static_cast<unsigned>( frame.workerOrder.Count() );
+	op.segments = frame.workerSlots.Base();
+	Assert( frame.workerUsed == frame.workerQueued );
+	op.segmentCount = static_cast<unsigned>( frame.workerQueued );
 	m_pWorkerTail = nullptr;
 	m_nSceneList = 0;
 	m_bSceneBoundaryPending = false;
@@ -1981,8 +1980,9 @@ void CShaderDeviceDX12::DrainRecording()
 		g_pShaderAPIDX12->FinishPreparedModelRange();
 	m_Recorder.Flush();
 	DrainSubmissions();
-	for ( WorkerSegment *segment : m_Frames[m_nFrameIndex].workerOrder )
-		segment->ready.Wait();
+	const auto &frame = m_Frames[m_nFrameIndex];
+	for ( int i = 0; i < frame.workerQueued; ++i )
+		frame.workerSlots[i]->ready.Wait();
 }
 
 //-----------------------------------------------------------------------------
@@ -2021,7 +2021,7 @@ HRESULT CShaderDeviceDX12::RunSubmission( const SubmitOpDX12 &op )
 		// Descriptor copies and native CBV writes must have run before the job records static table bindings.
 		for ( unsigned i = 0; i < ARRAYSIZE( m_RecordLanes ); ++i )
 			m_RecordLanes[i].Wait( op.laneEnds[i] );
-		StartPreparedModelJob( op.workerJob );
+		StartPreparedModelJob( op.segments[op.segmentSequence]->job );
 		break;
 	case SubmitOpDX12::Reset:
 		hr = op.allocator->Reset();
@@ -2195,6 +2195,8 @@ bool CShaderDeviceDX12::BeginSceneDrawList()
 		if ( FAILED( m_pDevice->CreateCommandList( 0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS( &list ) ) ) ) return false;
 		if ( FAILED( list->Close() ) ) { list.Reset(); return false; }
 	}
+	if ( m_Recorder.m_FlushModelDraws )
+		m_Recorder.m_FlushModelDraws();
 	SuspendGpuPIXEvents();
 	m_Recorder.Flush();
 	m_pWorkerTail = nullptr;
@@ -2222,7 +2224,6 @@ bool CShaderDeviceDX12::PrepareWorkerRecording( unsigned lanes, unsigned segment
 	for ( FrameContext &frame : m_Frames )
 	{
 		frame.workerSlots.EnsureCapacity( static_cast<int>( segmentsPerSubmission ) );
-		frame.workerOrder.EnsureCapacity( static_cast<int>( segmentsPerSubmission ) );
 		for ( unsigned i = 0; i < segmentsPerSubmission; ++i )
 		{
 			auto *segment = new WorkerSegment;
@@ -2261,7 +2262,6 @@ CShaderDeviceDX12::ReserveWorkerSegment( CPipelineCacheDX12 &pipeline,
 	segment.pipelines = pipelines;
 	segment.ready.Reset();
 	segment.fence = NextFenceValue();
-	segment.queued = false;
 	return &segment;
 }
 
@@ -2290,12 +2290,17 @@ void CShaderDeviceDX12::EndWorkerSegment( WorkerSegment &segment, CWorkerRecordi
 
 void CShaderDeviceDX12::QueueWorkerSegment( WorkerSegment &segment, CWorkerSegmentRefDX12 *job )
 {
-	Assert( IsRecordingOwner() && m_bRecording && segment.fence == NextFenceValue() && !segment.queued );
+	auto &frame = m_Frames[m_nFrameIndex];
+	Assert( IsRecordingOwner() && m_bRecording && segment.fence == NextFenceValue() );
+	Assert( frame.workerQueued < frame.workerUsed && frame.workerSlots[frame.workerQueued] == &segment );
 	SuspendGpuPIXEvents();
 	m_Recorder.Flush();
 	SubmitOpDX12 ref{};
 	ref.kind = SubmitOpDX12::WorkerSegmentRef;
-	ref.workerJob = job;
+	ref.segments = frame.workerSlots.Base();
+	ref.segmentSequence = static_cast<unsigned>( frame.workerQueued++ );
+	segment.job = job;
+	segment.afterSceneList = m_nSceneList;
 	if ( !m_pWorkerTail )
 		for ( unsigned i = 0; i < m_nSceneList; ++i )
 			ref.laneEnds[i] = m_RecordLanes[i].head;
@@ -2305,10 +2310,7 @@ void CShaderDeviceDX12::QueueWorkerSegment( WorkerSegment &segment, CWorkerSegme
 	reset.allocator = segment.continuationAllocator.Get();
 	reset.list = segment.continuation.Get();
 	EnqueueSubmission( reset );
-	m_Frames[m_nFrameIndex].workerOrder.AddToTail( &segment );
-	segment.afterSceneList = m_nSceneList;
 	m_pWorkerTail = &segment;
-	segment.queued = true;
 	ResumeGpuPIXEvents();
 }
 
@@ -2318,9 +2320,8 @@ void CShaderDeviceDX12::ReleaseWorkerRecording()
 	m_WorkerLanes.PurgeAndDeleteElements();
 	for ( FrameContext &frame : m_Frames )
 	{
-		frame.workerOrder.Purge();
 		frame.workerSlots.PurgeAndDeleteElements();
-		frame.workerUsed = 0;
+		frame.workerUsed = frame.workerQueued = 0;
 	}
 }
 

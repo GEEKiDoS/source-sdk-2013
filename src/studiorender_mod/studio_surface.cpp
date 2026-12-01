@@ -1,5 +1,6 @@
 // Replays studio surface and projected-light passes through the public material context.
 #include "studio_surface.h"
+#include "../common/studio_draw_dx12.h"
 
 #include "materialsystem/imaterialsystemhardwareconfig.h"
 #include "materialsystem/imaterialvar.h"
@@ -19,6 +20,8 @@ constexpr int kFlexFlags = MESHGROUP_IS_FLEXED | MESHGROUP_IS_DELTA_FLEXED;
 // The engine's model-shadow association list is indexed by unsigned short, with 0xffff invalid.
 constexpr int kShadowCapacity = 0xffff;
 ConVar r_flashlightscissor( "r_flashlightscissor", "1", 0 );
+ConVar r_dx12_worker_models( "r_dx12_worker_models", "0", FCVAR_NONE,
+    "Record contiguous prepared opaque studio colour and depth ranges on worker direct lists." );
 
 // Recording-owner state. Resource callbacks run at the material system's quiescent boundary.
 CUtlVector<CStudioShadow> s_Shadows;
@@ -275,7 +278,7 @@ enum class SurfaceLight
 
 void DrawGeometry( IMatRenderContext &ctx, const CStudioPacket &draw, const CPreparedStrip &strip,
                    CStudioScratch &scratch, const CStudioColorMesh *pColor, bool software, bool flex,
-                   SurfaceLight lighting, bool axes )
+                   SurfaceLight lighting, bool axes, bool opaqueSurface )
 {
 	const auto &model = *draw.m_List.m_pModel;
 	const CColorBinding colors = BindableColors( ctx, model, strip, pColor );
@@ -390,7 +393,12 @@ void DrawGeometry( IMatRenderContext &ctx, const CStudioPacket &draw, const CPre
 	LoadStripPose( ctx, model, strip, scratch, software );
 	pMesh->SetPrimitiveType( strip.m_Primitive );
 	pMesh->SetColorMesh( colors.m_pMesh, colors.m_Offset );
-	pMesh->Draw( strip.m_FirstIndex, strip.m_IndexCount );
+	if ( opaqueSurface && r_dx12_worker_models.GetBool() && draw.m_Op == StudioOp::DrawModel &&
+	     !software && !flex && !draw.m_State.m_pForcedMaterial && !( draw.m_Flags & STUDIORENDER_DRAW_ACCURATETIME ) &&
+	     StudioDrawDX12() )
+		StudioDrawDX12()->DrawOpaqueRange( pMesh, strip.m_FirstIndex, strip.m_IndexCount );
+	else
+		pMesh->Draw( strip.m_FirstIndex, strip.m_IndexCount );
 	if ( colors.m_pMesh )
 		pMesh->SetColorMesh( nullptr, 0 );
 	if ( colors.m_Dynamic )
@@ -484,7 +492,7 @@ bool DrawSurfaceGroup( IMatRenderContext &ctx, const CStudioPacket &draw, const 
 		FlexMesh( draw, strip.m_Mesh, scratch );
 	const bool flex = FlexEnabled( draw, strip ) && scratch.m_FlexedMesh == strip.m_Mesh;
 	if ( software || flex ? !config.bNoSoftware : !config.bNoHardware )
-		DrawGeometry( ctx, draw, strip, scratch, pColor, software, flex, lighting, axes );
+		DrawGeometry( ctx, draw, strip, scratch, pColor, software, flex, lighting, axes, !translucent && !debug );
 	return translucent;
 }
 
@@ -703,7 +711,7 @@ void DrawDepthGeometry( IMatRenderContext &ctx, const CStudioPacket &draw, const
 	if ( software || flex ? config.bNoSoftware : config.bNoHardware )
 		return;
 	ctx.Bind( &depth );
-	DrawGeometry( ctx, draw, strip, scratch, nullptr, software, flex, SurfaceLight::Shader, false );
+	DrawGeometry( ctx, draw, strip, scratch, nullptr, software, flex, SurfaceLight::Shader, false, false );
 }
 
 void DrawSurface( IMatRenderContext &ctx, const CStudioPacket &draw, const CPreparedStrip &strip,
