@@ -9,6 +9,7 @@
 #include "dx12_compute_material_common.h"
 #include "motion_blur_tile_cs51.inc"
 #include "motion_blur_tile_dilate_cs51.inc"
+#include "dx12_effect_passes.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -106,28 +107,7 @@ BEGIN_VS_SHADER_FLAGS( MotionBlurMV, "Motion-vector motion blur", SHADER_NOT_EDI
 	}
 END_SHADER
 
-namespace
-{
-struct MotionTileReduceConstantsDX12
-{
-	uint32 m_nVelocitySize[2];
-	uint32 m_nTileCount[2];
-};
-struct MotionTileDilateConstantsDX12
-{
-	uint32 m_nVelocitySize[2];
-	uint32 m_nTileCount[2];
-	float m_flSearchRadius;
-	float m_flPad[3];
-};
-static_assert( sizeof( MotionTileReduceConstantsDX12 ) == 16, "motion tile reduce cbuffer" );
-static_assert( sizeof( MotionTileDilateConstantsDX12 ) == 32, "motion tile dilate cbuffer" );
-
-int TileGroupCount( int nSize, int nThreads )
-{
-	return ( nSize + nThreads - 1 ) / nThreads;
-}
-}
+using namespace DX12EffectPasses;
 
 BEGIN_VS_SHADER( DX12_MotionBlurTile, "DX12 motion-blur tile classification" )
 	BEGIN_SHADER_PARAMS
@@ -195,8 +175,9 @@ BEGIN_VS_SHADER( DX12_MotionBlurTile, "DX12 motion-blur tile classification" )
 				dispatch.m_nDynamicIndex = dynamicIndex.GetIndex();
 				dispatch.m_Srv[0] = DX12MaterialTexture( GetShaderAPITextureBindHandle( TILEIN, -1 ) );
 				dispatch.m_Uav[0] = DX12MaterialTexture( GetShaderAPITextureBindHandle( TILEOUT, -1 ) );
-				dispatch.m_nGroupsX = TileGroupCount( nTileX, 8 );
-				dispatch.m_nGroupsY = TileGroupCount( nTileY, 8 );
+				const GroupCount groups = Groups( { constants.m_nTileCount[0], constants.m_nTileCount[1] }, 8, 8 );
+				dispatch.m_nGroupsX = groups.x;
+				dispatch.m_nGroupsY = groups.y;
 				DX12ComputeAPI()->Dispatch( dispatch );
 			}
 		}
