@@ -20,8 +20,9 @@ constexpr int kFlexFlags = MESHGROUP_IS_FLEXED | MESHGROUP_IS_DELTA_FLEXED;
 // The engine's model-shadow association list is indexed by unsigned short, with 0xffff invalid.
 constexpr int kShadowCapacity = 0xffff;
 ConVar r_flashlightscissor( "r_flashlightscissor", "1", 0 );
-ConVar r_dx12_worker_models( "r_dx12_worker_models", "0", FCVAR_NONE,
-    "Record contiguous prepared opaque studio colour and depth ranges on worker direct lists." );
+ConVar
+    r_dx12_worker_models( "r_dx12_worker_models", "0", FCVAR_NONE,
+                          "Record contiguous prepared opaque studio colour and depth ranges on worker direct lists." );
 
 // Recording-owner state. Resource callbacks run at the material system's quiescent boundary.
 CUtlVector<CStudioShadow> s_Shadows;
@@ -393,9 +394,8 @@ void DrawGeometry( IMatRenderContext &ctx, const CStudioPacket &draw, const CPre
 	LoadStripPose( ctx, model, strip, scratch, software );
 	pMesh->SetPrimitiveType( strip.m_Primitive );
 	pMesh->SetColorMesh( colors.m_pMesh, colors.m_Offset );
-	if ( opaqueSurface && r_dx12_worker_models.GetBool() && draw.m_Op == StudioOp::DrawModel &&
-	     !software && !flex && !draw.m_State.m_pForcedMaterial && !( draw.m_Flags & STUDIORENDER_DRAW_ACCURATETIME ) &&
-	     StudioDrawDX12() )
+	if ( opaqueSurface && r_dx12_worker_models.GetBool() && draw.m_Op == StudioOp::DrawModel && !software && !flex &&
+	     !draw.m_State.m_pForcedMaterial && !( draw.m_Flags & STUDIORENDER_DRAW_ACCURATETIME ) && StudioDrawDX12() )
 		StudioDrawDX12()->DrawOpaqueRange( pMesh, strip.m_FirstIndex, strip.m_IndexCount );
 	else
 		pMesh->Draw( strip.m_FirstIndex, strip.m_IndexCount );

@@ -40,7 +40,7 @@ struct PreparedModelDrawDX12
 };
 
 void EmitPreparedModelRange( CCommandRecorderDX12 &commands, const PreparedModelViewDX12 &view,
-    const PreparedModelDrawDX12 *draws, unsigned count );
+                             const PreparedModelDrawDX12 *draws, unsigned count );
 void ObserveRecordingOwner();
 void CountModelResolverAllocations( unsigned requests );
 // Called only by the job that owns the lane. Root tables are resolved GPU handles, never material or texture slots.
@@ -75,7 +75,12 @@ struct PreparedModelRangeDX12
 	Copy copies[kCapacity];
 	std::unique_ptr<CasterInstanceRowsDX12> instances;
 	D3D12_GPU_VIRTUAL_ADDRESS uploadBase;
-	enum class Pass { Caster, Opaque, Depth } pass;
+	enum class Pass
+	{
+		Caster,
+		Opaque,
+		Depth
+	} pass;
 	unsigned uploadBytes, copyCount;
 	unsigned count;
 };

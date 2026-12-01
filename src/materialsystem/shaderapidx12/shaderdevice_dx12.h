@@ -288,6 +288,7 @@ public:
 	bool PrepareWorkerRecording( unsigned lanes, unsigned segmentsPerSubmission );
 
 	bool HasWorkerRecording() const { return !m_WorkerLanes.IsEmpty(); }
+
 	bool CanSplitGraphicsList() const { return !m_bShadowTimingEnabled && !m_bGpuEventTiming && !m_nGpuPixOverflow; }
 	WorkerSegment *ReserveWorkerSegment( CPipelineCacheDX12 &pipeline,
 	                                     const std::shared_ptr<const CWarmPipelinesDX12> &pipelines,

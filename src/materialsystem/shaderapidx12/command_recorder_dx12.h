@@ -551,7 +551,8 @@ private:
 
 	unsigned char *Begin( Op op, size_t payload )
 	{
-		if ( m_FlushModelDraws && ( op < Op::CopyDescriptorTable || op > Op::UploadConstant || op == Op::DrawBindings ) )
+		if ( m_FlushModelDraws &&
+		     ( op < Op::CopyDescriptorTable || op > Op::UploadConstant || op == Op::DrawBindings ) )
 			m_FlushModelDraws();
 		const size_t total = ( sizeof( Header ) + payload + 7 ) & ~size_t( 7 );
 		if ( !m_pChunk || m_nUsed + total > kChunkBytes )

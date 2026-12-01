@@ -2183,8 +2183,7 @@ bool CShaderDeviceDX12::BeginSceneDrawList()
 {
 	if ( !m_bSceneBoundaryPending ) return false;
 	m_bSceneBoundaryPending = false;
-	if ( m_nSceneList >= ARRAYSIZE( m_RecordLanes ) || !m_RecordLanes[m_nSceneList].thread ||
-	     !CanSplitGraphicsList() )
+	if ( m_nSceneList >= ARRAYSIZE( m_RecordLanes ) || !m_RecordLanes[m_nSceneList].thread || !CanSplitGraphicsList() )
 		return false;
 	FrameContext &frame = m_Frames[m_nFrameIndex];
 	auto &allocator = frame.extraAllocators[m_nSceneList];

@@ -804,7 +804,8 @@ private:
 	};
 
 	bool EmitDraw( const VertexBindingDX12 ( &bindings )[16], const DrawEmitDX12 &emit,
-	    D3D12_GPU_VIRTUAL_ADDRESS continuedTransforms = 0, const PreparedModelViewDX12 *modelView = nullptr );
+	               D3D12_GPU_VIRTUAL_ADDRESS continuedTransforms = 0,
+	               const PreparedModelViewDX12 *modelView = nullptr );
 	void AssignNativeBlocks( ShaderRecordDX12 *vsRecord, ShaderRecordDX12 *psRecord, bool geometryStage, bool motionActive, uint32_t drawClipMask, bool bRasterFog, bool depthPrepass );
 	// A compatible run continues the state resolved by the first draw of one native material pass.
 	// ReplayRunDraw repeats only the steps that depend on per-instance constants and geometry.

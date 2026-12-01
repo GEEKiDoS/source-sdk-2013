@@ -3605,7 +3605,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 //          with its resolved pipeline. False when a stream could not be uploaded: nothing was drawn.
 //-----------------------------------------------------------------------------
 bool CShaderAPIDX12::EmitDraw( const VertexBindingDX12 ( &bindings )[16], const DrawEmitDX12 &emit,
-    D3D12_GPU_VIRTUAL_ADDRESS continuedTransforms, const PreparedModelViewDX12 *modelView )
+                               D3D12_GPU_VIRTUAL_ADDRESS continuedTransforms, const PreparedModelViewDX12 *modelView )
 {
 	CCommandRecorderDX12 *list = m_pDevice->CommandList();
 	const CPipelineCacheDX12::BindingInputDX12 &bindingInput = m_DrawBindingInput;
@@ -3620,10 +3620,11 @@ bool CShaderAPIDX12::EmitDraw( const VertexBindingDX12 ( &bindings )[16], const 
 	if ( modelView )
 	{
 		const auto &v = *modelView;
-		if ( range.count && ( range.view.colorCount != v.colorCount || range.view.dsv.ptr != v.dsv.ptr ||
-		     memcmp( range.view.rtvs, v.rtvs, v.colorCount * sizeof( v.rtvs[0] ) ) ||
-		     memcmp( &range.view.viewport, &v.viewport, sizeof( v.viewport ) ) ||
-		     memcmp( &range.view.scissor, &v.scissor, sizeof( v.scissor ) ) ) )
+		if ( range.count &&
+		     ( range.view.colorCount != v.colorCount || range.view.dsv.ptr != v.dsv.ptr ||
+		       memcmp( range.view.rtvs, v.rtvs, v.colorCount * sizeof( v.rtvs[0] ) ) ||
+		       memcmp( &range.view.viewport, &v.viewport, sizeof( v.viewport ) ) ||
+		       memcmp( &range.view.scissor, &v.scissor, sizeof( v.scissor ) ) ) )
 			FlushOpaqueRange( false );
 		packet = &range.draws[range.count];
 	}
@@ -3749,10 +3750,14 @@ bool CShaderAPIDX12::EmitDraw( const VertexBindingDX12 ( &bindings )[16], const 
 					range.draws[range.count] = *packet;
 				if ( !range.count )
 				{
-					range.pass = depthPrepass ? PreparedModelRangeDX12::Pass::Depth : PreparedModelRangeDX12::Pass::Opaque;
+					range.pass =
+					    depthPrepass ? PreparedModelRangeDX12::Pass::Depth : PreparedModelRangeDX12::Pass::Opaque;
 					range.view = *modelView;
 					m_Pipeline.InvalidateGraphicsBindings();
-					list->m_FlushModelDraws = [] { g_pShaderAPIDX12->FlushOpaqueRange( false ); };
+					list->m_FlushModelDraws = []
+					{
+						g_pShaderAPIDX12->FlushOpaqueRange( false );
+					};
 				}
 				if ( ++range.count == 32 )
 					FlushOpaqueRange( true );
