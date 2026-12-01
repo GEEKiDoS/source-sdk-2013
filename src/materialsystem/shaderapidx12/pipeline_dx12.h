@@ -273,6 +273,11 @@ public:
 	bool PrepareBindings( CCommandRecorderDX12 *pList, const BindingInputDX12 &input, bool publish = false );
 
 	const CCommandRecorderDX12::DrawBindings &PreparedRoots() const { return m_LastBindings.packet; }
+
+	static void BindPreparedInstance( CCommandRecorderDX12 &commands, D3D12_GPU_VIRTUAL_ADDRESS transforms )
+	{
+		commands.SetGraphicsRootShaderResourceView( kRootInstanceTransforms, transforms );
+	}
 	// A caster batch run (CShaderAPIDX12::FlushShadowCasterBatch): the bindings of the previous PrepareBindings with only
 	// the instance-transform root SRV moved. False when there was no previous packet in this fence and heap generation.
 	bool RebindInstanceTransforms( CCommandRecorderDX12 *pList, D3D12_GPU_VIRTUAL_ADDRESS transforms,

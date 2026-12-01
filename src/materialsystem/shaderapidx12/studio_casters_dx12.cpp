@@ -15,7 +15,7 @@ constexpr int kTaggedDraws = 16384;
 constexpr int kTaggedFloats = 4 * 1024 * 1024;
 
 ConVar r_dx12_caster_runs( "r_dx12_caster_runs", "1", FCVAR_NONE,
-    "Reuse the resolved pipeline and bindings for compatible non-studio shadow caster draws." );
+    "Reuse resolved bindings between compatible shadow caster groups." );
 
 void AddCasterRefs( const CStudioCasterStrip &strip )
 {
@@ -423,8 +423,7 @@ void CShaderAPIDX12::FlushShadowCasterBatch( bool close )
 	};
 	batch.active = false;
 
-	// Only captured non-studio draws reuse a resolved run. Studio groups execute their real material
-	// exactly once: this resolves the animated alpha texture, cutout threshold and sway constants.
+	// Preserve the batch's original group order. A new material run resolves the actual depth shader and cutout inputs.
 	uint16 order[kCasterGroups];
 	for ( uint32 i = 0; i < batch.groupCount; ++i )
 		order[i] = uint16( i );
@@ -444,6 +443,26 @@ void CShaderAPIDX12::FlushShadowCasterBatch( bool close )
 		m_CasterEmit.vertexShader = batch.instancedVS[group.studio.m_Sway.m_Mode][group.vsDynamicIndex];
 		if ( group.studio.m_pDepthMaterial )
 		{
+			// The stage-3 packet already froze the depth material inputs. A single-pass no-sway range can share
+			// the preceding resolved draw: geometry and the instance SRV are its only varying arguments.
+			// Keep the real material path for time-varying sway and for material, layout or pass changes.
+			if ( m_PreparedRange && runFirst && runFirst->studio.m_pDepthMaterial && r_dx12_caster_runs.GetBool() &&
+			    !group.studio.m_Sway.m_Mode && !CasterRunKeyLess( *runFirst, group ) &&
+			    runFirst->mesh->PrimitiveType() == group.mesh->PrimitiveType() &&
+			    SameCasterMaterial( runFirst->studio, group.studio ) )
+			{
+				VertexBindingDX12 streams[16]{};
+				streams[0] = { group.vertices, group.byteOffset, group.firstVertex, group.vertexCount, 1, group.format };
+				m_CasterEmit.active = true;
+				const bool emitted = ContinueCasterRun( streams, group );
+				m_CasterEmit.active = false;
+				if ( emitted )
+				{
+					++m_DrawStats.casterRunDraws;
+					++m_DrawStats.casterInstancedDraws;
+					continue;
+				}
+			}
 			if ( !context )
 			{
 				context = g_pMaterialSystem->GetRenderContext();
@@ -463,9 +482,14 @@ void CShaderAPIDX12::FlushShadowCasterBatch( bool close )
 			}
 			SetNumBoneWeights( group.studio.m_BoneWeights );
 			m_pDevice->Lighting().SetShadowCasterSkyClipExemptForDraw( group.skyClipExempt );
+			const unsigned before = m_PreparedRange ? m_PreparedRange->count : 0;
+			m_CasterEmit.runReady = false;
 			m_CasterEmit.active = true;
 			group.studio.m_pMesh->Draw( group.firstIndex, group.indexCount );
 			m_CasterEmit.active = false;
+			runFirst = m_PreparedRange && m_CasterEmit.runReady && m_PreparedRange->count == before + 1 ?
+			    &group :
+			    nullptr;
 		}
 		else
 		{

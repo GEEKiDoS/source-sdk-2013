@@ -3563,7 +3563,8 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 // Purpose: Binds the draw's vertex and index streams (uploading what is not on the GPU yet) and records the draw
 //          with its resolved pipeline. False when a stream could not be uploaded: nothing was drawn.
 //-----------------------------------------------------------------------------
-bool CShaderAPIDX12::EmitDraw( const VertexBindingDX12 ( &bindings )[16], const DrawEmitDX12 &emit )
+bool CShaderAPIDX12::EmitDraw( const VertexBindingDX12 ( &bindings )[16], const DrawEmitDX12 &emit,
+    D3D12_GPU_VIRTUAL_ADDRESS continuedTransforms )
 {
 	CCommandRecorderDX12 *list = m_pDevice->CommandList();
 	const CPipelineCacheDX12::BindingInputDX12 &bindingInput = m_DrawBindingInput;
@@ -3680,9 +3681,13 @@ bool CShaderAPIDX12::EmitDraw( const VertexBindingDX12 ( &bindings )[16], const 
 			m_Pipeline.BindIndexBuffer( list, nullptr, retireFence );
 		if ( packet )
 		{
-			packet->roots = m_Pipeline.PreparedRoots();
-			if ( !command.pipeline->ResolveWarmForDraw() )
-				command.pipeline->ResolveForDraw();
+			packet->continuedTransforms = continuedTransforms;
+			if ( !continuedTransforms )
+			{
+				packet->roots = m_Pipeline.PreparedRoots();
+				if ( !command.pipeline->ResolveWarmForDraw() )
+					command.pipeline->ResolveForDraw();
+			}
 			packet->command = command;
 			packet->topology = iaTopology;
 			++m_PreparedRange->count;
@@ -4000,7 +4005,7 @@ bool CShaderAPIDX12::ContinueCasterRun( const VertexBindingDX12 ( &streams )[16]
 	draw.indexCount = group.indexCount;
 	++m_nFrameDrawCount;
 	++m_DrawStats.draws;
-	EmitDraw( streams, draw ); // as in DrawBuffers, a draw whose geometry cannot be uploaded is lost
+	EmitDraw( streams, draw, m_CasterEmit.transforms ); // A failed geometry upload loses the draw, as in DrawBuffers.
 	return true;
 }
 

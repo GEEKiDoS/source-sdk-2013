@@ -32,6 +32,7 @@ struct PreparedModelDrawDX12
 {
 	ResolvedDrawCommandDX12 command;
 	CCommandRecorderDX12::DrawBindings roots;
+	D3D12_GPU_VIRTUAL_ADDRESS continuedTransforms; // Nonzero: keep the preceding roots, change only space 7.
 	D3D12_VERTEX_BUFFER_VIEW vertices[18];
 	UINT vertexCount;
 	D3D12_INDEX_BUFFER_VIEW indices;

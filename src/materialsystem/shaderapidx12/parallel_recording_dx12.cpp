@@ -38,8 +38,16 @@ void RecordPreparedModelRange( CWorkerRecordingLaneDX12 &lane, const PreparedMod
 	for ( unsigned i = 0; i < count; ++i )
 	{
 		const auto &draw = draws[i];
-		commands.CaptureBindings() = draw.roots;
-		Assert( draw.roots.values[0] );
+		if ( draw.continuedTransforms )
+		{
+			Assert( i );
+			CPipelineCacheDX12::BindPreparedInstance( commands, draw.continuedTransforms );
+		}
+		else
+		{
+			Assert( draw.roots.values[0] );
+			commands.CaptureBindings() = draw.roots;
+		}
 		commands.IASetPrimitiveTopology( draw.topology );
 		commands.IASetVertexBuffers( 0, draw.vertexCount, draw.vertices );
 		commands.IASetIndexBuffer( draw.command.indexed ? &draw.indices : nullptr );
