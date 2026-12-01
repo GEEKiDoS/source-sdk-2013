@@ -401,6 +401,7 @@ public:
 private:
 	struct State;
 	friend struct ContextAccess;
+	friend void BeginImmediateFrame( float frameTime );
 	State *m_State;
 };
 

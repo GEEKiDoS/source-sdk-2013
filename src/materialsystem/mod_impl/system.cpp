@@ -1017,7 +1017,7 @@ void ReplayBeginFrame( float frameTime )
 	      ( static_cast<uint32>( g_config.m_bFastNoBump ) << 4 ) )
 	    << 24;
 	g_pShaderAPI->BeginFrame();
-	SetImmediateFrameTime( frameTime );
+	BeginImmediateFrame( frameTime );
 	ImmediateContext()->SetToneMappingScaleLinear( Vector( 1.0f, 1.0f, 1.0f ) );
 }
 

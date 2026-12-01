@@ -137,7 +137,7 @@ IMatRenderContext *SetThreadContext( IMatRenderContext *context );
 void ReleaseContextResources();
 void RestoreContextResources();
 void ResetImmediateState();
-void SetImmediateFrameTime( float frameTime );
+void BeginImmediateFrame( float frameTime );
 void SyncImmediateMatrices();
 void SyncImmediateMatrix( MaterialMatrixMode_t mode );
 int ImmediateLightmapPage();

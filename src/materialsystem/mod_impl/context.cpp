@@ -27,18 +27,21 @@ struct ThreadSelection
 };
 thread_local ThreadSelection s_Selection;
 
-// In mode 0, the final render-data pin ends the lifetime. Reuse mapped slabs on the
-// next allocation; a new high-water mark never moves an existing client pointer.
+// Studio returns unlocked bone and flex inputs that it reads later. Match the SDK's two
+// rotating frame arenas so neither a later lock nor the next BeginFrame can overwrite them.
 class CImmediateRenderData
 {
 public:
 	~CImmediateRenderData()
 	{
-		while ( m_Head )
+		for ( Slab *head : m_Heads )
 		{
-			Slab *slab = m_Head;
-			m_Head = slab->m_Next;
-			VirtualFree( slab, 0, MEM_RELEASE );
+			while ( head )
+			{
+				Slab *slab = head;
+				head = slab->m_Next;
+				VirtualFree( slab, 0, MEM_RELEASE );
+			}
 		}
 	}
 
@@ -46,7 +49,7 @@ public:
 	{
 		Assert( size >= 0 );
 		const size_t bytes = ( static_cast<size_t>( Max( 1, size ) ) + kAlignment - 1 ) & ~( kAlignment - 1 );
-		Slab **link = m_Current ? &m_Current : &m_Head;
+		Slab **link = m_Current ? &m_Current : &m_Heads[m_Slot];
 		while ( *link && ( *link )->m_Capacity - ( *link )->m_Used < bytes )
 			link = &( *link )->m_Next;
 		if ( !*link )
@@ -69,11 +72,17 @@ public:
 	void Release()
 	{
 		Assert( m_Pins > 0 );
-		if ( --m_Pins != 0 )
+		--m_Pins;
+	}
+
+	void BeginFrame()
+	{
+		if ( m_Pins != 0 )
 			return;
-		for ( Slab *slab = m_Head; slab; slab = slab->m_Next )
+		m_Slot ^= 1;
+		m_Current = m_Heads[m_Slot];
+		for ( Slab *slab = m_Current; slab; slab = slab->m_Next )
 			slab->m_Used = 0;
-		m_Current = m_Head;
 	}
 
 	bool Contains( const void *pointer ) const
@@ -81,7 +90,7 @@ public:
 		if ( !pointer )
 			return true; // Public IsRenderData(NULL) contract.
 		const uintptr_t address = reinterpret_cast<uintptr_t>( pointer );
-		for ( Slab *slab = m_Head; slab; slab = slab->m_Next )
+		for ( Slab *slab = m_Heads[m_Slot]; slab; slab = slab->m_Next )
 		{
 			const uintptr_t base = reinterpret_cast<uintptr_t>( slab->Bytes() );
 			if ( address - base < slab->m_Used )
@@ -100,7 +109,8 @@ private:
 		unsigned char *Bytes() { return reinterpret_cast<unsigned char *>( this + 1 ); }
 	};
 
-	Slab *m_Head = nullptr, *m_Current = nullptr;
+	Slab *m_Heads[2] = {}, *m_Current = nullptr;
+	int m_Slot = 0;
 	int m_Pins = 0;
 };
 
@@ -419,8 +429,9 @@ void ResetImmediateState()
 	// DX12 render parameters include one-shot commands, e.g. DispatchUpscaler. Do not replay the cache.
 }
 
-void SetImmediateFrameTime( float frameTime )
+void BeginImmediateFrame( float frameTime )
 {
+	s_Immediate->m_State->m_RenderData.BeginFrame();
 	ImmediateState().m_FrameTime = frameTime;
 }
 
