@@ -10,11 +10,18 @@ import tkinter as tk
 
 from baseline_common import ask, check_cvars, identity, launch, prepare, save
 
-USER32 = ctypes.WinDLL('user32')
+USER32 = ctypes.WinDLL('user32', use_last_error=True)
+KERNEL32 = ctypes.WinDLL('kernel32')
+KERNEL32.GetCurrentThreadId.restype = wintypes.DWORD
+USER32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+USER32.AttachThreadInput.restype = wintypes.BOOL
 USER32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
 USER32.GetAncestor.restype = wintypes.HWND
 USER32.GetForegroundWindow.restype = wintypes.HWND
+USER32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+USER32.GetWindowThreadProcessId.restype = wintypes.DWORD
 USER32.SetForegroundWindow.argtypes = [wintypes.HWND]
+USER32.SetForegroundWindow.restype = wintypes.BOOL
 USER32.keybd_event.argtypes = [ctypes.c_ubyte, ctypes.c_ubyte, wintypes.DWORD, ctypes.c_size_t]
 
 
@@ -29,6 +36,20 @@ def alt_tab():
 		key(0x09, up=True)
 	finally:
 		key(0x12, up=True)
+
+
+def activate_witness(hwnd):
+	if USER32.SetForegroundWindow(hwnd):
+		return
+	# A background launch has no foreground permission. Borrow the current input queue only for activation.
+	active = USER32.GetWindowThreadProcessId(USER32.GetForegroundWindow(), None)
+	caller = KERNEL32.GetCurrentThreadId()
+	if not USER32.AttachThreadInput(caller, active, True):
+		raise ctypes.WinError(ctypes.get_last_error())
+	try:
+		USER32.SetForegroundWindow(hwnd)
+	finally:
+		USER32.AttachThreadInput(caller, active, False)
 
 
 def verify(label, stack, mode):
@@ -65,10 +86,7 @@ def verify(label, stack, mode):
 			other.update()
 			return USER32.GetForegroundWindow() == hwnd
 
-		# A single Alt keystroke permits SetForegroundWindow even when automation launched in the background.
-		key(0x12)
-		key(0x12, up=True)
-		USER32.SetForegroundWindow(witness)
+		activate_witness(witness)
 		game.r.wait_for(f'foreground witness HWND {witness:#x}', lambda: focused(witness), 5)
 		USER32.SetForegroundWindow(window)
 		game.r.wait_for(f'foreground game HWND {window:#x}', lambda: focused(window), 5)
@@ -83,14 +101,14 @@ def verify(label, stack, mode):
 		game.r.shot('returned_desktop')
 		game.jpeg('returned')
 		game.settle(1)
-		trace = present.read_bytes()
-		frames = sum(qpc >= returned for (qpc,) in struct.iter_unpack('<d', trace[:len(trace) // 8 * 8]))
-		if frames < 2:
-			raise RuntimeError(f'only {frames} DXGI Presents after regaining focus')
 		if not focused(window):
 			raise RuntimeError('game lost focus again before the capture finished')
-		game.r.log(f'{frames} DXGI Presents after regaining focus')
 		game.quit()
+		trace = present.read_bytes()
+		frames = sum(qpc >= returned for (qpc,) in struct.iter_unpack('<d', trace))
+		if frames < 2:
+			raise RuntimeError(f'only {frames} DXGI Presents after regaining focus')
+		game.r.log(f'{frames} DXGI Presents after regaining focus')
 		save(game.out / 'focus.json', {'stack': stack, 'queue_mode': mode, 'game_hwnd': window,
 			'witness_hwnd': witness, 'returned_qpc_ms': returned, 'present_count_after_return': frames,
 			'exit_code': 0, 'binaries': binaries})

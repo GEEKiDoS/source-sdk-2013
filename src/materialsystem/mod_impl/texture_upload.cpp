@@ -163,12 +163,27 @@ void StoreFileMetadata( TextureState &state, const CVtfReader &reader )
 	}
 }
 
-void UploadImage( int mip, int face, TextureExtent size, ImageFormat src, ImageFormat dst, const byte *bytes )
+bool UploadImage( int mip, int face, TextureExtent size, ImageFormat src, ImageFormat dst, const byte *bytes,
+    byte *integerHDR = nullptr )
 {
 	const size_t slice = TextureLayout( src ).Slice( size );
 	for ( int z = 0; z < size.depth; ++z )
+	{
+		const byte *source = bytes + z * slice;
+		if ( integerHDR )
+		{
+			byte *normalized = integerHDR + slice;
+			if ( !ImageLoader::ConvertImageFormat( source, src, integerHDR, IMAGE_FORMAT_RGBA16161616,
+			         size.width, size.height ) ||
+			     !ImageLoader::ConvertImageFormat( integerHDR, IMAGE_FORMAT_RGBA16161616, normalized, dst,
+			         size.width, size.height ) )
+				return false;
+			source = normalized;
+		}
 		g_pShaderAPI->TexImage2D( mip, face, dst, z, size.width, size.height, src, false,
-		    const_cast<byte *>( bytes + z * slice ) );
+		    const_cast<byte *>( source ) );
+	}
+	return true;
 }
 
 bool UploadBits( TextureState &state )
@@ -188,7 +203,8 @@ bool UploadBits( TextureState &state )
 		{
 			if ( mip == state.m_MipBias )
 				g_pShaderAPI->ModifyTexture( state.m_Handles[0] );
-			UploadImage( mip - state.m_MipBias, 0, size, state.m_SourceFormat, state.m_Format, data );
+			if ( !UploadImage( mip - state.m_MipBias, 0, size, state.m_SourceFormat, state.m_Format, data ) )
+				return false;
 		}
 		data += layout.Bytes( size );
 	}
@@ -440,19 +456,28 @@ bool UploadFileTexture( CTexture &texture, const CVtfReader &reader, uint32 flag
 		WarnTexture( state, "could not allocate image storage" );
 		return false;
 	}
+	// Integer HDR uses the SDK's fixed-point normalization even when the resident image is still fp16.
+	// Keep the decoded asset immutable and reuse two slice buffers across all frames, faces and mips.
+	CUtlVector<uint16> integerHDR;
+	if ( info.m_Format == IMAGE_FORMAT_RGBA16161616F && state.m_Format == IMAGE_FORMAT_RGBA16161616F &&
+	     HardwareCaps().GetHDRType() == HDR_TYPE_INTEGER )
+		integerHDR.SetCount( static_cast<int>( TextureLayout( info.m_Format ).Slice( state.m_Actual ) ) );
+
 	ReadNativeTextureExtent( state );
 	for ( int frame = 0; frame < state.m_Frames; ++frame )
 	{
 		const auto handle = state.m_Handles[frame];
 		g_pShaderAPI->ModifyTexture( handle );
+		bool uploaded = true;
 		const auto emit = [&]( int mip, int face, TextureExtent size, VtfBytes_t bytes )
 		{
-			UploadImage( mip, face, size, info.m_Format, state.m_Format, bytes.m_pData );
+			uploaded = uploaded && UploadImage( mip, face, size, info.m_Format, state.m_Format, bytes.m_pData,
+			                          reinterpret_cast<byte *>( integerHDR.Base() ) );
 		};
-		if ( !VisitVtfFrame( reader, range, frame, emit ) )
+		if ( !VisitVtfFrame( reader, range, frame, emit ) || !uploaded )
 		{
 			ReleaseTextureStorage( state );
-			WarnTexture( state, "inconsistent subresource layout" );
+			WarnTexture( state, uploaded ? "inconsistent subresource layout" : "integer HDR conversion failed" );
 			return false;
 		}
 		SetTextureSampler( state, handle );
