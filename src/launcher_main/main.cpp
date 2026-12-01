@@ -610,8 +610,7 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 		if ( bRedirected && !sStudioRender.empty() )
 			bRedirected = AddModuleRedirect( L"studiorender", sStudioRender.c_str(), error, _countof( error ) );
 
-		// L4D2 owns its menu, pause and loading screens: the engine's GameUI.dll is served by the EXE-local gameui_mod.dll,
-		// which implements IGameUI and forwards to the real %SDK_EXEC_DIR%\bin\x64\GameUI.dll that it loads itself.
+		// gameui_mod implements the mod's menus and forwards SDK interfaces through LoadSDKGameUI.
 		if ( bRedirected )
 		{
 			const std::wstring sExePath = GetExePath();
