@@ -146,9 +146,6 @@ class CShaderTranslatorDX12
 public:
 	bool TranslateLegacy( const ShaderTranslationRequestDX12 &request, SignDxbcFnDX12 pfnSigner,
 	    ShaderTranslationResultDX12 &result, CUtlString &error ) const;
-	bool GenerateGeometry( const ShaderLinkageDX12 *pInputs, size_t nInputCount,
-	    const ShaderRasterStateDX12 &raster, SignDxbcFnDX12 pfnSigner,
-	    ShaderTranslationResultDX12 &result, CUtlString &error ) const;
 };
 } // namespace shaderapidx12
 

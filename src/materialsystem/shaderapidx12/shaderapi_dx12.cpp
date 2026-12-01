@@ -6,7 +6,6 @@
 
 #include "shaderapi_dx12.h"
 #include "render_alloc_stats_dx12.h"
-#include "hitch_stats_dx12.h"
 #include "shader_reflect_dx12.h"
 #include "shadershadow_dx12.h"
 #include "hardwareconfig_dx12.h"
@@ -85,13 +84,6 @@ void CShaderAPIDX12::FinishPreparedModelRange()
 	}
 	else
 		PublishPreparedModelRange( nullptr, 0 );
-}
-
-CON_COMMAND( dx12_firstuse_stats, "Cumulative renderer first-use counts and CPU decode time" )
-{
-	Msg( "DX12 firstuse: decodes %llu decodeUs %llu textures %llu uploads %llu creates %llu libraryHits %llu\n",
-		g_FirstUse.decodes.load(), g_FirstUse.decodeUs.load(), g_FirstUse.textures.load(),
-		g_FirstUse.uploads.load(), g_FirstUse.creates.load(), g_FirstUse.libraryHits.load() );
 }
 
 // Only constructed on a CPU shader cache miss. Match the PSO trace's
@@ -735,28 +727,6 @@ static bool IsUpscalerLodBiasMaterialEligible( const IMaterial *pMaterial )
 		V_strnicmp( name, "ui/", 3 ) && V_strnicmp( name, "_rt_", 4 );
 }
 
-// The stock x64 runtime appends DrawMesh at slot 71 on both CMaterial and CMaterialSubRect.
-// The owned host does not implement this private layout.
-class IStockMaterialDrawDX12 : public IMaterial
-{
-public:
-	virtual int GetReferenceCount() const = 0;
-	virtual void SetEnumerationID( int ) = 0;
-	virtual void SetNeedsWhiteLightmap( bool ) = 0;
-	virtual bool GetNeedsWhiteLightmap() const = 0;
-	virtual void Uncache( bool ) = 0;
-	virtual void Precache() = 0;
-	virtual bool PrecacheVars( KeyValues *, KeyValues *, void *, int ) = 0;
-	virtual void ReloadTextures() = 0;
-	virtual void SetMinLightmapPageID( int ) = 0;
-	virtual void SetMaxLightmapPageID( int ) = 0;
-	virtual int GetMinLightmapPageID() const = 0;
-	virtual int GetMaxLightmapPageID() const = 0;
-	virtual void *GetShader() const = 0;
-	virtual bool IsPrecachedVars() const = 0;
-	virtual void DrawMesh( VertexCompressionType_t ) = 0;
-};
-
 //-----------------------------------------------------------------------------
 // Purpose: Constructor
 //-----------------------------------------------------------------------------
@@ -931,7 +901,6 @@ void CShaderAPIDX12::WarmLevelShaderCombos()
 	unsigned done, total;
 	m_Pipeline.WarmRecipes( UINT_MAX, done, total );
 	m_Pipeline.WarmMaterialLayouts();
-	const uint64_t before = g_FirstUse.decodes.load();
 	const double start = Plat_FloatTime();
 	ReleaseLevelShaderPins();
 	// Provider discovery (including NGX init) and native AA compilation do
@@ -1113,7 +1082,7 @@ void CShaderAPIDX12::WarmLevelShaderCombos()
 		if ( h != m_NamedShaderCombos.InvalidHandle() && m_NamedShaderCombos[h] )
 			m_Pipeline.WarmPixelVariant( combo->Record()->Bytecode(), m_NamedShaderCombos[h]->Record()->Bytecode(), cutout );
 	}
-	Msg( "DX12 level shader warmup: %llu canonical records in %.2f ms\n", g_FirstUse.decodes.load() - before, ( Plat_FloatTime() - start ) * 1000.0 );
+	Msg( "DX12 level shader warmup: %.2f ms\n", ( Plat_FloatTime() - start ) * 1000.0 );
 }
 
 //-----------------------------------------------------------------------------
@@ -1423,10 +1392,7 @@ void CShaderAPIDX12::DrawMaterialMesh( CMeshDX12 *pMesh, int nFirstIndex, int nI
 	{
 		ZoneNamedN( materialDispatch, "DX12 MaterialShaderDispatch", DX12_DRAW_ZONES_ACTIVE );
 		const VertexCompressionType_t compression = CompressionType( pMesh->GetVertexFormat() );
-		if ( m_pMaterialHost )
-			m_pMaterialHost->DrawMaterial( m_pBoundMaterial, compression );
-		else
-			reinterpret_cast<IStockMaterialDrawDX12 *>( m_pBoundMaterial )->DrawMesh( compression );
+		m_pMaterialHost->DrawMaterial( m_pBoundMaterial, compression );
 	}
 	m_pRenderMesh = pPreviousMesh;
 	m_nRenderFirstIndex = nPreviousFirst;
@@ -2449,7 +2415,9 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		raster.fog = m_ActiveSnapshot.fogMode != SHADER_FOGMODE_DISABLED && m_FogMode != MATERIAL_FOG_NONE && !ShouldUsePixelFog();
 		raster.fogTableMode = 0;
 		raster.comparisonPixelSamplers = m_ActiveSnapshot.comparisonSamplerMask;
-		raster.fillMode = m_bRasterOverride ? ( m_RasterState.m_FillMode == SHADER_FILL_WIREFRAME ? 2 : 3 ) : ( m_ActiveSnapshot.polyFront == SHADER_POLYMODE_POINT ? 1 : ( m_ActiveSnapshot.polyFront == SHADER_POLYMODE_LINE ? 2 : 3 ) );
+		const bool wireframe = m_bRasterOverride ? m_RasterState.m_FillMode == SHADER_FILL_WIREFRAME :
+			m_ActiveSnapshot.polyFront == SHADER_POLYMODE_LINE;
+		raster.fillMode = wireframe ? 2 : 3;
 		raster.primitiveType = primitive == MATERIAL_POINTS ? 1 : ( primitive == MATERIAL_LINES ? 2 : ( primitive == MATERIAL_LINE_STRIP ? 3 : ( primitive == MATERIAL_TRIANGLE_STRIP ? 5 : 4 ) ) );
 		depthOnly = !motionActive && target.depth && ( shadowPass || prepassNullPS || ( !( m_bColorWriteOverride ? m_bColorWriteOverrideValue : m_ActiveSnapshot.colorWrites ) && !( m_bAlphaWriteOverride ? m_bAlphaWriteOverrideValue : m_ActiveSnapshot.alphaWrites ) ) ) && !m_ActiveSnapshot.alphaTest;
 		if ( depthPrepass )
@@ -2571,35 +2539,6 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 			geometryCode = geometry->Bytecode();
 			geometryIdentity = geometry->identity;
 			geometryVariant = geometry->activeVariantKey;
-		}
-		else if ( !hullShader && raster.fillMode == 1 && raster.primitiveType >= 4 )
-		{
-			const uint32_t rasterKey = raster.primitiveType | ( raster.fillMode << 4 ) | ( raster.clipPlaneMask << 8 );
-			CUtlBlockVector<ShaderRecordDX12::GeometryVariant> &variants = vsRecord->geometryVariants;
-			int index = 0;
-			for ( ; index < variants.Count(); ++index )
-				if ( variants[index].vertexVariant == vsRecord->activeVariantKey && variants[index].rasterKey == rasterKey )
-					break;
-			if ( index == variants.Count() )
-			{
-				ShaderTranslationResultDX12 result;
-				CShaderTranslatorDX12 translator;
-				CUtlString error;
-				const CUtlVector<ShaderLinkageDX12> &outputs = vsRecord->translated.outputLinkage;
-				if ( !translator.GenerateGeometry( outputs.Base(), outputs.Count(), raster, m_pDevice->Signer(), result, error ) )
-				{
-					Warning( "ShaderAPIDX12: point-fill geometry conversion failed: %s\n", error.Get() );
-					return;
-				}
-				ShaderRecordDX12::GeometryVariant &variant = variants[variants.AddToTail()];
-				variant.vertexVariant = vsRecord->activeVariantKey;
-				variant.rasterKey = rasterKey;
-				variant.result.Swap( result );
-			}
-			const CUtlVector<uint8_t> &code = variants[index].result.bytecode;
-			geometryCode = { code.Base(), static_cast<SIZE_T>( code.Count() ) };
-			geometryIdentity = vsRecord->identity;
-			geometryVariant = static_cast<uint64_t>( index ) + 1;
 		}
 		geometryStage = geometryCode.BytecodeLength != 0;
 		if ( generatedPS )
@@ -5623,7 +5562,6 @@ void CShaderAPIDX12::ClearColor4ub( unsigned char r, unsigned char g, unsigned c
 //-----------------------------------------------------------------------------
 void CShaderAPIDX12::ShutdownDeviceResources()
 {
-	SetShaderPrecacheAccepting( false );
 	ClearStudioCasters();
 	m_pBoundMaterial = nullptr;
 	m_pBoundMaterialPage = nullptr;
@@ -5693,7 +5631,6 @@ bool CShaderAPIDX12::InitializeDeviceResources( CShaderDeviceDX12 *pDevice )
 	else
 		DevWarning( "ShaderAPIDX12: pso_fallback_ps51 missing; draws whose pipeline is compiling are skipped\n" );
 	pDevice->Lighting().Initialize( pDevice, this );
-	SetShaderPrecacheAccepting( true );
 	return true;
 }
 
@@ -6339,14 +6276,13 @@ void CShaderAPIDX12::BeginFrame()
 	if ( m_pDevice && m_pDevice->IsRecordingOwner() )
 	{
 		ObserveRecordingOwner();
-		m_ParallelRecording.BeginFrame( m_pMaterialHost && m_pMaterialHost->IsQueuedRenderFrame() );
+		m_ParallelRecording.BeginFrame( m_pMaterialHost->IsQueuedRenderFrame() );
 		BeginRenderAllocFrame();
 	}
 	++m_nFrameCounter;
 	ZoneNamedN( ___tracy_scoped_zone, "DX12 BeginFrame", DX12_ZONES_ACTIVE );
 	ReleaseIdleSSRResources();
 	ProcessPendingTextureDeletes();
-	ProcessShaderPrecacheRequests();
 	m_nFrameDrawCount = 0;
 	m_nFrameFlushCount = 0;
 	m_nFrameStartFence = m_pDevice ? m_pDevice->NextFenceValue() : 0;

@@ -203,15 +203,6 @@ static ConCommand dx12_pix_capture( "dx12_pix_capture", DX12PixCaptureCommand,
     "Development only: take a PIX GPU capture of the next frame to <file.wpix> (requires -dx12pix)", FCVAR_CHEAT );
 static ConVar dx12_pix_draw_markers( "dx12_pix_draw_markers", "0", FCVAR_CHEAT,
     "Development only: precede every draw with a PIX marker naming its material, pixel shader, instances and indices" );
-static void DX12BreadcrumbsDumpCommand( const CCommand & )
-{
-	if ( g_pShaderDeviceDX12 && g_pShaderDeviceDX12->GpuBreadcrumbsEnabled() )
-		g_pShaderDeviceDX12->LogGpuBreadcrumbs();
-	else
-		Msg( "dx12_breadcrumbs_dump: launch with -dx12breadcrumbs\n" );
-}
-static ConCommand dx12_breadcrumbs_dump( "dx12_breadcrumbs_dump", DX12BreadcrumbsDumpCommand,
-    "Development only: log the GPU hang breadcrumbs (requires -dx12breadcrumbs)" );
 
 //-----------------------------------------------------------------------------
 // Purpose: Recomputes g_bTracyZonesActiveDX12 (once per presented frame)
@@ -3893,12 +3884,6 @@ void CShaderDeviceDX12::ReleaseRecordingOwnership()
 	SetRenderAllocOwner( false );
 	// The owned FIFO joins its CPU consumer before handing off. An open command list and its
 	// fence-retired resources can continue on the next owner without submitting or waiting.
-	if ( !g_pShaderDeviceMgrDX12 || !g_pShaderDeviceMgrDX12->OwnedMaterialHost() )
-	{
-		FlushSubmissions();
-		if ( m_bRecording )
-			Submit( true );
-	}
 	m_nOwnerThread = 0;
 }
 
@@ -4261,24 +4246,29 @@ bool CShaderDeviceMgrDX12::Connect( CreateInterfaceFn factory )
 {
 	if ( !factory )
 		return false;
-	m_pfnHostFactory = factory;
-	m_pFilesystem = static_cast<IFileSystem *>( factory( FILESYSTEM_INTERFACE_VERSION, nullptr ) );
-	m_pShaderUtil = static_cast<IShaderUtil *>( factory( SHADER_UTIL_INTERFACE_VERSION, nullptr ) );
-	if ( !m_pFilesystem || !m_pShaderUtil )
+	auto *filesystem = static_cast<IFileSystem *>( factory( FILESYSTEM_INTERFACE_VERSION, nullptr ) );
+	auto *shaderUtil = static_cast<IShaderUtil *>( factory( SHADER_UTIL_INTERFACE_VERSION, nullptr ) );
+	auto *materialHost = static_cast<materialsystem_mod::IMaterialSystemDX12Host *>(
+		factory( materialsystem_mod::kDX12HostVersion, nullptr ) );
+	if ( !materialHost )
 	{
-		Warning( "ShaderAPIDX12: required host filesystem/shader utility interface missing\n" );
-		m_pfnHostFactory = nullptr;
-		m_pFilesystem = nullptr;
-		m_pShaderUtil = nullptr;
+		Warning( "ShaderAPIDX12: required owned material system interface %s is missing\n",
+			materialsystem_mod::kDX12HostVersion );
 		return false;
 	}
-	m_pMaterialHost = static_cast<materialsystem_mod::IMaterialSystemDX12Host *>(
-		factory( materialsystem_mod::kDX12HostVersion, nullptr ) );
+	if ( !filesystem || !shaderUtil )
+	{
+		Warning( "ShaderAPIDX12: required host filesystem/shader utility interface missing\n" );
+		return false;
+	}
+	m_pfnHostFactory = factory;
+	m_pFilesystem = filesystem;
+	m_pShaderUtil = shaderUtil;
+	m_pMaterialHost = materialHost;
 	g_pShaderAPIDX12->SetMaterialHost( m_pMaterialHost );
 	ConnectTier1Libraries( &factory, 1 );
 	ConnectTier2Libraries( &factory, 1 );
-	// Registers this module's development commands (shader_precache, dx12_memreport) with the host cvar system. FCVAR_CHEAT gates
-	// them behind sv_cheats; FCVAR_DEVELOPMENTONLY would make retail engines reject them outright (cmd.cpp:1036).
+	// Register renderer cvars and commands in the host console.
 	if ( g_pCVar )
 	{
 		ConVar_Register( FCVAR_CHEAT );

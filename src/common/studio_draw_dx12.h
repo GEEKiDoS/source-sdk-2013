@@ -65,8 +65,6 @@ struct CStudioCasterStrip
 enum class StudioPropPass : unsigned char
 {
 	Surface,
-	ShadowDepth,
-	SSAODepth,
 };
 
 struct CStudioPropRange

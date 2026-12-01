@@ -24,13 +24,10 @@ static std::atomic<uint64_t> s_NextGeometryIdentity{ 1 };
 void CGeometryTransactionDX12::Begin()
 {
 	Assert( !m_Host );
-	if ( auto *host = g_pShaderDeviceMgrDX12 ? g_pShaderDeviceMgrDX12->OwnedMaterialHost() : nullptr )
+	if ( g_pShaderDeviceMgrDX12 && !g_pShaderDeviceMgrDX12->HostShaderUtil()->IsRenderThreadSafe() )
 	{
-		if ( !g_pShaderDeviceMgrDX12->HostShaderUtil()->IsRenderThreadSafe() )
-		{
-			host->BeginMaterialTransaction();
-			m_Host = host;
-		}
+		m_Host = g_pShaderDeviceMgrDX12->OwnedMaterialHost();
+		m_Host->BeginMaterialTransaction();
 	}
 }
 

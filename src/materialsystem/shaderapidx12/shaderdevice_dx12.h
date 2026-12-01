@@ -141,16 +141,6 @@ struct ShaderRecordDX12
 
 	CUtlBlockVector<Variant> variants;
 
-	// Generated raster-stage variants share this vertex shader's retirement identity.
-	struct GeometryVariant
-	{
-		uint64_t vertexVariant = 0;
-		uint32_t rasterKey = 0;
-		ShaderTranslationResultDX12 result;
-	};
-
-	CUtlBlockVector<GeometryVariant> geometryVariants;
-
 	D3D12_SHADER_BYTECODE Bytecode() const
 	{
 		const CUtlVector<unsigned char> &code = legacyBytecode.IsEmpty() ? bytecode : translated.bytecode;
@@ -251,7 +241,6 @@ public:
 	bool GpuBreadcrumbsEnabled() const { return m_pBreadcrumbData != nullptr; }
 	uint32_t GpuBreadcrumbBegin( const char *szText );
 	void GpuBreadcrumbEnd( uint32_t nSequence );
-	void LogGpuBreadcrumbs() { DumpBreadcrumbs(); }
 	bool ConsumeGpuEventStats( GpuEventStatsDX12 &stats );
 
 	// Replays every recorded command before returning; required before rewriting or freeing CPU RTV/DSV descriptors

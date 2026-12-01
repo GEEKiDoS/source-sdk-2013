@@ -116,7 +116,6 @@ struct UpscalerDispatchDX12
 	uint32_t nrLayers = 0; // DLSS-NR layers chained after the temporal AA; each feeds the next
 	DlssNrComposeDX12 nr;
 	bool reset = false, nrReset = false;
-	bool forceFailure = false; // test hook: skip the provider call and report a replay failure
 	uint64_t frame = 0, serial = 0;
 	UpscalerReplayResultDX12 *result = nullptr;
 	// Shader-visible descriptor block for the depth clone and DLSS-NR passes (DescriptorCount(nrLayers) entries),

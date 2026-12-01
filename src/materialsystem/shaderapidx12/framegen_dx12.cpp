@@ -337,10 +337,7 @@ void CFrameGenDX12::LoadStreamline()
 			return;
 		}
 	}
-	static const bool s_bUnsigned = CommandLine() && CommandLine()->CheckParm( "-dx12slunsigned" );
-	if ( s_bUnsigned )
-		Warning( "ShaderAPIDX12 framegen: -dx12slunsigned: loading sl.interposer.dll WITHOUT verifying its signature (development only)\n" );
-	else if ( !VerifyStreamlineSignatureDX12( szPath ) )
+	if ( !VerifyStreamlineSignatureDX12( szPath ) )
 	{
 		m_Dlssg.reason = "sl.interposer.dll signature verification failed";
 		return;
