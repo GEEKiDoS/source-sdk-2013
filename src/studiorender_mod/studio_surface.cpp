@@ -810,13 +810,13 @@ void DrawDepthGeometry( IMatRenderContext &ctx, const CStudioPacket &draw, const
 	const bool software = SoftwareSkin( draw, strip, depth );
 	const bool flex = FlexEnabled( draw, strip ) && scratch.m_FlexedMesh == strip.m_Mesh;
 	const auto &config = draw.m_State.m_Config;
-	const bool streamFlex = flex && !software && strip.m_StreamFlex;
-	if ( software || ( flex && !streamFlex ) ? config.bNoSoftware : config.bNoHardware )
+	if ( software || flex ? config.bNoSoftware : config.bNoHardware )
 		return;
-	if ( flex && !streamFlex )
+	// Keep deformed positions in stream zero for shadow replay.
+	if ( flex )
 		FlexMesh( draw, strip.m_Mesh, scratch );
 	ctx.Bind( &depth );
-	DrawGeometry( ctx, draw, strip, scratch, nullptr, software, flex, SurfaceLight::Shader, false, streamFlex );
+	DrawGeometry( ctx, draw, strip, scratch, nullptr, software, flex, SurfaceLight::Shader, false );
 }
 
 void DrawSurface( IMatRenderContext &ctx, const CStudioPacket &draw, const CPreparedStrip &strip,

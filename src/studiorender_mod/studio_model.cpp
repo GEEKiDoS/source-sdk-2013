@@ -685,10 +685,10 @@ bool CGroupBuilder::Build( const StripGroupHeader_t &group, studiomeshgroup_t &h
 	const auto &mdlMesh = m_Model.m_Meshes[mesh];
 	const auto *pSource = m_Model.m_Vertices.Base() + mdlMesh.m_Vertices.m_First;
 	const bool skinned = ( group.flags & STRIPGROUP_IS_HWSKINNED ) && m_Model.m_InverseBinds.Count() > 1;
-	const bool streamFlex = ( group.flags & STRIPGROUP_IS_HWSKINNED ) && ( group.flags & STRIPGROUP_IS_DELTA_FLEXED ) &&
-	    HardwareConfig().SupportsStreamOffset() && !CommandLine()->FindParm( "-studioflexcopy" );
-	// Keep the hardware base identical to the software flex path (in particular, don't quantize its tangent frame).
-	const auto format = VertexFormatFor( m_Model, lod, mdlMesh.m_MaterialSlot, skinned, compress && !streamFlex );
+	const bool streamFlex = mdlMesh.m_Flexes.m_Count && ( group.flags & STRIPGROUP_IS_HWSKINNED ) &&
+	    ( group.flags & STRIPGROUP_IS_DELTA_FLEXED ) && HardwareConfig().SupportsStreamOffset() &&
+	    !CommandLine()->FindParm( "-studioflexcopy" );
+	const auto format = VertexFormatFor( m_Model, lod, mdlMesh.m_MaterialSlot, skinned, compress );
 	if ( m_Model.m_ColorMeshCount > SHRT_MAX )
 		return false;
 	hw.m_ColorMeshID = static_cast<short>( m_Model.m_ColorMeshCount++ );
