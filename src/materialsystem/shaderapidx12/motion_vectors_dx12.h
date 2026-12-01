@@ -30,15 +30,25 @@ struct MotionHistoryEntryDX12
 	uint64_t materialVS = 0;
 };
 
-struct MotionHistoryTableDX12
+struct MotionHistoryTableDX12 : CUtlHashtable<uint64_t, MotionHistoryEntryDX12>
 {
-	CUtlHashtable<uint64_t, MotionHistoryEntryDX12> entries;
 	CUtlVector<float> rows;
 
 	void Clear()
 	{
-		entries.RemoveAll();
+		RemoveAll();
 		rows.RemoveAll();
+	}
+
+	void PrepareWriter( const MotionHistoryTableDX12 &previous )
+	{
+		Clear();
+		// RemoveAll preserves storage, but the hashtable's first insertion shrinks a sparsely occupied table.
+		// Use the measured high water of both frame slots as its minimum, and grow the other slot before draws.
+		m_nMinSize = MAX( m_nMinSize, MAX( m_table.Count(), previous.m_table.Count() ) );
+		if ( m_table.Count() < m_nMinSize )
+			DoRealloc( m_nMinSize );
+		rows.EnsureCapacity( previous.rows.Count() );
 	}
 };
 
