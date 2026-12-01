@@ -6,6 +6,7 @@
 #include "materialsystem/imaterialsystemhardwareconfig.h"
 #include "texture_group_names.h"
 #include "mod_core.h"
+#include "mod_queue.h"
 #include "shaderapi/ishaderapi.h"
 #include "shaderlib/BaseShader.h"
 #include "tier1/KeyValues.h"
