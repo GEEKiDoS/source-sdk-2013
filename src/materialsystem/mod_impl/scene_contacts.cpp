@@ -100,3 +100,4 @@ void CMatRenderContext::EndSceneViewModelContacts()
 {
 	TextureBackend().EndSceneViewModelContacts();
 }
+} // namespace materialsystem_mod
