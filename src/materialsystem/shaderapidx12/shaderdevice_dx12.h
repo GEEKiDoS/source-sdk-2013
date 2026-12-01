@@ -255,11 +255,7 @@ public:
 
 	// Replays every recorded command before returning; required before rewriting or freeing CPU RTV/DSV descriptors
 	// that recorded OMSetRenderTargets/Clear*View calls still name.
-	void DrainRecording()
-	{
-		m_Recorder.Flush();
-		DrainSubmissions();
-	}
+	void DrainRecording();
 
 	void RequestSceneRecordingBoundary() { m_bSceneBoundaryPending = true; }
 	bool BeginSceneDrawList();
@@ -270,6 +266,8 @@ public:
 	struct WorkerSegment
 	{
 		const CWarmPipelinesDX12 &Pipelines() const { return *pipelines; }
+
+		D3D12_GPU_VIRTUAL_ADDRESS UploadBase() const { return upload.gpu; }
 
 	private:
 		friend class CShaderDeviceDX12;
@@ -286,13 +284,15 @@ public:
 	};
 
 	bool PrepareWorkerRecording( unsigned lanes, unsigned segmentsPerSubmission );
+
+	bool HasWorkerRecording() const { return !m_WorkerLanes.IsEmpty(); }
 	WorkerSegment *ReserveWorkerSegment( CPipelineCacheDX12 &pipeline,
 	                                     const std::shared_ptr<const CWarmPipelinesDX12> &pipelines,
 	                                     uint32_t descriptors, size_t uploadBytes );
 	CWorkerRecordingLaneDX12 *BeginWorkerSegment( WorkerSegment &segment, unsigned lane );
 	void EndWorkerSegment( WorkerSegment &segment, CWorkerRecordingLaneDX12 &lane );
 	// Split only between native query scopes. The packet owner must invalidate its ordinary graphics memo afterwards.
-	void QueueWorkerSegment( WorkerSegment &segment );
+	void QueueWorkerSegment( WorkerSegment &segment, class CWorkerSegmentRefDX12 *job );
 
 	bool ParallelRecording() const { return m_RecordLanes[0].thread != nullptr; }
 
@@ -650,7 +650,8 @@ private:
 			Execute,
 			Present,
 			Replay,
-			Reset
+			Reset,
+			WorkerSegmentRef
 		} kind = Execute;
 
 		ID3D12GraphicsCommandList *list = nullptr;
@@ -666,6 +667,7 @@ private:
 		uint64_t laneEnds[2]{};
 		WorkerSegment *const *segments = nullptr;
 		unsigned segmentCount = 0;
+		CWorkerSegmentRefDX12 *workerJob = nullptr;
 		// Present only: frame id for the provider's present markers, and whether this present interpolates.
 		uint32_t frameId = 0;
 		bool framegenActive = false;

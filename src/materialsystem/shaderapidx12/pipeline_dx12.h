@@ -270,10 +270,13 @@ public:
 		bool texturesUnchanged = false;
 	};
 
-	bool PrepareBindings( CCommandRecorderDX12 *pList, const BindingInputDX12 &input );
+	bool PrepareBindings( CCommandRecorderDX12 *pList, const BindingInputDX12 &input, bool publish = false );
+
+	const CCommandRecorderDX12::DrawBindings &PreparedRoots() const { return m_LastBindings.packet; }
 	// A caster batch run (CShaderAPIDX12::FlushShadowCasterBatch): the bindings of the previous PrepareBindings with only
 	// the instance-transform root SRV moved. False when there was no previous packet in this fence and heap generation.
-	bool RebindInstanceTransforms( CCommandRecorderDX12 *pList, D3D12_GPU_VIRTUAL_ADDRESS transforms, uint64_t nRetireFence );
+	bool RebindInstanceTransforms( CCommandRecorderDX12 *pList, D3D12_GPU_VIRTUAL_ADDRESS transforms,
+	    uint64_t nRetireFence, bool publish = false );
 	void BeginNativeCapture() { m_bLastSrvTableIsPrevious = false; m_nCaptureRemaining = 0; memset( m_LastNativeSlots, 0, sizeof( m_LastNativeSlots ) ); memset( m_NativeTableCache, 0, sizeof( m_NativeTableCache ) ); }
 
 	// Typed null view matching the space-6 declaration of slot t0..t11: Texture2D<float> even slots below the SSR pair,

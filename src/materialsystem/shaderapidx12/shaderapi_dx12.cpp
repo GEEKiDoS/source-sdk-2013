@@ -47,6 +47,51 @@
 
 using namespace shaderapidx12;
 
+static ConVar r_dx12_worker_casters( "r_dx12_worker_casters", "0", FCVAR_NONE,
+    "Record prepared studio shadow-caster ranges on worker direct lists." );
+
+PreparedModelRangeDX12 *CShaderAPIDX12::BeginPreparedModelRange( unsigned uploadBytes )
+{
+	Assert( m_pDevice->IsRecordingOwner() && !m_PreparedRange );
+	if ( !m_ActiveOcclusionQueries.IsEmpty() || m_pDevice->GpuBreadcrumbsEnabled() )
+		return nullptr;
+	return m_ParallelRecording.Begin( *m_pDevice, m_Pipeline, uploadBytes );
+}
+
+void CShaderAPIDX12::PublishPreparedModelRange( const PreparedResourceDX12 *resources, unsigned count )
+{
+	m_ParallelRecording.Publish( *m_pDevice, resources, count );
+	m_Pipeline.BeginNativeCapture();
+	m_Pipeline.InvalidateGraphicsBindings();
+	m_ReplayRun.valid = m_CasterEmit.runReady = false;
+}
+
+void CShaderAPIDX12::BeginPreparedCasterRange( unsigned uploadBytes )
+{
+	Assert( !m_PreparedRange );
+	ObserveCasterRecordingOwner();
+	if ( r_dx12_worker_casters.GetBool() )
+		m_PreparedRange = BeginPreparedModelRange( uploadBytes );
+}
+
+void CShaderAPIDX12::FinishPreparedModelRange()
+{
+	if ( !m_PreparedRange )
+		return;
+	const bool drew = m_PreparedRange->count != 0;
+	m_PreparedRange = nullptr;
+	if ( drew )
+	{
+		// A caster range ends inside the depth pass; its next ordered caster may still write the same atlas.
+		auto state = m_pDevice->Lighting().ShadowTargetState();
+		const auto use = state.DeclareSegment( D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_DEPTH_WRITE, false );
+		const PreparedResourceDX12 depth{ state, use, D3D12_RESOURCE_STATE_DEPTH_WRITE };
+		PublishPreparedModelRange( &depth, 1 );
+	}
+	else
+		PublishPreparedModelRange( nullptr, 0 );
+}
+
 CON_COMMAND( dx12_firstuse_stats, "Cumulative renderer first-use counts and CPU decode time" )
 {
 	Msg( "DX12 firstuse: decodes %llu decodeUs %llu textures %llu uploads %llu creates %llu libraryHits %llu\n",
@@ -1486,6 +1531,8 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	const ExtraShaderDX12 *domainShader = m_ActiveSnapshot.domainShader;
 	const bool extraStages = geometryShader || hullShader;
 	const bool shadowPass = m_pDevice->Lighting().ShadowPassActive();
+	if ( m_PreparedRange && ( !shadowPass || !m_CasterEmit.active || m_PreparedRange->count == PreparedModelRangeDX12::kCapacity ) )
+		FinishPreparedModelRange();
 	const bool depthPrepass = !shadowPass && m_bDepthPrepass;
 	// Normal opaque submission also emits decals/overlays and ancillary model passes. They do not occlude the
 	// color pass; admit only its actual opaque depth writers and leave all original vertex/raster state intact.
@@ -2186,7 +2233,9 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 			m_Pipeline.BeginNativeCapture();
 			m_Pipeline.InvalidateGraphicsBindings();
 		}
-		m_Pipeline.BindRenderTargets( list, target.colorCount, target.rtvs, target.colors, target.depth ? &target.dsv : nullptr, target.depth, retireFence );
+		if ( !m_PreparedRange )
+			m_Pipeline.BindRenderTargets( list, target.colorCount, target.rtvs, target.colors,
+			    target.depth ? &target.dsv : nullptr, target.depth, retireFence );
 	}
 	D3D12_VIEWPORT viewport{ 0, 0, static_cast<float>( target.width ), static_cast<float>( target.height ), 0, 1 };
 	if ( m_nViewportCount > 0 )
@@ -2212,7 +2261,17 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		viewport = m_PrivateShadowViewport;
 		scissor = m_PrivateShadowScissor;
 	}
-	m_Pipeline.BindDrawState( list, viewport, scissor, retireFence );
+	if ( m_PreparedRange )
+	{
+		auto &view = m_PreparedRange->view;
+		view.viewport = viewport;
+		view.scissor = scissor;
+		view.colorCount = target.colorCount;
+		memcpy( view.rtvs, target.rtvs, view.colorCount * sizeof( view.rtvs[0] ) );
+		view.dsv = target.dsv;
+	}
+	else
+		m_Pipeline.BindDrawState( list, viewport, scissor, retireFence );
 	float drawClipPlanes[6][4];
 	bool bDrawClipPlanesOverride = false;
 	uint32_t drawClipMask = m_nClipPlaneMask;
@@ -3045,7 +3104,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	bindingInput.instanceTransforms = m_CasterEmit.active ? m_CasterEmit.transforms : m_PropInstances.transforms;
 	{
 		ZoneNamedN( ___tracy_scoped_zone, "DX12 PrepareBindings", DX12_DRAW_ZONES_ACTIVE );
-		if ( !m_Pipeline.PrepareBindings( list, bindingInput ) )
+		if ( !m_Pipeline.PrepareBindings( list, bindingInput, m_PreparedRange != nullptr ) )
 		{
 			if ( highresMap ) m_pDevice->Highres().DisableMap( "highres draw descriptor allocation failed" );
 			else if ( shadowPass || bindingInput.lightingAbi ) m_pDevice->Lighting().FailRecording( SHADOWMAP_ERR_RESIDENCY );
@@ -3513,13 +3572,13 @@ bool CShaderAPIDX12::EmitDraw( const VertexBindingDX12 ( &bindings )[16], const 
 	const size_t indexOffset = emit.indexOffset, indexBytes = emit.indexBytes, sunCoordinateBytes = emit.sunBytes;
 	const bool sunCoordinateInput = emit.sunValues != nullptr, zeroInput = emit.zeroInput, indexed = emit.indexed, depthOnly = emit.depthOnly, shadowPass = emit.shadowPass, depthPrepass = emit.depthPrepass;
 	const D3D12_PRIMITIVE_TOPOLOGY iaTopology = emit.topology;
-	RecordedPipelineDX12 *const drawPipeline = emit.pipeline;
-	const int stencilReference = emit.stencilReference, firstIndex = emit.firstIndex, indexCount = emit.indexCount;
-	const UINT instanceCount = emit.instanceCount;
+	const auto command = emit.Resolve( m_CasterEmit.active ? m_CasterEmit.instances : 0 );
+	PreparedModelDrawDX12 *packet = m_PreparedRange ? &m_PreparedRange->draws[m_PreparedRange->count] : nullptr;
 	{
 		ZoneNamedN( ___tracy_scoped_zone, "DX12 GeometryUploads", DX12_DRAW_ZONES_ACTIVE );
 		// Engine-prefix gaps are zeroed independently of the two reserved backend streams.
-		D3D12_VERTEX_BUFFER_VIEW vertexViews[18];
+		D3D12_VERTEX_BUFFER_VIEW scratch[18];
+		auto *vertexViews = packet ? packet->vertices : scratch;
 		UINT vertexViewCount = 0;
 		for ( unsigned slot = 0; slot < ARRAYSIZE( bindings ); ++slot )
 			if ( bindings[slot].buffer )
@@ -3568,7 +3627,18 @@ bool CShaderAPIDX12::EmitDraw( const VertexBindingDX12 ( &bindings )[16], const 
 		{
 			ZoneNamedN( ___tracy_scoped_zone, "DX12 VertexBindings", DX12_DRAW_ZONES_ACTIVE );
 			// Reserved slots are bound separately so a slot-17 override cannot erase a slot-16 fallback.
-			m_Pipeline.BindInputAssembler( list, vertexViews, vertexViewCount, zeroInput ? &vertexViews[16] : nullptr, sunCoordinateInput ? &vertexViews[17] : nullptr, iaTopology, retireFence );
+			if ( packet )
+			{
+				const UINT count = sunCoordinateInput ? 18 : zeroInput ? 17 :
+				                                                         vertexViewCount;
+				for ( UINT gap = vertexViewCount; gap < count; ++gap )
+					if ( gap != 17 && ( gap != 16 || !zeroInput ) )
+						vertexViews[gap] = {};
+				packet->vertexCount = count;
+			}
+			else
+				m_Pipeline.BindInputAssembler( list, vertexViews, vertexViewCount, zeroInput ? &vertexViews[16] : nullptr,
+				    sunCoordinateInput ? &vertexViews[17] : nullptr, iaTopology, retireFence );
 		}
 	}
 	{
@@ -3582,8 +3652,8 @@ bool CShaderAPIDX12::EmitDraw( const VertexBindingDX12 ( &bindings )[16], const 
 		{
 			char marker[320];
 			V_snprintf( marker, sizeof( marker ), "%s | %s s%d d%d | %s | x%u | %u%s%s", m_pBoundMaterial ? m_pBoundMaterial->GetName() : "?",
-				m_ActiveSnapshot.pixelShaderName.text, m_ActiveSnapshot.staticPixelIndex, m_nPixelShaderIndex, m_ActiveSnapshot.vertexShaderName.text,
-				m_CasterEmit.active ? m_CasterEmit.instances : instanceCount, indexCount, shadowPass ? " shadow" : "", depthPrepass ? " prepass" : "" );
+			    m_ActiveSnapshot.pixelShaderName.text, m_ActiveSnapshot.staticPixelIndex, m_nPixelShaderIndex, m_ActiveSnapshot.vertexShaderName.text,
+			    command.instances, command.count, shadowPass ? " shadow" : "", depthPrepass ? " prepass" : "" );
 			if ( bMarker )
 				m_pDevice->SetGpuPIXMarker( marker );
 			nBreadcrumb = m_pDevice->GpuBreadcrumbBegin( marker );
@@ -3599,17 +3669,29 @@ bool CShaderAPIDX12::EmitDraw( const VertexBindingDX12 ( &bindings )[16], const 
 			else if ( !m_Pipeline.EnsureIndexBuffer( list, *indices, indexBytes, retireFence, address ) )
 				return false;
 			const D3D12_INDEX_BUFFER_VIEW view{ address + indexOffset, static_cast<UINT>( indexBytes - indexOffset ), indices->IndexFormat() == MATERIAL_INDEX_FORMAT_32BIT ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT };
-			m_Pipeline.BindIndexBuffer( list, &view, retireFence );
-			m_pDevice->GpuReceiverDraw( !depthOnly && bindingInput.lightingAbi && bindingInput.lightingViewTable.count != 0 );
-			m_Pipeline.InvalidateDirectPipeline();
-			list->PipelineDraw( drawPipeline, stencilReference, true, indexCount, m_CasterEmit.active ? m_CasterEmit.instances : instanceCount, firstIndex );
+			if ( packet )
+				packet->indices = view;
+			else
+				m_Pipeline.BindIndexBuffer( list, &view, retireFence );
+		}
+		else if ( packet )
+			packet->indices = {};
+		else
+			m_Pipeline.BindIndexBuffer( list, nullptr, retireFence );
+		if ( packet )
+		{
+			packet->roots = m_Pipeline.PreparedRoots();
+			if ( !command.pipeline->ResolveWarmForDraw() )
+				command.pipeline->ResolveForDraw();
+			packet->command = command;
+			packet->topology = iaTopology;
+			++m_PreparedRange->count;
 		}
 		else
 		{
-			m_Pipeline.BindIndexBuffer( list, nullptr, retireFence );
 			m_pDevice->GpuReceiverDraw( !depthOnly && bindingInput.lightingAbi && bindingInput.lightingViewTable.count != 0 );
 			m_Pipeline.InvalidateDirectPipeline();
-			list->PipelineDraw( drawPipeline, stencilReference, false, indexCount, instanceCount, firstIndex );
+			command.Emit( *list );
 		}
 		m_pDevice->GpuBreadcrumbEnd( nBreadcrumb );
 	}
@@ -3895,6 +3977,8 @@ bool CShaderAPIDX12::ReplayRunDraw( const VertexBindingDX12 ( &bindings )[16], C
 //-----------------------------------------------------------------------------
 bool CShaderAPIDX12::ContinueCasterRun( const VertexBindingDX12 ( &streams )[16], const CasterGroupDX12 &group )
 {
+	if ( m_PreparedRange && m_PreparedRange->count == PreparedModelRangeDX12::kCapacity )
+		return false;
 	CIndexBufferDX12 *indices = group.indices;
 	const VertexBindingDX12 &vertices = streams[0];
 	if ( !m_CasterEmit.runReady || !indices || !vertices.buffer || group.firstIndex < 0 || group.indexCount <= 0 )
@@ -3905,7 +3989,8 @@ bool CShaderAPIDX12::ContinueCasterRun( const VertexBindingDX12 ( &streams )[16]
 		!stride || !vertices.vertexCount || vertices.byteOffset > vertexBytes || vertexBytes > UINT_MAX ||
 		!RangeFitsDX12( vertices.firstVertex, vertices.vertexCount, stride, vertexBytes - vertices.byteOffset ) )
 		return false;
-	if ( !m_Pipeline.RebindInstanceTransforms( m_pDevice->CommandList(), m_CasterEmit.transforms, m_pDevice->NextFenceValue() ) )
+	if ( !m_Pipeline.RebindInstanceTransforms( m_pDevice->CommandList(), m_CasterEmit.transforms,
+	         m_pDevice->NextFenceValue(), m_PreparedRange != nullptr ) )
 		return false;
 	DrawEmitDX12 draw = m_CasterEmit.run;
 	draw.indices = indices;
@@ -5550,6 +5635,7 @@ void CShaderAPIDX12::ShutdownDeviceResources()
 		m_pDevice->Submit( true );
 	// Also drain CPU replay if the device rejected Submit; recorded commands contain raw query pointers.
 	if ( m_pDevice ) m_pDevice->FlushSubmissions();
+	m_ParallelRecording.Shutdown();
 	if ( m_pDevice ) m_pDevice->Lighting().Shutdown();
 	ReleaseTextureDeviceResources();
 	for ( OcclusionQueryDX12 *query : m_OcclusionQueries )
@@ -5598,6 +5684,11 @@ bool CShaderAPIDX12::InitializeDeviceResources( CShaderDeviceDX12 *pDevice )
 	if ( !pDevice->NativeDevice() || !m_Pipeline.Initialize( pDevice->NativeDevice(), pDevice->PerformanceTier() == SHADERAPIDX12_ADAPTER_TIER_LOW, g_pShaderDeviceMgrDX12 ? g_pShaderDeviceMgrDX12->HostFileSystem() : nullptr ) )
 	{
 		Warning( "ShaderAPIDX12: pipeline initialization failed\n" );
+		ShutdownDeviceResources();
+		return false;
+	}
+	if ( !m_ParallelRecording.Initialize( *pDevice ) )
+	{
 		ShutdownDeviceResources();
 		return false;
 	}

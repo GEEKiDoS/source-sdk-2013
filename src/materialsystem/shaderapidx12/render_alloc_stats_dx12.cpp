@@ -35,7 +35,7 @@ struct RecordedFrame_t : FrameAllocations_t
 CInterlockedInt s_nEnabled;
 CInterlockedInt s_nReportFrames;
 CInterlockedInt s_nRejected;
-bool s_bInstalled;
+CInterlockedInt s_bInstalled;
 HMODULE s_hBackend;
 void ***s_ppAllocatorVtable;
 void **s_pOriginalVtable;
@@ -209,6 +209,21 @@ CON_COMMAND( mat_dx12_alloc_stats, "Report recent DX12 recording-owner allocatio
 	const int nFrames = args.ArgC() == 2 ? atoi( args[1] ) : 120;
 	s_nReportFrames = clamp( nFrames, 1, static_cast<int>( kHistoryFrames ) );
 }
+}
+
+WorkerAllocScopeDX12 BeginWorkerAllocScope()
+{
+	const WorkerAllocScopeDX12 scope{ s_Current.m_nCalls, s_bInstalled != 0 && s_nEnabled != 0, s_bCounting };
+	if ( scope.active )
+		s_bCounting = true;
+	return scope;
+}
+
+bool EndWorkerAllocScope( WorkerAllocScopeDX12 scope, unsigned &requests )
+{
+	s_bCounting = scope.previous;
+	requests = s_Current.m_nCalls - scope.start;
+	return scope.active && s_bInstalled && s_nEnabled;
 }
 
 void BeginRenderAllocFrame()

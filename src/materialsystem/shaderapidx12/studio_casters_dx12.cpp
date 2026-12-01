@@ -77,7 +77,7 @@ void SetStudioDepthVars( const CStudioCasterStrip &strip )
 
 void CShaderAPIDX12::InitializeCasterStorage()
 {
-	m_CasterBatch.palettes.EnsureCapacity( kCasterInstances * kCasterPaletteFloats );
+	m_CasterBatch.instances.reset( new CasterInstanceRowsDX12 );
 	m_CasterBatch.paletteStaging.EnsureCapacity( kCasterInstances * kCasterPaletteFloats );
 	m_TaggedCasters.casters.Reserve( kTaggedCasters );
 	m_TaggedCasters.draws.EnsureCapacity( kTaggedDraws );
@@ -198,22 +198,23 @@ void CShaderAPIDX12::AddShadowCasterInstance( const CasterDrawDX12 &draw, const 
 	}
 
 	const uint16 instance = uint16( batch.instanceCount++ );
+	auto &source = *batch.instances;
 	if ( draw.vsDynamicIndex & 2 )
 	{
 		const uint32 palette = batch.paletteCount++;
 		const uint32 first = palette * kCasterPaletteFloats;
-		if ( batch.palettes.Count() < int( first + kCasterPaletteFloats ) )
-			batch.palettes.SetCountNonDestructively( first + kCasterPaletteFloats );
-		memcpy( &batch.palettes[first], rows, rowFloats * sizeof( float ) );
-		batch.palette[instance] = uint16( palette );
+		if ( source.palettes.Count() < int( first + kCasterPaletteFloats ) )
+			source.palettes.SetCountNonDestructively( first + kCasterPaletteFloats );
+		memcpy( &source.palettes[first], rows, rowFloats * sizeof( float ) );
+		source.palette[instance] = uint16( palette );
 	}
 	else
-		memcpy( batch.rows[instance], rows, sizeof( batch.rows[instance] ) );
-	batch.next[instance] = 0xFFFF;
+		memcpy( source.rows[instance], rows, sizeof( source.rows[instance] ) );
+	source.next[instance] = 0xFFFF;
 	if ( group->tail == 0xFFFF )
 		group->head = instance;
 	else
-		batch.next[group->tail] = instance;
+		source.next[group->tail] = instance;
 	group->tail = instance;
 	++group->count;
 }
@@ -339,37 +340,61 @@ void CShaderAPIDX12::FlushShadowCasterBatch( bool close )
 			batch.active = false;
 		return;
 	}
-	uint32 rigid = 0, skinned = 0;
-	if ( batch.paletteStaging.Count() < int( batch.paletteCount * kCasterPaletteFloats ) )
-		batch.paletteStaging.SetCountNonDestructively( batch.paletteCount * kCasterPaletteFloats );
-	for ( uint32 i = 0; i < batch.groupCount; ++i )
-	{
-		CasterGroupDX12 &group = batch.groups[i];
-		if ( group.vsDynamicIndex & 2 )
-		{
-			group.first = skinned;
-			for ( uint16 j = group.head; j != 0xFFFF; j = batch.next[j] )
-				memcpy( &batch.paletteStaging[skinned++ * kCasterPaletteFloats],
-				    &batch.palettes[batch.palette[j] * kCasterPaletteFloats], kCasterPaletteFloats * sizeof( float ) );
-		}
-		else
-		{
-			group.first = rigid;
-			for ( uint16 j = group.head; j != 0xFFFF; j = batch.next[j] )
-				memcpy( batch.staging[rigid++], batch.rows[j], sizeof( batch.rows[j] ) );
-		}
-	}
-	const size_t rigidStride = sizeof( batch.staging[0] ), paletteStride = kCasterPaletteFloats * sizeof( float );
-	const size_t rigidBytes = rigid * rigidStride, skinnedBytes = skinned * paletteStride;
-	const uint64_t fence = m_pDevice->NextFenceValue();
+	constexpr unsigned rigidStride = sizeof( batch.staging[0] ), paletteStride = kCasterPaletteFloats * sizeof( float );
+	const unsigned rigidBytes = ( batch.instanceCount - batch.paletteCount ) * rigidStride;
+	const unsigned skinnedBytes = batch.paletteCount * paletteStride;
+	BeginPreparedCasterRange( rigidBytes + skinnedBytes );
 	D3D12_GPU_VIRTUAL_ADDRESS rigidBase = 0, skinnedBase = 0;
-	if ( ( rigid && !m_Pipeline.UploadTransient( batch.staging, rigidBytes, rigidBytes, D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT, fence, rigidBase ) ) ||
-	    ( skinned && !m_Pipeline.UploadTransient( batch.paletteStaging.Base(), skinnedBytes, skinnedBytes, D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT, fence, skinnedBase ) ) )
+	if ( m_PreparedRange )
 	{
-		m_pDevice->Lighting().FailRecording( SHADOWMAP_ERR_RESIDENCY );
-		ClearCasterBatch();
-		batch.active = !close;
-		return;
+		m_PreparedRange->instances.swap( batch.instances );
+		rigidBase = m_PreparedRange->uploadBase;
+		skinnedBase = rigidBase + rigidBytes;
+		unsigned rigid = 0, skinned = 0;
+		for ( unsigned i = 0; i < batch.groupCount; ++i )
+		{
+			auto &group = batch.groups[i];
+			const bool skin = ( group.vsDynamicIndex & 2 ) != 0;
+			auto &first = skin ? skinned : rigid;
+			group.first = first;
+			first += group.count;
+			const unsigned offset = skin ? rigidBytes + group.first * paletteStride : group.first * rigidStride;
+			m_PreparedRange->copies[i] = { offset, group.head, skin };
+		}
+		m_PreparedRange->copyCount = batch.groupCount;
+	}
+	else
+	{
+		const auto &source = *batch.instances;
+		unsigned rigid = 0, skinned = 0;
+		if ( batch.paletteStaging.Count() < int( batch.paletteCount * kCasterPaletteFloats ) )
+			batch.paletteStaging.SetCountNonDestructively( batch.paletteCount * kCasterPaletteFloats );
+		for ( unsigned i = 0; i < batch.groupCount; ++i )
+		{
+			auto &group = batch.groups[i];
+			if ( group.vsDynamicIndex & 2 )
+			{
+				group.first = skinned;
+				for ( uint16 j = group.head; j != 0xffff; j = source.next[j] )
+					memcpy( &batch.paletteStaging[skinned++ * kCasterPaletteFloats],
+					    &source.palettes[source.palette[j] * kCasterPaletteFloats], paletteStride );
+			}
+			else
+			{
+				group.first = rigid;
+				for ( uint16 j = group.head; j != 0xffff; j = source.next[j] )
+					memcpy( batch.staging[rigid++], source.rows[j], rigidStride );
+			}
+		}
+		const uint64_t fence = m_pDevice->NextFenceValue();
+		if ( ( rigid && !m_Pipeline.UploadTransient( batch.staging, rigidBytes, rigidBytes, D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT, fence, rigidBase ) ) ||
+		    ( skinned && !m_Pipeline.UploadTransient( batch.paletteStaging.Base(), skinnedBytes, skinnedBytes, D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT, fence, skinnedBase ) ) )
+		{
+			m_pDevice->Lighting().FailRecording( SHADOWMAP_ERR_RESIDENCY );
+			ClearCasterBatch();
+			batch.active = !close;
+			return;
+		}
 	}
 
 	const StateSnapshot_t savedSnapshot = m_hActiveSnapshotId;
@@ -466,6 +491,7 @@ void CShaderAPIDX12::FlushShadowCasterBatch( bool close )
 		}
 		++m_DrawStats.casterInstancedDraws;
 	}
+	FinishPreparedModelRange();
 	m_CasterEmit = {};
 	if ( context )
 	{

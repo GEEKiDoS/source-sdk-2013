@@ -82,6 +82,7 @@ public:
 		ResolveQueryData,
 		CopyDescriptorTable,
 		ResolveSrvTable,
+		ResolvePinnedSrvTable,
 		WriteNativeCbvTable,
 		DrawBindings,
 		ConstantArena,
@@ -113,13 +114,15 @@ public:
 		D3D12_GPU_DESCRIPTOR_HANDLE gpu;
 		UINT stride, missing;
 	};
-	void ResolveSrvTable( const D3D12_CPU_DESCRIPTOR_HANDLE (&src)[32], ID3D12Resource *const (&textures)[32],
-		const D3D12_SHADER_RESOURCE_VIEW_DESC (&views)[32], UINT missing, UINT stride, D3D12_CPU_DESCRIPTOR_HANDLE cpu,
-		D3D12_GPU_DESCRIPTOR_HANDLE gpu, uint64_t fence, uint64_t generation, uint64_t epoch )
+
+	void ResolveSrvTable( const D3D12_CPU_DESCRIPTOR_HANDLE ( &src )[32], ID3D12Resource *const ( &textures )[32],
+	    const D3D12_SHADER_RESOURCE_VIEW_DESC ( &views )[32], UINT missing, UINT stride, D3D12_CPU_DESCRIPTOR_HANDLE cpu,
+	    D3D12_GPU_DESCRIPTOR_HANDLE gpu, uint64_t fence, uint64_t generation, uint64_t epoch, bool pinned = false )
 	{
 		unsigned n = 0;
 		for ( UINT mask = missing; mask; mask &= mask - 1 ) ++n;
-		auto *out = reinterpret_cast<SrvPacket *>( Begin( Op::ResolveSrvTable, sizeof( SrvPacket ) + n * sizeof( views[0] ) ) );
+		const Op op = pinned ? Op::ResolvePinnedSrvTable : Op::ResolveSrvTable;
+		auto *out = reinterpret_cast<SrvPacket *>( Begin( op, sizeof( SrvPacket ) + n * sizeof( views[0] ) ) );
 		out->epoch = epoch; out->generation = generation; out->fence = fence; out->cpu = cpu; out->gpu = gpu;
 		out->stride = stride; out->missing = missing;
 		memcpy( out->set.sources, src, sizeof( src ) ); memcpy( out->set.textures, textures, sizeof( textures ) );

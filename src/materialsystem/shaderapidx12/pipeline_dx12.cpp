@@ -905,7 +905,7 @@ bool CPipelineCacheDX12::CaptureConstant( CCommandRecorderDX12 *list, UINT slot,
 	return true;
 }
 
-bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const BindingInputDX12 &input )
+bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const BindingInputDX12 &input, bool publish )
 {
 	if ( !pList )
 		return false;
@@ -1057,8 +1057,9 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 	{
 		ZoneNamedN( ___tracy_scoped_zone, "DX12 SRVBindings", DX12_DRAW_ZONES_ACTIVE );
 		const auto heap = ResourceHeapGeneration();
-		if ( input.texturesUnchanged && m_bLastSrvTableIsPrevious && m_LastSrvTable.fence == input.retireFence &&
-			m_LastSrvTable.heapGeneration == heap && m_LastSrvTable.descriptorEpoch == m_nSrvDescriptorEpoch )
+		if ( input.texturesUnchanged && ( !publish || m_LastSrvTable.gpu.ptr ) &&
+		    m_bLastSrvTableIsPrevious && m_LastSrvTable.fence == input.retireFence &&
+		    m_LastSrvTable.heapGeneration == heap && m_LastSrvTable.descriptorEpoch == m_nSrvDescriptorEpoch )
 			++m_Stats.srvTableHits;
 		else
 		{
@@ -1071,7 +1072,8 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 				if ( input.textures[i] ) RetainExternalResource( input.textures[i], input.retireFence );
 			}
 			pList->ResolveSrvTable( input.srvSources, input.textures, input.srvDescs, missing, UINT( resourceStride ),
-				table.cpu, table.gpu, input.retireFence, heap, m_nSrvDescriptorEpoch );
+			    table.cpu, table.gpu, input.retireFence, heap, m_nSrvDescriptorEpoch, publish );
+			m_LastSrvTable.gpu = publish ? table.gpu : D3D12_GPU_DESCRIPTOR_HANDLE{};
 			m_bLastSrvTableIsPrevious = !missing;
 			m_LastSrvTable.fence = input.retireFence;
 			m_LastSrvTable.heapGeneration = heap;
@@ -1090,7 +1092,8 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 		ZoneNamedN( ___tracy_scoped_zone, "DX12 RootTables", DX12_DRAW_ZONES_ACTIVE );
 		// Capture desired root arguments, not differences against the last draw
 		// on this thread. Binding state belongs to the worker's native list.
-		auto &packet = pList->CaptureBindings();
+		auto &packet = publish ? m_LastBindings.packet : pList->CaptureBindings();
+		packet.used = 0;
 		static_assert( kHighresRootParameterCount == ARRAYSIZE( packet.values ) );
 		packet.root = input.highresAbi ? m_pHighresRoot.Get() : input.lightingAbi ? m_pLightingRoot.Get() : m_pRoot.Get();
 		packet.heaps[0] = m_Bindings.ResourceHeap().Heap();
@@ -1100,11 +1103,11 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 			bit( kRootLightingView ) | bit( kRootLightingVisibility ) | bit( kRootProbeTable ) | bit( kRootHighresTable );
 		packet.srvs = bit( kRootInstanceTransforms ) | bit( kRootPropTriangles );
 		packet.uavs = bit( kRootHighresFailure );
-		packet.Set( 0, 0 ); // The worker resolves both views of the captured SRV set.
+		packet.Set( 0, publish ? m_LastSrvTable.gpu.ptr : 0 );
 		packet.Set( 1, input.samplerTables.pixel.gpu.ptr );
 		if ( input.vertexTextures )
 		{
-			packet.Set( 2, 0 );
+			packet.Set( 2, publish ? m_LastSrvTable.gpu.ptr + 16u * resourceStride : 0 );
 			packet.Set( 3, input.samplerTables.vertex.gpu.ptr );
 		}
 		packet.used |= ( ( bit( ARRAYSIZE( constantAddresses ) ) - 1 ) << kRootVertexConstants );
@@ -1146,7 +1149,8 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 			packet.Set( kRootHighresConstants, input.highresConstants );
 			packet.Set( kRootHighresFailure, input.highresFailure );
 		}
-		m_LastBindings.packet = packet;
+		if ( !publish )
+			m_LastBindings.packet = packet;
 		m_LastBindings.fence = input.retireFence;
 		m_LastBindings.heapGeneration = ResourceHeapGeneration();
 		m_LastBindings.valid = true;
@@ -1158,14 +1162,16 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 // Purpose: The whole last packet again with only the instance transforms moved: the replay worker sets just that
 //          root SRV when its bound state is the packet's, and everything when a chunk boundary reset that state.
 //-----------------------------------------------------------------------------
-bool CPipelineCacheDX12::RebindInstanceTransforms( CCommandRecorderDX12 *pList, D3D12_GPU_VIRTUAL_ADDRESS transforms, uint64_t nRetireFence )
+bool CPipelineCacheDX12::RebindInstanceTransforms( CCommandRecorderDX12 *pList, D3D12_GPU_VIRTUAL_ADDRESS transforms,
+    uint64_t nRetireFence, bool publish )
 {
 	CCommandRecorderDX12::DrawBindings &last = m_LastBindings.packet;
 	if ( !pList || !m_LastBindings.valid || m_LastBindings.fence != nRetireFence || m_LastBindings.heapGeneration != ResourceHeapGeneration() ||
 		!( last.used & last.srvs & ( uint64_t( 1 ) << kRootInstanceTransforms ) ) )
 		return false;
 	last.values[kRootInstanceTransforms] = transforms;
-	pList->CaptureBindings() = last;
+	if ( !publish )
+		pList->CaptureBindings() = last;
 	return true;
 }
 

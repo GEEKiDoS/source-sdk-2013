@@ -11,6 +11,7 @@
 #include "common/studio_draw_dx12.h"
 #include "materialsystem/shaderapidx12/native_cbuffer_dx12.h"
 #include "materialsystem/shaderapidx12/native_engine_cbuffers_dx12.h"
+#include "materialsystem/shaderapidx12/parallel_recording_dx12.h"
 #include "shaderapi/ishaderapi.h"
 #include "shaderapi/ishaderapidx12.h"
 #include "shaderapi/ishaderapidx12lighting.h"
@@ -160,6 +161,11 @@ public:
 	void RegisterPropLod( IMesh *pMesh, int firstIndex, int indexCount, bool alphaTested ) override;
 	void RetirePropLods( IMesh *pMesh ) override;
 	void ProcessPendingTextureDeletes();
+	// Internal studio packet API. Fill the returned slot on the ordered owner, then publish it before any later
+	// ordered draw or Submit. A null slot means that the original range must stay on the ordered recorder.
+	PreparedModelRangeDX12 *BeginPreparedModelRange( unsigned uploadBytes );
+	void PublishPreparedModelRange( const PreparedResourceDX12 *resources, unsigned count );
+	void FinishPreparedModelRange();
 	ShaderAPITextureHandle_t CreateMaterialRenderTarget( int width, int height, ImageFormat format, int mipLevels,
 		int flags, bool allowUAV, const char *name, const char *group ) override;
 	IComputeShader *LoadComputeShader( const char *name, int staticIndex, int dynamicIndex ) override;
@@ -788,6 +794,12 @@ private:
 		int stencilReference = 0, firstIndex = 0, indexCount = 0;
 		UINT instanceCount = 1;
 		bool indexed = true, zeroInput = false, depthOnly = false, shadowPass = false, depthPrepass = false;
+
+		ResolvedDrawCommandDX12 Resolve( UINT casterInstances ) const
+		{
+			return { pipeline, UINT( stencilReference ), UINT( indexCount ),
+			    indexed && casterInstances ? casterInstances : instanceCount, UINT( firstIndex ), indexed };
+		}
 	};
 	bool EmitDraw( const VertexBindingDX12 ( &bindings )[16], const DrawEmitDX12 &emit );
 	void AssignNativeBlocks( ShaderRecordDX12 *vsRecord, ShaderRecordDX12 *psRecord, bool geometryStage, bool motionActive, uint32_t drawClipMask, bool bRasterFog, bool depthPrepass );
@@ -832,10 +844,12 @@ private:
 		uint16 head, tail, count; // linked instance rows in arrival order
 		bool skyClipExempt;
 	};
-	static constexpr uint32_t kCasterGroups = 512, kCasterGroupSlots = 1024 /* 2x groups, open addressing */, kCasterInstances = 4096;
+
+	static constexpr uint32_t kCasterGroups = PreparedModelRangeDX12::kCapacity, kCasterGroupSlots = 2 * kCasterGroups;
+	static constexpr uint32_t kCasterInstances = CasterInstanceRowsDX12::kInstances;
 	// Skinned casters carry the whole cModel palette (DX12VSBones.cModel[53]); depthwrite_instanced_vs51 SKINNING
 	// indexes it with the same stride.
-	static constexpr uint32_t kCasterPaletteBones = 53, kCasterPaletteFloats = kCasterPaletteBones * 12;
+	static constexpr uint32_t kCasterPaletteBones = 53, kCasterPaletteFloats = CasterInstanceRowsDX12::kPaletteFloats;
 	struct CasterBatchDX12
 	{
 		bool active = false;
@@ -845,15 +859,17 @@ private:
 		ShaderRecordDX12 *instancedVS[3][4] = {}; // tree sway mode × (COMPRESSED_VERTS + 2*SKINNING)
 		CasterGroupDX12 groups[kCasterGroups];
 		uint16_t slots[kCasterGroupSlots];    // group index + 1, 0 = empty
-		float rows[kCasterInstances][12];     // rigid: cModel[0] rows, arrival order
-		uint16_t palette[kCasterInstances];   // skinned: index of the instance's palette in palettes
-		uint16_t next[kCasterInstances];
+		std::unique_ptr<CasterInstanceRowsDX12> instances;
 		float staging[kCasterInstances][12];  // group-contiguous copy for one UploadTransient
-		// Skinned palettes (kCasterPaletteFloats each) in arrival order and their group-contiguous staging copy;
-		// capacity persists across batches.
-		CUtlVector<float> palettes, paletteStaging;
+		CUtlVector<float> paletteStaging;
 		uint32_t paletteCount = 0;
 	} m_CasterBatch;
+
+	// Material execution, resource transitions and run detection stay on the ordered owner. Workers see only
+	// resolved roots, attachment views, GPU geometry and fence-pinned PSO requests.
+	CParallelRecordingDX12 m_ParallelRecording;
+	PreparedModelRangeDX12 *m_PreparedRange = nullptr;
+	void BeginPreparedCasterRange( unsigned uploadBytes );
 	struct
 	{
 		bool active = false;

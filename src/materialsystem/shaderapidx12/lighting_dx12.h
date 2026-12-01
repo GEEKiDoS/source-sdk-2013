@@ -119,6 +119,7 @@ public:
 	bool StaticPropLightingOrigin( uint64 meshToken, const float modelToWorld[12], Vector &origin );
 
 	bool ShadowPassActive() const;
+	CResourceStateRefDX12 ShadowTargetState() const;
 	bool PrepareShadowDraw( RenderTargetBindingDX12 &target, D3D12_VIEWPORT &viewport, D3D12_RECT &scissor );
 	// Recording owner, inside a shadow pass. Sky-clipped sun passes: the pixel stage every opaque depth-only caster draw
 	// runs (shadow_sky_clip_ps51) and the space-6 sky map table / constants of the pass; NULL / neutral otherwise.

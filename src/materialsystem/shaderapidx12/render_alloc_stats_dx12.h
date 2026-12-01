@@ -7,5 +7,14 @@ void BeginRenderAllocFrame();
 void FinishRenderAllocFrame();
 void CancelRenderAllocFrame();
 void PrintRenderAllocStats( unsigned nFrames );
+
+struct WorkerAllocScopeDX12
+{
+	unsigned start;
+	bool active, previous;
+};
+
+WorkerAllocScopeDX12 BeginWorkerAllocScope();
+bool EndWorkerAllocScope( WorkerAllocScopeDX12 scope, unsigned &requests );
 void ShutdownRenderAllocStats();
 }

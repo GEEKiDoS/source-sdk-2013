@@ -3433,7 +3433,14 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 	}
 }
 
-bool CLightingDX12::ShadowPassActive() const { return m_Impl->passes.Count() != 0; }
+bool CLightingDX12::ShadowPassActive() const { return m_Impl->passes.Count() != 0;
+}
+
+CResourceStateRefDX12 CLightingDX12::ShadowTargetState() const
+{
+	auto &target = *m_Impl->passes.Tail().target;
+	return { target.resource.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, target.state };
+}
 bool CLightingDX12::PrepareShadowDraw( RenderTargetBindingDX12 &target, D3D12_VIEWPORT &viewport, D3D12_RECT &scissor )
 {
 	Impl &s = *m_Impl;
