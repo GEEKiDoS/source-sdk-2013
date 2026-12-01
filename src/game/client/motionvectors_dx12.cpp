@@ -21,6 +21,9 @@
 #include "iclientrenderable.h"
 #include "tier1/interface.h"
 #include "renderparm.h"
+#include "../../materialsystem/stdshaders_dx12/cpp/dx12_effect_passes.h"
+
+using namespace DX12EffectPasses;
 
 ConVar r_motionvectors( "r_motionvectors", "1", FCVAR_ARCHIVE,
 	"DX12 motion vectors: 0 off, 1 automatic for SDK/installed consumers, 2 force for unsupported custom map/VGUI readers" );
@@ -28,6 +31,11 @@ ConVar r_motionvectors( "r_motionvectors", "1", FCVAR_ARCHIVE,
 static CTextureReference s_MotionVectorTexture;
 static CTextureReference s_TileRaw;
 static CTextureReference s_TileDilated;
+// Target setup owns the provider/combo references; the ordered blur producer owns the cached layout.
+static IMaterialSystemDX12 *s_pTileSystem = nullptr;
+static IComputeShader *s_TileShaders[ARRAYSIZE( kMotionTileShaders )] = {};
+static Extent s_TileVelocityExtent = {};
+static MotionTileLayout s_TileLayout = {};
 enum MotionTileVar_t
 {
 	TILE_INPUT,
@@ -138,14 +146,32 @@ void MotionVectorsDX12_CreateRenderTarget( IMaterialSystem *pMaterialSystem, IMa
 		"_rt_MotionVectors", 1, 1, RT_SIZE_FULL_FRAME_BUFFER,
 		IMAGE_FORMAT_RGBA16161616F, MATERIAL_RT_DEPTH_NONE,
 		TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT | TEXTUREFLAGS_POINTSAMPLE, 0 ) );
+	s_pTileSystem = static_cast<IMaterialSystemDX12 *>(
+		pMaterialSystem->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) );
+	const uint32 textureFlags = TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT | TEXTUREFLAGS_POINTSAMPLE;
+	if ( s_pTileSystem )
+	{
+		if ( !s_MotionVectorTexture.IsValid() )
+			return;
+		const Extent velocity = { static_cast<uint32>( s_MotionVectorTexture->GetActualWidth() ),
+			static_cast<uint32>( s_MotionVectorTexture->GetActualHeight() ) };
+		s_TileVelocityExtent = velocity;
+		s_TileLayout = MakeMotionTileLayout( velocity );
+		RenderTargetDescDX12 desc = { "_rt_MotionBlurTileRaw", static_cast<int>( s_TileLayout.reduce.x ),
+			static_cast<int>( s_TileLayout.reduce.y ), RT_SIZE_LITERAL, IMAGE_FORMAT_R32F, MATERIAL_RT_DEPTH_NONE,
+			textureFlags, 0, RenderTargetDescDX12::AllowUAV };
+		s_TileRaw.Init( s_pTileSystem->CreateRenderTarget( desc ) );
+		desc.name = "_rt_MotionBlurTiles";
+		s_TileDilated.Init( s_pTileSystem->CreateRenderTarget( desc ) );
+		s_bTilesReady = s_TileRaw.IsValid() && s_TileDilated.IsValid() &&
+			Load( *s_pTileSystem, s_TileShaders, kMotionTileShaders );
+		return;
+	}
+
 	s_TileRaw.Init( pMaterialSystem->CreateNamedRenderTargetTextureEx2(
-		"_rt_MotionBlurTileRaw", 512, 512, RT_SIZE_LITERAL,
-		IMAGE_FORMAT_R32F, MATERIAL_RT_DEPTH_NONE,
-		TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT | TEXTUREFLAGS_POINTSAMPLE, 0 ) );
+		"_rt_MotionBlurTileRaw", 512, 512, RT_SIZE_LITERAL, IMAGE_FORMAT_R32F, MATERIAL_RT_DEPTH_NONE, textureFlags, 0 ) );
 	s_TileDilated.Init( pMaterialSystem->CreateNamedRenderTargetTextureEx2(
-		"_rt_MotionBlurTiles", 512, 512, RT_SIZE_LITERAL,
-		IMAGE_FORMAT_R32F, MATERIAL_RT_DEPTH_NONE,
-		TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT | TEXTUREFLAGS_POINTSAMPLE, 0 ) );
+		"_rt_MotionBlurTiles", 512, 512, RT_SIZE_LITERAL, IMAGE_FORMAT_R32F, MATERIAL_RT_DEPTH_NONE, textureFlags, 0 ) );
 	if ( !s_TileReduceMaterial.m_Material.IsValid() )
 	{
 		KeyValues *pReduce = new KeyValues( "DX12_MotionBlurTile" );
@@ -166,6 +192,9 @@ void MotionVectorsDX12_ShutdownRenderTarget()
 	s_MotionVectorTexture.Shutdown();
 	s_TileRaw.Shutdown();
 	s_TileDilated.Shutdown();
+	Release( s_TileShaders );
+	s_pTileSystem = nullptr;
+	s_TileVelocityExtent = {};
 	s_TileReduceMaterial.m_Material.Shutdown();
 	s_TileDilateMaterial.m_Material.Shutdown();
 	s_TileReduceMaterial.m_pVarNames = s_TileDilateMaterial.m_pVarNames = nullptr;
@@ -191,11 +220,41 @@ bool MotionVectorsDX12_BuildBlurTiles( IMatRenderContext *pRenderContext, float 
 	const int nVelH = MIN( nRegionHeight, s_MotionVectorTexture->GetActualHeight() );
 	if ( nVelW <= 0 || nVelH <= 0 )
 		return false;
-	const int nTileX = ( nVelW + 15 ) / 16;
-	const int nTileY = ( nVelH + 15 ) / 16;
-	if ( nTileX > 512 || nTileY > 512 )
+	const Extent velocity = { static_cast<uint32>( nVelW ), static_cast<uint32>( nVelH ) };
+	if ( !( velocity == s_TileVelocityExtent ) )
+	{
+		s_TileLayout = MakeMotionTileLayout( velocity );
+		s_TileVelocityExtent = velocity;
+	}
+	const MotionTileLayout &layout = s_TileLayout;
+	const int nTileX = static_cast<int>( layout.reduce.x );
+	const int nTileY = static_cast<int>( layout.reduce.y );
+	if ( s_pTileSystem ? nTileX > s_TileRaw->GetActualWidth() || nTileY > s_TileRaw->GetActualHeight() :
+		nTileX > 512 || nTileY > 512 )
 		return false;
 	const float flSearch = MAX( 0.5f * flMaxBlurLength, 3.f / MIN( nVelW, nVelH ) );
+	if ( s_pTileSystem )
+	{
+		IMatRenderContextDX12 *context = s_pTileSystem->QueryRenderContext( pRenderContext,
+			MATRENDERCONTEXT_DX12_INTERFACE_VERSION );
+		Assert( context );
+		if ( !context )
+			return false;
+		const ComputeView reduceSrvs[] = { Texture( s_MotionVectorTexture ) };
+		const ComputeView reduceUavs[] = { Texture( s_TileRaw ) };
+		pRenderContext->BeginPIXEvent( PIX_VALVE_ORANGE, "Motion blur tile reduce" );
+		Dispatch( *context, s_TileShaders[0], layout.constants, layout.reduce, reduceSrvs, reduceUavs );
+		pRenderContext->EndPIXEvent();
+		const auto constants = MakeMotionTileDilate( layout, flSearch );
+		const ComputeView dilateSrvs[] = { Texture( s_TileRaw ) };
+		const ComputeView dilateUavs[] = { Texture( s_TileDilated ) };
+		pRenderContext->BeginPIXEvent( PIX_VALVE_ORANGE, "Motion blur tile dilate" );
+		Dispatch( *context, s_TileShaders[1], constants, layout.dilate, dilateSrvs, dilateUavs );
+		pRenderContext->EndPIXEvent();
+		nTileCountX = nTileX;
+		nTileCountY = nTileY;
+		return true;
+	}
 	const float flSizes[4] = { static_cast<float>( nVelW ), static_cast<float>( nVelH ), static_cast<float>( nTileX ), static_cast<float>( nTileY ) };
 	GetTileVar( s_TileReduceMaterial, TILE_INPUT )->SetTextureValue( s_MotionVectorTexture );
 	GetTileVar( s_TileReduceMaterial, TILE_OUTPUT )->SetTextureValue( s_TileRaw );
