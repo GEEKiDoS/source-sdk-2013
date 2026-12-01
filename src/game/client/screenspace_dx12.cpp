@@ -15,7 +15,6 @@
 #include "materialsystem/imaterialsystemhardwareconfig.h"
 #include "shaderapi/ishaderapidx12screenspace.h"
 #include "tier1/interface.h"
-#include "tier0/icommandline.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -65,16 +64,10 @@ namespace
 {
 IShaderAPIDX12ScreenSpace *s_pScreenSpace = nullptr;
 IMaterialSystemDX12 *s_pSceneSystem = nullptr;
-bool s_bLegacySceneEffects = false;
 bool s_bVolumetricScope = false;
 DX12VolumetricSettings s_VolumetricSettings = {};
 const uint32 kContactSteps[3] = { 16, 32, 60 };
 const uint32 kVolumetricSteps[3] = { 8, 16, 32 };
-
-bool SceneContactsAndBounceAvailable()
-{
-	return s_pSceneSystem || s_bLegacySceneEffects;
-}
 }
 
 void ScreenSpaceDX12_Init( IMaterialSystem *pMaterialSystem, IMaterialSystemHardwareConfig *pHardwareConfig )
@@ -82,7 +75,6 @@ void ScreenSpaceDX12_Init( IMaterialSystem *pMaterialSystem, IMaterialSystemHard
 	const char *shaderDLL = pHardwareConfig ? pHardwareConfig->GetShaderDLLName() : nullptr;
 	s_pScreenSpace = nullptr;
 	s_pSceneSystem = nullptr;
-	s_bLegacySceneEffects = false;
 	s_bVolumetricScope = false;
 	s_VolumetricSettings = DX12VolumetricSettings{};
 	if ( !shaderDLL || V_stricmp( shaderDLL, "stdshader_dx12" ) )
@@ -92,8 +84,6 @@ void ScreenSpaceDX12_Init( IMaterialSystem *pMaterialSystem, IMaterialSystemHard
 	s_pScreenSpace = factory ? static_cast<IShaderAPIDX12ScreenSpace *>( factory( SHADERAPIDX12_SCREENSPACE_INTERFACE_VERSION, nullptr ) ) : nullptr;
 	s_pSceneSystem = static_cast<IMaterialSystemDX12 *>(
 	    pMaterialSystem->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) );
-	s_bLegacySceneEffects = !s_pSceneSystem && CommandLine()->CheckParm( "-legacydx12compute" ) &&
-	    !CommandLine()->CheckParm( "-stockmaterialsystem" );
 }
 
 void ScreenSpaceDX12_Shutdown()
@@ -104,7 +94,6 @@ void ScreenSpaceDX12_Shutdown()
 	s_VolumetricSettings = DX12VolumetricSettings{};
 	s_pScreenSpace = nullptr;
 	s_pSceneSystem = nullptr;
-	s_bLegacySceneEffects = false;
 }
 
 IMatRenderContextDX12 *ScreenSpaceDX12_NativeContext( IMatRenderContext *pRenderContext )
@@ -117,6 +106,11 @@ bool ScreenSpaceDX12_Available()
 	return s_pScreenSpace != nullptr;
 }
 
+bool ScreenSpaceDX12_NativeEffectsAvailable()
+{
+	return s_pScreenSpace && s_pSceneSystem;
+}
+
 IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_GetAPI()
 {
 	return s_pScreenSpace;
@@ -127,31 +121,29 @@ IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_DepthPrepass()
 	return r_depth_prepass.GetBool() ? s_pScreenSpace : nullptr;
 }
 
-IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_ViewModelContacts()
+bool ScreenSpaceDX12_ViewModelContacts()
 {
 	static ConVarRef compact( "r_pbr_lean_lighting", true );
-	const bool enabled = SceneContactsAndBounceAvailable() && r_contactshadows.GetBool() &&
+	return ScreenSpaceDX12_NativeEffectsAvailable() && r_contactshadows.GetBool() &&
 	    !( compact.IsValid() && compact.GetBool() );
-	return enabled ? s_pScreenSpace : nullptr;
 }
 
-IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_ViewModelBounce()
+bool ScreenSpaceDX12_ViewModelBounce()
 {
-	const bool enabled = SceneContactsAndBounceAvailable() && r_flashlight_bounce.GetBool() &&
+	return ScreenSpaceDX12_NativeEffectsAvailable() && r_flashlight_bounce.GetBool() &&
 	    r_flashlight_bounce_scale.GetFloat() > 0.f;
-	return enabled ? s_pScreenSpace : nullptr;
 }
 
 bool ScreenSpaceDX12_ContactDebug()
 {
-	return s_pScreenSpace && SceneContactsAndBounceAvailable() && r_contactshadows_debug.GetBool();
+	return ScreenSpaceDX12_NativeEffectsAvailable() && r_contactshadows_debug.GetBool();
 }
 
 IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_BeginView( IMatRenderContext *pRenderContext, const Vector &eye, const Vector &forward, bool &contacts, bool &ssr )
 {
 	contacts = false;
 	ssr = false;
-	if ( !s_pScreenSpace || !pRenderContext )
+	if ( !ScreenSpaceDX12_NativeEffectsAvailable() || !pRenderContext )
 		return nullptr;
 
 	if ( !r_contactshadows_edge_threshold_migrated.GetBool() )
@@ -160,10 +152,10 @@ IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_BeginView( IMatRenderContext *pRender
 			r_contactshadows_edge_threshold.SetValue( r_contactshadows_edge_threshold.GetDefault() );
 		r_contactshadows_edge_threshold_migrated.SetValue( 1 );
 	}
-	contacts = SceneContactsAndBounceAvailable() && r_contactshadows.GetBool();
+	contacts = r_contactshadows.GetBool();
 	const bool debugContacts = ScreenSpaceDX12_ContactDebug();
-	ssr = SceneContactsAndBounceAvailable() && !debugContacts && r_ssr.GetBool();
-	const bool bounce = SceneContactsAndBounceAvailable() && r_flashlight_bounce.GetBool() && !debugContacts;
+	ssr = !debugContacts && r_ssr.GetBool();
+	const bool bounce = r_flashlight_bounce.GetBool() && !debugContacts;
 	if ( !contacts && !debugContacts && !ssr && !s_bVolumetricScope && !bounce )
 		return nullptr;
 
@@ -207,14 +199,10 @@ IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_BeginView( IMatRenderContext *pRender
 
 void ScreenSpaceDX12_BeginVolumetrics( const CViewSetup &view )
 {
-	if ( !s_pScreenSpace || ScreenSpaceDX12_ContactDebug() ||
-		!r_volumetric.GetBool() || CurrentViewID() != VIEW_MAIN || view.m_eStereoEye != STEREO_EYE_MONO ||
-		building_cubemaps.GetBool() || g_pIntroData )
+	if ( !ScreenSpaceDX12_NativeEffectsAvailable() || ScreenSpaceDX12_ContactDebug() ||
+	    !r_volumetric.GetBool() || CurrentViewID() != VIEW_MAIN || view.m_eStereoEye != STEREO_EYE_MONO ||
+	    building_cubemaps.GetBool() || g_pIntroData )
 		return;
-	auto *sceneSystem = s_pSceneSystem;
-	if ( !sceneSystem && !s_bLegacySceneEffects )
-		return;
-
 	CMatRenderContextPtr pRenderContext( materials );
 	// NULL denotes the native scene target. The backend also checks the actual scene color/depth pair.
 	if ( pRenderContext->GetRenderTarget() != nullptr )
@@ -260,11 +248,7 @@ void ScreenSpaceDX12_BeginVolumetrics( const CViewSetup &view )
 	settings.control[3] = static_cast<uint32>( gpGlobals->framecount & 63u );
 	s_VolumetricSettings = settings;
 	s_bVolumetricScope = true;
-	if ( sceneSystem )
-		sceneSystem->QueryRenderContext( pRenderContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION )
-			->BeginSceneVolumetrics( settings );
-	else
-		s_pScreenSpace->BeginVolumetrics( settings );
+	ScreenSpaceDX12_NativeContext( pRenderContext )->BeginSceneVolumetrics( settings );
 }
 
 void ScreenSpaceDX12_DrawVolumetrics()
@@ -272,14 +256,8 @@ void ScreenSpaceDX12_DrawVolumetrics()
 	if ( !s_bVolumetricScope )
 		return;
 
-	if ( auto *sceneSystem = s_pSceneSystem )
-	{
-		CMatRenderContextPtr pRenderContext( materials );
-		sceneSystem->QueryRenderContext( pRenderContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION )
-			->DrawSceneVolumetrics();
-	}
-	else
-		s_pScreenSpace->DrawVolumetrics();
+	CMatRenderContextPtr pRenderContext( materials );
+	ScreenSpaceDX12_NativeContext( pRenderContext )->DrawSceneVolumetrics();
 	ShadowMapsDX12_EndVolumetrics();
 	s_bVolumetricScope = false;
 	s_VolumetricSettings = DX12VolumetricSettings{};

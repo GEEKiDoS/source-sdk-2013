@@ -297,8 +297,6 @@ struct CMatRenderContext::State
 {
 	explicit State( MaterialContextType_t type ) : m_Type( type )
 	{
-		if ( !NativeComputeEnabled() )
-			return;
 		if ( type == MATERIAL_HARDWARE_CONTEXT )
 			m_Effects = new SceneEffectsDX12;
 		static constexpr const char *names[SceneAttachmentCount] = {

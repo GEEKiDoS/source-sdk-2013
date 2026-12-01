@@ -3,7 +3,7 @@
 // Purpose: Screen-space effect brackets of shaderapidx12.dll (plan sections 2-3): the IShaderAPIDX12ScreenSpace markers,
 //          their ordered replay on the recording owner, the per-bracket view constants / space-6 bindings of
 //          ordinary forward draws and the private contact-depth replay target.
-//          SSR lives in screenspace_ssr_dx12.cpp, volumetric lighting in screenspace_volumetric_dx12.cpp.
+//          Material-context operations schedule SSR, contact masks, bounce and volume draws.
 //
 //          Markers queue an immutable pooled refcounted packet exactly like CLightingDX12::Enqueue: Flush( false )
 //          on the current render context, then QueueFunctor through the explicit CMemberFunctor0 /
@@ -22,7 +22,7 @@
 #include "tier0/dbg.h"
 #include <atomic>
 #include <cstring>
-#include "materialsystem/mod_impl/scene_contact_dispatch.h"
+#include "materialsystem/mod_impl/scene_effects.h"
 
 namespace shaderapidx12
 {
@@ -30,10 +30,12 @@ namespace
 {
 enum ScreenSpaceOpDX12
 {
-	ScreenSpaceBounce, ScreenSpaceViewModelBounce, ScreenSpaceBeginView, ScreenSpaceBeginContactDepth,
-	ScreenSpaceEndContactDepth, ScreenSpaceDispatchSSR, ScreenSpaceEndView, ScreenSpaceBeginVolumetrics,
-	ScreenSpaceDrawVolumetrics, ScreenSpaceBeginDepthPrepass, ScreenSpaceEndDepthPrepass, ScreenSpaceBeginSkybox,
-	ScreenSpaceEndSkybox, ScreenSpaceBeginViewModelContacts, ScreenSpaceEndViewModelContacts,
+	ScreenSpaceBeginView,
+	ScreenSpaceEndView,
+	ScreenSpaceBeginDepthPrepass,
+	ScreenSpaceEndDepthPrepass,
+	ScreenSpaceBeginSkybox,
+	ScreenSpaceEndSkybox,
 };
 
 // depth.yzw of DX12ScreenSpaceViewConstants (section 2); depth.x is the native clear value: ClearBuffers always clears native
@@ -63,9 +65,7 @@ struct CShaderAPIDX12::ScreenSpacePacketDX12 final : IRefCounted
 	CShaderAPIDX12 *owner = nullptr;
 	std::atomic<int> references{ 1 };
 	int operation = 0;
-	bool flag = false;
 	DX12ScreenSpaceViewDesc view{};
-	DX12VolumetricSettings settings{};
 	int AddRef() override { return ++references; }
 	int Release() override
 	{
@@ -93,9 +93,7 @@ CShaderAPIDX12::ScreenSpacePacketDX12 *CShaderAPIDX12::ScreenSpacePacket( int nO
 	}
 	packet->owner = this;
 	packet->operation = nOperation;
-	packet->flag = false;
 	packet->view = {};
-	packet->settings = {};
 	return packet;
 }
 
@@ -145,29 +143,11 @@ void CShaderAPIDX12::ExecuteScreenSpacePacket( ScreenSpacePacketDX12 *pPacket )
 	switch ( pPacket->operation )
 	{
 	case ScreenSpaceBeginView: ReplayScreenSpaceBeginView( pPacket->view ); break;
-	case ScreenSpaceBeginContactDepth: ReplayBeginContactDepth( pPacket->flag ); break;
-	case ScreenSpaceEndContactDepth: ReplayEndContactDepth(); break;
-	case ScreenSpaceDispatchSSR: ReplayDispatchSSR(); break;
-	case ScreenSpaceBounce:
-	{
-		BounceViewDX12 view;
-		if ( BeginSceneBounce( view ) )
-		{
-			MeasureBounce( view );
-			ApplyBounce( false );
-		}
-		break;
-	}
-	case ScreenSpaceViewModelBounce: ApplyBounce( true ); break;
 	case ScreenSpaceEndView: ReplayScreenSpaceEndView(); break;
-	case ScreenSpaceBeginVolumetrics: ReplayBeginVolumetrics( pPacket->settings ); break;
-	case ScreenSpaceDrawVolumetrics: ReplayDrawVolumetrics(); break;
 	case ScreenSpaceBeginDepthPrepass: ReplayDepthPrepass( true ); break;
 	case ScreenSpaceEndDepthPrepass: ReplayDepthPrepass( false ); break;
 	case ScreenSpaceBeginSkybox: ReplaySkybox( true ); break;
 	case ScreenSpaceEndSkybox: ReplaySkybox( false ); break;
-	case ScreenSpaceBeginViewModelContacts: ReplayBeginViewModelContacts( pPacket->flag ); break;
-	case ScreenSpaceEndViewModelContacts: ReplayEndViewModelContacts(); break;
 	default: break;
 	}
 }
@@ -182,60 +162,9 @@ void CShaderAPIDX12::BeginView( const DX12ScreenSpaceViewDesc &view )
 	EnqueueScreenSpacePacket( packet );
 }
 
-void CShaderAPIDX12::BeginContactDepth( bool hasViewModelDepth )
-{
-	ScreenSpacePacketDX12 *packet = ScreenSpacePacket( ScreenSpaceBeginContactDepth );
-	packet->flag = hasViewModelDepth;
-	EnqueueScreenSpacePacket( packet );
-}
-
-void CShaderAPIDX12::DrawBounce()
-{
-	EnqueueScreenSpacePacket( ScreenSpacePacket( ScreenSpaceBounce ) );
-}
-
-void CShaderAPIDX12::DrawViewModelBounce()
-{
-	EnqueueScreenSpacePacket( ScreenSpacePacket( ScreenSpaceViewModelBounce ) );
-}
-
-void CShaderAPIDX12::BeginViewModelContacts( bool reuseMainDepth )
-{
-	ScreenSpacePacketDX12 *packet = ScreenSpacePacket( ScreenSpaceBeginViewModelContacts );
-	packet->flag = reuseMainDepth;
-	EnqueueScreenSpacePacket( packet );
-}
-
-void CShaderAPIDX12::EndViewModelContacts()
-{
-	EnqueueScreenSpacePacket( ScreenSpacePacket( ScreenSpaceEndViewModelContacts ) );
-}
-
-void CShaderAPIDX12::EndContactDepth()
-{
-	EnqueueScreenSpacePacket( ScreenSpacePacket( ScreenSpaceEndContactDepth ) );
-}
-
-void CShaderAPIDX12::DispatchSSR()
-{
-	EnqueueScreenSpacePacket( ScreenSpacePacket( ScreenSpaceDispatchSSR ) );
-}
-
 void CShaderAPIDX12::EndView()
 {
 	EnqueueScreenSpacePacket( ScreenSpacePacket( ScreenSpaceEndView ) );
-}
-
-void CShaderAPIDX12::BeginVolumetrics( const DX12VolumetricSettings &settings )
-{
-	ScreenSpacePacketDX12 *packet = ScreenSpacePacket( ScreenSpaceBeginVolumetrics );
-	packet->settings = settings;
-	EnqueueScreenSpacePacket( packet );
-}
-
-void CShaderAPIDX12::DrawVolumetrics()
-{
-	EnqueueScreenSpacePacket( ScreenSpacePacket( ScreenSpaceDrawVolumetrics ) );
 }
 
 void CShaderAPIDX12::BeginDepthPrepass()
@@ -462,55 +391,11 @@ void CShaderAPIDX12::TransitionContactDepth( D3D12_RESOURCE_STATES desiredState 
 	contact.state = desiredState;
 }
 
-bool CShaderAPIDX12::EnsureContactTexture( ShaderAPITextureHandle_t &handle, int nWidth, int nHeight, const char *pName )
-{
-	TextureRecord *record = handle ? FindTexture( handle ) : nullptr;
-	if ( !record )
-	{
-		handle = CreateTexture( nWidth, nHeight, 1, IMAGE_FORMAT_R32F, 1, 1, TEXTURE_CREATE_RENDERTARGET, pName, "RenderTargets" );
-		record = handle ? FindTexture( handle ) : nullptr;
-	}
-	return record && DiscardResizeComputeTarget( *record, nWidth, nHeight );
-}
-
-bool CShaderAPIDX12::DispatchContactShadow( ShaderAPITextureHandle_t target, const ContactViewDX12 &view,
-    const float light[4] )
-{
-	ShaderAPIDX12ComputeDispatch_t dispatch{};
-	dispatch.m_pShaderName = "bend_screen_space_shadow_cs51";
-	dispatch.m_nDynamicIndex = view.samples > 1;
-	dispatch.m_Srv[0].m_nKind = SHADERAPIDX12_COMPUTE_RESOURCE_SCREEN_CONTACT_DEPTH;
-	dispatch.m_Uav[0] = { SHADERAPIDX12_COMPUTE_RESOURCE_TEXTURE, target };
-	dispatch.m_Uav[0].m_nMipCount = 1;
-	return DispatchContactWaves( view, light, [&]( ConstantBytes cb, GroupCount groups )
-	    {
-		    dispatch.m_pConstants = cb.data;
-		    dispatch.m_nConstantBytes = cb.size;
-		    dispatch.m_nGroupsX = groups.x;
-		    dispatch.m_nGroupsY = groups.y;
-		    dispatch.m_nGroupsZ = groups.z;
-		    return Dispatch( dispatch );
-	    } );
-}
-
 // Which masks a receiver scope's constants may read: the sun's (contactParams.w) and the local slots' light ids.
 void CShaderAPIDX12::PublishContactMasks( DX12ScreenSpaceViewConstants &constants ) const
 {
 	constants.contactParams[3] = m_ContactSun ? 1.f : 0.f;
 	memcpy( constants.contactLights, m_ContactLightIds, sizeof( constants.contactLights ) );
-}
-
-void CShaderAPIDX12::ReleaseContactShadowResources()
-{
-	m_ContactSun = 0;
-	for ( auto &handle : m_LegacyContactMasks )
-	{
-		if ( handle )
-			DeleteTexture( handle );
-		handle = 0;
-	}
-	memset( m_ContactLocal, 0, sizeof( m_ContactLocal ) );
-	memset( m_ContactLightIds, 0, sizeof( m_ContactLightIds ) );
 }
 
 void CShaderAPIDX12::PrepareSceneContactDepth()
@@ -526,14 +411,9 @@ void CShaderAPIDX12::PrepareSceneContactDepth()
 void CShaderAPIDX12::BeginSceneContacts( bool viewModel, bool reuseDepth )
 {
 	if ( viewModel )
-		ReplayBeginViewModelContacts( reuseDepth, true );
+		BeginViewModelContactDepth( reuseDepth );
 	else
-		ReplayBeginContactDepth( reuseDepth, true );
-}
-
-void CShaderAPIDX12::EndSceneViewModelContacts()
-{
-	ReplayEndViewModelContacts();
+		BeginContactDepth( reuseDepth );
 }
 
 //-----------------------------------------------------------------------------
@@ -541,10 +421,8 @@ void CShaderAPIDX12::EndSceneViewModelContacts()
 //			dropped rather than duplicated into the scene. Eligible: the current scene depth/stencil (earlier water
 //			subviews included) is copied into the private target, which then receives the replayed geometry.
 //-----------------------------------------------------------------------------
-void CShaderAPIDX12::ReplayBeginContactDepth( bool hasViewModelDepth, bool native )
+void CShaderAPIDX12::BeginContactDepth( bool hasViewModelDepth )
 {
-	// Buffered draws belong to the pass before the marker.
-	FlushBufferedPrimitives();
 	ScreenSpaceViewStateDX12 &state = m_ScreenSpace;
 	ContactDepthDX12 &contact = m_ContactDepth;
 	state.contactReplay = true;
@@ -559,7 +437,7 @@ void CShaderAPIDX12::ReplayBeginContactDepth( bool hasViewModelDepth, bool nativ
 		return;
 	m_pDevice->BeginGpuPIXEvent( "Contact depth" );
 	contact.eventOpen = true;
-	if ( native ? !contact.resource : !EnsureContactDepthResources() )
+	if ( !contact.resource )
 		return;
 	CCommandRecorderDX12 *pList = m_pDevice->CommandList();
 	const D3D12_RESOURCE_STATES sceneDepthState = m_pDevice->SceneDepthState();
@@ -574,9 +452,8 @@ void CShaderAPIDX12::ReplayBeginContactDepth( bool hasViewModelDepth, bool nativ
 		TransitionContactDepth( D3D12_RESOURCE_STATE_DEPTH_WRITE );
 }
 
-void CShaderAPIDX12::ReplayBeginViewModelContacts( bool reuseMainDepth, bool native )
+void CShaderAPIDX12::BeginViewModelContactDepth( bool reuseMainDepth )
 {
-	FlushBufferedPrimitives();
 	ScreenSpaceViewStateDX12 &state = m_ScreenSpace;
 	ContactDepthDX12 &contact = m_ContactDepth;
 	state.contactReplay = true;
@@ -597,7 +474,7 @@ void CShaderAPIDX12::ReplayBeginViewModelContacts( bool reuseMainDepth, bool nat
 	}
 	else
 	{
-		if ( native ? !contact.resource : !EnsureContactDepthResources() )
+		if ( !contact.resource )
 			return;
 		m_pDevice->BeginGpuPIXEvent( "Viewmodel contact depth" );
 		contact.eventOpen = true;
@@ -609,46 +486,15 @@ void CShaderAPIDX12::ReplayBeginViewModelContacts( bool reuseMainDepth, bool nat
 	state.viewModelContacts = contact.prepared = true;
 }
 
-void CShaderAPIDX12::ReplayEndViewModelContacts()
+void CShaderAPIDX12::EndSceneViewModelContacts()
 {
 	FlushBufferedPrimitives();
 	m_ScreenSpace.viewModelContacts = m_ScreenSpace.contactsEnabled = false;
 	m_ScreenSpace.forwardConstantsFence[1] = 0;
 }
 
-//-----------------------------------------------------------------------------
-// Purpose: Publish private depth for the world or viewmodel receivers, even after a copy-only pass.
-//-----------------------------------------------------------------------------
-void CShaderAPIDX12::ReplayEndContactDepth()
-{
-	ContactViewDX12 view;
-	if ( !FinishSceneContactDepth( view ) )
-		return;
-
-	TransitionContactDepth( D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE );
-	static const char *const names[] = { "DX12_SunContactShadow", "DX12_LocalContactShadow0", "DX12_LocalContactShadow1",
-	    "DX12_LocalContactShadow2", "DX12_LocalContactShadow3" };
-	const auto dispatchMask = [&]( int i, const float light[4] ) -> ShaderAPITextureHandle_t
-	{
-		auto &mask = m_LegacyContactMasks[i];
-		return EnsureContactTexture( mask, view.width, view.height, names[i] ) && DispatchContactShadow( mask, view, light ) ? mask : 0;
-	};
-	ContactMasksDX12 masks{};
-	if ( view.sun )
-		masks.sun = dispatchMask( 0, view.towardSun );
-	for ( int i = 0; i < view.count; ++i )
-	{
-		masks.local[i] = dispatchMask( i + 1, view.origins[i] );
-		if ( masks.local[i] )
-			masks.lightIds[i] = view.lightIds[i] + 1;
-	}
-	PublishSceneContacts( masks );
-}
-
 bool CShaderAPIDX12::FinishSceneContactDepth( ContactViewDX12 &view )
 {
-	// Still inside the replay: buffered replay draws must reach the private depth.
-	FlushBufferedPrimitives();
 	ScreenSpaceViewStateDX12 &state = m_ScreenSpace;
 	ContactDepthDX12 &contact = m_ContactDepth;
 	const bool bPrepared = state.contactReplay && contact.prepared && m_pDevice && m_pDevice->CommandList();
@@ -945,7 +791,9 @@ void CShaderAPIDX12::ReleaseScreenSpaceResources()
 {
 	if ( m_ContactDepth.eventOpen && m_pDevice )
 		m_pDevice->EndGpuPIXEvent();
-	ReleaseContactShadowResources();
+	m_ContactSun = 0;
+	memset( m_ContactLocal, 0, sizeof( m_ContactLocal ) );
+	memset( m_ContactLightIds, 0, sizeof( m_ContactLightIds ) );
 	m_ContactDepth = ContactDepthDX12{};
 	m_ScreenSpace = ScreenSpaceViewStateDX12{};
 	m_bDepthPrepass = false;

@@ -163,7 +163,7 @@ ITexture *CreateTarget( const char *name, const TargetRequest &request, bool add
 TargetRequest EngineTargetRequest( const char *name, TargetRequest request )
 {
 	// The engine owns this named frame copy. DOF writes it in compute before its ordinary raster use.
-	if ( NativeComputeEnabled() && name && !V_stricmp( name, "_rt_FullFrameFB" ) )
+	if ( name && !V_stricmp( name, "_rt_FullFrameFB" ) )
 		request.gpuFlags = RenderTargetDescDX12::AllowUAV;
 	return request;
 }
@@ -375,7 +375,7 @@ void CMaterialSystem::EndRenderTargetAllocation()
 	MaterialTransaction transaction;
 	if ( g_pShaderAPI )
 		g_pShaderAPI->FlushBufferedPrimitives();
-	if ( s_Allocating && NativeComputeEnabled() )
+	if ( s_Allocating )
 	{
 		InitContactTargets();
 		InitBounceTargets();

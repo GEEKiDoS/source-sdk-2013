@@ -28,7 +28,6 @@ CreateInterfaceFn ModuleFactory( CSysModule *module ); // Keep the owned factory
 IShaderDynamicAPI &DynamicAPI();
 IMaterialSystemHardwareConfig &HardwareCaps();
 shaderapidx12::IMatSysBackendDX12 &TextureBackend();
-bool NativeComputeEnabled();
 CMaterialSystem &MaterialSystem();
 void ReleaseShaderObjects();
 void RestoreShaderObjects( CreateInterfaceFn factory, int changeFlags );

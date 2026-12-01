@@ -8,9 +8,7 @@
 #include "materialsystem/imaterialsystem.h"
 #include "materialsystem/imaterialsystemhardwareconfig.h"
 #include "materialsystem/imaterial.h"
-#include "materialsystem/imaterialvar.h"
 #include "materialsystem/itexture.h"
-#include "tier0/icommandline.h"
 #include "../../materialsystem/mod_impl/imatgpu_dx12.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
@@ -23,7 +21,6 @@ namespace
 static bool s_bDX12 = false;
 static bool s_bMaterialsReady = false;
 static CTextureReference s_DebugTarget;
-static IMaterial *s_pCompute = nullptr;
 static IMaterial *s_pBlit = nullptr;
 static IMaterialSystemDX12 *s_pNativeSystem = nullptr;
 static IMaterialSystem *s_pRestoreSystem = nullptr;
@@ -71,29 +68,18 @@ void PBRDebugDX12_CreateRenderTargets( IMaterialSystem *pMaterialSystem, IMateri
 		return;
 	s_pNativeSystem = static_cast<IMaterialSystemDX12 *>(
 	    pMaterialSystem->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) );
-	const bool legacy = !s_pNativeSystem && CommandLine()->CheckParm( "-legacydx12compute" ) &&
-	    !CommandLine()->CheckParm( "-stockmaterialsystem" );
-	if ( !s_pNativeSystem && !legacy )
+	if ( !s_pNativeSystem )
 		return;
 	constexpr char kDebugTarget[] = "_rt_PBRGBufferDebug";
 	constexpr uint32 kFlags = TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT | TEXTUREFLAGS_POINTSAMPLE;
-	if ( s_pNativeSystem )
-		s_DebugTarget.Init( s_pNativeSystem->CreateRenderTarget( { kDebugTarget, 1, 1, RT_SIZE_FULL_FRAME_BUFFER,
-		    IMAGE_FORMAT_RGBA8888, MATERIAL_RT_DEPTH_NONE, kFlags, 0, RenderTargetDescDX12::AllowUAV } ) );
-	else
-		s_DebugTarget.Init( pMaterialSystem->CreateNamedRenderTargetTextureEx2( kDebugTarget, 1, 1,
-		    RT_SIZE_FULL_FRAME_BUFFER, IMAGE_FORMAT_RGBA8888, MATERIAL_RT_DEPTH_NONE, kFlags, 0 ) );
+	s_DebugTarget.Init( s_pNativeSystem->CreateRenderTarget( { kDebugTarget, 1, 1, RT_SIZE_FULL_FRAME_BUFFER,
+	    IMAGE_FORMAT_RGBA8888, MATERIAL_RT_DEPTH_NONE, kFlags, 0, RenderTargetDescDX12::AllowUAV } ) );
 	if ( !s_DebugTarget.IsValid() )
 		return;
 
-	if ( legacy )
-		s_pCompute = pMaterialSystem->CreateMaterial( "dx12/pbr_gbuffer_debug", new KeyValues( "DX12_PBRGBufferDebug" ) );
-	else
-	{
-		RestoreShaders( 0 );
-		s_pRestoreSystem = pMaterialSystem;
-		s_pRestoreSystem->AddRestoreFunc( RestoreShaders );
-	}
+	RestoreShaders( 0 );
+	s_pRestoreSystem = pMaterialSystem;
+	s_pRestoreSystem->AddRestoreFunc( RestoreShaders );
 
 	// The compute pass writes raw channel values: read them back without the sRGB decode.
 	KeyValues *pBlit = new KeyValues( "UnlitGeneric" );
@@ -103,8 +89,7 @@ void PBRDebugDX12_CreateRenderTargets( IMaterialSystem *pMaterialSystem, IMateri
 	pBlit->SetInt( "$gammacolorread", 1 );
 	s_pBlit = pMaterialSystem->CreateMaterial( "dx12/pbr_gbuffer_debug_blit", pBlit );
 
-	s_bMaterialsReady = s_pBlit && !s_pBlit->IsErrorMaterial() &&
-	    ( s_pNativeSystem || ( s_pCompute && !s_pCompute->IsErrorMaterial() ) );
+	s_bMaterialsReady = s_pBlit && !s_pBlit->IsErrorMaterial();
 }
 
 void PBRDebugDX12_Shutdown()
@@ -114,7 +99,6 @@ void PBRDebugDX12_Shutdown()
 	s_pRestoreSystem = nullptr;
 	s_pNativeSystem = nullptr;
 	ReleaseShaders();
-	ReleaseMaterial( s_pCompute );
 	ReleaseMaterial( s_pBlit );
 	s_DebugTarget.Shutdown();
 	s_bMaterialsReady = false;
@@ -123,7 +107,7 @@ void PBRDebugDX12_Shutdown()
 
 bool PBRDebugDX12_GBufferEnabled()
 {
-	return s_bDX12;
+	return s_bDX12 && s_pNativeSystem;
 }
 
 void PBRDebugDX12_Dispatch()
@@ -139,32 +123,22 @@ void PBRDebugDX12_Dispatch()
 		return;
 
 	PIXEVENT( pRenderContext, "PBR G-buffer debug" );
-	if ( s_pNativeSystem )
+	auto *context = s_pNativeSystem->QueryRenderContext( pRenderContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION );
+	const auto &scene = context->GetSceneTargets();
+	auto *shader = s_pShaders[scene.sampleCount > 1];
+	if ( !scene.stencil || !shader )
+		return;
+	const auto view = []( ITexture *texture )
 	{
-		auto *context = s_pNativeSystem->QueryRenderContext( pRenderContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION );
-		const auto &scene = context->GetSceneTargets();
-		auto *shader = s_pShaders[scene.sampleCount > 1];
-		if ( !scene.stencil || !shader )
-			return;
-		const auto view = []( ITexture *texture )
-		{
-			return ComputeView{ ComputeView::Kind::Texture, { texture, 0, 1, false, 0 } };
-		};
-		const uint32 constants[] = { uint32( nChannel - 1 ), uint32( s_DebugTarget->GetActualWidth() ),
-		    uint32( s_DebugTarget->GetActualHeight() ), 0 };
-		const ComputeView srvs[] = { view( scene.normal ), view( scene.specular ), {}, view( scene.stencil ),
-		    nChannel == 4 ? view( scene.albedo ) : ComputeView{} };
-		const auto uav = view( s_DebugTarget );
-		context->Dispatch( shader, { srvs, &uav, ARRAYSIZE( srvs ), 1 }, { constants, sizeof( constants ) },
-		    { ( constants[1] + 7 ) / 8, ( constants[2] + 7 ) / 8, 1 } );
-	}
-	else
-	{
-		bool bFound;
-		s_pCompute->FindVar( "$output", &bFound, false )->SetTextureValue( s_DebugTarget );
-		s_pCompute->FindVar( "$mode", &bFound, false )->SetIntValue( nChannel - 1 );
-		pRenderContext->DrawScreenSpaceRectangle( s_pCompute, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1 );
-	}
+		return ComputeView{ ComputeView::Kind::Texture, { texture, 0, 1, false, 0 } };
+	};
+	const uint32 constants[] = { uint32( nChannel - 1 ), uint32( s_DebugTarget->GetActualWidth() ),
+	    uint32( s_DebugTarget->GetActualHeight() ), 0 };
+	const ComputeView srvs[] = { view( scene.normal ), view( scene.specular ), {}, view( scene.stencil ),
+	    nChannel == 4 ? view( scene.albedo ) : ComputeView{} };
+	const auto uav = view( s_DebugTarget );
+	context->Dispatch( shader, { srvs, &uav, ARRAYSIZE( srvs ), 1 }, { constants, sizeof( constants ) },
+	    { ( constants[1] + 7 ) / 8, ( constants[2] + 7 ) / 8, 1 } );
 	pRenderContext->DrawScreenSpaceRectangle( s_pBlit, 0, 0, width, height, 0, 0, width - 1, height - 1,
 	    s_DebugTarget->GetActualWidth(), s_DebugTarget->GetActualHeight() );
 }

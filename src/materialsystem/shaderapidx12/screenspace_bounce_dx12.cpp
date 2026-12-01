@@ -36,67 +36,9 @@ bool CShaderAPIDX12::BeginSceneBounce( BounceViewDX12 &view )
 {
 	if ( !m_ScreenSpace.active || m_flBounceScale <= 0.f || m_nBounceFrame == m_nFrameCounter )
 		return false;
-	FlushBufferedPrimitives();
 	m_nBounceFrame = m_nFrameCounter;
 	view = { m_ScreenSpace.constants, m_nFrameCounter, m_flBounceScale, MAX( 0.01f, m_ToneScale.x ), m_bBounceDebug };
 	return true;
-}
-
-void CShaderAPIDX12::MeasureBounce( const BounceViewDX12 &view )
-{
-	DX12ProjectedLightDesc spots[DX12_PBR_RESERVED_FLASHLIGHTS];
-	ShaderAPITextureHandle_t cookies[DX12_PBR_RESERVED_FLASHLIGHTS];
-	const int count = m_pDevice->Lighting().GetBounceSpots( spots, cookies );
-	if ( !count )
-		return;
-	const D3D12_RESOURCE_STATES before = m_pDevice->SceneColorState();
-	m_pDevice->BeginGpuPIXEvent( "Flashlight bounce measure" );
-	m_pDevice->TransitionSceneColor( D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE );
-	for ( int i = 0; i < count; ++i )
-	{
-		BounceSlotDX12 &slot = m_BounceSlots[i];
-		const int write = slot.current ^ 1;
-		if ( !EnsureSSRTexture( slot.history[write], 16, 5, IMAGE_FORMAT_RGBA32323232F, false, "DX12_BounceMeasurement" ) ||
-		    !EnsureSSRTexture( slot.history[slot.current], 16, 5, IMAGE_FORMAT_RGBA32323232F, false, "DX12_BounceHistory" ) )
-			continue;
-		const auto cb = MakeBounceConstants( view, spots[i],
-		    slot.identity == spots[i].flags && slot.frame + 1 == view.frame );
-		ShaderAPIDX12ComputeDispatch_t dispatch{};
-		dispatch.m_pShaderName = "flashlight_bounce_cs51";
-		dispatch.m_nStaticIndex = view.camera.control[1] > 1;
-		dispatch.m_pConstants = &cb;
-		dispatch.m_nConstantBytes = sizeof( cb );
-		dispatch.m_nGroupsX = dispatch.m_nGroupsY = 4;
-		dispatch.m_nGroupsZ = 1;
-		dispatch.m_Srv[0].m_nKind = SHADERAPIDX12_COMPUTE_RESOURCE_SCENE_COLOR;
-		dispatch.m_Srv[1].m_nKind = SHADERAPIDX12_COMPUTE_RESOURCE_SCENE_DEPTH;
-		dispatch.m_Srv[2].m_nKind = SHADERAPIDX12_COMPUTE_RESOURCE_PBR_NORMALS;
-		dispatch.m_Srv[3].m_nKind = SHADERAPIDX12_COMPUTE_RESOURCE_SCENE_STENCIL;
-		dispatch.m_Srv[4] = { SHADERAPIDX12_COMPUTE_RESOURCE_TEXTURE_SRGB, cookies[i] };
-		dispatch.m_Srv[5] = { SHADERAPIDX12_COMPUTE_RESOURCE_TEXTURE, slot.history[slot.current].handle };
-		dispatch.m_Srv[6].m_nKind = SHADERAPIDX12_COMPUTE_RESOURCE_PBR_ALBEDO;
-		dispatch.m_Uav[0] = { SHADERAPIDX12_COMPUTE_RESOURCE_TEXTURE, slot.history[write].handle };
-		if ( Dispatch( dispatch ) )
-		{
-			slot.identity = spots[i].flags;
-			slot.frame = view.frame;
-			slot.current = write;
-		}
-	}
-	m_pDevice->TransitionSceneColor( before );
-	m_pDevice->EndGpuPIXEvent();
-}
-
-void CShaderAPIDX12::ApplyBounce( bool viewModel )
-{
-	ShaderAPITextureHandle_t histories[DX12_PBR_RESERVED_FLASHLIGHTS];
-	uint32 count = 0;
-	for ( const auto &slot : m_BounceSlots )
-	{
-		if ( slot.frame == m_nFrameCounter )
-			histories[count++] = slot.history[slot.current].handle;
-	}
-	ApplySceneBounce( viewModel, histories, count );
 }
 
 void CShaderAPIDX12::ApplySceneBounce( bool viewModel, const ShaderAPITextureHandle_t *histories, uint32 count )
@@ -220,15 +162,4 @@ void CShaderAPIDX12::ApplySceneBounce( bool viewModel, const ShaderAPITextureHan
 	m_pDevice->EndGpuPIXEvent();
 }
 
-void CShaderAPIDX12::ReleaseBounce()
-{
-	for ( auto &slot : m_BounceSlots )
-	{
-		for ( auto &texture : slot.history )
-			if ( texture.handle )
-				DeleteTexture( texture.handle );
-		slot = {};
-	}
-	m_nBounceFrame = ~0ull;
-}
 } // namespace shaderapidx12

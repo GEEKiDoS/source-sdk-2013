@@ -1,14 +1,12 @@
-"""Capture and compare the native and legacy DX12 effect paths on the same deployment."""
+"""Capture and time the owned DX12 effect path."""
 
 import argparse
-import json
-import os
 from hashlib import sha256
 from pathlib import Path
 import re
 
 from baseline_common import MOD, ask, check_cvars, identity, launch, prepare, save, set_cvars
-from capture_poses import MAPS, VISUAL, compare, flashlight_off, position, snap
+from capture_poses import MAPS, VISUAL, flashlight_off, position, snap
 import profile_demo
 
 LEVEL = 'c1m1_hotel'
@@ -20,37 +18,19 @@ EFFECTS = {
 	'r_motionvectors': 1, 'mat_motion_blur_quality': 2, 'mat_motion_blur_shutter_time': 0.016667,
 }
 DOF_CVARS = {'mat_dof_enabled': 1, 'mat_dof_override': 1}
-COUNTERS = re.compile(r'ShaderAPIDX12 compute: (\d+) native dispatches, (\d+) arena growths, (\d+) legacy effect dispatches')
+COUNTERS = re.compile(r'ShaderAPIDX12 compute: (\d+) native dispatches, (\d+) arena growths')
 NATIVE_EFFECTS = re.compile(r'ShaderAPIDX12 native effects: GTAO=(\d+) PostFX=(\d+) motion tiles=(\d+)')
 
 
-
-def load(path):
-	return json.loads(path.read_text())
-
-
-def matching(rows, fields):
-	for field in fields:
-		if any(row[field] != rows[0][field] for row in rows[1:]):
-			raise RuntimeError(f'A/B controls differ: {field}')
-
-
-def switches(arm):
-	return ['-ownedmaterialsystem', *(['-legacydx12compute'] if arm == 'legacy' else [])]
-
-
-def check_dispatches(text, arm):
+def check_dispatches(text):
 	counts = [tuple(map(int, row)) for row in COUNTERS.findall(text)]
 	if not counts:
 		raise RuntimeError('missing DX12 effect dispatch counters')
-	if any(growth or (native if arm == 'legacy' else legacy) for native, growth, legacy in counts):
-		raise RuntimeError(f'{arm}: mixed effect paths or recording arena growth: {counts}')
-	if arm == 'legacy' and not any(legacy for _, _, legacy in counts):
-		raise RuntimeError('no legacy effect dispatches')
-	if arm == 'native':
-		effects = [tuple(map(int, row)) for row in NATIVE_EFFECTS.findall(text)]
-		if not effects or not all(max(effect) for effect in zip(*effects)):
-			raise RuntimeError(f'missing native GTAO, PostFX or motion tile dispatches: {effects}')
+	if any(growth for _, growth in counts):
+		raise RuntimeError(f'compute recording arena grew: {counts}')
+	effects = [tuple(map(int, row)) for row in NATIVE_EFFECTS.findall(text)]
+	if not effects or not all(max(effect) for effect in zip(*effects)):
+		raise RuntimeError(f'missing native GTAO, PostFX or motion tile dispatches: {effects}')
 	return counts
 
 
@@ -84,8 +64,8 @@ def moving_capture(game):
 	return dict(demo_sha256=profile_demo.DEMO, tick=profile_demo.TICKS[1], cvars=controls, dof=0)
 
 
-def capture(label, arm, mode, debug):
-	# Film grain varies per frame; remove it from both image arms to isolate the requested effects.
+def capture(label, mode, debug):
+	# Film grain varies per frame and is unrelated to the effects under test.
 	controls = dict(VISUAL, **EFFECTS, mat_motion_blur_static_skip=1, mat_grain_scale_override=0)
 	controls['mat_queue_mode'] = mode
 	if mode == 0:
@@ -93,9 +73,8 @@ def capture(label, arm, mode, debug):
 		controls['mat_motion_blur_quality'] = VISUAL['mat_motion_blur_quality']
 	script_cvars = dict(DOF_CVARS, mat_motion_blur_enabled=int(mode != 0))
 	extra = ['-random_invariant', '-dx12stats', '-dx12statsframes', '30', '+mat_queue_mode', str(mode),
-		'+sv_lan', '1', *switches(arm), *(['-dx12debug'] if debug else [])]
+		'+sv_lan', '1', *(['-dx12debug'] if debug else [])]
 	game = prepare(label)
-	os.environ['L4D2_ABI_SURFACE_DIR'] = str(game.out)
 	clean_quit = False
 	try:
 		launch(game, extra, fps=60)
@@ -128,16 +107,11 @@ def capture(label, arm, mode, debug):
 			game.settle(3)
 			snap(game, name)
 		game.settle(2)
-		trace = (game.out / 'owned_device_init.log').read_text()
-		modes = re.findall(r'render mode selected: (\w+)', trace)
-		expected = 'immediate' if mode == 0 else 'queued'
-		if (modes[-1] if modes else 'immediate') != expected:
-			raise RuntimeError(f'mode {mode} did not select {expected}')
 		if mode == 0:
 			poses['moving'] = moving_capture(game)
 		text = game.text()[mark:]
-		counts = check_dispatches(text, arm)
-		save(game.out / 'stage5.json', dict(arm=arm, mode=mode, debug=debug, poses=poses,
+		counts = check_dispatches(text)
+		save(game.out / 'stage5.json', dict(mode=mode, debug=debug, poses=poses,
 			cvars={**controls, **script_cvars}, binaries=binaries, dispatches=counts))
 	finally:
 		try:
@@ -154,73 +128,23 @@ def capture(label, arm, mode, debug):
 	print('STAGE5_CAPTURE_PASS', label, game.out, flush=True)
 
 
-def demo(label, arm):
+def demo(label):
 	profile_demo.CONTROLS.update(EFFECTS)
-	profile_demo.measure(label, '4', switches(arm), False, gpu_only=True)
-
-
-def timing_report(legacy, native, output):
-	rows = [[load(path / 'profile.json') for path in arm] for arm in (legacy, native)]
-	matching([*rows[0], *rows[1]], ('config', 'binaries', 'demo_sha256', 'demo_ticks', 'size', 'cvars', 'warmup_replay'))
-	if not rows[0][0]['warmup_replay']:
-		raise RuntimeError('the timings must come from a warmed replay')
-	times = {}
-	for arm, paths, profiles in zip(('legacy', 'native'), (legacy, native), rows):
-		times[arm] = [row['gpu_ms'] for row in profiles]
-		for path in paths:
-			check_dispatches((path / 'window.log').read_text(errors='replace'), arm)
-	legacy_avg, native_avg = (sum(samples) / len(samples) for samples in times.values())
-	repeatability_ms = abs(times['legacy'][0] - times['legacy'][1])
-	report = dict(samples_ms=times, legacy_avg_ms=legacy_avg, native_avg_ms=native_avg,
-		change_pct=(native_avg / legacy_avg - 1) * 100, legacy_spread_ms=repeatability_ms,
-		within_noise=native_avg <= legacy_avg + repeatability_ms)
-	save(output, report)
-	return report['within_noise']
-
-
-def image_report(legacy, repeat, native, baseline, output):
-	arms = [load(path / 'stage5.json') for path in (legacy, repeat, native)]
-	matching(arms, ('binaries', 'mode', 'debug', 'cvars'))
-	matching([row['poses'] for row in arms], ('moving',))
-	if [row['arm'] for row in arms] != ['legacy', 'legacy', 'native']:
-		raise RuntimeError('expected legacy repeat and native image lanes')
-	floors = load(baseline)
-	repeat_rows = compare(legacy, repeat, POSES)
-	floors['moving'] = repeat_rows['moving']
-	rows = compare(legacy, native, POSES)
-	report = {name: dict(diff=row, floor=floors[name], legacy_repeat=repeat_rows[name],
-		within_noise=all(value <= floors[name][metric] for metric, value in row.items()))
-		for name, row in rows.items()}
-	save(output, report)
-	return all(row['within_noise'] for row in report.values())
-
+	profile_demo.measure(label, '4', [], False, gpu_only=True)
 
 def main():
 	parser = argparse.ArgumentParser(description=__doc__)
 	commands = parser.add_subparsers(dest='command', required=True)
-	for name in ('capture', 'demo'):
-		run = commands.add_parser(name)
-		run.add_argument('label')
-		run.add_argument('arm', choices=('legacy', 'native'))
-		if name == 'capture':
-			run.add_argument('mode', type=int, choices=(0, 2, -1))
-			run.add_argument('--debug', action='store_true')
-	images = commands.add_parser('compare')
-	for path in ('legacy', 'repeat', 'native', 'baseline', 'output'):
-		images.add_argument(path, type=Path)
-	timing = commands.add_parser('timing')
-	timing.add_argument('--legacy', type=Path, nargs=2, required=True)
-	timing.add_argument('--native', type=Path, nargs=2, required=True)
-	timing.add_argument('output', type=Path)
+	run = commands.add_parser('capture')
+	run.add_argument('label')
+	run.add_argument('mode', type=int, choices=(0, 2, -1))
+	run.add_argument('--debug', action='store_true')
+	commands.add_parser('demo').add_argument('label')
 	args = parser.parse_args()
 	if args.command == 'capture':
-		capture(args.label, args.arm, args.mode, args.debug)
-	elif args.command == 'demo':
-		demo(args.label, args.arm)
-	elif args.command == 'timing':
-		raise SystemExit(not timing_report(args.legacy, args.native, args.output))
+		capture(args.label, args.mode, args.debug)
 	else:
-		raise SystemExit(not image_report(args.legacy, args.repeat, args.native, args.baseline, args.output))
+		demo(args.label)
 
 
 if __name__ == '__main__':

@@ -52,7 +52,6 @@ CreateInterfaceFn s_ModeFactory;
 HMODULE s_BackendModule;
 IShaderDynamicAPI *s_DynamicAPI;
 shaderapidx12::IMatSysBackendDX12 *s_TextureBackend;
-bool s_NativeComputeEnabled;
 CInterlockedInt s_FramebufferResized; // Present signals; the producer restores targets at quiescence.
 IMaterialSystemHardwareConfig *s_HardwareCaps;
 IMaterialProxyFactory *s_ProxyFactory;
@@ -481,11 +480,6 @@ shaderapidx12::IMatSysBackendDX12 &TextureBackend()
 	return *s_TextureBackend;
 }
 
-bool NativeComputeEnabled()
-{
-	return s_NativeComputeEnabled;
-}
-
 IMaterialSystemHardwareConfig &HardwareCaps()
 {
 	return *s_HardwareCaps;
@@ -496,8 +490,7 @@ void *CreateOwnedInterface( const char *name, int *result )
 	if ( !V_strcmp( name, MATERIAL_SYSTEM_INTERFACE_VERSION ) )
 		return InterfaceResult( static_cast<IMaterialSystem *>( &s_MaterialSystem ), result );
 	if ( !V_strcmp( name, MATERIALSYSTEM_DX12_INTERFACE_VERSION ) )
-		return InterfaceResult( s_NativeComputeEnabled ? static_cast<IMaterialSystemDX12 *>( &s_MaterialSystem ) :
-		                                                nullptr, result );
+		return InterfaceResult( static_cast<IMaterialSystemDX12 *>( &s_MaterialSystem ), result );
 	if ( !V_strcmp( name, MATERIALSYSTEM_CONFIG_VERSION ) )
 		return InterfaceResult( &g_config, result );
 	if ( !V_strcmp( name, SHADER_UTIL_INTERFACE_VERSION ) )
@@ -550,7 +543,6 @@ bool CMaterialSystem::Connect( CreateInterfaceFn factory )
 	cvar = g_pCVar;
 	ConVar_Register();
 	g_pMaterialSystem = materials = this;
-	s_NativeComputeEnabled = !CommandLine()->CheckParm( "-legacydx12compute" );
 	g_pShaderUtil = &s_ShaderUtil;
 	IShaderDeviceMgr *manager = GetInterface<IShaderDeviceMgr>( s_BackendFactory, SHADER_DEVICE_MGR_INTERFACE_VERSION );
 	if ( !manager || !BindBackend( s_BackendFactory ) || !manager->Connect( HostFactory ) )
@@ -576,7 +568,6 @@ void CMaterialSystem::Disconnect()
 	g_pShaderUtil = nullptr;
 	s_DynamicAPI = nullptr;
 	s_TextureBackend = nullptr;
-	s_NativeComputeEnabled = false;
 	s_HardwareCaps = nullptr;
 	s_ModeFactory = nullptr;
 	s_BackendFactory = nullptr;
@@ -1018,12 +1009,6 @@ void ReplayEndFrame()
 void ReplayPresent()
 {
 	g_pShaderAPI->FlushBufferedPrimitives();
-	if ( !NativeComputeEnabled() )
-	{
-		g_pShaderDevice->Present();
-		return;
-	}
-
 	int width, height, nextWidth, nextHeight;
 	g_pShaderDevice->GetBackBufferDimensions( width, height );
 	g_pShaderDevice->Present();
@@ -1169,11 +1154,8 @@ void RestoreShaderObjects( CreateInterfaceFn factory, int changeFlags )
 	RestoreLightmapPages();
 	if ( s_ContextsReady )
 		RestoreContextResources();
-	if ( NativeComputeEnabled() )
-	{
-		RestoreContactShaders();
-		RestoreBounceShaders();
-	}
+	RestoreContactShaders();
+	RestoreBounceShaders();
 	for ( auto restore : s_RestoreCallbacks )
 		restore( changeFlags );
 	if ( s_TexturesReady )

@@ -128,11 +128,6 @@ ConVar r_flashlightdepthres( "r_flashlightdepthres", "1024"
 
 ConVar r_threaded_client_shadow_manager( "r_threaded_client_shadow_manager", "0" );
 
-// DX12_PBRLights material variables, one per projected-light slot.
-static const char *const s_pPbrCookieVars[DX12_PBR_MAX_PROJECTED_LIGHTS] = { "$cookie0", "$cookie1", "$cookie2", "$cookie3", "$cookie4", "$cookie5", "$cookie6", "$cookie7", "$cookie8", "$cookie9", "$cookie10", "$cookie11" };
-static const char *const s_pPbrCookieFrameVars[DX12_PBR_MAX_PROJECTED_LIGHTS] = { "$cookieframe0", "$cookieframe1", "$cookieframe2", "$cookieframe3", "$cookieframe4", "$cookieframe5", "$cookieframe6", "$cookieframe7", "$cookieframe8", "$cookieframe9", "$cookieframe10", "$cookieframe11" };
-static const char *const s_pPbrDepthVars[DX12_PBR_MAX_PROJECTED_LIGHTS] = { "$depth0", "$depth1", "$depth2", "$depth3", "$depth4", "$depth5", "$depth6", "$depth7", "$depth8", "$depth9", "$depth10", "$depth11" };
-
 #ifdef _WIN32
 #pragma warning( disable: 4701 )
 #endif
@@ -1033,8 +1028,6 @@ private:
 	CMaterialReference m_RenderShadow;
 	CMaterialReference m_RenderModelShadow;
 	IMaterialSystemDX12 *m_pProjectedLightsDX12 = nullptr;
-	bool m_bLegacyProjectedLights = false;
-	CMaterialReference m_PbrLights;     // Cookie/depth staging for the same-binary legacy comparison.
 	int m_nPublishedLightCount = -1;	// lights in the projected-light packet last published (-1: none yet)
 	CTextureReference m_DummyColorTexture;
 	CUtlLinkedList< ClientShadow_t, ClientShadowHandle_t >	m_Shadows;
@@ -1429,9 +1422,7 @@ bool CClientShadowMgr::Init()
 #if defined( L4D2 )
 	m_pProjectedLightsDX12 = static_cast<IMaterialSystemDX12 *>(
 	    materials->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) );
-	m_bLegacyProjectedLights = !m_pProjectedLightsDX12 && ShadowMapsDX12_ProjectedLightsAvailable() &&
-	    CommandLine()->CheckParm( "-legacydx12compute" ) && !CommandLine()->CheckParm( "-stockmaterialsystem" );
-	if ( m_pProjectedLightsDX12 || m_bLegacyProjectedLights )
+	if ( m_pProjectedLightsDX12 )
 		m_nMaxDepthTextureShadows = DX12_PBR_MAX_PROJECTED_LIGHTS;
 #endif
 
@@ -1462,9 +1453,7 @@ bool CClientShadowMgr::Init()
 void CClientShadowMgr::Shutdown()
 {
 	m_SimpleShadow.Shutdown();
-	m_PbrLights.Shutdown();
 	m_pProjectedLightsDX12 = nullptr;
-	m_bLegacyProjectedLights = false;
 	m_Shadows.RemoveAll();
 	ShutdownRenderToTextureShadows();
 
@@ -4237,7 +4226,7 @@ void CClientShadowMgr::ComputeShadowDepthTextures( const CViewSetup &viewSetup )
 	// Build list of active render-to-texture shadows
 	ClientShadowHandle_t pActiveDepthShadows[1024];
 	int nActiveDepthShadowCount = BuildActiveFlashlightList( viewSetup, true, ARRAYSIZE( pActiveDepthShadows ), pActiveDepthShadows );
-	if ( m_pProjectedLightsDX12 || m_bLegacyProjectedLights )
+	if ( m_pProjectedLightsDX12 )
 		nActiveDepthShadowCount = SelectProjectedLights( viewSetup, nActiveDepthShadowCount, pActiveDepthShadows );
 
 	// Iterate over all existing textures and allocate shadow textures
@@ -4340,7 +4329,7 @@ int CClientShadowMgr::SelectProjectedLights( const CViewSetup &viewSetup, int nA
 
 void CClientShadowMgr::PublishProjectedLights( const CViewSetup &viewSetup, bool depthRenderedThisView )
 {
-	if ( !m_pProjectedLightsDX12 && !m_bLegacyProjectedLights )
+	if ( !m_pProjectedLightsDX12 )
 		return;
 
 	ClientShadowHandle_t pActiveFlashlights[1024];
@@ -4352,16 +4341,10 @@ void CClientShadowMgr::PublishProjectedLights( const CViewSetup &viewSetup, bool
 	nActiveCount = SelectProjectedLights( viewSetup, nActiveCount, pActiveFlashlights );
 
 	CMatRenderContextPtr pRenderContext( materials );
-	auto *native = m_pProjectedLightsDX12 ? m_pProjectedLightsDX12->QueryRenderContext(
-	                                            pRenderContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION ) :
-	                                        nullptr;
-	IMaterial *pPbrLights = nullptr;
-	if ( m_bLegacyProjectedLights )
-	{
-		if ( !m_PbrLights.IsValid() )
-			m_PbrLights.Init( "dx12/pbr_lights", new KeyValues( "DX12_PBRLights" ) );
-		pPbrLights = m_PbrLights;
-	}
+	auto *native = m_pProjectedLightsDX12->QueryRenderContext( pRenderContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION );
+	Assert( native );
+	if ( !native )
+		return;
 
 	// Same scaling the legacy flashlight shaders apply (SetFlashLightColorFromState, ShadowAttenFromState).
 	const bool bSRGBBlend = g_pMaterialSystemHardwareConfig->UsesSRGBCorrectBlending();
@@ -4372,7 +4355,6 @@ void CClientShadowMgr::PublishProjectedLights( const CViewSetup &viewSetup, bool
 	const bool bVolumetricCapable = ScreenSpaceDX12_Available();
 
 	ProjectedLightDX12 inputs[DX12_PBR_MAX_PROJECTED_LIGHTS];
-	DX12ProjectedLightDesc legacyLights[DX12_PBR_MAX_PROJECTED_LIGHTS];
 	for ( int i = 0; i < nActiveCount; ++i )
 	{
 		const ClientShadow_t &shadow = m_Shadows[ pActiveFlashlights[i] ];
@@ -4404,29 +4386,9 @@ void CClientShadowMgr::PublishProjectedLights( const CViewSetup &viewSetup, bool
 		input.cookie = state.m_pSpotlightTexture;
 		input.cookieFrame = state.m_nSpotlightTextureFrame;
 		input.depth = pDepth;
-		if ( pPbrLights )
-		{
-			legacyLights[i] = light;
-			bool bFound;
-			pPbrLights->FindVar( s_pPbrCookieVars[i], &bFound, false )->SetTextureValue( input.cookie );
-			pPbrLights->FindVar( s_pPbrCookieFrameVars[i], &bFound, false )->SetIntValue( input.cookieFrame );
-			// Unshadowed slots set depthSlot to -1; the legacy material need not clear the texture var.
-			if ( pDepth )
-				pPbrLights->FindVar( s_pPbrDepthVars[i], &bFound, false )->SetTextureValue( pDepth );
-		}
 	}
 
-	if ( native )
-		native->SetProjectedLights( inputs, static_cast<uint32>( nActiveCount ) );
-	else if ( pPbrLights )
-	{
-		bool bFound;
-		pPbrLights->FindVar( "$count", &bFound, false )->SetIntValue( nActiveCount );
-		pRenderContext->DrawScreenSpaceRectangle( pPbrLights, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1 );
-		ShadowMapsDX12_PublishProjectedLights( { static_cast<uint32>( nActiveCount ), legacyLights } );
-	}
-	else
-		return;
+	native->SetProjectedLights( inputs, static_cast<uint32>( nActiveCount ) );
 	m_nPublishedLightCount = nActiveCount;
 }
 

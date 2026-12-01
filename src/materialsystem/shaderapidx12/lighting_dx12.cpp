@@ -43,7 +43,14 @@ namespace
 {
 enum LightingOp
 {
-	View, Pass, EndPass, Restore, EndScope, Unload, BeginProp, EndProp, Projected,
+	View,
+	Pass,
+	EndPass,
+	Restore,
+	EndScope,
+	Unload,
+	BeginProp,
+	EndProp,
 	BatchBegin, BatchEnd
 };
 constexpr int kCasterReplayKeys = 4096;
@@ -1284,7 +1291,6 @@ struct LightingPacketDX12 final : IRefCounted
 	CUtlVector<DX12ShadowTarget_t> ids;
 	CUtlVector<RuntimeShadowLightGpu> lights;
 	CUtlVector<uint32> ranges, indices, tileSpecular;
-	CUtlVector<DX12ProjectedLightDesc> projected;
 	CUtlVector<float> skyClipPositions; // Pass: float4 clip positions of the sky entry triangles (leases[1] = sky map)
 	float skyClipBias = 0.f;
 	CUtlVector<ShadowTargetDX12 *> leases;
@@ -2147,7 +2153,6 @@ void CLightingDX12::Recycle( LightingPacketDX12 *packet )
 	packet->ranges.RemoveAll();
 	packet->indices.RemoveAll();
 	packet->propMeshes.RemoveAll();
-	packet->projected.RemoveAll();
 	packet->skyClipPositions.RemoveAll();
 	packet->propModelName.clear();
 	AUTO_LOCK( m_Impl->mutex );
@@ -2901,44 +2906,16 @@ void CLightingDX12::UnloadMap( uint32 generation )
 	Enqueue( packet );
 }
 
-void CLightingDX12::SetProjectedLightTextures( const ShaderAPITextureHandle_t *cookies,
-    const ShaderAPITextureHandle_t *depths, int count )
-{
-	ApplyProjectedTextures( cookies, depths, count );
-}
-
-void CLightingDX12::ApplyProjectedTextures( const ShaderAPITextureHandle_t *cookies,
-    const ShaderAPITextureHandle_t *depths, int count )
-{
-	Impl::ProjectedLights &p = m_Impl->projected;
-	const int used = MAX( 0, MIN( count, int( DX12_PBR_MAX_PROJECTED_LIGHTS ) ) );
-	for ( int i = 0; i < DX12_PBR_MAX_PROJECTED_LIGHTS; ++i )
-	{
-		p.cookies[i] = i < used && cookies ? cookies[i] : INVALID_SHADERAPI_TEXTURE_HANDLE;
-		p.depths[i] = i < used && depths ? depths[i] : INVALID_SHADERAPI_TEXTURE_HANDLE;
-	}
-	p.fence = 0;
-}
-void CLightingDX12::BeginProjectedLights( const DX12ProjectedLightPacket &packet )
-{
-	LightingPacketDX12 *queued = Packet( Projected );
-	bool valid = packet.count <= DX12_PBR_MAX_PROJECTED_LIGHTS && ( !packet.count || packet.lights );
-	for ( uint32 i = 0; valid && i < packet.count; ++i )
-		valid = packet.lights[i].cookieSlot >= 0 && packet.lights[i].cookieSlot < DX12_PBR_MAX_PROJECTED_LIGHTS &&
-			packet.lights[i].depthSlot >= -1 && packet.lights[i].depthSlot < DX12_PBR_MAX_PROJECTED_LIGHTS &&
-			!( packet.lights[i].reserved & ~DX12_VOLUMETRIC_LIGHT_ENABLED );
-	if ( valid ) queued->projected.CopyArray( packet.lights, int( packet.count ) );
-	else Warning( "ShaderAPIDX12: invalid projected-light packet ignored\n" );
-	Enqueue( queued );
-}
-
 void CLightingDX12::ApplyProjectedLights( const DX12ProjectedLightDesc *lights, uint32 count,
     const ShaderAPITextureHandle_t *cookies, const ShaderAPITextureHandle_t *depths )
 {
-	if ( cookies )
-		ApplyProjectedTextures( cookies, depths, int( count ) );
 	// A new packet only invalidates the draw table and record upload.
 	Impl::ProjectedLights &p = m_Impl->projected;
+	for ( uint32 i = 0; i < DX12_PBR_MAX_PROJECTED_LIGHTS; ++i )
+	{
+		p.cookies[i] = i < count ? cookies[i] : INVALID_SHADERAPI_TEXTURE_HANDLE;
+		p.depths[i] = i < count ? depths[i] : INVALID_SHADERAPI_TEXTURE_HANDLE;
+	}
 	p.count = count;
 	if ( count )
 		memcpy( p.lights, lights, count * sizeof( *lights ) );
@@ -2948,11 +2925,6 @@ void CLightingDX12::ApplyProjectedLights( const DX12ProjectedLightDesc *lights, 
 void CLightingDX12::Execute( LightingPacketDX12 *packet )
 {
 	Impl &s = *m_Impl;
-	if ( packet->operation == Projected )
-	{
-		ApplyProjectedLights( packet->projected.Base(), uint32( packet->projected.Count() ) );
-		return;
-	}
 	if ( !s.device || !s.api || !s.device->CommandList() )
 	{
 		s.Fail( kPacketError, packet->operation == View ? packet->view.mapGeneration : packet->map.mapGeneration, packet->view.viewGeneration );
@@ -4303,20 +4275,6 @@ bool CLightingDX12::PrepareReceiverDraw( bool lightingAbi, CPipelineCacheDX12::B
 	input.lightingVisibilityTable = carrier.table;
 	return true;
 }
-int CLightingDX12::GetBounceSpots( DX12ProjectedLightDesc *lights, ShaderAPITextureHandle_t *cookies ) const
-{
-	const Impl::ProjectedLights &p = m_Impl->projected;
-	int count = 0;
-	for ( uint32 i = 0; i < p.count && count < DX12_PBR_RESERVED_FLASHLIGHTS; ++i )
-	{
-		if ( !( p.lights[i].flags >> 8 ) )
-			continue;
-		lights[count] = p.lights[i];
-		cookies[count++] = p.cookies[i];
-	}
-	return count;
-}
-
 bool CLightingDX12::PreparePbrSpots( CPipelineCacheDX12::BindingInputDX12 &input )
 {
 	Impl &s = *m_Impl;

@@ -24,8 +24,8 @@
 
 #include "tier1/interface.h"
 
-// _013 retires the client static-prop capture/replay protocol in favor of studio submission.
-#define SHADERAPIDX12_SCREENSPACE_INTERFACE_VERSION "ShaderAPIDX12ScreenSpace_013"
+// _014 moves effects to the owned context; the view, prepass and sky brackets remain.
+#define SHADERAPIDX12_SCREENSPACE_INTERFACE_VERSION "ShaderAPIDX12ScreenSpace_014"
 
 // Byte-identical to HLSL cbuffer DX12ScreenSpaceView (b0 space6, native_src/screenspace_view.hlsli).
 struct alignas( 16 ) DX12ScreenSpaceViewConstants	// 272 bytes
@@ -88,19 +88,8 @@ public:
 	// Starts an opaque bracket of an eligible mono main view. Client supplies eye/forward, viewport, contact and
 	// SSR settings; the backend fills the matrices, sample count and depth clear. An invalid camera disables the bracket.
 	virtual void BeginView( const DX12ScreenSpaceViewDesc &view ) = 0;
-	// Copy the current scene depth; if there was no opaque prepass, replay normal geometry into the private copy.
-	virtual void BeginContactDepth( bool hasViewModelDepth ) = 0;
-	virtual void EndContactDepth() = 0;
-	// After the G-buffer pass and motion vectors: trace and add the signed SSR correction to the scene.
-	virtual void DispatchSSR() = 0;
 	// Ends the bracket: contacts off; captures the current main camera/lighting when a volume scope is active.
 	virtual void EndView() = 0;
-	// Once per main camera view, before its first opaque bracket.
-	virtual void BeginVolumetrics( const DX12VolumetricSettings &settings ) = 0;
-	// After the last bracket of that view: adds in-scattering over the completed scene depth, then ends the scope.
-	virtual void DrawVolumetrics() = 0;
-	virtual void DrawBounce() = 0;
-	virtual void DrawViewModelBounce() = 0;
 	// Replays the ordinary main-view opaque draws into scene depth, retaining their VS/LOD/alpha coverage.
 	// Only opaque depth writers are admitted; the backend masks color and removes the PS only when coverage is fixed.
 	virtual void BeginDepthPrepass() = 0;
@@ -109,10 +98,6 @@ public:
 	// End restores their far depth and removes the mask; main scene depth and stencil bit 0x80 stay intact.
 	virtual void BeginSkybox() = 0;
 	virtual void EndSkybox() = 0;
-	// After the viewmodel projection and depth range are set, reuse its opaque prepass or replay it in private.
-	// EndContactDepth makes the result readable; EndViewModelContacts closes the receiver scope.
-	virtual void BeginViewModelContacts( bool reuseMainDepth ) = 0;
-	virtual void EndViewModelContacts() = 0;
 };
 
 #endif // ISHADERAPIDX12SCREENSPACE_H

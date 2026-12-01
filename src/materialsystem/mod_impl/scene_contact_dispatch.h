@@ -1,4 +1,4 @@
-// Build the same Bend waves for the native recorder and the temporary legacy comparison path.
+// Build the Bend wave dispatches from the current receiver's camera and depth cut.
 #pragma once
 
 #include "scene_effects.h"

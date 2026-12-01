@@ -18,20 +18,6 @@ namespace
 constexpr unsigned kVolumetricWarnings = 8;
 }
 
-void CShaderAPIDX12::ReplayBeginVolumetrics( const DX12VolumetricSettings &settings )
-{
-	// Legacy A/B owns its own history; native history lives with the material targets.
-	// A disabled medium must not leave its previous scattering in the history.
-	if ( m_Volumetric.historyValid && ( m_Volumetric.historyFrame + 1 != m_nFrameCounter ||
-		memcmp( m_Volumetric.settings.medium, settings.medium, sizeof( settings.medium ) ) ||
-		memcmp( m_Volumetric.settings.sunMedium, settings.sunMedium, sizeof( settings.sunMedium ) ) ||
-		memcmp( m_Volumetric.settings.beamMedium, settings.beamMedium, sizeof( settings.beamMedium ) ) ||
-		m_Volumetric.settings.control[1] != settings.control[1] ) )
-		m_Volumetric.historyValid = false;
-	BeginVolumeScope( settings, m_Volumetric.historyValid ? &m_Volumetric.historyCamera : nullptr,
-		m_Volumetric.historyFrame );
-}
-
 void CShaderAPIDX12::BeginVolumeScope( const DX12VolumetricSettings &settings,
 	const DX12ScreenSpaceViewConstants *historyCamera, uint64 historyFrame )
 {
@@ -84,16 +70,6 @@ void CShaderAPIDX12::VolumetricBracketEnd( const DX12ScreenSpaceViewConstants *p
 		m_pDevice->Lighting().CaptureVolumetricView();
 }
 
-void CShaderAPIDX12::ReplayDrawVolumetrics()
-{
-	if ( !m_Volumetric.scope )
-		return;
-	FlushBufferedPrimitives();
-	if ( m_Volumetric.cameraValid )
-		DrawLegacyVolumetricPass();
-	EndVolumeScope();
-}
-
 bool CShaderAPIDX12::SnapshotVolume( VolumetricSceneViewDX12 &view ) const
 {
 	if ( !m_Volumetric.scope || !m_Volumetric.cameraValid )
@@ -106,7 +82,7 @@ bool CShaderAPIDX12::RecordVolume( const VolumetricTargetsDX12 &targets,
 	const DX12ScreenSpaceViewConstants &historyCamera, bool historyValid )
 {
 	bool historyResolved = false;
-	DrawVolumetricPass( targets, historyCamera, historyValid, false, historyResolved );
+	DrawVolumetricPass( targets, historyCamera, historyValid, historyResolved );
 	return historyResolved;
 }
 
@@ -123,79 +99,7 @@ void CShaderAPIDX12::ReleaseVolumetricResources()
 {
 	if ( m_Volumetric.scope && m_pDevice )
 		m_pDevice->Lighting().EndVolumetrics();
-	m_Volumetric.scope = false;
-	m_Volumetric.cameraValid = false;
-	m_Volumetric.historyValid = false;
-	m_Volumetric.historyFrame = 0;
-	m_Volumetric.historyIndex = 0;
-	m_Volumetric.historyWidth = m_Volumetric.historyHeight = 0;
-	VolumetricTargetDX12 *const targets[] = { &m_Volumetric.scatter, &m_Volumetric.depth, &m_Volumetric.history[0], &m_Volumetric.history[1] };
-	for ( VolumetricTargetDX12 *pTarget : targets )
-	{
-		if ( pTarget->handle )
-			DeleteTexture( pTarget->handle ); // fence-retains the resource and its views
-		*pTarget = {};
-	}
-}
-
-//-----------------------------------------------------------------------------
-// Purpose: (Re)creates one half-resolution march target at the requested shape as an ordinary single-mip render-target
-//			record; a replaced record is fence-retained by DeleteTexture.
-//-----------------------------------------------------------------------------
-bool CShaderAPIDX12::EnsureVolumetricTarget( VolumetricTargetDX12 &target, int nWidth, int nHeight, ImageFormat format, const char *pszName )
-{
-	TextureRecord *pExisting = target.handle ? FindTexture( target.handle ) : nullptr;
-	if ( pExisting && target.width == nWidth && target.height == nHeight && EnsureTextureResident( *pExisting ) )
-		return true;
-	if ( target.handle )
-		DeleteTexture( target.handle );
-	target = {};
-	const ShaderAPITextureHandle_t hTexture = CreateTexture( nWidth, nHeight, 1, format, 1, 1, TEXTURE_CREATE_RENDERTARGET, pszName, "RenderTargets" );
-	TextureRecord *pRecord = hTexture ? FindTexture( hTexture ) : nullptr;
-	if ( !pRecord || !EnsureTextureResident( *pRecord ) )
-	{
-		if ( hTexture )
-			DeleteTexture( hTexture );
-		return false;
-	}
-	target.handle = hTexture;
-	target.width = nWidth;
-	target.height = nHeight;
-	return true;
-}
-
-void CShaderAPIDX12::DrawLegacyVolumetricPass()
-{
-	const auto &camera = m_Volumetric.camera;
-	const int footprint = m_Volumetric.settings.control[0] <= 8 ? 4 : 2;
-	const int width = ( static_cast<int>( camera.viewport[2] ) + footprint - 1 ) / footprint;
-	const int height = ( static_cast<int>( camera.viewport[3] ) + footprint - 1 ) / footprint;
-	if ( !EnsureVolumetricTarget( m_Volumetric.scatter, width, height, IMAGE_FORMAT_RGBA16161616F,
-			"DX12_VolumetricScatter" ) ||
-		!EnsureVolumetricTarget( m_Volumetric.depth, width, height, IMAGE_FORMAT_R32F, "DX12_VolumetricDepth" ) ||
-		!EnsureVolumetricTarget( m_Volumetric.history[0], width, height, IMAGE_FORMAT_RGBA16161616F,
-			"DX12_VolumetricHistory0" ) ||
-		!EnsureVolumetricTarget( m_Volumetric.history[1], width, height, IMAGE_FORMAT_RGBA16161616F,
-			"DX12_VolumetricHistory1" ) )
-		return;
-	if ( m_Volumetric.historyWidth != width || m_Volumetric.historyHeight != height )
-	{
-		m_Volumetric.historyValid = false;
-		m_Volumetric.historyWidth = width;
-		m_Volumetric.historyHeight = height;
-	}
-	const uint32 read = m_Volumetric.historyIndex, write = read ^ 1u;
-	const VolumetricTargetsDX12 targets{ m_Volumetric.scatter.handle, m_Volumetric.depth.handle,
-		m_Volumetric.history[read].handle, m_Volumetric.history[write].handle };
-	bool historyResolved = false;
-	DrawVolumetricPass( targets, m_Volumetric.historyCamera, m_Volumetric.historyValid, true, historyResolved );
-	if ( historyResolved )
-	{
-		m_Volumetric.historyIndex = write;
-		m_Volumetric.historyValid = true;
-		m_Volumetric.historyFrame = m_nFrameCounter;
-		m_Volumetric.historyCamera = camera;
-	}
+	m_Volumetric = {};
 }
 
 //-----------------------------------------------------------------------------
@@ -204,7 +108,7 @@ void CShaderAPIDX12::DrawLegacyVolumetricPass()
 // All sample the scene depth through the single/MSAA view in space 6 with no DSV bound.
 //-----------------------------------------------------------------------------
 bool CShaderAPIDX12::DrawVolumetricPass( const VolumetricTargetsDX12 &targets,
-	const DX12ScreenSpaceViewConstants &historyCamera, bool historyValid, bool legacy, bool &historyResolved )
+    const DX12ScreenSpaceViewConstants &historyCamera, bool historyValid, bool &historyResolved )
 {
 	static unsigned s_nWarnings = 0;
 	const auto warn = [&]( const char *pszReason )
@@ -282,8 +186,7 @@ bool CShaderAPIDX12::DrawVolumetricPass( const VolumetricTargetsDX12 &targets,
 	const auto transitionRecord = [&]( TextureRecord &record, D3D12_RESOURCE_STATES desired )
 	{
 		D3D12_RESOURCE_STATES &state = record.subresourceStates[0];
-		if ( state == desired || ( !legacy && desired == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE &&
-			( state & desired ) ) )
+		if ( state == desired || ( desired == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE && ( state & desired ) ) )
 			return;
 		D3D12_RESOURCE_BARRIER barrier{};
 		barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -398,9 +301,8 @@ bool CShaderAPIDX12::DrawVolumetricPass( const VolumetricTargetsDX12 &targets,
 		return warn( "upsample pipeline state unavailable" );
 
 	// The next depth writer transitions the authoritative scene state back to DEPTH_WRITE on native playback.
-	const D3D12_RESOURCE_STATES depthBefore = m_pDevice->SceneDepthState();
 	m_pDevice->TransitionSceneDepth( D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE |
-		( legacy ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATE_DEPTH_READ ) );
+	    D3D12_RESOURCE_STATE_DEPTH_READ );
 	m_pDevice->BeginGpuPIXEvent( "Volumetric lighting" );
 	m_pDevice->BeginGpuPIXEvent( "Volumetric march" );
 	transitionRecord( *pScatter, D3D12_RESOURCE_STATE_RENDER_TARGET );
@@ -464,8 +366,6 @@ bool CShaderAPIDX12::DrawVolumetricPass( const VolumetricTargetsDX12 &targets,
 			historyResolved = true;
 		}
 		m_pDevice->EndGpuPIXEvent();
-		if ( legacy && pMotion )
-			transitionRecord( *pMotion, D3D12_RESOURCE_STATE_RENDER_TARGET );
 		if ( historyResolved )
 			transitionRecord( *pHistoryWrite, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
 
@@ -508,8 +408,6 @@ bool CShaderAPIDX12::DrawVolumetricPass( const VolumetricTargetsDX12 &targets,
 	}
 	m_pDevice->EndGpuPIXEvent();
 	m_Pipeline.InvalidateGraphicsBindings();
-	if ( legacy )
-		m_pDevice->TransitionSceneDepth( depthBefore );
 	pScatter->sampledStateValid = pDepth->sampledStateValid = pHistoryRead->sampledStateValid = pHistoryWrite->sampledStateValid = false;
 	if ( pMotion )
 		pMotion->sampledStateValid = false;

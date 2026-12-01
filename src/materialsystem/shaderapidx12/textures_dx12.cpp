@@ -852,9 +852,9 @@ void CShaderAPIDX12::ReleaseTextureDeviceResources()
 	ReleaseMotionResources();
 	ReleaseGBufferResources();
 	ReleaseScreenSpaceResources();
-	ReleaseSSRResources();
+	m_SSR = {};
 	ReleaseVolumetricResources();
-	ReleaseBounce();
+	m_nBounceFrame = ~0ull;
 	for ( int i = 0; i < ARRAYSIZE( m_PreparedTextureSlots ); ++i )
 		m_PreparedTextureSlots[i].valid = false;
 	m_bTextureSetValid = false;
@@ -1289,17 +1289,8 @@ ShaderAPITextureHandle_t CShaderAPIDX12::CreateTextureInternal( int width, int h
 			!( support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE ) )
 			return 0;
 	}
-	const bool bRenderTarget = ( flags & ( TEXTURE_CREATE_RENDERTARGET | TEXTURE_CREATE_DEPTHBUFFER ) ) != 0;
 	const bool bVramFit = m_pDevice->PerformanceTier() == SHADERAPIDX12_ADAPTER_TIER_LOW &&
 		!CommandLine()->CheckParm( "-dx12novramfit" );
-	// The client rebases all accesses to these two private chains by one mip.
-	if ( !explicitRT && bRenderTarget && debugName && ( !V_stricmp( debugName, "_rt_PostFXBloomDownHalf" ) ||
-		!V_stricmp( debugName, "_rt_PostFXBloomUpHalf" ) ) )
-	{
-		width = MAX( 1, width >> 1 );
-		height = MAX( 1, height >> 1 );
-		mipLevels = MAX( 1, mipLevels - 1 );
-	}
 	const bool bTrimMip = depth == 1 && copies <= 1 && mipLevels > 2 &&
 		bVramFit && ShouldTrimTextureTopMip( width, height, flags, nativeFormat, debugName, pTextureGroupName ) &&
 		!CommandLine()->CheckParm( "-dx12vramfullmips" );
@@ -1346,8 +1337,7 @@ ShaderAPITextureHandle_t CShaderAPIDX12::CreateTextureInternal( int width, int h
 	pRecord->initializedSubresources.FillWithValue( 0 );
 	pRecord->gpuAuthoritativeSubresources.SetCount( nSubresources * pRecord->copies );
 	pRecord->gpuAuthoritativeSubresources.FillWithValue( 0 );
-	const bool postScene = !explicitRT && bRenderTarget && debugName && !V_stricmp( debugName, "_rt_PostFXScene" );
-	pRecord->uavCapable = allowUAV || ( postScene && nativeFormat == IMAGE_FORMAT_RGBA16161616F );
+	pRecord->uavCapable = allowUAV;
 	if ( !AllocateNativeTexture( *pRecord ) )
 	{
 		delete pRecord;
@@ -1355,28 +1345,8 @@ ShaderAPITextureHandle_t CShaderAPIDX12::CreateTextureInternal( int width, int h
 	}
 	const ShaderAPITextureHandle_t hTexture = pRecord->id;
 	m_Textures.Insert( hTexture, pRecord );
-	if ( postScene )
-		m_hPostSceneOutput = hTexture;
 	RegisterMapCubemap( *pRecord );
 	return hTexture;
-}
-
-//-----------------------------------------------------------------------------
-// Purpose: Gives a single-copy 2D texture a new mip count with clean staging; native resources are not touched
-//-----------------------------------------------------------------------------
-void CShaderAPIDX12::ResizeTextureStaging( TextureRecord &texture, int nMipLevels )
-{
-	texture.mipLevels = nMipLevels;
-	texture.bytesPerCopy = 0;
-	for ( int nMip = 0; nMip < nMipLevels; ++nMip )
-		texture.bytesPerCopy += MipBytes( MAX( 1, texture.width >> nMip ), MAX( 1, texture.height >> nMip ), 1, texture.format );
-	texture.pixels.SetCount( static_cast<int>( texture.bytesPerCopy ) );
-	texture.dirtySubresources.SetCount( nMipLevels );
-	texture.dirtySubresources.FillWithValue( 0 );
-	texture.initializedSubresources.SetCount( nMipLevels );
-	texture.initializedSubresources.FillWithValue( 0 );
-	texture.gpuAuthoritativeSubresources.SetCount( nMipLevels );
-	texture.gpuAuthoritativeSubresources.FillWithValue( 0 );
 }
 
 //-----------------------------------------------------------------------------

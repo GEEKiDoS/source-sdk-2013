@@ -90,12 +90,8 @@ public:
 	bool PbrOverride() override;
 	bool BeginMaterialTransaction() override;
 	void EndMaterialTransaction() override;
-	void SetProjectedLightTextures( const ShaderAPITextureHandle_t *cookies, const ShaderAPITextureHandle_t *depths, int count ) override;
-	void BeginProjectedLights( const DX12ProjectedLightPacket &packet ) override;
 	void ApplyProjectedLights( const DX12ProjectedLightDesc *lights, uint32 count,
-	    const ShaderAPITextureHandle_t *cookies = nullptr, const ShaderAPITextureHandle_t *depths = nullptr );
-	void ApplyProjectedTextures( const ShaderAPITextureHandle_t *cookies, const ShaderAPITextureHandle_t *depths,
-	    int count );
+	    const ShaderAPITextureHandle_t *cookies, const ShaderAPITextureHandle_t *depths );
 	bool GetSunContactDirection( float out[4] );
 	// Up to `limit` realtime-shadowed local lights of the current view for Bend contact masks, nearest relative to their
 	// radius first: world origin (w 1) and lightId. Returns the count.
@@ -124,7 +120,6 @@ public:
 	void SetShadowCasterSkyClipExemptForDraw( bool exempt );
 	bool PrepareReceiverDraw( bool lightingAbi, CPipelineCacheDX12::BindingInputDX12 &input, bool cheapAuxiliary = false );
 	// Recording owner, before PrepareBindings: the current projected-light descriptor table for a PS that reflects space 5.
-	int GetBounceSpots( DX12ProjectedLightDesc *lights, ShaderAPITextureHandle_t *cookies ) const;
 	bool PreparePbrSpots( CPipelineCacheDX12::BindingInputDX12 &input );
 	bool PresentationBlocked();
 	void FailRecording( const char *error );

@@ -2642,25 +2642,19 @@ bool CShaderAPIDX12::PrepareRayReconstructionView()
 	if ( !w || !h || w > outputWidth || h > outputHeight || m_pDevice->SceneSampleCount() != 1 )
 		return false;
 	const UpscalerFeatureDescDX12 desc{ UpscalerKindDX12::RayReconstruction, outputWidth, outputHeight, w, h, false };
-	if ( m_Upscaler.Feature() == desc && m_RrHitDistance.handle )
+	if ( m_Upscaler.Feature() == desc && m_RrHitDistance )
 		return true;
 	if ( m_Upscaler.Feature().kind != UpscalerKindDX12::None )
 		ReleaseUpscalerFeature();
 	if ( !m_Upscaler.PrepareFeature( desc, m_pDevice->Queue() ) )
 		return false;
-	const bool legacy = CommandLine()->CheckParm( "-legacydx12compute" ) != nullptr;
-	if ( !legacy )
+	m_pRrGuideCompute = LoadComputeShader( "rr_guides_cs51", 0, 0 );
+	if ( !m_pRrGuideCompute )
+		return false;
+	const auto create = [&]( ShaderAPITextureHandle_t &target, ImageFormat format, const char *name )
 	{
-		m_pRrGuideCompute = LoadComputeShader( "rr_guides_cs51", 0, 0 );
-		if ( !m_pRrGuideCompute )
-			return false;
-	}
-	const auto create = [&]( SSRTextureDX12 &target, ImageFormat format, const char *name )
-	{
-		if ( legacy )
-			return EnsureSSRTexture( target, w, h, format, false, name );
-		target.handle = CreateMaterialRenderTarget( w, h, format, 1, 0, true, name, TEXTURE_GROUP_RENDER_TARGET );
-		return target.handle != 0;
+		target = CreateMaterialRenderTarget( w, h, format, 1, 0, true, name, TEXTURE_GROUP_RENDER_TARGET );
+		return target != 0;
 	};
 	return create( m_RrDiffuse, IMAGE_FORMAT_RGBA16161616F, "DLSS-RR linear diffuse albedo" ) &&
 		create( m_RrSpecular, IMAGE_FORMAT_RGBA16161616F, "DLSS-RR specular albedo" ) &&
@@ -2671,11 +2665,12 @@ bool CShaderAPIDX12::PrepareRayReconstructionView()
 void CShaderAPIDX12::ReleaseRayReconstructionGuides()
 {
 	SafeRelease( m_pRrGuideCompute );
-	SSRTextureDX12 *const targets[] = { &m_RrDiffuse, &m_RrSpecular, &m_RrNormalRoughness, &m_RrHitDistance };
-	for ( SSRTextureDX12 *target : targets )
+	ShaderAPITextureHandle_t *const targets[] = { &m_RrDiffuse, &m_RrSpecular, &m_RrNormalRoughness, &m_RrHitDistance };
+	for ( auto *target : targets )
 	{
-		if ( target->handle ) DeleteTexture( target->handle );
-		*target = {};
+		if ( *target )
+			DeleteTexture( *target );
+		*target = 0;
 	}
 }
 
@@ -2716,8 +2711,7 @@ bool CShaderAPIDX12::PackRayReconstructionGuides( RayReconstructionInputsDX12 &i
 		c.rayCenter[i] = x * view[0][i] + y * view[1][i] + view[2][i];
 	}
 
-	const ShaderAPITextureHandle_t targets[] = { m_RrDiffuse.handle, m_RrSpecular.handle,
-		m_RrNormalRoughness.handle, m_RrHitDistance.handle };
+	const ShaderAPITextureHandle_t targets[] = { m_RrDiffuse, m_RrSpecular, m_RrNormalRoughness, m_RrHitDistance };
 	if ( !DispatchRayReconstructionGuides( targets, c.hasTrace != 0, { &c, sizeof( c ) },
 		{ ( c.width + 7 ) / 8, ( c.height + 7 ) / 8, 1 } ) )
 		return false;
@@ -2738,47 +2732,18 @@ bool CShaderAPIDX12::PackRayReconstructionGuides( RayReconstructionInputsDX12 &i
 bool CShaderAPIDX12::DispatchRayReconstructionGuides( const ShaderAPITextureHandle_t ( &targets )[4],
 	bool hasTrace, ConstantBytes constants, GroupCount groups )
 {
-	if ( m_pRrGuideCompute )
-	{
-		const auto scene = ResolveSceneComputeViews();
-		ResolvedComputeViewDX12 srvs[] = { scene.albedo, scene.normal, scene.specular, scene.stencil, scene.depth, {} };
-		ResolvedComputeViewDX12 uavs[ARRAYSIZE( targets )];
-		if ( hasTrace && !ResolveComputeTexture( m_SSR.rawDelta, 0, 1, false, false, srvs[5] ) )
-			return false;
-		for ( int i = 0; i < ARRAYSIZE( targets ); ++i )
-			if ( !ResolveComputeTexture( targets[i], 0, 1, false, true, uavs[i] ) )
-				return false;
-		if ( !ReserveMaterialComputeDispatch( constants.size ) )
-			return false;
-		PrepareComputeRecorder( 1, ARRAYSIZE( srvs ) + ARRAYSIZE( uavs ) );
-		return ExecuteDispatch( m_pRrGuideCompute, { srvs, uavs, ARRAYSIZE( srvs ), ARRAYSIZE( uavs ) },
-			constants, groups );
-	}
-
-	ShaderAPIDX12ComputeDispatch_t dispatch{};
-	dispatch.m_pShaderName = "rr_guides_cs51";
-	dispatch.m_pConstants = constants.data;
-	dispatch.m_nConstantBytes = constants.size;
-	dispatch.m_nGroupsX = groups.x;
-	dispatch.m_nGroupsY = groups.y;
-	dispatch.m_nGroupsZ = groups.z;
-	dispatch.m_Srv[0].m_nKind = SHADERAPIDX12_COMPUTE_RESOURCE_PBR_ALBEDO;
-	dispatch.m_Srv[1].m_nKind = SHADERAPIDX12_COMPUTE_RESOURCE_PBR_NORMALS;
-	dispatch.m_Srv[2].m_nKind = SHADERAPIDX12_COMPUTE_RESOURCE_PBR_SPECULAR;
-	dispatch.m_Srv[3].m_nKind = SHADERAPIDX12_COMPUTE_RESOURCE_SCENE_STENCIL;
-	dispatch.m_Srv[4].m_nKind = SHADERAPIDX12_COMPUTE_RESOURCE_SCENE_DEPTH;
-	if ( hasTrace )
-	{
-		dispatch.m_Srv[5].m_nKind = SHADERAPIDX12_COMPUTE_RESOURCE_TEXTURE;
-		dispatch.m_Srv[5].m_hTexture = m_SSR.rawDelta;
-		dispatch.m_Srv[5].m_nMipCount = 1;
-	}
+	const auto scene = ResolveSceneComputeViews();
+	ResolvedComputeViewDX12 srvs[] = { scene.albedo, scene.normal, scene.specular, scene.stencil, scene.depth, {} };
+	ResolvedComputeViewDX12 uavs[ARRAYSIZE( targets )];
+	if ( hasTrace && !ResolveComputeTexture( m_SSR.rawDelta, 0, 1, false, false, srvs[5] ) )
+		return false;
 	for ( int i = 0; i < ARRAYSIZE( targets ); ++i )
-	{
-		dispatch.m_Uav[i].m_nKind = SHADERAPIDX12_COMPUTE_RESOURCE_TEXTURE;
-		dispatch.m_Uav[i].m_hTexture = targets[i];
-	}
-	return Dispatch( dispatch );
+		if ( !ResolveComputeTexture( targets[i], 0, 1, false, true, uavs[i] ) )
+			return false;
+	if ( !ReserveMaterialComputeDispatch( constants.size ) )
+		return false;
+	PrepareComputeRecorder( 1, ARRAYSIZE( srvs ) + ARRAYSIZE( uavs ) );
+	return ExecuteDispatch( m_pRrGuideCompute, { srvs, uavs, ARRAYSIZE( srvs ), ARRAYSIZE( uavs ) }, constants, groups );
 }
 
 //-----------------------------------------------------------------------------

@@ -219,11 +219,8 @@ void ShadowMapsDX12_OnDeviceReset();
 // request in shaderapidx12 at R_LevelInit entry, right before the receiver-state material refresh.
 void ShadowMapsDX12_CommitPbrOverride();
 
-// Projected-light (flashlight / env_projectedtexture) publication for the PBR shaders, used by CClientShadowMgr::PublishProjectedLights.
-// Available only on the DX12 renderer. The packet is queued like a receiver view, after the dx12/pbr_lights material bound the
-// cookie/depth textures; it stays current until the next packet (an empty packet clears it).
+// Projected lights are published through the native material context.
 bool ShadowMapsDX12_ProjectedLightsAvailable();
-void ShadowMapsDX12_PublishProjectedLights( const DX12ProjectedLightPacket &packet );
 
 // True while the engine-selected high-resolution mode is admitted.
 bool ShadowMapsDX12_Active();
