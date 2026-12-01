@@ -12,7 +12,6 @@
 #include "tier1/utlvector.h"
 
 #include <windows.h>
-#include <shellapi.h>
 
 MaterialSystem_Config_t g_config;
 uint32 g_nDebugVarsSignature = 0;
@@ -24,9 +23,12 @@ IShaderShadow *g_pShaderShadow = nullptr;
 IColorCorrectionSystem *g_pColorCorrectionSystem = nullptr;
 IShaderUtil *g_pShaderUtil = nullptr;
 
-// Bind the tier services needed by this host. The tier1 loader/connection objects own their own
-// CreateInterface and cvar exports; linking them would replace the shim's factory and data forwarder.
+// Bind the tier services without linking tier1's separate factory.
 ICvar *g_pCVar = nullptr;
+extern "C"
+{
+	__declspec( dllexport ) ICvar *cvar = nullptr;
+}
 IFileSystem *g_pFullFileSystem = nullptr;
 IMaterialSystem *g_pMaterialSystem = nullptr;
 IMaterialSystem *materials = nullptr;
@@ -62,7 +64,6 @@ int s_ServiceThread = -1;
 MaterialThreadMode_t s_IdealMode = MATERIAL_SINGLE_THREADED;
 MaterialThreadMode_t s_ActualMode = MATERIAL_SINGLE_THREADED;
 bool s_AllowThreading;
-bool s_CompatibleAPI = true;
 bool s_Initialized;
 bool s_MaterialsReady;
 bool s_TexturesReady;
@@ -284,29 +285,6 @@ bool GammaChanged( const MaterialSystem_Config_t &old, const MaterialSystem_Conf
 	    old.m_bGammaTVEnabled != next.m_bGammaTVEnabled;
 }
 
-void TraceOwnedBoot( const char *message )
-{
-#if defined( DEV_BUILD )
-	Msg( "MaterialSystem owned bring-up: %s\n", message );
-	wchar_t directory[MAX_PATH];
-	const DWORD length = GetEnvironmentVariableW( L"L4D2_ABI_SURFACE_DIR", directory, _countof( directory ) );
-	if ( length && length + _countof( L"/owned_device_init.log" ) <= _countof( directory ) )
-	{
-		wchar_t path[MAX_PATH];
-		if ( swprintf_s( path, L"%ls/owned_device_init.log", directory ) > 0 )
-		{
-			if ( FILE *log = _wfopen( path, L"a" ) )
-			{
-				fprintf( log, "MaterialSystem owned bring-up: %s\n", message );
-				fclose( log );
-			}
-		}
-	}
-#else
-	(void)message;
-#endif
-}
-
 template <typename Interface>
 Interface *GetInterface( CreateInterfaceFn factory, const char *name )
 {
@@ -483,25 +461,6 @@ CreateInterfaceFn ModuleFactory( CSysModule *module )
 		GetProcAddress( reinterpret_cast<HMODULE>( module ), CREATEINTERFACE_PROCNAME ) );
 }
 
-bool OwnedBringUpRequested()
-{
-#if defined( DEV_BUILD )
-	static const bool requested = []
-	{
-		int argc = 0;
-		wchar_t **argv = CommandLineToArgvW( GetCommandLineW(), &argc );
-		bool enabled = false;
-		for ( int i = 1; i < argc; ++i )
-			enabled |= wcscmp( argv[i], L"-ownedmaterialsystem" ) == 0;
-		LocalFree( argv );
-		return enabled;
-	}();
-	return requested;
-#else
-	return false;
-#endif
-}
-
 CMaterialSystem &MaterialSystem()
 {
 	return s_MaterialSystem;
@@ -548,9 +507,8 @@ void *HostFactory( const char *name, int *result )
 
 bool CMaterialSystem::Connect( CreateInterfaceFn factory )
 {
-	if ( !factory || !s_CompatibleAPI )
+	if ( !factory )
 		return false;
-	TraceOwnedBoot( "connecting application systems" );
 	s_AppFactory = factory;
 	s_BackendModule = LoadBackend();
 	s_BackendFactory = ModuleFactory( reinterpret_cast<CSysModule *>( s_BackendModule ) );
@@ -571,6 +529,7 @@ bool CMaterialSystem::Connect( CreateInterfaceFn factory )
 		Disconnect();
 		return false;
 	}
+	cvar = g_pCVar;
 	ConVar_Register();
 	g_pMaterialSystem = materials = this;
 	g_pShaderUtil = &s_ShaderUtil;
@@ -582,7 +541,6 @@ bool CMaterialSystem::Connect( CreateInterfaceFn factory )
 		return false;
 	}
 	g_pShaderDeviceMgr = manager;
-	TraceOwnedBoot( "ShaderDeviceMgr001 connected to owned VShaderUtil001 and filesystem" );
 	return true;
 }
 
@@ -605,7 +563,7 @@ void CMaterialSystem::Disconnect()
 		FreeLibrary( s_BackendModule );
 	s_BackendModule = nullptr;
 	ConVar_Unregister();
-	g_pCVar = nullptr;
+	cvar = g_pCVar = nullptr;
 	g_pFullFileSystem = nullptr;
 	g_pMaterialSystem = materials = nullptr;
 	g_pMaterialSystemHardwareConfig = nullptr;
@@ -634,7 +592,6 @@ InitReturnVal_t CMaterialSystem::Init()
 	s_Initialized = true;
 	if ( !InitMaterialGraph() )
 		return INIT_FAILED;
-	TraceOwnedBoot( "CPU material graph and DX12 device manager initialized; awaiting window mode" );
 	return INIT_OK;
 }
 
@@ -689,15 +646,10 @@ void CMaterialSystem::Shutdown()
 	s_ModeFactory = nullptr;
 }
 
-void CMaterialSystem::SetShaderAPI( const char *shaderAPI )
+void CMaterialSystem::SetShaderAPI( const char * )
 {
 	Assert( !s_Initialized );
-	const char *name = shaderAPI ? V_UnqualifiedFileName( shaderAPI ) : "shaderapidx12";
-	// Some 082 callers derive this name from the D3D9 compatibility enum. It is not a module selection.
-	s_CompatibleAPI = !V_stricmp( name, "shaderapidx12" ) || !V_stricmp( name, "shaderapidx12.dll" ) ||
-	    !V_stricmp( name, "shaderapidx9" ) || !V_stricmp( name, "shaderapidx9.dll" );
-	if ( !s_CompatibleAPI )
-		Warning( "MaterialSystem: unsupported shader API '%s' (owned host requires DX12)\n", shaderAPI );
+	// The launcher selects DX12; some SDK callers still pass the D3D9 compatibility name.
 }
 
 void CMaterialSystem::SetAdapter( int adapter, int flags )
@@ -825,7 +777,7 @@ bool CMaterialSystem::SetMode( void *window, const MaterialSystem_Config_t &conf
 	if ( !factory || !BindBackend( factory ) )
 	{
 		g_config = previous;
-		TraceOwnedBoot( "DX12 SetMode or interface binding failed" );
+		Warning( "MaterialSystem: DX12 SetMode or interface binding failed\n" );
 		return false;
 	}
 	s_ModeFactory = factory;
@@ -836,11 +788,6 @@ bool CMaterialSystem::SetMode( void *window, const MaterialSystem_Config_t &conf
 	if ( !hadDevice && ( s_AdapterFlags & MATERIAL_INIT_ALLOCATE_FULLSCREEN_TEXTURE ) )
 		AllocateFullScreenTexture();
 	RestoreShaderObjects( factory, 0 );
-	int width, height;
-	g_pShaderDevice->GetBackBufferDimensions( width, height );
-	char text[96];
-	V_snprintf( text, sizeof( text ), "native DX12 mode ready: adapter %d, %dx%d", s_Adapter, width, height );
-	TraceOwnedBoot( text );
 	return true;
 }
 
@@ -1052,7 +999,6 @@ void CMaterialSystem::BeginFrame( float frameTime )
 				previous->Release();
 		}
 		s_ActualMode = nextMode;
-		TraceOwnedBoot( queued ? "render mode selected: queued" : "render mode selected: immediate" );
 	}
 	s_InFrame = true;
 	if ( queued )

@@ -24,6 +24,13 @@ USER32.SetForegroundWindow.argtypes = [wintypes.HWND]
 USER32.SetForegroundWindow.restype = wintypes.BOOL
 USER32.keybd_event.argtypes = [ctypes.c_ubyte, ctypes.c_ubyte, wintypes.DWORD, ctypes.c_size_t]
 
+STOCK_DLLS = {
+	'owned': (),
+	'stock': ('materialsystem', 'studiorender'),
+	'stockmat': ('materialsystem',),
+	'stockstudio': ('studiorender',),
+}
+
 
 def key(vk, up=False):
 	USER32.keybd_event(vk, 0, 2 if up else 0, 0)
@@ -56,8 +63,8 @@ def verify(label, stack, mode):
 	game = prepare(label)
 	present = game.out / 'present-qpc.bin'
 	os.environ['SOURCE_DX12_PRESENT_TRACE'] = str(present)
-	os.environ['L4D2_ABI_SURFACE_DIR'] = str(game.out)
-	flags = ['-ownedmaterialsystem'] if stack == 'owned' else ['-stockmaterialsystem', '-stockstudiorender']
+	stock = STOCK_DLLS[stack]
+	flags = [f'-stock{base}' for base in stock]
 	other = None
 	try:
 		launch(game, ['-dx12psotrace', '+mat_queue_mode', str(mode), *flags], fps=60)
@@ -68,9 +75,9 @@ def verify(label, stack, mode):
 		ask(game, 'hideconsole; echo REWRITE_FOCUS_READY', r'(?m)^REWRITE_FOCUS_READY\s*$', 15)
 		binaries = identity(game)
 		names = {os.path.basename(binary['path']).lower() for binary in binaries}
-		suffix = '_mod' if stack == 'owned' else ''
-		selected = {f'{base}{suffix}.dll' for base in ('materialsystem', 'studiorender')}
-		unselected = {f'{base}{"" if suffix else "_mod"}.dll' for base in ('materialsystem', 'studiorender')}
+		bases = ('materialsystem', 'studiorender')
+		selected = {f'{base}{"" if base in stock else "_mod"}.dll' for base in bases}
+		unselected = {f'{base}{"_mod" if base in stock else ""}.dll' for base in bases}
 		if not (selected | {'shaderapidx12.dll'}) <= names or unselected & names:
 			raise RuntimeError(f'unexpected renderer modules: {sorted(names)}')
 
@@ -121,7 +128,7 @@ def verify(label, stack, mode):
 if __name__ == '__main__':
 	parser = argparse.ArgumentParser(description=__doc__)
 	parser.add_argument('label')
-	parser.add_argument('stack', choices=('owned', 'stock'))
+	parser.add_argument('stack', choices=STOCK_DLLS)
 	parser.add_argument('--queue-mode', type=int, choices=(-1, 0, 2), default=2)
 	args = parser.parse_args()
 	verify(args.label, args.stack, args.queue_mode)
