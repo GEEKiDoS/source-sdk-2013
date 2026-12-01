@@ -24,7 +24,7 @@
 #include <bitbuf.h>
 #include "utllinkedlist.h"
 #include "materialsystem/imaterialsystemhardwareconfig.h"
-#include "tier1/callqueue.h"
+#include "queued_render_call.h"
 #include "tier1/memstack.h"
 #ifdef L4D2
 #include "materialsystem/MaterialSystemUtil.h"
@@ -881,8 +881,9 @@ void CRopeManager::DrawRenderCache( bool bShadowDepth, CShadowMapRopeFootprint *
 	Vector vForward = CurrentViewForward();
 	Vector vOrigin = CurrentViewOrigin();
 
-	ICallQueue *pCallQueue;
-	if( r_queued_ropes.GetBool() && (pCallQueue = materials->GetRenderContext()->GetCallQueue()) != NULL )
+	CRefPtr<IMatRenderContext> pRenderContext( r_queued_ropes.GetBool() ? materials->GetRenderContext() : nullptr );
+	ICallQueue *pCallQueue = pRenderContext ? pRenderContext->GetCallQueue() : nullptr;
+	if ( pCallQueue )
 	{
 		//material queue available and desired
 		CRopeManager::RopeRenderData_t *pRenderCache = m_aRenderCache.Base();
@@ -970,11 +971,17 @@ void CRopeManager::DrawRenderCache( bool bShadowDepth, CShadowMapRopeFootprint *
 			}
 		}
 		Assert( ((void *)pVectorWrite == (void *)(((uint8 *)pMemory) + iMemoryNeeded)) && ((void *)pWriteRopeQueuedData == (void *)pVectorDataStart));		
-		// CSmartPtr adds a reference for each functor/argument copy; CRefPtr does not.
+		// Keep the footprint alive until replay releases the frame callback.
 		CSmartPtr<CShadowMapRopeFootprint> replayFootprint( bShadowDepth ? footprint : NULL );
 		if ( replayFootprint.IsValid() )
 			replayFootprint->BeginQueued();
-		pCallQueue->QueueCall( this, &CRopeManager::DrawRenderCache_NonQueued, bShadowDepth, pRenderCachesStart, iRenderCacheCount, vForward, vOrigin, pBuildRopeQueuedDataStart, replayFootprint );
+		const auto draw = [this, bShadowDepth, pRenderCachesStart, iRenderCacheCount, vForward, vOrigin,
+			pBuildRopeQueuedDataStart, replayFootprint]
+		{
+			DrawRenderCache_NonQueued( bShadowDepth, pRenderCachesStart, iRenderCacheCount, vForward, vOrigin,
+				pBuildRopeQueuedDataStart, replayFootprint );
+		};
+		QueueRenderCall( pRenderContext, pCallQueue, draw );
 
 		if ( IsHolidayLightMode() )
 		{

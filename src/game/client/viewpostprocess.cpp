@@ -12,7 +12,7 @@
 #include "materialsystem/imaterialvar.h"
 #include "materialsystem/imaterialsystemhardwareconfig.h"
 #include "materialsystem/materialsystem_config.h"
-#include "tier1/callqueue.h"
+#include "queued_render_call.h"
 #include "colorcorrectionmgr.h"
 #include "view_scene.h"
 #include "c_world.h"
@@ -1002,7 +1002,7 @@ static ITexture *AcquireBoundFrameCopy( IMatRenderContext *pRenderContext, int x
 	// Cache decisions belong to ordered replay too: gpGlobals can already be preparing
 	// the next frame while the render owner executes this frame's motion blur/histogram.
 	if ( ICallQueue *pQueue = pRenderContext->GetCallQueue() )
-		pQueue->QueueCall( CopyBoundFrameForEpoch, x, y, w, h );
+		QueueRenderCall( pRenderContext, pQueue, [=] { CopyBoundFrameForEpoch( x, y, w, h ); } );
 	else
 		CopyBoundFrameForEpoch( x, y, w, h );
 	return pCopy;
@@ -3257,7 +3257,11 @@ void DoEnginePostProcessing( int x, int y, int w, int h, bool bFlashlightIsOn, b
 			PostGradeDX12_t queuedGrade = {};
 			const bool bQueuedFuseGrade = PostProcessDX12_Active() && mat_postprocess_enable.GetBool() &&
 				PostProcessDX12_CanFuseGrade( x, y, w, h, GetBloomAmount() ) && Terror_GetCompactGrade( queuedGrade, h );
-			pCallQueue->QueueCall( DoEnginePostProcessing, x, y, w, h, bFlashlightIsOn, bPostVGui, motion, queuedGrade, bQueuedFuseGrade );
+			const auto draw = [=]
+			{
+				DoEnginePostProcessing( x, y, w, h, bFlashlightIsOn, bPostVGui, motion, queuedGrade, bQueuedFuseGrade );
+			};
+			QueueRenderCall( pRenderContext, pCallQueue, draw );
 			return;
 		}
 	}
@@ -3922,7 +3926,7 @@ static void DrawVelocityMotionBlurDX12( MotionBlurReplayDX12 blur )
 	CMatRenderContextPtr pRenderContext( materials );
 	if ( ICallQueue *pQueue = pRenderContext->GetCallQueue() )
 	{
-		pQueue->QueueCall( DrawVelocityMotionBlurDX12, blur );
+		QueueRenderCall( pRenderContext, pQueue, [blur] { DrawVelocityMotionBlurDX12( blur ); } );
 		return;
 	}
 	// Resolve, copy, tiles and gather must share the current ordered replay frame. A
