@@ -45,12 +45,14 @@ def alt_tab():
 		key(0x12, up=True)
 
 
-def activate_witness(hwnd):
+def activate_window(hwnd):
 	if USER32.SetForegroundWindow(hwnd):
 		return
 	# A background launch has no foreground permission. Borrow the current input queue only for activation.
 	active = USER32.GetWindowThreadProcessId(USER32.GetForegroundWindow(), None)
 	caller = KERNEL32.GetCurrentThreadId()
+	if active == caller:
+		active = USER32.GetWindowThreadProcessId(hwnd, None)
 	if not USER32.AttachThreadInput(caller, active, True):
 		raise ctypes.WinError(ctypes.get_last_error())
 	try:
@@ -93,9 +95,9 @@ def verify(label, stack, mode):
 			other.update()
 			return USER32.GetForegroundWindow() == hwnd
 
-		activate_witness(witness)
+		activate_window(witness)
 		game.r.wait_for(f'foreground witness HWND {witness:#x}', lambda: focused(witness), 5)
-		USER32.SetForegroundWindow(window)
+		activate_window(window)
 		game.r.wait_for(f'foreground game HWND {window:#x}', lambda: focused(window), 5)
 		game.jpeg('before')
 		alt_tab()
