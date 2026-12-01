@@ -103,13 +103,6 @@
 #endif // L4D2
 #include "tier0/memdbgon.h"
 
-static IMatRenderContextDX12 *SceneContactsAndBounceContext( IMatRenderContext *context )
-{
-	static auto *const system = static_cast<IMaterialSystemDX12 *>(
-	    materials->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) );
-	return system ? system->QueryRenderContext( context, MATRENDERCONTEXT_DX12_INTERFACE_VERSION ) : nullptr;
-}
-
 static void testfreezeframe_f( void )
 {
 	view->FreezeFrame( 3.0 );
@@ -1742,7 +1735,7 @@ void CViewRender::DrawViewModels( const CViewSetup &viewRender, bool drawViewmod
 				pViewModelContacts = ScreenSpaceDX12_ViewModelContacts();
 				pViewModelBounce = ScreenSpaceDX12_ViewModelBounce();
 				if ( pViewModelContacts || pViewModelBounce )
-					pNativeScene = SceneContactsAndBounceContext( pRenderContext );
+					pNativeScene = ScreenSpaceDX12_NativeContext( pRenderContext );
 				if ( pViewModelContacts )
 				{
 					PIXEVENT( pRenderContext, "Viewmodel contact depth" );
@@ -7500,7 +7493,7 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 			AngleVectors( angles, &forward );
 			pScreenSpace = ScreenSpaceDX12_BeginView( pEffectContext, origin, forward, bContacts, bSSR );
 			if ( pScreenSpace && ( bContacts || bBounce ) )
-				pNativeScene = SceneContactsAndBounceContext( pEffectContext );
+				pNativeScene = ScreenSpaceDX12_NativeContext( pEffectContext );
 		}
 	}
 	if ( pScreenSpace && bContacts )

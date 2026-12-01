@@ -77,7 +77,7 @@ bool SceneContactsAndBounceAvailable()
 }
 }
 
-void ScreenSpaceDX12_Init( IMaterialSystemHardwareConfig *pHardwareConfig )
+void ScreenSpaceDX12_Init( IMaterialSystem *pMaterialSystem, IMaterialSystemHardwareConfig *pHardwareConfig )
 {
 	const char *shaderDLL = pHardwareConfig ? pHardwareConfig->GetShaderDLLName() : nullptr;
 	s_pScreenSpace = nullptr;
@@ -91,7 +91,7 @@ void ScreenSpaceDX12_Init( IMaterialSystemHardwareConfig *pHardwareConfig )
 	CreateInterfaceFn factory = Sys_GetFactory( "shaderapidx12" );
 	s_pScreenSpace = factory ? static_cast<IShaderAPIDX12ScreenSpace *>( factory( SHADERAPIDX12_SCREENSPACE_INTERFACE_VERSION, nullptr ) ) : nullptr;
 	s_pSceneSystem = static_cast<IMaterialSystemDX12 *>(
-	    materials->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) );
+	    pMaterialSystem->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) );
 	s_bLegacySceneEffects = !s_pSceneSystem && CommandLine()->CheckParm( "-legacydx12compute" ) &&
 	    !CommandLine()->CheckParm( "-stockmaterialsystem" );
 }
@@ -105,6 +105,11 @@ void ScreenSpaceDX12_Shutdown()
 	s_pScreenSpace = nullptr;
 	s_pSceneSystem = nullptr;
 	s_bLegacySceneEffects = false;
+}
+
+IMatRenderContextDX12 *ScreenSpaceDX12_NativeContext( IMatRenderContext *pRenderContext )
+{
+	return s_pSceneSystem ? s_pSceneSystem->QueryRenderContext( pRenderContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION ) : nullptr;
 }
 
 bool ScreenSpaceDX12_Available()
