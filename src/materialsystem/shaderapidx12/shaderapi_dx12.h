@@ -8,6 +8,7 @@
 #define SHADERAPI_DX12_H
 #pragma once
 
+#include "common/studio_draw_dx12.h"
 #include "materialsystem/shaderapidx12/native_cbuffer_dx12.h"
 #include "materialsystem/shaderapidx12/native_engine_cbuffers_dx12.h"
 #include "shaderapi/ishaderapi.h"
@@ -145,11 +146,18 @@ protected:
 // Purpose: The DX12 shader API: IShaderAPI, IDebugTextureInfo and IShaderAPIDX12 on top of the native device
 //-----------------------------------------------------------------------------
 class CShaderAPIDX12 final : public CShaderDynamicDX12, public IShaderAPI, public IDebugTextureInfo,
-	public IShaderAPIDX12, public IShaderAPIDX12Compute, public IShaderAPIDX12ScreenSpace, public IMatSysBackendDX12
+	public IShaderAPIDX12, public IShaderAPIDX12Compute, public IShaderAPIDX12ScreenSpace, public IStudioDrawDX12,
+	public IMatSysBackendDX12
 {
 public:
 	CShaderAPIDX12();
 	~CShaderAPIDX12();
+	bool SubmitCaster( const CStudioCasterStrip &strip, const matrix3x4_t *pSlotMatrices, int count ) override;
+	bool SubmitPropRange( const CStudioPropRange &range, const CStudioPropInstance *pInstances, int count ) override;
+	void FlushCasterBatch() override;
+	void ClearStudioCasters() override;
+	void RegisterPropLod( IMesh *pMesh, int firstIndex, int indexCount, bool alphaTested ) override;
+	void RetirePropLods( IMesh *pMesh ) override;
 	void ProcessPendingTextureDeletes();
 	ShaderAPITextureHandle_t CreateMaterialRenderTarget( int width, int height, ImageFormat format, int mipLevels,
 		int flags, bool allowUAV, const char *name, const char *group ) override;
@@ -441,8 +449,6 @@ public:
 		return m_Pipeline.ReserveTextureUpload( bytes, fence, resource, offset, mapped );
 	}
 	void ShutdownDeviceResources();
-	// Drops every prop prepass capture; called before a mesh, the snapshot table or the device goes away.
-	void InvalidatePropPrepass();
 	// Development-only shader_precache: any thread queues; the recording owner validates in BeginFrame.
 	void QueueShaderPrecacheRequest( const char *pszName, int nStaticIndex, int nDynamicIndex );
 	void ProcessShaderPrecacheRequests();
@@ -541,8 +547,6 @@ public:
 	friend bool PrepareRenderTargetsDX12( CShaderAPIDX12 &, RenderTargetBindingDX12 &, bool );
 	friend class CLightingDX12;
 	friend class CHighresLightmapsDX12;
-	// DestroyStaticMesh, any thread: every retained shadow caster list names meshes that may be gone.
-	void DropRetainedCasters();
 
 	struct TextureRecord
 	{
@@ -737,14 +741,10 @@ public:
 		uint64_t hardwareFlushes = 0, forcedSyncs = 0, occlusionFlushes = 0;
 		// Draws that ran out of shader-visible sampler tables and submitted + waited for the GPU to recycle them.
 		uint64_t samplerStalls = 0;
-		// Prop prepass replay: draws replayed, capture brackets closed, listed slots that had no capture, and verify
-		// differences by kind (geometry, shader state, model matrix, vertex block).
-		uint64_t prepassPropReplays = 0, prepassPropCaptures = 0, prepassPropMisses = 0, prepassPropMismatches[4]{};
+		uint64_t nativePropPassDraws = 0;
 		// Replayed draws that used a generated level of detail, and their triangles in full and as drawn.
 		uint64_t prepassPropLodDraws = 0, prepassPropLodTriangles[2]{};
-		// Replayed draws that continued the previous draw's resolved state (r_dx12_prop_replay_fast), and with value 2
-		// the draws whose continued bindings differed from what DrawBuffers resolved.
-		uint64_t replayRunDraws = 0, replayRunMismatches = 0;
+		uint64_t replayRunDraws = 0; // draws that continued the current pass's resolved state
 		// Replayed prepass draws that drew several props of one mesh and material at once, and the props they drew.
 		uint64_t prepassPropInstancedDraws = 0, prepassPropInstances = 0;
 	} m_DrawStats;
@@ -788,10 +788,8 @@ private:
 	};
 	bool EmitDraw( const VertexBindingDX12 ( &bindings )[16], const DrawEmitDX12 &emit );
 	void AssignNativeBlocks( ShaderRecordDX12 *vsRecord, ShaderRecordDX12 *psRecord, bool geometryStage, bool motionActive, uint32_t drawClipMask, bool bRasterFog, bool depthPrepass );
-	// Prop replay fast path (r_dx12_prop_replay_fast). Replay draws one pass of one material for many props back to
-	// back: between two of them only the prop's own constants, lighting origin and geometry change. While the replay
-	// loop is `recording`, DrawBuffers leaves here what it resolved for a draw; ReplayRunDraw then issues the next prop
-	// of the same state from it, redoing only the per-prop steps. Anything else that draws ends the run.
+	// A compatible run continues the state resolved by the first draw of one native material pass.
+	// ReplayRunDraw repeats only the steps that depend on per-instance constants and geometry.
 	struct ReplayRunDX12
 	{
 		bool recording = false, valid = false;
@@ -807,36 +805,30 @@ private:
 		ShaderAPITextureHandle_t cubeOriginal = 0, cubeHandles[3]{};
 		DrawEmitDX12 emit;
 		SunReceiverDrawDX12 sunDraw;
-		// Value 2: the continued bindings of the draw DrawBuffers is about to resolve again, for comparison.
-		bool verifyPending = false;
-		uint64_t verifyDigest[8]{};
 	} m_ReplayRun;
-	bool ReplayRunDraw( const VertexBindingDX12 ( &bindings )[16], CIndexBufferDX12 *indices, int firstIndex, int indexCount, uint64 meshToken, const CMeshDX12 *mesh, bool emit );
+	bool ReplayRunDraw( const VertexBindingDX12 ( &bindings )[16], CIndexBufferDX12 *indices,
+		int firstIndex, int indexCount, uint64 meshToken, const CMeshDX12 *mesh );
 
-	// Opaque rigid depthwrite casters deferred between Begin/EndShadowCasterBatch (recording owner only). Eligible
-	// draws are not recorded; FlushShadowCasterBatch emits one instanced draw per (mesh, range, snapshot, VS dynamic
-	// index) group by re-entering DrawBuffers with the group's mesh arguments and the m_CasterEmit override.
-	struct CasterGroupDX12
+	// Recording-owner copies of native submissions and eligible public depth draws.
+	struct CasterDrawDX12
 	{
-		uint64 meshToken;                     // key: IMesh identity (DrawMesh passes the CMeshDX12 pointer)
-		int firstIndex, indexCount;           // key: index range
-		StateSnapshot_t snapshot;             // key: DepthWrite snapshot id (material/pass state)
-		int vsDynamicIndex;                   // key: COMPRESSED_VERTS + 2*SKINNING (0..3)
-		const CMeshDX12 *mesh;                // emit arguments (identical to the captured DrawMesh call)
+		uint64 meshToken;
+		const CMeshDX12 *mesh;
 		CVertexBufferDX12 *vertices;
 		CIndexBufferDX12 *indices;
-		uint32_t byteOffset, firstVertex, vertexCount;
+		uint32 byteOffset, firstVertex, vertexCount;
 		VertexFormat_t format;
-		uint32_t first;                       // staging offset assigned at flush (rows: rigid; palettes: skinned)
-		uint16_t head, tail, count;           // singly linked instance list (indices into rows[]/palette[]/next[])
-		bool skyClipExempt;                   // key: per-draw playable-region exemption
-		// key: alpha-tested retained strip (template >= 0): its base texture and alpha reference; the emission binds
-		// them with the template's pixel index and block (ApplyRetainedAlphaState).
-		int alphaTemplate;
-		ShaderAPITextureHandle_t alphaTexture;
-		float alphaRef;
+		int firstIndex, indexCount;
+		StateSnapshot_t snapshot;
+		int vsDynamicIndex;
+		CStudioCasterStrip studio;
 	};
-	struct CasterAlphaDX12 { int alphaTemplate = -1; ShaderAPITextureHandle_t texture = INVALID_SHADERAPI_TEXTURE_HANDLE; float alphaRef = 0.f; };
+	struct CasterGroupDX12 : CasterDrawDX12
+	{
+		uint32 first;            // staging offset assigned at emission
+		uint16 head, tail, count; // linked instance rows in arrival order
+		bool skyClipExempt;
+	};
 	static constexpr uint32_t kCasterGroups = 512, kCasterGroupSlots = 1024 /* 2x groups, open addressing */, kCasterInstances = 4096;
 	// Skinned casters carry the whole cModel palette (DX12VSBones.cModel[53]); depthwrite_instanced_vs51 SKINNING
 	// indexes it with the same stride.
@@ -847,7 +839,7 @@ private:
 		uint32_t groupCount = 0, instanceCount = 0;
 		StateSnapshot_t lastSnapshot = -1;    // DrawBuffers eligibility memo of the snapshot test
 		bool lastSnapshotEligible = false;
-		ShaderRecordDX12 *instancedVS[4] = {}; // depthwrite_instanced_vs51 dynamic index 0..3, resolved at BeginShadowCasterBatch
+		ShaderRecordDX12 *instancedVS[3][4] = {}; // tree sway mode × (COMPRESSED_VERTS + 2*SKINNING)
 		CasterGroupDX12 groups[kCasterGroups];
 		uint16_t slots[kCasterGroupSlots];    // group index + 1, 0 = empty
 		float rows[kCasterInstances][12];     // rigid: cModel[0] rows, arrival order
@@ -864,11 +856,13 @@ private:
 		bool active = false;
 		UINT instances = 1;
 		D3D12_GPU_VIRTUAL_ADDRESS transforms = 0;
+		ShaderRecordDX12 *vertexShader = nullptr;
 		// What the last DrawBuffers of this emission resolved (set when it drew): the next group of the same run
 		// (CasterRunKeyLess) reuses it and its bindings with its own geometry and transforms (ContinueCasterRun).
 		bool runReady = false;
 		DrawEmitDX12 run;
 	} m_CasterEmit;
+	NativeCBufferSlotDX12 m_CasterVSBlock, m_CasterPSBlock;
 	static bool CasterRunKeyLess( const CasterGroupDX12 &a, const CasterGroupDX12 &b );
 	bool ContinueCasterRun( const VertexBindingDX12 ( &streams )[16], const CasterGroupDX12 &group );
 	// Prop replay, depth prepass (r_dx12_prop_replay_instanced): the draw in progress covers `instances` props; their
@@ -878,27 +872,20 @@ private:
 		UINT instances = 0;
 		D3D12_GPU_VIRTUAL_ADDRESS transforms = 0;
 	} m_PropInstances;
-	bool BeginShadowCasterBatch();            // resolves instancedVS[0..1]; false when either is missing
+	bool BeginShadowCasterBatch();
 	void CaptureShadowCaster( uint64 meshToken, const CMeshDX12 *mesh, const VertexBindingDX12 &stream0, CIndexBufferDX12 *indices, int firstIndex, int indexCount );
-	// Links one instance (cModel rows; rowFloats is 12 when rigid, bones*12 when skinned) onto its batch group.
-	void AddShadowCasterInstance( uint64 meshToken, const CMeshDX12 *mesh, const VertexBindingDX12 &stream0, CIndexBufferDX12 *indices,
-		int firstIndex, int indexCount, StateSnapshot_t snapshot, int vsDynamicIndex, const float *rows, int rowFloats,
-		const CasterAlphaDX12 &alpha = CasterAlphaDX12() );
+	void AddShadowCasterInstance( const CasterDrawDX12 &draw, const float *rows, int rowFloats );
+	void RecordTaggedCasterDraw( const CasterDrawDX12 &draw, const float *rows, int rowFloats );
+	void InitializeCasterStorage();
+	void ClearCasterBatch();
+	void ClearTaggedCasters();
 	void FlushShadowCasterBatch( bool close ); // emits every group; close=false keeps the scope open (capacity overflow)
 	// Shadow caster reuse within a frame (IShaderAPIDX12Lighting::BeginShadowCasterCapture): the batched draws of the
 	// caster between Begin and End are recorded under its key; Replay adds them to the open batch of another chart.
 	// Keys of an earlier frame are dropped when the first capture of a new frame begins.
-	struct TaggedCasterDrawDX12
+	struct TaggedCasterDrawDX12 : CasterDrawDX12
 	{
-		uint64 meshToken;
-		const CMeshDX12 *mesh;
-		VertexBindingDX12 stream0;
-		CIndexBufferDX12 *indices;
-		int firstIndex, indexCount;
-		StateSnapshot_t snapshot;
-		int vsDynamicIndex;
 		uint32 rowFirst, rowFloats;
-		uint32 retainedList;                  // nonzero: a retained caster (mesh unused); rows hold its pose-to-world
 	};
 	struct TaggedCasterDX12 { uint32 first = 0, count = 0; bool complete = true; };
 	struct TaggedCasterStateDX12
@@ -914,59 +901,6 @@ private:
 	void BeginTaggedCaster( uint64 key, int frame );
 	bool EndTaggedCaster();                   // true when every shadow draw of the caster went into the batch
 	void ReplayTaggedCaster( uint64 key );
-	// Retained shadow casters (retained_casters_dx12.cpp; IShaderAPIDX12Lighting::RegisterRetainedCaster).
-	struct RetainedCasterDrawDX12
-	{
-		CMeshDX12 *mesh;
-		uint64 meshToken;
-		int firstIndex, indexCount;
-		uint32 boneFirst, boneCount, flags;
-		float alphaRef;
-		int texture;                          // index into the list's textures, -1 when opaque
-	};
-	struct RetainedCasterListDX12
-	{
-		CUtlVector<RetainedCasterDrawDX12> draws;
-		CUtlVector<int16> bones;
-		CUtlVector<CUtlString> textureNames;
-		CUtlVector<ShaderAPITextureHandle_t> textures;
-		CUtlVector<int> textureScans;         // m_Textures.Count() at a lookup that found nothing (-1: none yet)
-		uint32 boneCount = 0;
-	};
-	// What the material system set for a __DepthWrite<alphaTest><noCull> draw, learned from engine draws.
-	struct DepthWriteTemplateDX12
-	{
-		StateSnapshot_t snapshot = -1;
-		int pixelIndex = 0;
-		CUtlVector<unsigned char> psBlock;    // material pixel block (b1): alpha threshold and depth parameters
-		const dx12native::NativeCBufferLegacyMapDX12 *legacyMap = nullptr;
-		uint64_t layoutHash = 0;
-		int alphaOffset = -1, alphaBytes = 0; // the alpha threshold (c0.x) bytes in psBlock
-	};
-	struct RetainedCastersDX12
-	{
-		CUtlHashtable<uint32, RetainedCasterListDX12 *> lists;
-		uint32 generation = 1;                // the lists' generation (recording owner)
-		std::atomic<uint32> published{ 1 };   // advanced by DestroyStaticMesh
-		std::atomic<uint32> templateBits{ 0 };
-		DepthWriteTemplateDX12 templates[4];
-		struct { IMaterial *material; int variant; } known[16] = {}; // depth-write materials seen (variant -1: tree sway)
-		int knownCount = 0;
-		CUtlVector<float> palette;            // scratch palette of one strip
-		CUtlVector<unsigned char> alphaBlock; // scratch pixel block of one alpha-tested group
-		IMaterial *lastRejected = nullptr;    // the last other material LearnDepthWriteTemplate checked by name
-		uint64_t drawn = 0, triangles = 0, misses = 0; // -dx12stats
-	} m_Retained;
-	void SyncRetainedGeneration();            // drops the lists once DropRetainedCasters advanced the generation
-	ShaderAPITextureHandle_t RetainedTexture( RetainedCasterListDX12 &list, int index );
-	void RegisterRetainedCaster( uint32 id, uint32 generation, uint32 boneCount, const CUtlVector<DX12RetainedCasterDraw> &draws,
-		const CUtlVector<int16> &bones, const std::vector<std::string> &textures );
-	// Adds the caster's strips to the open batch; inside a tagged capture also records it for ReplayTaggedCaster.
-	void DrawRetainedCaster( uint32 id, const float *poseToWorld, uint32 boneCount );
-	uint32 RetainedCasterGeneration() const { return m_Retained.published.load( std::memory_order_acquire ); }
-	uint32 RetainedCasterTemplates() const { return m_Retained.templateBits.load( std::memory_order_acquire ); }
-	void LearnDepthWriteTemplate();           // DrawBuffers, shadow pass: the bound material is one of __DepthWrite00..11
-	bool ApplyRetainedAlphaState( const CasterGroupDX12 &group );
 	void SetMotionPass( int nMode );
 	bool EnsureMotionShaders();
 	bool EnsureMotionResources( int nMode );
@@ -1074,10 +1008,6 @@ private:
 	void EndSkybox() override;
 	void BeginViewModelContacts( bool reuseMainDepth ) override;
 	void EndViewModelContacts() override;
-	void PrepassPropCapture( uint32 slot, uint32 epoch, bool begin, bool verify ) override;
-	void PrepassPropReplay( const DX12PropReplaySlot *slots, uint32 count ) override;
-	const volatile uint32 *PrepassPropStatus() override;
-	void PrepassPropFlush() override;
 
 	// ---- Screen-space view + contact depth (screenspace_dx12.cpp), recording owner ----
 	void ReplayScreenSpaceBeginView( const DX12ScreenSpaceViewDesc &view );
@@ -1141,8 +1071,8 @@ private:
 	void EnqueueScreenSpacePacket( ScreenSpacePacketDX12 *pPacket );
 	void ExecuteScreenSpacePacket( ScreenSpacePacketDX12 *pPacket );
 	void PurgeScreenSpacePackets();
-	// Generated levels of detail for replayed props (prop_lod_dx12.cpp, r_dx12_prop_autolod). A level is a shorter
-	// index list over the same vertices; error is the simplifier's geometric error in model units. Recording owner.
+	// Generated levels of detail share the original vertex stream. Error is measured in model units.
+	// Registration, publication and retirement belong to the recording owner.
 	struct PropLodDX12
 	{
 		std::unique_ptr<CIndexBufferDX12> indices; // every level, back to back
@@ -1153,85 +1083,11 @@ private:
 	struct PropLodJobDX12;
 	struct PropLodsDX12;
 	std::shared_ptr<PropLodsDX12> m_PropLods;
-	PropLodDX12 *FindPropLod( const VertexBindingDX12 &vertices, const CIndexBufferDX12 &indices, int firstIndex, int indexCount, bool alphaTested );
+	const PropLodDX12 *FindPropLod( const CMeshDX12 &mesh, int firstIndex, int indexCount, bool alphaTested ) const;
 	void PublishPropLods();
-	void ClearPropLods();
-	// Depth-prepass replay of static props (prop_prepass_dx12.cpp). A capture stores what the engine and the PBR model
-	// shader set for one prepass draw; replay restores it and calls DrawBuffers, skipping the engine, studiorender, the
-	// material system and the shader's dynamic state. Recording owner only, except the status words.
-	struct PropPrepassDrawDX12
-	{
-		VertexBindingDX12 streams[2];
-		CIndexBufferDX12 *indices = nullptr;
-		const CMeshDX12 *mesh = nullptr;
-		uint64 meshToken = 0;
-		IMaterial *material = nullptr;
-		int firstIndex = 0, indexCount = 0, vertexIndex = 0, pixelIndex = 0;
-		MaterialPrimitiveType_t primitive = MATERIAL_TRIANGLES;
-		StateSnapshot_t snapshot = static_cast<StateSnapshot_t>( -1 );
-		bool relight = false; // AdditiveRelightSnapshot: adds light to what an earlier draw of the same mesh drew
-		PropLodDX12 *lod = nullptr; // generated levels of this draw's geometry, when it may use them
-		MaterialCullMode_t cull = MATERIAL_CULLMODE_CCW;
-		unsigned unusedFields = 0;
-		bool unusedCoordinates[VERTEX_MAX_TEXTURE_COORDINATES]{};
-		ShaderAPITextureHandle_t textures[16]{};
-		VMatrix model;
-		// PBRMaterialVS (b2) and PBRMaterialPS (b1) as written for this draw; offsets into the slot's byte store.
-		struct Block
-		{
-			const dx12native::NativeCBufferLegacyMapDX12 *legacyMap = nullptr;
-			uint64 layoutHash = 0;
-			uint32 offset = 0, size = 0;
-		} blocks[2];
-		// Tree sway reads time (x) and wind (y, z) from vertex register 217; captured values equal to the frame's
-		// rendering parameters are replaced with the current ones.
-		int swayOffset = -1;
-		bool swayTime = false, swayWind = false;
-		// Colour pass only. The pixel block's eye position (register 56) and model light rows are refreshed per frame.
-		// A captured prop has neither engine lights nor an engine ambient cube, so replay clears both engine members.
-		Vector lightingOrigin{ 0.f, 0.f, 0.f };
-		int eyeOffset = -1, rowLimit = 0;
-		uint32 rowsOffset = 0, rowsMask = 0;
-		bool rows = false;
-		// Hash of what an instanced draw shares between its props of the vertex block (CapturePropPrepassDraw).
-		uint64 vertexBlockKey = 0;
-	};
-	struct PropPrepassSlotDX12
-	{
-		uint32 epoch = 0;
-		uint64 stamp = 0;
-		bool ready = false, ineligible = false;
-		// Why the slot cannot be replayed (first cause seen): 0 it can, 1 not the PBR model shader, 2 material proxy,
-		// 3 skinned, morphed or deformed, 4 mesh or vertex streams, 5 engine lights on the prop, 6 eye row,
-		// 7 engine ambient cube (a prop without baked lighting: its ambient follows lightstyles and dynamic lights).
-		uint8 reason = 0;
-		std::vector<PropPrepassDrawDX12> draws;
-		std::vector<unsigned char> bytes;
-		std::shared_ptr<DrawModelRowsDX12> stagedRows; // replay scratch: this frame's light rows for the prop
-	};
-	struct PropPrepassDX12
-	{
-		std::vector<std::unique_ptr<PropPrepassSlotDX12>> slots;
-		// Replay scratch: the listed slots with the pixels one model unit covers at each (0: draw in full), and their
-		// draws with the generated level chosen for each (-1: the captured index range).
-		std::vector<std::pair<PropPrepassSlotDX12 *, float>> order;
-		struct Item { PropPrepassSlotDX12 *slot; const PropPrepassDrawDX12 *draw; int level; };
-		std::vector<Item> items;
-		std::vector<float> instanceRows; // replay scratch: model rows of the props of an instanced draw
-		std::unique_ptr<std::atomic<uint32>[]> status;
-		// Open capture bracket: draws go to `pending`, which replaces or is compared with slots[captureSlot] at the end.
-		PropPrepassSlotDX12 pending;
-		uint32 captureSlot = 0;
-		bool capturing = false, verifying = false, captureColour = false;
-		uint32 live = 0; // slots holding a capture or an ineligible mark
-		uint32 reasons[8]{}; // stored slots by PropPrepassSlotDX12::reason
-	} m_PropPrepass;
-	uint64 PropPrepassStamp() const;
-	void CapturePropPrepassDraw( const VertexBindingDX12 ( &streams )[16], CIndexBufferDX12 *indices, size_t indexOffset, MaterialPrimitiveType_t primitive, int firstIndex, int indexCount, bool meshStreams, uint64 meshToken, const CMeshDX12 *mesh );
-	void ReplayPropPrepassCapture( uint32 slot, uint32 epoch, bool begin, bool verify );
-	void ReplayPropPrepass( const DX12PropReplaySlot *slots, uint32 count );
-	bool ReplayPropPrepassInstanced( const PropPrepassDX12::Item *items, size_t count );
-	void ReplayPropPrepassDraw( PropPrepassSlotDX12 &slot, const PropPrepassDrawDX12 &draw, int level, bool sameState, bool verifyRun );
+	struct PropRangeDrawDX12;
+	PropRangeDrawDX12 *m_pPropRangeDraw = nullptr; // borrowed for one immediate material execution
+	bool RenderPropPass( CMeshDX12 &mesh );
 	// Private contact depth (section 3): typeless R24G8 copy of the scene depth at the bracket's scene shape.
 	struct ContactDepthDX12
 	{

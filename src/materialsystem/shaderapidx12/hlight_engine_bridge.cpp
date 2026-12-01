@@ -50,12 +50,6 @@ constexpr uintptr_t kScratch[4] = { 0x598280, 0x5D8280, 0x618280, 0x658280 };
 constexpr uint32 kMaxLuxels = 16384;
 constexpr uint32 kNativeBump = 8, kNativeDisplacement = 0x800;
 constexpr uint16 kEnd = 0xffff;
-// Both static StudioDrawModelArray and ordinary studio mesh drawing enter
-// the same depth-override skin setup. Only this IsTranslucent call has the
-// early return that precedes DepthWrite's original alpha-test setup.
-constexpr uintptr_t kStudioDepthAdmission = 0x4353, kStudioDepthAdmissionReturn = 0x4368;
-std::atomic<uintptr_t> g_StudioDepthAdmissionReturn{0};
-bool g_StudioCutoutsAttempted = false;
 
 struct Hook
 {
@@ -85,8 +79,7 @@ bool DecalSortLess(const DecalSortKey *a, const DecalSortKey *b)
     return a->materialPage != b->materialPage ? a->materialPage < b->materialPage : a->lightmapPage < b->lightmapPage;
 }
 bool QueuedCallArenaInitHook(QueuedCallArena *, uint32, uint32, uint32, uint32);
-enum { kDecalSortHook = 10, kQueuedCallArenaInitHook, kStudioCutoutMaterialHook, kStudioCutoutQueuedMaterialHook };
-template<int Index> bool StudioDepthIsTranslucentHook(IMaterial *);
+enum { kDecalSortHook = 10, kQueuedCallArenaInitHook };
 Hook g_Hooks[] = {
     {0x101850, "405355565741544155415641574881ec98010000488b0de5626a00bb07000000", reinterpret_cast<void *>(&FaceLoadHook)},
     {0xD9030, "4883ec28488d0db5422b00ff15cff92700488d0dc8422b00ff1532f82700660f", reinterpret_cast<void *>(&LevelInitHook)},
@@ -100,25 +93,8 @@ Hook g_Hooks[] = {
     {0x2CC70, "48895c240848896c24104889742418574883ec2033ed8bc248396970498bd941", reinterpret_cast<void *>(&QueuedMeshLockHook), true},
     {0x1156D0, "448b41084183f8ff74178b420883f8ff740f4c8b094c3b0a750d443bc00f9cc0", reinterpret_cast<void *>(&DecalSortLess)},
     {0x772D0, "48895c24084889742410574883ec508b842480000000418bf183c00389512083", reinterpret_cast<void *>(&QueuedCallArenaInitHook), true},
-    // CMaterial and CMaterial_QueueFriendly. CMaterialSubRect tail-jumps to
-    // its backing material's entry, preserving this same caller return PC.
-    {0x83E0, "40534883ec20488b01488bd9ff90f0010000807b2a057638488b4b504885c974", reinterpret_cast<void *>(&StudioDepthIsTranslucentHook<kStudioCutoutMaterialHook>), true},
-    {0xAEA0, "40534883ec20488b01ba00000040488bd9ff90f000000084c0741b488b4b08f3", reinterpret_cast<void *>(&StudioDepthIsTranslucentHook<kStudioCutoutQueuedMaterialHook>), true}
 };
-constexpr int kFirstStudioCutoutHook = kStudioCutoutMaterialHook;
 Hook &g_QueuedCallArenaInit = g_Hooks[kQueuedCallArenaInitHook];
-
-template<int Index> bool StudioDepthIsTranslucentHook(IMaterial *material)
-{
-    auto original = reinterpret_cast<bool (*)(IMaterial *)>(g_Hooks[Index].original);
-    // Skin setup executes on the hardware material context during queued
-    // replay or an immediate draw. The pass stack follows that command stream
-    // even when a queue drain moves replay temporarily to the main thread.
-    if (reinterpret_cast<uintptr_t>(_ReturnAddress()) != g_StudioDepthAdmissionReturn.load(std::memory_order_relaxed) ||
-        !g_pShaderDeviceDX12 || !g_pShaderDeviceDX12->Lighting().ShadowPassActive())
-        return original(material);
-    return original(material) && !material->IsAlphaTested();
-}
 
 template<class T> T Load(uintptr_t address)
 {
@@ -1182,7 +1158,7 @@ void LevelInitHook()
 {
     if (!g.supported.load(std::memory_order_acquire)) return reinterpret_cast<decltype(&LevelInitHook)>(g_Hooks[1].original)();
     const bool transaction = BeginTransaction();
-    if (transaction && !g.dataPoolsReported)
+    if (g.materialModule && transaction && !g.dataPoolsReported)
     {
         const char *failure = SizeRenderDataPools();
         if (failure)
@@ -1191,7 +1167,7 @@ void LevelInitHook()
             Msg("ShaderAPIDX12: frame render-data pools: 256 MiB x 2, committed on demand\n");
         g.dataPoolsReported = true;
     }
-    if (!g.builtinArenaReported && ThreadInMainThread())
+    if (g.materialModule && !g.builtinArenaReported && ThreadInMainThread())
     {
         g.builtinArenaReported = true;
         // Console logging is not yet active at the first startup SetMode.
@@ -1357,7 +1333,6 @@ void RestoreCallback(int)
 }
 bool RemoveHooks()
 {
-    g_StudioDepthAdmissionReturn.store(0, std::memory_order_relaxed);
     bool queued = true;
     for (const auto &hook : g_Hooks)
         if (hook.created) queued = (MH_QueueDisableHook(reinterpret_cast<void *>(HookTarget(hook))) == MH_OK) && queued;
@@ -1377,31 +1352,39 @@ bool RemoveHooks()
 
 namespace HlightEngineBridge
 {
-static bool InstallHooks()
+static bool InstallHooks(HMODULE stockMaterial)
 {
-    const HMODULE engine = GetModuleHandleW(L"engine.dll"), material = GetModuleHandleW(L"materialsystem.dll");
-    if (!engine || !material)
-    { V_strncpy(g.compatibility, "High-resolution lightmaps: installed engine/material system unavailable", sizeof(g.compatibility)); return false; }
-    if (!ModuleHash(engine, "adba182f610ae3ccac3e42430e23c3eefc3f5f3b6b36d1b7b09225ec6016c5a6") ||
-        !ModuleHash(material, "dd8059fa55f22e8088a6b9ec33adc7425ea857f916b3264b8055159a4bc8d4f2"))
-    { V_strncpy(g.compatibility, "High-resolution lightmaps: unsupported engine/material-system build", sizeof(g.compatibility)); return false; }
-    g.engine = reinterpret_cast<uintptr_t>(engine); g.materialModule = reinterpret_cast<uintptr_t>(material);
-    for (const Hook *hook = g_Hooks; hook != g_Hooks + kFirstStudioCutoutHook; ++hook)
-        if (hook != &g_QueuedCallArenaInit && !EntryMatches(HookTarget(*hook), hook->bytes))
+    const HMODULE engine = GetModuleHandleW(L"engine.dll");
+    if (!engine || !ModuleHash(engine, "adba182f610ae3ccac3e42430e23c3eefc3f5f3b6b36d1b7b09225ec6016c5a6"))
+    { V_strncpy(g.compatibility, "High-resolution lightmaps: unsupported engine build", sizeof(g.compatibility)); return false; }
+    g.engine = reinterpret_cast<uintptr_t>(engine);
+    for (const auto &hook : g_Hooks)
+        if (!hook.material && !EntryMatches(HookTarget(hook), hook.bytes))
         { V_strncpy(g.compatibility, "High-resolution lightmaps: native entry signature differs from the supported profile", sizeof(g.compatibility)); return false; }
-    if (!EntryMatches(g.materialModule + kNativeQueueReplay, "405356415641574883ec38488b0586fe0c004c8db17803000033db48897c2468"))
-    { V_strncpy(g.compatibility, "High-resolution lightmaps: native queue replay signature differs from the supported profile", sizeof(g.compatibility)); return false; }
-    const bool canHookQueueArena = EntryMatches(HookTarget(g_QueuedCallArenaInit), g_QueuedCallArenaInit.bytes) &&
-        EntryMatches(g.materialModule + 0xE076, "ba00008000c74424200400000041b90000040041b800000100488bcbe8399206");
-    if (!canHookQueueArena)
-    { V_strncpy(g.compatibility, "High-resolution lightmaps: queued-context initializer signature differs from the supported profile", sizeof(g.compatibility)); return false; }
+
+    // The launcher supplies the selected material DLL's actual SDK image, including through the stage-0 shim.
+    // Engine hooks do not depend on the availability of the stock-only queue changes.
+    if (stockMaterial && stockMaterial == GetModuleHandleW(L"materialsystem.dll") &&
+        ModuleHash(stockMaterial, "dd8059fa55f22e8088a6b9ec33adc7425ea857f916b3264b8055159a4bc8d4f2"))
+    {
+        g.materialModule = reinterpret_cast<uintptr_t>(stockMaterial);
+        const bool canHookQueue =
+            EntryMatches(HookTarget(g_Hooks[9]), g_Hooks[9].bytes) &&
+            EntryMatches(HookTarget(g_QueuedCallArenaInit), g_QueuedCallArenaInit.bytes) &&
+            EntryMatches(g.materialModule + kNativeQueueReplay,
+                "405356415641574883ec38488b0586fe0c004c8db17803000033db48897c2468") &&
+            EntryMatches(g.materialModule + 0xE076, "ba00008000c74424200400000041b90000040041b800000100488bcbe8399206");
+        if (!canHookQueue)
+            g.materialModule = 0;
+    }
     const MH_STATUS init = MH_Initialize();
     if (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED)
     { V_strncpy(g.compatibility, "High-resolution lightmaps: entry-hook initialization failed", sizeof(g.compatibility)); return false; }
     g.ownsMinHook = init == MH_OK;
-    for (Hook *entry = g_Hooks; entry != g_Hooks + kFirstStudioCutoutHook; ++entry)
+    for (auto &hook : g_Hooks)
     {
-        Hook &hook = *entry;
+        if (hook.material && !g.materialModule)
+            continue;
         const MH_STATUS status = MH_CreateHook(reinterpret_cast<void *>(HookTarget(hook)), hook.detour, &hook.original);
         if (status != MH_OK)
         {
@@ -1418,10 +1401,9 @@ static bool InstallHooks()
     { RemoveHooks(); V_strncpy(g.compatibility, "High-resolution lightmaps: atomic entry-hook activation failed", sizeof(g.compatibility)); return false; }
     return true;
 }
-extern "C" __declspec(dllexport) bool HlightBridge_EarlyInstall(char *error, size_t bytes)
+extern "C" __declspec(dllexport) bool HlightBridge_EarlyInstall_002(HMODULE stockMaterial)
 {
-    g.installed = InstallHooks();
-    if (error && bytes) strncpy_s(error, bytes, g.installed ? "" : g.compatibility, _TRUNCATE);
+    g.installed = InstallHooks(stockMaterial);
     return g.installed;
 }
 // LauncherMain can fail or return before a renderer is activated.
@@ -1445,62 +1427,15 @@ bool Initialize(IMaterialSystem *materials, IHlightNativeSink *sink)
     g.materials = materials; g.sink = sink;
     const uintptr_t currentBrush = Load<uintptr_t>(g.engine + kWorldBrush);
     const bool lateAttach = Readable(currentBrush, 256) && Load<int>(currentBrush + 216) != 0;
-    g.builtinArenaFailure = lateAttach ? "world already loaded during device initialization" : EnlargeBuiltinCallArenas();
-    if (!lateAttach)
-        SizeRenderDataPools();
+    if (g.materialModule)
+    {
+        g.builtinArenaFailure = lateAttach ? "world already loaded during device initialization" : EnlargeBuiltinCallArenas();
+        if (!lateAttach)
+            SizeRenderDataPools();
+    }
     g.supported = true; g.compatibility[0] = 0;
     if (lateAttach) V_strncpy(g.compatibility, "High-resolution lightmaps: existing world was not observed; clean map reload required", sizeof(g.compatibility));
     return true;
-}
-void EnsureStudioShadowCutouts()
-{
-    if (g_StudioCutoutsAttempted || !g.supported) return;
-    g_StudioCutoutsAttempted = true;
-    const HMODULE studio = GetModuleHandleW(L"studiorender.dll");
-    const uintptr_t base = reinterpret_cast<uintptr_t>(studio);
-    if (!studio || !ModuleHash(studio, "4765b37069e67127a76687364da66e6bd29b4305db1cb7ae0be27beaed003cc6") ||
-        !EntryMatches(base + kStudioDepthAdmission, "8b01ff90d80000004b8b0cfe488b01ff908800000084c00f85b00300004b8b0c"))
-    {
-        Warning("ShaderAPIDX12: studio cutout shadow admission unavailable: unsupported studiorender depth signature\n");
-        return;
-    }
-    for (int i = kFirstStudioCutoutHook; i < ARRAYSIZE(g_Hooks); ++i)
-    {
-        const Hook &hook = g_Hooks[i];
-        if (!EntryMatches(HookTarget(hook), hook.bytes))
-        {
-            Warning("ShaderAPIDX12: studio cutout shadow admission unavailable: unsupported material signature\n");
-            return;
-        }
-    }
-    MH_STATUS status = MH_OK;
-    for (int i = kFirstStudioCutoutHook; i < ARRAYSIZE(g_Hooks) && status == MH_OK; ++i)
-    {
-        Hook &hook = g_Hooks[i];
-        void *target = reinterpret_cast<void *>(HookTarget(hook));
-        status = MH_CreateHook(target, hook.detour, &hook.original);
-        if (status == MH_OK)
-        {
-            hook.created = true;
-            status = MH_QueueEnableHook(target);
-        }
-    }
-    if (status == MH_OK) status = MH_ApplyQueued();
-    if (status != MH_OK)
-    {
-        for (int i = kFirstStudioCutoutHook; i < ARRAYSIZE(g_Hooks); ++i)
-        {
-            Hook &hook = g_Hooks[i];
-            if (hook.created && MH_RemoveHook(reinterpret_cast<void *>(HookTarget(hook))) == MH_OK)
-            {
-                hook.created = false;
-                hook.original = nullptr;
-            }
-        }
-        Warning("ShaderAPIDX12: studio cutout shadow admission unavailable: %s\n", MH_StatusToString(status));
-        return;
-    }
-    g_StudioDepthAdmissionReturn.store(base + kStudioDepthAdmissionReturn, std::memory_order_relaxed);
 }
 void Shutdown()
 {
