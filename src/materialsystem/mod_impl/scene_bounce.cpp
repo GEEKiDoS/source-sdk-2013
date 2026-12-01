@@ -113,6 +113,7 @@ void CMatRenderContext::SetProjectedLights( const ProjectedLightDX12 *lights, ui
 
 void CMatRenderContext::DrawSceneBounce( bool viewModel )
 {
+	Flush( false );
 	auto &backend = TextureBackend();
 	if ( viewModel )
 	{

@@ -57,11 +57,13 @@ void ShutdownContactTargets()
 
 void CMatRenderContext::BeginSceneContacts( bool viewModel, bool reuseDepth )
 {
+	Flush( false );
 	TextureBackend().BeginSceneContacts( viewModel, reuseDepth );
 }
 
 void CMatRenderContext::EndSceneContacts()
 {
+	Flush( false );
 	auto &backend = TextureBackend();
 	ContactViewDX12 view;
 	if ( !backend.FinishSceneContactDepth( view ) )
