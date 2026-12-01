@@ -1550,7 +1550,7 @@ struct CLightingDX12::Impl
 	};
 	CUtlMap<PropDrawKey, PropDraw, int> propDraws{ DefLessFunc( PropDrawKey ) };
 	CUtlMap<PropDrawKey, PropDraw, int> pendingPropDraws{ DefLessFunc( PropDrawKey ) };
-	int pendingCapacity = 256, pendingOverflow = 0;
+	unsigned pendingCapacity = 256, pendingOverflow = 0;
 	// Recording-owner memo of mapped registered-prop draws: a draw seen before with the same geometry and pose skips the
 	// registry lookups and the topology map. Entries point into propDraws, which only this thread mutates; every
 	// erase bumps propDrawsEpoch. Hits are counted here and added to the shared totals when stats are read.
