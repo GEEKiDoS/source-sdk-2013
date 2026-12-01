@@ -319,6 +319,8 @@ void GetTriangles( const CPreparedList &list, const matrix3x4_t *pBones, GetTria
 int GetMaterialList( const CPreparedList &list, int count, IMaterial **ppMaterials );
 int GetMaterialList( const studiohdr_t &hdr, int count, IMaterial **ppMaterials );
 
+void InitStudioQueue();
+void ShutdownStudioQueue();
 void AddModelRef( const CPreparedModel &model );
 void ReleaseModel( const CPreparedModel &model );
 void RetireModel( CPreparedModel &model );

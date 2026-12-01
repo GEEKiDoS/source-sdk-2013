@@ -3,8 +3,8 @@
 
 #include "materialsystem/itexture.h"
 #include "tier1/callqueue.h"
+#include "winlite.h"
 
-#include <climits>
 #include <new>
 
 namespace studio
@@ -12,6 +12,103 @@ namespace studio
 namespace
 {
 constexpr float kZeroFlexWeights[MAXSTUDIOFLEXDESC]{};
+
+constexpr size_t kPacketAlignment = 32;
+constexpr size_t kStudioSlabBytes = 1u << 20;
+constexpr size_t kStudioReserveBytes = 64u << 20;
+constexpr size_t kCommitAlignment = 64u << 10;
+
+struct CStudioSlab
+{
+	CStudioSlab *m_pNext;
+	size_t m_Capacity;
+	CInterlockedInt m_Live{ 0 };
+};
+
+constexpr size_t kSlabHeaderBytes = ( sizeof( CStudioSlab ) + kPacketAlignment - 1 ) & ~( kPacketAlignment - 1 );
+
+// Only the producer selects slabs and writes packets. Queue consumers only release slab pins.
+// The material system still owns caller-locked bone/flex spans, not studio's command overhead.
+class CStudioPacketPool
+{
+public:
+	void Init() { Reserve( kStudioReserveBytes ); }
+
+	void Shutdown()
+	{
+		for ( auto *pSlab = m_pSlabs; pSlab; pSlab = pSlab->m_pNext )
+			Assert( !pSlab->m_Live );
+		while ( m_pRegion )
+		{
+			auto *pRegion = m_pRegion;
+			m_pRegion = pRegion->m_pPrevious;
+			VirtualFree( pRegion, 0, MEM_RELEASE );
+		}
+		m_pSlabs = m_pCurrent = nullptr;
+	}
+
+	byte *Alloc( size_t bytes, CStudioSlab *&pSlab )
+	{
+		bytes = AlignValue( bytes, kPacketAlignment );
+		if ( !m_pCurrent || m_pCurrent->m_Capacity - m_Used < bytes )
+		{
+			pSlab = m_pSlabs;
+			while ( pSlab && ( pSlab->m_Capacity < bytes || !pSlab->m_Live.AssignIf( 0, 1 ) ) )
+				pSlab = pSlab->m_pNext;
+			if ( !pSlab )
+			{
+				pSlab = CommitSlab( bytes );
+				++pSlab->m_Live;
+			}
+			m_pCurrent = pSlab;
+			m_Used = 0;
+		}
+		else
+		{
+			pSlab = m_pCurrent;
+			++pSlab->m_Live;
+		}
+
+		byte *pData = reinterpret_cast<byte *>( pSlab ) + kSlabHeaderBytes + m_Used;
+		m_Used += bytes;
+		return pData;
+	}
+
+private:
+	struct CRegion
+	{
+		CRegion *m_pPrevious;
+		size_t m_Used, m_Capacity;
+	};
+
+	void Reserve( size_t bytes )
+	{
+		void *pBase = VirtualAlloc( nullptr, bytes, MEM_RESERVE, PAGE_NOACCESS );
+		if ( !pBase || !VirtualAlloc( pBase, kCommitAlignment, MEM_COMMIT, PAGE_READWRITE ) )
+			Error( "Studio: could not reserve packet storage\n" );
+		m_pRegion = new ( pBase ) CRegion{ m_pRegion, kCommitAlignment, bytes };
+	}
+
+	CStudioSlab *CommitSlab( size_t bytes )
+	{
+		const size_t size = Max( kStudioSlabBytes, AlignValue( kSlabHeaderBytes + bytes, kCommitAlignment ) );
+		if ( m_pRegion->m_Capacity - m_pRegion->m_Used < size )
+			Reserve( Max( kStudioReserveBytes, size + kCommitAlignment ) );
+		byte *pBase = reinterpret_cast<byte *>( m_pRegion ) + m_pRegion->m_Used;
+		if ( !VirtualAlloc( pBase, size, MEM_COMMIT, PAGE_READWRITE ) )
+			Error( "Studio: could not commit packet storage\n" );
+		m_pRegion->m_Used += size;
+		m_pSlabs = new ( pBase ) CStudioSlab{ m_pSlabs, size - kSlabHeaderBytes };
+		return m_pSlabs;
+	}
+
+	CRegion *m_pRegion = nullptr;
+	CStudioSlab *m_pSlabs = nullptr;
+	CStudioSlab *m_pCurrent = nullptr;
+	size_t m_Used = 0;
+};
+
+CStudioPacketPool s_PacketPool;
 
 template<typename T> void Retain( T *p )
 {
@@ -55,13 +152,20 @@ void ReleaseShadow( const CStudioShadow &shadow )
 template<typename T> class CStudioFunctor final : public CFunctor
 {
 public:
-	template<typename U> explicit CStudioFunctor( const U &data ) : m_Data( data ) {}
+	template <typename U>
+	CStudioFunctor( CStudioSlab &slab, const U &data ) : m_Slab( slab ), m_Data( data )
+	{
+	}
 	int AddRef() override { return ++m_Refs; }
 	int Release() override
 	{
 		const int refs = --m_Refs;
 		if ( !refs )
+		{
+			auto &slab = m_Slab;
 			this->~CStudioFunctor();
+			--slab.m_Live;
+		}
 		return refs;
 	}
 	void operator()() override
@@ -73,6 +177,7 @@ public:
 
 private:
 	CInterlockedInt m_Refs{ 1 };
+	CStudioSlab &m_Slab;
 	T m_Data;
 };
 
@@ -167,7 +272,7 @@ struct CDestroyDecalsCommand
 	CStudioDecalHandle &m_Handle;
 };
 
-// LockRenderData aligns each frame allocation. Align the spans inside it as well.
+// Align each span relative to the aligned packet base.
 template<typename T> size_t Reserve( size_t &size, size_t count = 1 )
 {
 	size = ( size + alignof( T ) - 1 ) & ~( alignof( T ) - 1 );
@@ -176,38 +281,39 @@ template<typename T> size_t Reserve( size_t &size, size_t count = 1 )
 	return offset;
 }
 
-class CFrameStorage
+class CPacketStorage
 {
 public:
-	CFrameStorage( IMatRenderContext &ctx, size_t size ) : m_Context( ctx )
+	explicit CPacketStorage( size_t size )
 	{
 		if ( size )
-		{
-			if ( size > INT_MAX )
-				Error( "Studio draw packet exceeds the material render-data limit\n" );
-			m_pStorage = static_cast<byte *>( ctx.LockRenderData( static_cast<int>( size ) ) );
-			if ( !m_pStorage )
-				Error( "Studio frame render-data pool exhausted\n" );
-		}
+			m_pStorage = s_PacketPool.Alloc( size, m_pSlab );
 	}
-	~CFrameStorage()
+
+	~CPacketStorage()
 	{
-		if ( m_pStorage )
-			m_Context.UnlockRenderData( m_pStorage );
+		if ( m_pSlab )
+			--m_pSlab->m_Live;
 	}
+
+	CPacketStorage( const CPacketStorage & ) = delete;
+	CPacketStorage &operator=( const CPacketStorage & ) = delete;
+
+	template <typename T, typename U>
+	void Enqueue( ICallQueue &queue, const U &data )
+	{
+		auto *pCommand = new ( m_pStorage ) CStudioFunctor<T>( *m_pSlab, data );
+		m_pSlab = nullptr; // The queue retains the slab pin until replay or discard.
+		queue.QueueFunctor( pCommand );
+		pCommand->Release();
+	}
+
 	template<typename T> T *At( size_t offset ) const { return reinterpret_cast<T *>( m_pStorage + offset ); }
 
 private:
-	IMatRenderContext &m_Context;
+	CStudioSlab *m_pSlab = nullptr;
 	byte *m_pStorage = nullptr;
 };
-
-template<typename T, typename U> void Enqueue( ICallQueue &queue, CStudioFunctor<T> *pStorage, const U &data )
-{
-	auto *pCommand = new ( pStorage ) CStudioFunctor<T>( data );
-	queue.QueueFunctor( pCommand );
-	pCommand->Release();
-}
 
 template<typename T> void SubmitCommand( const T &data )
 {
@@ -215,8 +321,8 @@ template<typename T> void SubmitCommand( const T &data )
 	if ( ICallQueue *pQueue = ctx->GetCallQueue() )
 	{
 		ctx->Flush( false );
-		CFrameStorage storage( *ctx, sizeof( CStudioFunctor<T> ) );
-		Enqueue( *pQueue, storage.At<CStudioFunctor<T>>( 0 ), data );
+		CPacketStorage storage( sizeof( CStudioFunctor<T> ) );
+		storage.Enqueue<T>( *pQueue, data );
 	}
 	else
 		data.Replay( *ctx );
@@ -246,6 +352,16 @@ void CopyColors( const CPreparedList &list, CStudioColorMesh *pOut, const ColorM
 }
 } // namespace
 
+void InitStudioQueue()
+{
+	s_PacketPool.Init();
+}
+
+void ShutdownStudioQueue()
+{
+	s_PacketPool.Shutdown();
+}
+
 void AddModelRef( const CPreparedModel &model )
 {
 	++model.m_Refs;
@@ -268,8 +384,8 @@ void RetireModel( CPreparedModel &model )
 	if ( ICallQueue *pQueue = ctx->GetCallQueue() )
 	{
 		ctx->Flush( false );
-		CFrameStorage storage( *ctx, sizeof( CStudioFunctor<CRetireModelCommand> ) );
-		Enqueue( *pQueue, storage.At<CStudioFunctor<CRetireModelCommand>>( 0 ), model );
+		CPacketStorage storage( sizeof( CStudioFunctor<CRetireModelCommand> ) );
+		storage.Enqueue<CRetireModelCommand>( *pQueue, model );
 	}
 	else
 	{
@@ -310,7 +426,7 @@ void SubmitDraw( IMatRenderContext &ctx, CStudioPacket &draw, const ColorMeshInf
 
 	if ( pQueue )
 		ctx.Flush( false );
-	CFrameStorage storage( ctx, size );
+	CPacketStorage storage( size );
 	if ( copyBones )
 	{
 		byte *pDst = storage.At<byte>( bones );
@@ -351,7 +467,7 @@ void SubmitDraw( IMatRenderContext &ctx, CStudioPacket &draw, const ColorMeshInf
 		draw.m_pDecalLighting = new ( storage.At<CStudioDecalLighting>( decalLights ) )
 			CStudioDecalLighting( *draw.m_pDecalLighting );
 	if ( pQueue )
-		Enqueue( *pQueue, storage.At<CStudioFunctor<CDrawCommand>>( 0 ), draw );
+		storage.Enqueue<CDrawCommand>( *pQueue, draw );
 	else
 		ReplayDraw( ctx, draw );
 }
@@ -369,8 +485,8 @@ void SubmitStudioShadow( CStudioShadow &shadow, void *pProxyData )
 		if ( shadow.m_pMaterial && shadow.m_pMaterial->HasProxy() )
 			shadow.m_pMaterial->CallBindProxy( pProxyData );
 		ctx->Flush( false );
-		CFrameStorage storage( *ctx, sizeof( CStudioFunctor<CShadowCommand> ) );
-		Enqueue( *pQueue, storage.At<CStudioFunctor<CShadowCommand>>( 0 ), shadow );
+		CPacketStorage storage( sizeof( CStudioFunctor<CShadowCommand> ) );
+		storage.Enqueue<CShadowCommand>( *pQueue, shadow );
 	}
 	else
 	{
