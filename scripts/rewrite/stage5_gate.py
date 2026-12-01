@@ -67,21 +67,30 @@ def moving_capture(game):
 		ask(game, 'playdemo rewrite_motion', 'DX12 level loading finished:', 60)
 		ask(game, 'demo_gototick 14980', rf'\b{profile_demo.MARKERS[0]}\b', 60)
 		game.send('sv_cheats 1')
-		ask(game, 'mat_postfx_report_grade', r'(?m)^PostFX grade:[^\r\n]+ dof 1 transition ')
-		ask(game, 'demo_resume', rf'\b{profile_demo.MARKERS[1]}\b')
+		set_cvars(game, EFFECTS)
+		check_cvars(game, EFFECTS)
+		# Leaving the listen server restores its VScript DOF override. The replay isolates motion blur.
+		ask(game, 'mat_postfx_report_grade', r'(?m)^PostFX grade:[^\r\n]+ dof 0 transition ')
+		text = ask(game, 'demo_resume', rf'\b{profile_demo.MARKERS[1]}\b')
+		if not re.search(r'GPU event Motion blur tile reduce: [\d.]+ ms/frame \([0-9.]+/frame\)', text):
+			raise RuntimeError('missing motion tile GPU events in the moving replay')
 
 	snap(game, 'moving', submit=playback)
-	return dict(demo_sha256=profile_demo.DEMO, tick=profile_demo.TICKS[1])
+	return dict(demo_sha256=profile_demo.DEMO, tick=profile_demo.TICKS[1], cvars=EFFECTS, dof=0)
 
 
 def capture(label, arm, mode, debug):
 	# Film grain varies per frame; remove it from both image arms to isolate the requested effects.
 	controls = dict(VISUAL, **EFFECTS, mat_motion_blur_static_skip=1, mat_grain_scale_override=0)
 	controls['mat_queue_mode'] = mode
+	if mode == 0:
+		# Static poses match Stage 2's motion setting. The moving replay enables velocity tiles separately.
+		controls['mat_motion_blur_quality'] = VISUAL['mat_motion_blur_quality']
 	extra = ['-random_invariant', '-dx12stats', '-dx12statsframes', '30', '+mat_queue_mode', str(mode),
 		'+sv_lan', '1', *switches(arm), *(['-dx12debug'] if debug else [])]
 	game = prepare(label)
 	os.environ['L4D2_ABI_SURFACE_DIR'] = str(game.out)
+	clean_quit = False
 	try:
 		launch(game, extra, fps=60)
 		binaries = identity(game)
@@ -128,8 +137,11 @@ def capture(label, arm, mode, debug):
 		try:
 			if (process := game.r.procs.get('game')) and process.poll() is None:
 				game.quit()
+				clean_quit = True
 		finally:
 			game.finish()
+	if not clean_quit:
+		raise RuntimeError('game exited before the quit check')
 	if re.search(r'ShaderAPIDX12 debug layer (?:ERROR|CORRUPTION)|requested DX12 debug layer unavailable',
 			(game.out / 'console.log').read_text(errors='replace')):
 		raise RuntimeError('DX12 debug layer failed; see console.log')
