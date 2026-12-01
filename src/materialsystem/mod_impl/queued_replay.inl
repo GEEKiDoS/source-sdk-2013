@@ -46,6 +46,11 @@ void ReplayPacket( const PacketHeader &header, void *immediate )
 	case Tag::DrawSceneBounce:
 		context.DrawSceneBounce( Read<bool>( header ) );
 		break;
+	case Tag::SceneSSR: context.DispatchSceneSSR(); break;
+	case Tag::BeginSceneVolumetrics:
+		context.BeginSceneVolumetrics( Read<DX12VolumetricSettings>( header ) );
+		break;
+	case Tag::DrawSceneVolumetrics: context.DrawSceneVolumetrics(); break;
 	case Tag::DispatchCompute:
 	{
 		const auto &packet = Read<packet::DispatchCompute>( header );

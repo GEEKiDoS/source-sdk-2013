@@ -3,6 +3,7 @@
 #include "frame_pool.h"
 #include "scene_effects.h"
 #include "materialsystem/shaderapidx12/queue_geometry_dx12.h"
+#include "shaderapi/ishaderapidx12screenspace.h"
 #include "materialsystem/deformations.h"
 #include "materialsystem/imorph.h"
 #include "mathlib/mathlib.h"
@@ -177,6 +178,12 @@ public:
 		RetainPacketTexture( Frame(), texture );
 		Queue( Tag::PostSceneOutput, texture );
 	}
+	void DispatchSceneSSR() override { Queue( Tag::SceneSSR ); }
+	void BeginSceneVolumetrics( const DX12VolumetricSettings &settings ) override
+	{
+		Queue( Tag::BeginSceneVolumetrics, settings );
+	}
+	void DrawSceneVolumetrics() override { Queue( Tag::DrawSceneVolumetrics ); }
 
 	void SetProjectedLights( const ProjectedLightDX12 *lights, uint32 count ) override;
 

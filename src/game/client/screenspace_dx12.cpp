@@ -1,7 +1,7 @@
 //========= Copyright Valve Corporation, All rights reserved. ============//
 //
 // Purpose: DX12 screen-space effect controls and main-view scheduling.
-//          Render resources and ordered GPU work belong to shaderapidx12.
+//          The owned render context records SSR and the volumetric passes.
 //
 //===========================================================================//
 #include "cbase.h"
@@ -10,12 +10,12 @@
 #include "upscaler_dx12.h"
 #include "viewrender.h"
 #include "view_shared.h"
+#include "../../materialsystem/mod_impl/imatgpu_dx12.h"
 #include "materialsystem/imaterialsystem.h"
 #include "materialsystem/imaterialsystemhardwareconfig.h"
 #include "shaderapi/ishaderapidx12screenspace.h"
 #include "tier1/interface.h"
 #include "tier0/icommandline.h"
-#include "../../materialsystem/mod_impl/imatgpu_dx12.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -162,7 +162,7 @@ IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_BeginView( IMatRenderContext *pRender
 	}
 	contacts = SceneContactsAndBounceAvailable() && r_contactshadows.GetBool();
 	const bool debugContacts = ScreenSpaceDX12_ContactDebug();
-	ssr = !debugContacts && r_ssr.GetBool();
+	ssr = SceneContactsAndBounceAvailable() && !debugContacts && r_ssr.GetBool();
 	const bool bounce = SceneContactsAndBounceAvailable() && r_flashlight_bounce.GetBool() && !debugContacts;
 	if ( !contacts && !debugContacts && !ssr && !s_bVolumetricScope && !bounce )
 		return nullptr;
@@ -207,15 +207,18 @@ IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_BeginView( IMatRenderContext *pRender
 
 void ScreenSpaceDX12_BeginVolumetrics( const CViewSetup &view )
 {
-	if ( !s_pScreenSpace || ScreenSpaceDX12_ContactDebug() || !r_volumetric.GetBool() || CurrentViewID() != VIEW_MAIN ||
-		view.m_eStereoEye != STEREO_EYE_MONO || building_cubemaps.GetBool() || g_pIntroData )
+	if ( !s_pScreenSpace || ScreenSpaceDX12_ContactDebug() ||
+		!r_volumetric.GetBool() || CurrentViewID() != VIEW_MAIN || view.m_eStereoEye != STEREO_EYE_MONO ||
+		building_cubemaps.GetBool() || g_pIntroData )
+		return;
+	auto *sceneSystem = s_pSceneSystem;
+	if ( !sceneSystem && !s_bLegacySceneEffects )
 		return;
 
 	CMatRenderContextPtr pRenderContext( materials );
 	// NULL denotes the native scene target. The backend also checks the actual scene color/depth pair.
 	if ( pRenderContext->GetRenderTarget() != nullptr )
 		return;
-	pRenderContext.SafeRelease();
 
 	DX12VolumetricSettings settings = {};
 	settings.medium[0] = r_volumetric_density.GetFloat();
@@ -257,7 +260,11 @@ void ScreenSpaceDX12_BeginVolumetrics( const CViewSetup &view )
 	settings.control[3] = static_cast<uint32>( gpGlobals->framecount & 63u );
 	s_VolumetricSettings = settings;
 	s_bVolumetricScope = true;
-	s_pScreenSpace->BeginVolumetrics( settings );
+	if ( sceneSystem )
+		sceneSystem->QueryRenderContext( pRenderContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION )
+			->BeginSceneVolumetrics( settings );
+	else
+		s_pScreenSpace->BeginVolumetrics( settings );
 }
 
 void ScreenSpaceDX12_DrawVolumetrics()
@@ -265,7 +272,14 @@ void ScreenSpaceDX12_DrawVolumetrics()
 	if ( !s_bVolumetricScope )
 		return;
 
-	s_pScreenSpace->DrawVolumetrics();
+	if ( auto *sceneSystem = s_pSceneSystem )
+	{
+		CMatRenderContextPtr pRenderContext( materials );
+		sceneSystem->QueryRenderContext( pRenderContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION )
+			->DrawSceneVolumetrics();
+	}
+	else
+		s_pScreenSpace->DrawVolumetrics();
 	ShadowMapsDX12_EndVolumetrics();
 	s_bVolumetricScope = false;
 	s_VolumetricSettings = DX12VolumetricSettings{};

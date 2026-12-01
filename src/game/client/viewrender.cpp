@@ -7597,7 +7597,18 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 					pScreenSpace->DrawBounce();
 			}
 			if ( bSSR )
-				pScreenSpace->DispatchSSR();
+			{
+				static auto *const nativeSystem = static_cast<IMaterialSystemDX12 *>(
+					materials->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) );
+				if ( nativeSystem )
+				{
+					CMatRenderContextPtr pSSRContext( materials );
+					nativeSystem->QueryRenderContext( pSSRContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION )
+						->DispatchSceneSSR();
+				}
+				else
+					pScreenSpace->DispatchSSR();
+			}
 			pScreenSpace->EndView();
 		}
 		else if ( pPrepassScope )

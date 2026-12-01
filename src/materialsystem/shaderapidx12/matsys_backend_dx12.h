@@ -3,6 +3,7 @@
 
 #include "materialsystem/mod_impl/imatgpu_dx12.h"
 #include "shaderapi/ishaderapi.h"
+#include "shaderapi/ishaderapidx12screenspace.h"
 #include <d3d12.h>
 
 struct BounceViewDX12;
@@ -10,7 +11,7 @@ struct ContactMasksDX12;
 struct ContactViewDX12;
 struct DX12ProjectedLightDesc;
 
-#define MATSYS_BACKEND_DX12_INTERFACE_VERSION "MatSysBackendDX12_003"
+#define MATSYS_BACKEND_DX12_INTERFACE_VERSION "MatSysBackendDX12_004"
 
 namespace shaderapidx12
 {
@@ -44,6 +45,30 @@ struct SceneComputeViewsDX12
 	ResolvedComputeViewDX12 normal, specular, albedo, environment, response, directSpecular, specularDistance;
 	uint32 sampleCount, sampleQuality;
 	int width, height;
+};
+
+// Playback-time snapshots of the jittered bracket and actual scene attachments, never stored in packets.
+struct SSRSceneViewDX12
+{
+	DX12ScreenSpaceViewConstants camera;
+	DX12SSRSettings settings;
+	Rect_t rect;
+	uint64 frame;
+	float fixtureMargin;
+	ShaderAPITextureHandle_t motion;
+	bool raw, debug;
+};
+
+struct VolumetricSceneViewDX12
+{
+	DX12ScreenSpaceViewConstants camera;
+	uint64 frame;
+	bool historyValid;
+};
+
+struct VolumetricTargetsDX12
+{
+	ShaderAPITextureHandle_t scatter, depth, historyRead, historyWrite;
 };
 
 class IMatSysBackendDX12
@@ -85,5 +110,16 @@ public:
 	virtual void EndSceneViewModelContacts() = 0;
 	virtual bool BeginSceneBounce( BounceViewDX12 &view ) = 0;
 	virtual void ApplySceneBounce( bool viewModel, const ShaderAPITextureHandle_t *histories, uint32 count ) = 0;
+	virtual bool SnapshotSSR( SSRSceneViewDX12 &view ) = 0;
+	virtual bool CaptureSSRColor( ShaderAPITextureHandle_t scene, const Rect_t &rect ) = 0;
+	virtual bool CompositeSSRColor( ShaderAPITextureHandle_t delta, const Rect_t &rect, bool debug ) = 0;
+	virtual void PublishSSR( ShaderAPITextureHandle_t scene, int mips, ShaderAPITextureHandle_t depth,
+		ShaderAPITextureHandle_t rawDelta, uint32 refinements ) = 0;
+	virtual void BeginVolumeScope( const DX12VolumetricSettings &settings,
+		const DX12ScreenSpaceViewConstants *historyCamera, uint64 historyFrame ) = 0;
+	virtual bool SnapshotVolume( VolumetricSceneViewDX12 &view ) const = 0;
+	virtual bool RecordVolume( const VolumetricTargetsDX12 &targets, const DX12ScreenSpaceViewConstants &historyCamera,
+		bool historyValid ) = 0;
+	virtual void EndVolumeScope() = 0;
 };
 } // namespace shaderapidx12

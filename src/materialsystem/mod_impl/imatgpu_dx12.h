@@ -4,7 +4,7 @@
 #include "materialsystem/imaterialsystem.h"
 
 #define MATERIALSYSTEM_DX12_INTERFACE_VERSION "MaterialSystemDX12_001"
-#define MATRENDERCONTEXT_DX12_INTERFACE_VERSION "MatRenderContextDX12_003"
+#define MATRENDERCONTEXT_DX12_INTERFACE_VERSION "MatRenderContextDX12_004"
 
 struct ProjectedLightDX12;
 
@@ -92,6 +92,8 @@ struct ForwardInputsDX12
 	bool packed, viewModel;
 };
 
+struct DX12VolumetricSettings;
+
 class IMatRenderContextDX12
 {
 public:
@@ -109,6 +111,9 @@ public:
 	virtual void EndSceneContacts() = 0;
 	virtual void EndSceneViewModelContacts() = 0;
 	virtual void DrawSceneBounce( bool viewModel ) = 0;
+	virtual void DispatchSceneSSR() = 0;
+	virtual void BeginSceneVolumetrics( const DX12VolumetricSettings &settings ) = 0;
+	virtual void DrawSceneVolumetrics() = 0;
 };
 
 class IMaterialSystemDX12

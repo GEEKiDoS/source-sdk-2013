@@ -828,8 +828,8 @@ void CShaderAPIDX12::PrepareForwardScreenSpaceBinding( CPipelineCacheDX12::Bindi
 	ScreenSpaceViewStateDX12 &state = m_ScreenSpace;
 	CPipelineCacheDX12 &pipeline = m_Pipeline;
 	const uint64_t fence = m_pDevice->NextFenceValue();
-	const bool ssr = state.forwardSSR && state.forwardSSRFrame == m_nFrameCounter && m_SSR.scene.handle && m_SSR.scene.mipLevels >= 2 &&
-		m_SSR.depth[m_SSR.current ^ 1].handle;
+	const bool ssr = state.forwardSSR && state.forwardSSRFrame == m_nFrameCounter && m_SSR.forwardScene &&
+		m_SSR.forwardMipLevels >= 2 && m_SSR.forwardDepth;
 	const bool aoAvailable = m_SSR.aoTerm && m_SSR.aoFrame == m_nFrameCounter && m_SSR.aoViewModel && m_SSR.aoWidth > 0 && m_SSR.aoHeight > 0;
 	const bool contacts = viewModel && state.viewModelContacts && state.contactsEnabled;
 	const bool debugContacts = viewModel && state.viewFrame == m_nFrameCounter && state.constants.contactControl[3] != 0;
@@ -852,8 +852,9 @@ void CShaderAPIDX12::PrepareForwardScreenSpaceBinding( CPipelineCacheDX12::Bindi
 		D3D12_SHADER_RESOURCE_VIEW_DESC sceneSrv{}, depthSrv{}, aoSrv{};
 		D3D12_SAMPLER_DESC unusedSampler{};
 		// Leave mip 0 (the signed delta) out of the forward radiance view.
-		if ( ssr && ( !PrepareSampledTexture( m_SSR.scene.handle, false, &pScene, sceneSrv, unusedSampler, nullptr, false, 1, 0 ) || !pScene ||
-		     !PrepareSampledTexture( m_SSR.depth[m_SSR.current ^ 1].handle, false, &pDepth, depthSrv, unusedSampler, nullptr, false, -1, 0 ) || !pDepth ) )
+		if ( ssr && ( !PrepareSampledTexture( m_SSR.forwardScene, false, &pScene, sceneSrv, unusedSampler,
+			nullptr, false, 1, 0 ) || !pScene || !PrepareSampledTexture( m_SSR.forwardDepth, false,
+			&pDepth, depthSrv, unusedSampler, nullptr, false, -1, 0 ) || !pDepth ) )
 			return fail();
 		if ( aoAvailable && ( !PrepareSampledTexture( m_SSR.aoTerm, false, &pAO, aoSrv, unusedSampler, nullptr, false, -1, 0 ) || !pAO ) )
 			return fail();
@@ -875,7 +876,7 @@ void CShaderAPIDX12::PrepareForwardScreenSpaceBinding( CPipelineCacheDX12::Bindi
 			{
 				srv.Format = sceneSrv.Format;
 				srv.Texture2D.MostDetailedMip = 1;
-				srv.Texture2D.MipLevels = m_SSR.scene.mipLevels - 1;
+				srv.Texture2D.MipLevels = m_SSR.forwardMipLevels - 1;
 				pResource = pScene;
 			}
 			else if ( slot == DX12_SCREENSPACE_T_SSR_DEPTH && pDepth )

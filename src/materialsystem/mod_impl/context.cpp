@@ -1,5 +1,6 @@
 // Maintain render-context state and execute immediate commands on the render owner.
 #include "context_internal.h"
+#include "scene_effects_dx12.h"
 #include "texture_internal.h"
 #include "../shaderapidx12/matsys_backend_dx12.h"
 #include "materialsystem/imaterialsystemhardwareconfig.h"
@@ -298,6 +299,8 @@ struct CMatRenderContext::State
 	{
 		if ( !NativeComputeEnabled() )
 			return;
+		if ( type == MATERIAL_HARDWARE_CONTEXT )
+			m_Effects = new SceneEffectsDX12;
 		static constexpr const char *names[SceneAttachmentCount] = {
 			"scene color", "scene depth", "scene stencil", "contact depth", "G-buffer normal", "G-buffer specular",
 			"G-buffer albedo", "SSR environment", "SSR response", "SSR direct specular", "SSR specular distance"
@@ -313,6 +316,8 @@ struct CMatRenderContext::State
 		}
 	}
 
+	~State() { delete m_Effects; }
+
 	ContextState m_Logical;
 	CImmediateRenderData m_RenderData;
 	CInterlockedInt m_Refs{ 1 };
@@ -320,6 +325,7 @@ struct CMatRenderContext::State
 	// Producer and immediate contexts each own their view-facing ITexture identities.
 	CTexture m_SceneAliases[SceneAttachmentCount];
 	SceneTargets m_SceneTargets{};
+	SceneEffectsDX12 *m_Effects = nullptr; // Immediate context only; mutated by the recording owner.
 };
 
 void ContextAccess::PublishSceneView( CMatRenderContext &context, int width, int height )
@@ -371,6 +377,8 @@ void CMatRenderContext::EndSceneView()
 
 void CMatRenderContext::SetForwardInputs( const ForwardInputsDX12 &inputs )
 {
+	if ( m_State->m_Effects )
+		m_State->m_Effects->ao = inputs;
 	g_pShaderAPI->FlushBufferedPrimitives();
 	TextureBackend().SetAmbientOcclusionTerm( inputs.ambientOcclusion ? TextureHandle( inputs.ambientOcclusion ) : 0,
 		inputs.width, inputs.height, inputs.packed, inputs.viewModel );
@@ -379,6 +387,23 @@ void CMatRenderContext::SetForwardInputs( const ForwardInputsDX12 &inputs )
 void CMatRenderContext::SetPostSceneOutput( ITexture *texture )
 {
 	TextureBackend().SetPostSceneOutput( TextureHandle( texture ) );
+}
+
+void CMatRenderContext::DispatchSceneSSR()
+{
+	m_State->m_Effects->ssr.Draw( m_State->m_Effects->ao );
+}
+
+void CMatRenderContext::BeginSceneVolumetrics( const DX12VolumetricSettings &settings )
+{
+	g_pShaderAPI->FlushBufferedPrimitives();
+	m_State->m_Effects->volume.Begin( settings );
+}
+
+void CMatRenderContext::DrawSceneVolumetrics()
+{
+	g_pShaderAPI->FlushBufferedPrimitives();
+	m_State->m_Effects->volume.Draw();
 }
 
 void CMatRenderContext::Dispatch( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants,
@@ -547,6 +572,12 @@ IMatRenderContext *SetThreadContext( IMatRenderContext *context )
 
 void ReleaseContextResources()
 {
+	if ( auto *effects = s_Immediate->m_State->m_Effects )
+	{
+		effects->ssr.Release();
+		effects->volume.Release();
+		effects->ao = {};
+	}
 	ContextState &state = ImmediateState();
 	state.m_BatchMesh = state.m_BatchIndices = nullptr;
 	for ( int stream = 0; stream < kContextVertexStreams; ++stream )
@@ -562,6 +593,8 @@ void ReleaseContextResources()
 void RestoreContextResources()
 {
 	ResetImmediateState();
+	if ( auto *effects = s_Immediate->m_State->m_Effects )
+		effects->ssr.LoadShaders();
 }
 
 void ResetImmediateState()
@@ -616,6 +649,8 @@ void BeginImmediateFrame( float frameTime )
 {
 	s_Immediate->m_State->m_RenderData.BeginFrame();
 	ImmediateState().m_FrameTime = frameTime;
+	if ( auto *effects = s_Immediate->m_State->m_Effects )
+		effects->ssr.BeginFrame();
 }
 
 void SyncImmediateMatrices()
