@@ -5625,9 +5625,6 @@ void CShaderAPIDX12::ShutdownDeviceResources()
 {
 	SetShaderPrecacheAccepting( false );
 	ClearStudioCasters();
-	// Ends the generation thread: a running thread keeps this module loaded (the CRT pins it), and the statics would
-	// then be destroyed at process exit, after dxcompiler.dll is gone.
-	m_PropLods.reset();
 	m_pBoundMaterial = nullptr;
 	m_pBoundMaterialPage = nullptr;
 	ProcessPendingTextureDeletes();
@@ -6359,7 +6356,6 @@ void CShaderAPIDX12::BeginFrame()
 	if ( m_pDevice )
 		m_pDevice->SetGpuTimingEnabled( m_nGpuTimingEnabled != 0 );
 	m_Pipeline.BeginUploadFrame( m_nFrameCounter );
-	PublishPropLods();
 	ConsumeUpscalerReplays( false );
 	ConsumeFrameGenReplays( false );
 	m_UpscalerFrameJitter[0] = m_UpscalerFrameJitter[1] = 0.f;
@@ -6467,9 +6463,6 @@ void CShaderAPIDX12::EndFrame()
 				    m_DrawStats.prepassPropInstancedDraws / n, m_DrawStats.prepassPropInstances / n );
 			if ( m_DrawStats.casterReplays || m_DrawStats.casterReplayMisses )
 				Msg( "ShaderAPIDX12 shadow caster reuse/frame: replayed draws %.1f misses %.2f\n", m_DrawStats.casterReplays / n, m_DrawStats.casterReplayMisses / n );
-			if ( m_DrawStats.prepassPropLodDraws )
-				Msg( "ShaderAPIDX12 prop LOD/frame: draws %.1f triangles %.0f -> %.0f\n", m_DrawStats.prepassPropLodDraws / n,
-				    m_DrawStats.prepassPropLodTriangles[0] / n, m_DrawStats.prepassPropLodTriangles[1] / n );
 			Msg( "ShaderAPIDX12 upload pool: pages %llu capacityBytes %llu bufferBytes %llu | window allocations %llu alignedBytes %llu peakFrameAlignedBytes %llu newPages %llu trimmedPages %llu trimmedBufferBytes %llu | newestFrame allocations %llu alignedBytes %llu newPages %llu\n",
 			    static_cast<unsigned long long>( p.uploadPoolPages ), static_cast<unsigned long long>( p.uploadPoolCapacityBytes ), static_cast<unsigned long long>( p.uploadPoolBufferBytes ),
 			    static_cast<unsigned long long>( p.uploadAllocations ), static_cast<unsigned long long>( p.uploadBytes ), static_cast<unsigned long long>( p.uploadPeakFrameBytes ),

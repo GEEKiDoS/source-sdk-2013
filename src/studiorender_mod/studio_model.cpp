@@ -963,6 +963,8 @@ CPreparedModel::~CPreparedModel()
 	if ( !m_Hardware.m_pLODs )
 		return;
 	CMatRenderContextPtr ctx( m_pMeshOwner );
+	if ( m_pAutoLod )
+		DestroyModelPropLods( *ctx, m_pAutoLod );
 	for ( const auto &strip : m_Strips )
 	{
 		if ( !strip.m_OriginalColorLayout )

@@ -15,9 +15,6 @@
 
 namespace shaderapidx12
 {
-float NativePropLodError( bool alphaTested );
-void RecordNativePropLod( bool depth, unsigned authored, unsigned drawn );
-
 namespace
 {
 constexpr int kInstanceRows = 64;
@@ -49,13 +46,13 @@ struct CShaderAPIDX12::PropRangeDrawDX12
 {
 	const CStudioPropRange &range;
 	const CStudioPropInstance *instances;
-	const PropLodDX12 *lod;
-	const int *levels;
+	CStudioPropDrawCounts &counts;
 	int count;
 	bool consumed = false;
 };
 
-bool CShaderAPIDX12::SubmitPropRange( const CStudioPropRange &range, const CStudioPropInstance *pInstances, int count )
+bool CShaderAPIDX12::SubmitPropRange( const CStudioPropRange &range, const CStudioPropInstance *pInstances, int count,
+    CStudioPropDrawCounts &counts )
 {
 	if ( !m_pDevice || !g_pMaterialSystem || m_pPropRangeDraw || range.m_Pass != StudioPropPass::Surface ||
 		!( m_bDepthPrepass || m_bDepthPrepassResolved || m_ScreenSpace.active ) || m_bSkyboxPass ||
@@ -86,9 +83,6 @@ bool CShaderAPIDX12::SubmitPropRange( const CStudioPropRange &range, const CStud
 			return false;
 	}
 
-	const bool alpha = material.IsAlphaTested();
-	const float maxError = NativePropLodError( alpha );
-	const auto *pLod = maxError > 0.f ? FindPropLod( mesh, range.m_FirstIndex, range.m_IndexCount, alpha ) : nullptr;
 	CMatRenderContextPtr ctx( g_pMaterialSystem );
 	static unsigned lightmapToken;
 	if ( IMaterialVar *pVar = material.FindVarFast( "$lightmap", &lightmapToken ) )
@@ -127,32 +121,8 @@ bool CShaderAPIDX12::SubmitPropRange( const CStudioPropRange &range, const CStud
 			( split <= 0.f || inSplitRange( pInstances[end].m_ModelToWorld ) == splitFirst ) )
 			++end;
 
-		int levels[kInstanceRows];
-		for ( int j = i; j < end; ++j )
-		{
-			int level = -1;
-			if ( pLod )
-			{
-				float pixels = pInstances[j].m_PixelWidth;
-				if ( pixels <= 0.f )
-				{
-					Vector origin;
-					MatrixGetColumn( pInstances[j].m_ModelToWorld, 3, origin );
-					pixels = ctx->ComputePixelWidthOfSphere( origin, 0.5f );
-				}
-				if ( pixels > 0.f )
-					for ( int candidate = pLod->levelCount - 1; candidate >= 0; --candidate )
-						if ( pLod->levels[candidate].error * pixels <= maxError )
-						{
-							level = candidate;
-							break;
-						}
-			}
-			levels[j - i] = level;
-		}
-
 		ctx->LoadMatrix( pInstances[i].m_ModelToWorld );
-		PropRangeDrawDX12 draw{ range, pInstances + i, pLod, levels, end - i };
+		PropRangeDrawDX12 draw{ range, pInstances + i, counts, end - i };
 		m_pPropRangeDraw = &draw;
 		mesh.Draw( range.m_FirstIndex, range.m_IndexCount );
 		m_pPropRangeDraw = nullptr;
@@ -210,21 +180,16 @@ bool CShaderAPIDX12::RenderPropPass( CMeshDX12 &mesh )
 	m_ReplayRun.recording = draw.count > 1;
 	for ( int i = 0; i < draw.count; )
 	{
-		const int level = draw.levels[i];
-		auto *pIndices = &mesh.DrawIndices();
-		int firstIndex = draw.range.m_FirstIndex, indexCount = draw.range.m_IndexCount;
-		if ( level >= 0 )
-		{
-			pIndices = draw.lod->indices.get();
-			firstIndex = draw.lod->levels[level].firstIndex;
-			indexCount = draw.lod->levels[level].indexCount;
-		}
+		const auto *pRange = draw.instances[i].m_pIndexRange;
+		auto *pIndices = pRange ? static_cast<CIndexBufferDX12 *>( pRange->m_pIndices ) : &mesh.DrawIndices();
+		const int firstIndex = pRange ? pRange->m_FirstIndex : draw.range.m_FirstIndex;
+		const int indexCount = pRange ? pRange->m_IndexCount : draw.range.m_IndexCount;
 
 		int copies = 1;
 		if ( pInstanced && pInstanced->legacyBytecode.IsEmpty() )
 		{
 			int end = i + 1;
-			while ( end < draw.count && draw.levels[end] == level )
+			while ( end < draw.count && draw.instances[end].m_pIndexRange == pRange )
 				++end;
 			if ( end - i > 1 )
 			{
@@ -269,13 +234,9 @@ bool CShaderAPIDX12::RenderPropPass( CMeshDX12 &mesh )
 			m_DrawStats.prepassPropInstances += copies;
 		}
 		++m_DrawStats.nativePropPassDraws;
-		if ( level >= 0 )
-		{
-			m_DrawStats.prepassPropLodDraws += copies;
-			m_DrawStats.prepassPropLodTriangles[0] += uint64( copies ) * ( draw.range.m_IndexCount / 3 );
-			m_DrawStats.prepassPropLodTriangles[1] += uint64( copies ) * ( indexCount / 3 );
-		}
-		RecordNativePropLod( depth, copies * ( draw.range.m_IndexCount / 3 ), copies * ( indexCount / 3 ) );
+		const int pass = depth ? 0 : 1;
+		draw.counts.m_Instances[pass] += copies;
+		draw.counts.m_Triangles[pass] += copies * ( indexCount / 3 );
 	}
 	m_ReplayRun.recording = m_ReplayRun.valid = false;
 	if ( draw.count > 1 )
