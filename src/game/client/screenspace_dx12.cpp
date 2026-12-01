@@ -64,19 +64,25 @@ static ConVar r_volumetric_sun_max_distance( "r_volumetric_sun_max_distance", "2
 namespace
 {
 IShaderAPIDX12ScreenSpace *s_pScreenSpace = nullptr;
-IMaterialSystemDX12 *s_pSceneSystem = nullptr;
 bool s_bLegacySceneEffects = false;
 bool s_bVolumetricScope = false;
 DX12VolumetricSettings s_VolumetricSettings = {};
 const uint32 kContactSteps[3] = { 16, 32, 60 };
 const uint32 kVolumetricSteps[3] = { 8, 16, 32 };
+
+IMaterialSystemDX12 *SceneSystem()
+{
+	// InitClientRenderTargets may run before the client app-system globals are bound.
+	static auto *const system = static_cast<IMaterialSystemDX12 *>(
+		materials->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) );
+	return system;
+}
 }
 
 void ScreenSpaceDX12_Init( IMaterialSystemHardwareConfig *pHardwareConfig )
 {
 	const char *shaderDLL = pHardwareConfig ? pHardwareConfig->GetShaderDLLName() : nullptr;
 	s_pScreenSpace = nullptr;
-	s_pSceneSystem = nullptr;
 	s_bLegacySceneEffects = false;
 	s_bVolumetricScope = false;
 	s_VolumetricSettings = DX12VolumetricSettings{};
@@ -85,8 +91,6 @@ void ScreenSpaceDX12_Init( IMaterialSystemHardwareConfig *pHardwareConfig )
 
 	CreateInterfaceFn factory = Sys_GetFactory( "shaderapidx12" );
 	s_pScreenSpace = factory ? static_cast<IShaderAPIDX12ScreenSpace *>( factory( SHADERAPIDX12_SCREENSPACE_INTERFACE_VERSION, nullptr ) ) : nullptr;
-	s_pSceneSystem = static_cast<IMaterialSystemDX12 *>(
-		materials->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) );
 	s_bLegacySceneEffects = CommandLine()->CheckParm( "-legacydx12compute" ) &&
 		!CommandLine()->CheckParm( "-stockmaterialsystem" );
 }
@@ -98,7 +102,6 @@ void ScreenSpaceDX12_Shutdown()
 	s_bVolumetricScope = false;
 	s_VolumetricSettings = DX12VolumetricSettings{};
 	s_pScreenSpace = nullptr;
-	s_pSceneSystem = nullptr;
 	s_bLegacySceneEffects = false;
 }
 
@@ -148,7 +151,7 @@ IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_BeginView( IMatRenderContext *pRender
 	}
 	contacts = r_contactshadows.GetBool();
 	const bool debugContacts = ScreenSpaceDX12_ContactDebug();
-	ssr = ( s_pSceneSystem || s_bLegacySceneEffects ) && !debugContacts && r_ssr.GetBool();
+	ssr = !debugContacts && r_ssr.GetBool() && ( SceneSystem() || s_bLegacySceneEffects );
 	const bool bounce = r_flashlight_bounce.GetBool() && !debugContacts;
 	if ( !contacts && !debugContacts && !ssr && !s_bVolumetricScope && !bounce )
 		return nullptr;
@@ -193,9 +196,12 @@ IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_BeginView( IMatRenderContext *pRender
 
 void ScreenSpaceDX12_BeginVolumetrics( const CViewSetup &view )
 {
-	if ( !s_pScreenSpace || !( s_pSceneSystem || s_bLegacySceneEffects ) || ScreenSpaceDX12_ContactDebug() ||
+	if ( !s_pScreenSpace || ScreenSpaceDX12_ContactDebug() ||
 		!r_volumetric.GetBool() || CurrentViewID() != VIEW_MAIN || view.m_eStereoEye != STEREO_EYE_MONO ||
 		building_cubemaps.GetBool() || g_pIntroData )
+		return;
+	auto *sceneSystem = SceneSystem();
+	if ( !sceneSystem && !s_bLegacySceneEffects )
 		return;
 
 	CMatRenderContextPtr pRenderContext( materials );
@@ -243,8 +249,8 @@ void ScreenSpaceDX12_BeginVolumetrics( const CViewSetup &view )
 	settings.control[3] = static_cast<uint32>( gpGlobals->framecount & 63u );
 	s_VolumetricSettings = settings;
 	s_bVolumetricScope = true;
-	if ( s_pSceneSystem )
-		s_pSceneSystem->QueryRenderContext( pRenderContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION )
+	if ( sceneSystem )
+		sceneSystem->QueryRenderContext( pRenderContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION )
 			->BeginSceneVolumetrics( settings );
 	else
 		s_pScreenSpace->BeginVolumetrics( settings );
@@ -255,10 +261,10 @@ void ScreenSpaceDX12_DrawVolumetrics()
 	if ( !s_bVolumetricScope )
 		return;
 
-	if ( s_pSceneSystem )
+	if ( auto *sceneSystem = SceneSystem() )
 	{
 		CMatRenderContextPtr pRenderContext( materials );
-		s_pSceneSystem->QueryRenderContext( pRenderContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION )
+		sceneSystem->QueryRenderContext( pRenderContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION )
 			->DrawSceneVolumetrics();
 	}
 	else
