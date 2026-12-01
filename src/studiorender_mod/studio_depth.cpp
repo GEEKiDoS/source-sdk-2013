@@ -163,10 +163,10 @@ void DrawStudioDepth( IMatRenderContext &ctx, const CStudioPacket &draw, CStudio
 				}
 				if ( !caster.m_pDepthMaterial )
 					continue;
-				if ( lastMesh != strip.m_Mesh )
+				if ( lastMesh != strip.m_Mesh && ( strip.m_Flags & ( MESHGROUP_IS_FLEXED | MESHGROUP_IS_DELTA_FLEXED ) ) )
 				{
 					lastMesh = strip.m_Mesh;
-					FlexMesh( draw, lastMesh, scratch );
+					FlexMesh( draw, lastMesh, scratch, false );
 				}
 				if ( backend && !draw.m_State.m_Config.bNoHardware &&
 				    strip.m_pMesh && strip.m_Primitive == MATERIAL_TRIANGLES &&
