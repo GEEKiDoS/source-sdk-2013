@@ -1,13 +1,6 @@
-// Native-only instanced twin of hlsl/depthwrite_vs51.fxc for batched opaque shadow casters
-// (shaderapidx12 CShaderAPIDX12::FlushShadowCasterBatch). Combo directives and index arithmetic are identical to
-// depthwrite_vs51 (static = 8*ONLY_PROJECT_POSITION + 8*COLOR_DEPTH + 16*TREESWAY, dynamic = COMPRESSED_VERTS +
-// 2*SKINNING + 4*MORPHING); the backend requests static 0 and dynamic 0..3 only, every other combo is skipped.
-// The cModel registers are replaced by per-instance float4 rows (the same registers DX12VSBones.cModel holds,
-// translation in .w) read through the vertex-stage root SRV t0 space7 (pipeline kRootInstanceTransforms):
-//   rigid:   three rows per instance, cModel[0];
-//   SKINNING: 53 * 3 rows per instance, the whole bone palette (only the referenced bones are read).
-// No flex, morph, tree sway or colour depth. TEXCOORD0 passes through as depthwrite_vs51 writes it: the alpha-tested
-// retained casters (shaderapidx12 retained_casters_dx12.cpp) bind depthwrite_ps51 ALPHACLIP=1, which reads it.
+// Instanced DepthWrite. The backend supplies each instance's model rows through the vertex-stage root SRV
+// t0 space7: three rows when rigid, or 53 * 3 rows for the hardware-skinning palette. Cutout and sway
+// use the same material constants as the ordinary DepthWrite pass.
 #define DX12_LEGACY_VS30 1
 #include "dx12_preamble.h"
 //	STATIC: "ONLY_PROJECT_POSITION"	"0..0"
@@ -16,8 +9,10 @@
 //	DYNAMIC: "COMPRESSED_VERTS"		"0..1"
 //	DYNAMIC: "SKINNING"				"0..1"
 //  DYNAMIC: "MORPHING"				"0..1"
-//  SKIP: $COLOR_DEPTH || $TREESWAY || $MORPHING
+//  SKIP: $COLOR_DEPTH || $MORPHING
 #include "common_vs_fxc.h"
+#include "depthwrite_constants.h"
+#include "tree_sway.h"
 
 StructuredBuffer<float4> g_InstanceModelRows : register( t0, space7 );
 
@@ -65,7 +60,19 @@ VS_OUTPUT main( const DX12_VS_INPUT i )
 	const uint row = i.instance * 3u;
 	const float4 row0 = g_InstanceModelRows[row], row1 = g_InstanceModelRows[row + 1u], row2 = g_InstanceModelRows[row + 2u];
 #endif
-	const float3 vWorldPos = float3( dot( i.vPos, row0 ), dot( i.vPos, row1 ), dot( i.vPos, row2 ) );
+	float4 position = i.vPos;
+#if TREESWAY
+#if SKINNING
+	const float4 rootX = g_InstanceModelRows[palette], rootY = g_InstanceModelRows[palette + 1u];
+	const float4 rootZ = g_InstanceModelRows[palette + 2u];
+#else
+	const float4 rootX = row0, rootY = row1, rootZ = row2;
+#endif
+	const float3 root = float3( rootX.w, rootY.w, rootZ.w );
+	const float3 windOS = rootX.xyz * g_vWindDir.x + rootY.xyz * g_vWindDir.y;
+	position.xyz = ComputeTreeSway( position.xyz, g_flTime, root, windOS );
+#endif
+	const float3 vWorldPos = float3( dot( position, row0 ), dot( position, row1 ), dot( position, row2 ) );
 	VS_OUTPUT o;
 	o.vProjPos = mul( float4( vWorldPos, 1.0f ), cViewProj );
 	o.texCoord = i.vTexCoord;

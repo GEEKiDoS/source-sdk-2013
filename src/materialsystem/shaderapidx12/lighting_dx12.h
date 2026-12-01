@@ -67,16 +67,11 @@ public:
 	void BeginShadowCasterBatch() override;
 	void SetShadowCasterSkyClipExempt( bool exempt ) override;
 	void EndShadowCasterBatch() override;
-	void BeginShadowCasterCapture( uint64 key, uint64 signature, int frame ) override;
+	void BeginShadowCasterCapture( uint64 key, int frame ) override;
 	void EndShadowCasterCapture() override;
 	void ReplayShadowCaster( uint64 key ) override;
-	int ShadowCasterReplayState( uint64 signature ) override;
+	int ShadowCasterReplayState( uint64 key, int frame ) override;
 	void ResetShadowCasterReplay() override;
-	void RegisterRetainedCaster( uint32 id, uint32 generation, const DX12RetainedCasterDesc &desc ) override;
-	void DrawRetainedCaster( uint32 id, const float *poseToWorld, uint32 boneCount ) override;
-	uint32 RetainedCasterGeneration() override;
-	uint32 RetainedCasterTemplates() override;
-	void DrainShadowQueueIfNeeded( IMatRenderContext *context ) override;
 	void CopyShadowDepthRect( DX12ShadowTarget_t dst, DX12ShadowTarget_t src, int dstX, int dstY, int srcX, int srcY, int width, int height ) override;
 	void EndView() override;
 	void UnloadMap( uint32 mapGeneration ) override;
@@ -141,9 +136,11 @@ public:
 	bool PrepareVolumetricDraw( CPipelineCacheDX12::BindingInputDX12 &input );
 	void EndVolumetrics();
 private:
+	enum class CasterControl : unsigned char { Begin, End, Replay, SkyClip, SkyExempt };
+	void SubmitCasterControl( CasterControl op, uint64 key, int frame );
+	void ExecuteCasterControl( CasterControl op, uint64 key, int frame );
 	LightingPacketDX12 *Packet( int operation );
 	void Enqueue( LightingPacketDX12 *packet );
-	void FlushPendingRetained();             // enqueues the main thread's coalesced RetainedDraw packet
 	bool PrepareViewTables( LightingViewStateDX12 &scope, bool receiverVisibility, bool cheapAuxiliary, CPipelineCacheDX12::BindingInputDX12 &input );
 	struct Impl;
 	Impl *m_Impl;

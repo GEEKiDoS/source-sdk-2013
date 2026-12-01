@@ -150,7 +150,7 @@ BEGIN_VS_SHADER_FLAGS( DepthWrite, "Help for Depth Write", SHADER_NOT_EDITABLE )
 			vParms.y = 4000.0f;		// arbitrary far 
 			vParms.z = 0.0f;
 			vParms.w = 0.0f;
-			DX12SetPixelShaderConstant( 1, vParms.Base(), 2 );
+			DX12SetPixelShaderConstant( 1, vParms.Base(), 1 );
 
 			if ( nTreeSwayMode != 0 )
 			{

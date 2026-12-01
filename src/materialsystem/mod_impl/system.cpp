@@ -32,14 +32,6 @@ IMaterialSystem *g_pMaterialSystem = nullptr;
 IMaterialSystem *materials = nullptr;
 IMaterialSystemHardwareConfig *g_pMaterialSystemHardwareConfig = nullptr;
 
-// Remove each guard and its missing-package link bodies when the real package lands.
-#define STAGE4_MISSING_MATERIALS
-#define STAGE4_MISSING_SHADERS
-#define STAGE4_MISSING_TEXTURES
-#define STAGE4_MISSING_LIGHTMAPS
-#define STAGE4_MISSING_CONTEXTS
-#define STAGE4_MISSING_QUEUE
-
 namespace materialsystem_mod
 {
 namespace
@@ -60,6 +52,7 @@ IMaterialSystemHardwareConfig *s_HardwareCaps;
 IMaterialProxyFactory *s_ProxyFactory;
 CUtlVector<MaterialBufferReleaseFunc_t> s_ReleaseCallbacks;
 CUtlVector<MaterialBufferRestoreFunc_t> s_RestoreCallbacks;
+uint32 s_ShaderRestoreGeneration;
 CTSQueue<uint32> s_ThreadEvents; // Device callbacks can come from any thread; main consumes at quiescence.
 MaterialAdapterInfo_t s_AdapterInfo;
 MaterialSystemHardwareIdentifier_t s_Identifier;
@@ -69,11 +62,6 @@ int s_ServiceThread = -1;
 MaterialThreadMode_t s_IdealMode = MATERIAL_SINGLE_THREADED;
 MaterialThreadMode_t s_ActualMode = MATERIAL_SINGLE_THREADED;
 bool s_AllowThreading;
-#if defined( STAGE4_MISSING_QUEUE )
-constexpr bool kQueueAvailable = false;
-#else
-constexpr bool kQueueAvailable = true;
-#endif
 bool s_CompatibleAPI = true;
 bool s_Initialized;
 bool s_MaterialsReady;
@@ -351,7 +339,9 @@ void *CompatibilityFactory( const char *name, int *result )
 	return s_CvarFactory( name, result );
 }
 
-[[maybe_unused]] bool InitMaterialGraph()
+// Closed callers look up materials before the engine supplies its HWND. Establish CPU identities
+// and static shader snapshots at app init; SetMode owns native allocation and uploads.
+bool InitMaterialGraph()
 {
 	if ( !s_ContextsReady && !( s_ContextsReady = InitContexts() ) )
 		return false;
@@ -361,8 +351,6 @@ void *CompatibilityFactory( const char *name, int *result )
 			return false;
 		g_pColorCorrectionSystem = &ColorCorrectionInterface();
 		g_pColorCorrectionSystem->Init();
-		if ( s_AdapterFlags & MATERIAL_INIT_ALLOCATE_FULLSCREEN_TEXTURE )
-			AllocateFullScreenTexture();
 	}
 	if ( !s_ShadersReady && !( s_ShadersReady = InitShaders( HostFactory ) ) )
 		return false;
@@ -444,11 +432,17 @@ bool ApplyConfig( MaterialSystem_Config_t config, bool forceUpdate, bool writeCo
 	     config.bFilterTextures != previous.bFilterTextures ||
 	     config.m_nForceAnisotropicLevel != previous.m_nForceAnisotropicLevel )
 		ResetTextureFiltering();
+	const uint32 priorRestore = s_ShaderRestoreGeneration;
 	if ( modeChanged )
 		g_pShaderAPI->ChangeVideoMode( DeviceMode( config ) );
+	if ( hdrChanged && s_ShaderRestoreGeneration == priorRestore )
+	{
+		ReleaseShaderObjects();
+		RestoreShaderObjects( nullptr, 0 );
+	}
 	if ( modeChanged || GammaChanged( previous, config ) )
 		ApplyGamma();
-	if ( texturesChanged && s_TexturesReady )
+	if ( texturesChanged && s_TexturesReady && s_ShaderRestoreGeneration == priorRestore )
 		s_MaterialSystem.ReloadTextures();
 	if ( s_MaterialsReady )
 	{
@@ -537,14 +531,10 @@ void *CreateOwnedInterface( const char *name, int *result )
 		return InterfaceResult( g_pCVar, result );
 	if ( !V_strcmp( name, kDX12HostVersion ) )
 		return InterfaceResult( static_cast<IMaterialSystemDX12Host *>( &s_DX12Host ), result );
-#if !defined( STAGE4_MISSING_SHADERS )
 	if ( !V_strcmp( name, kShaderSystemVersion ) )
 		return InterfaceResult( &ShaderSystemInterface(), result );
-#endif
-#if !defined( STAGE4_MISSING_TEXTURES )
 	if ( !V_strcmp( name, COLORCORRECTION_INTERFACE_VERSION ) )
 		return InterfaceResult( &ColorCorrectionInterface(), result );
-#endif
 	const CreateInterfaceFn factory = s_ModeFactory ? s_ModeFactory : s_BackendFactory;
 	return factory ? factory( name, result ) : InterfaceResult( nullptr, result );
 }
@@ -642,7 +632,9 @@ InitReturnVal_t CMaterialSystem::Init()
 	ReadConfig( g_config );
 	NormalizeConfig( g_config );
 	s_Initialized = true;
-	TraceOwnedBoot( "DX12 device manager initialized; awaiting window mode" );
+	if ( !InitMaterialGraph() )
+		return INIT_FAILED;
+	TraceOwnedBoot( "CPU material graph and DX12 device manager initialized; awaiting window mode" );
 	return INIT_OK;
 }
 
@@ -667,11 +659,14 @@ void CMaterialSystem::Shutdown()
 {
 	ShutdownQueue();
 	s_ActualMode = MATERIAL_SINGLE_THREADED;
+	ModShutdown();
 	if ( s_ContextsReady )
 		ShutdownContexts();
 	s_ContextsReady = false;
 	ShutdownLightmaps();
-	ModShutdown();
+	if ( s_MaterialsReady )
+		ShutdownMaterials();
+	s_MaterialsReady = false;
 	if ( s_TexturesReady )
 	{
 		g_pColorCorrectionSystem->Shutdown();
@@ -689,7 +684,7 @@ void CMaterialSystem::Shutdown()
 	while ( s_ThreadEvents.PopItem( &event ) )
 	{
 	}
-	s_ShadersReady = s_TexturesReady = false;
+	s_ModShadersReady = s_ShadersReady = s_TexturesReady = false;
 	s_InFrame = s_Initialized = s_Released = s_DeviceSuspended = false;
 	s_ModeFactory = nullptr;
 }
@@ -714,11 +709,18 @@ void CMaterialSystem::SetAdapter( int adapter, int flags )
 
 void CMaterialSystem::ModInit()
 {
+	const bool changingMod = s_ModShadersReady && !s_ModActive;
 	s_ModActive = true;
 	UpdateConfig( false );
 	if ( s_ShadersReady )
 	{
 		CMaterialTransaction transaction;
+		if ( changingMod )
+		{
+			UncacheAllMaterials();
+			UnloadModShaders();
+			s_ModShadersReady = false;
+		}
 		if ( !InitMaterialGraph() )
 			Warning( "MaterialSystem: could not initialize the mounted material graph\n" );
 	}
@@ -727,13 +729,10 @@ void CMaterialSystem::ModInit()
 void CMaterialSystem::ModShutdown()
 {
 	CMaterialTransaction transaction;
-	if ( s_MaterialsReady )
-		ShutdownMaterials();
-	s_MaterialsReady = false;
-	if ( s_ModShadersReady )
-		UnloadModShaders();
-	s_ModShadersReady = s_ModActive = false;
+	// The engine may already have disconnected its client proxy delegate when it calls ModShutdown.
+	// As in the SDK, stop using the factory without invoking it. Explicit replacement clears live proxies.
 	s_ProxyFactory = nullptr;
+	s_ModActive = false;
 }
 
 IMaterialSystemHardwareConfig *CMaterialSystem::GetHardwareConfig( const char *version, int *result )
@@ -816,7 +815,8 @@ void CMaterialSystem::RemoveModeChangeCallBack( ModeChangeCallbackFunc_t func )
 bool CMaterialSystem::SetMode( void *window, const MaterialSystem_Config_t &config )
 {
 	CMaterialTransaction transaction;
-	if ( g_pShaderDevice->IsUsingGraphics() )
+	const bool hadDevice = g_pShaderDevice->IsUsingGraphics();
+	if ( hadDevice )
 		ReleaseShaderObjects();
 	MaterialSystem_Config_t previous = g_config;
 	g_config = config;
@@ -830,25 +830,18 @@ bool CMaterialSystem::SetMode( void *window, const MaterialSystem_Config_t &conf
 	}
 	s_ModeFactory = factory;
 
-#if defined( STAGE4_MISSING_MATERIALS )
-	int width, height;
-	g_pShaderDevice->GetBackBufferDimensions( width, height );
-	char text[192];
-	V_snprintf(
-	    text, sizeof( text ),
-	    "native DX12 device ready: adapter %d, %dx%d; stopping before material initialization (package 2 absent)",
-	    s_Adapter, width, height );
-	TraceOwnedBoot( text );
-	return false;
-#else
 	HardwareCaps().SetHDREnabled( g_config.HDREnabled() );
 	WriteConfig( g_config );
 	ApplyGamma();
-	if ( !InitMaterialGraph() )
-		return false;
+	if ( !hadDevice && ( s_AdapterFlags & MATERIAL_INIT_ALLOCATE_FULLSCREEN_TEXTURE ) )
+		AllocateFullScreenTexture();
 	RestoreShaderObjects( factory, 0 );
+	int width, height;
+	g_pShaderDevice->GetBackBufferDimensions( width, height );
+	char text[96];
+	V_snprintf( text, sizeof( text ), "native DX12 mode ready: adapter %d, %dx%d", s_Adapter, width, height );
+	TraceOwnedBoot( text );
 	return true;
-#endif
 }
 
 bool CMaterialSystem::SupportsMSAAMode( int mode )
@@ -927,7 +920,7 @@ void CMaterialSystem::ExecuteQueued() {}
 bool CMaterialSystem::AllowThreading( bool allow, int serviceThread )
 {
 	const bool previous = s_AllowThreading;
-	s_AllowThreading = kQueueAvailable && allow && CommandLine()->ParmValue( "-threads", 2 ) >= 2 &&
+	s_AllowThreading = allow && CommandLine()->ParmValue( "-threads", 2 ) >= 2 &&
 	    GetCPUInformation()->m_nPhysicalProcessors >= 2;
 	SetThreadMode( s_AllowThreading ? MATERIAL_QUEUED_THREADED : MATERIAL_SINGLE_THREADED, serviceThread );
 	return previous;
@@ -986,7 +979,16 @@ void CMaterialSystem::Unlock( MaterialLock_t token )
 
 IMatRenderContext *CMaterialSystem::GetRenderContext()
 {
-	IMatRenderContext *context = CurrentContext();
+	IMatRenderContext *context = ThreadContext();
+	if ( !context )
+	{
+		context = ImmediateContext();
+		if ( context )
+		{
+			context->AddRef();
+			SetThreadContext( context );
+		}
+	}
 	if ( context )
 		context->AddRef();
 	return context;
@@ -994,12 +996,7 @@ IMatRenderContext *CMaterialSystem::GetRenderContext()
 
 IMatRenderContext *CMaterialSystem::CreateRenderContext( MaterialContextType_t type )
 {
-#if defined( STAGE4_MISSING_QUEUE )
-	( void )type;
-	return nullptr;
-#else
 	return type == MATERIAL_QUEUED_CONTEXT ? CreateQueuedContext() : nullptr;
-#endif
 }
 
 IMatRenderContext *CMaterialSystem::SetRenderContext( IMatRenderContext *context )
@@ -1055,6 +1052,7 @@ void CMaterialSystem::BeginFrame( float frameTime )
 				previous->Release();
 		}
 		s_ActualMode = nextMode;
+		TraceOwnedBoot( queued ? "render mode selected: queued" : "render mode selected: immediate" );
 	}
 	s_InFrame = true;
 	if ( queued )
@@ -1166,6 +1164,7 @@ void RestoreShaderObjects( CreateInterfaceFn factory, int changeFlags )
 	if ( s_TexturesReady )
 		RestoreNonRenderTargetTextures();
 	s_Released = false;
+	++s_ShaderRestoreGeneration;
 }
 
 void CMaterialSystem::ReleaseResources()
@@ -1233,9 +1232,9 @@ void CMaterialSystem::SetMaterialProxyFactory( IMaterialProxyFactory *factory )
 	if ( factory == s_ProxyFactory )
 		return;
 	CMaterialTransaction transaction;
-	s_ProxyFactory = factory;
 	if ( s_MaterialsReady )
-		RebindMaterialProxies();
+		UncacheAllMaterials();
+	s_ProxyFactory = factory;
 }
 
 void CMaterialSystem::EnableEditorMaterials()
@@ -1321,640 +1320,4 @@ RenderBackend_t CMaterialSystem::GetRenderBackend() const
 {
 	return RENDER_BACKEND_D3D9;
 }
-
-// Device-only bring-up linkage. No missing slot is forwarded to the SDK or reports successful work.
-namespace
-{
-[[maybe_unused, noreturn]] void MissingPackage( const char *operation )
-{
-	TraceOwnedBoot( operation );
-	Error( "MaterialSystem: %s requires a stage-4 package not linked into this bring-up build\n", operation );
-	abort();
-}
-} // namespace
-
-#if defined( STAGE4_MISSING_MATERIALS )
-void CMaterialSystem::DebugPrintUsedMaterials( const char *, bool )
-{
-	MissingPackage( "DebugPrintUsedMaterials" );
-}
-
-void CMaterialSystem::ToggleSuppressMaterial( char const * )
-{
-	MissingPackage( "ToggleSuppressMaterial" );
-}
-
-void CMaterialSystem::ToggleDebugMaterial( char const * )
-{
-	MissingPackage( "ToggleDebugMaterial" );
-}
-
-void CMaterialSystem::UncacheAllMaterials()
-{
-	MissingPackage( "UncacheAllMaterials" );
-}
-
-void CMaterialSystem::UncacheUnusedMaterials( bool )
-{
-	MissingPackage( "UncacheUnusedMaterials" );
-}
-
-void CMaterialSystem::CacheUsedMaterials()
-{
-	MissingPackage( "CacheUsedMaterials" );
-}
-
-void CMaterialSystem::ReloadMaterials( const char * )
-{
-	MissingPackage( "ReloadMaterials" );
-}
-
-IMaterial *CMaterialSystem::CreateMaterial( const char *, KeyValues * )
-{
-	MissingPackage( "CreateMaterial" );
-}
-
-IMaterial *CMaterialSystem::FindMaterial( char const *, const char *, bool, const char * )
-{
-	MissingPackage( "FindMaterial" );
-}
-
-bool CMaterialSystem::IsMaterialLoaded( char const * )
-{
-	MissingPackage( "IsMaterialLoaded" );
-}
-
-MaterialHandle_t CMaterialSystem::FirstMaterial() const
-{
-	MissingPackage( "FirstMaterial" );
-}
-
-MaterialHandle_t CMaterialSystem::NextMaterial( MaterialHandle_t ) const
-{
-	MissingPackage( "NextMaterial" );
-}
-
-MaterialHandle_t CMaterialSystem::InvalidMaterial() const
-{
-	MissingPackage( "InvalidMaterial" );
-}
-
-IMaterial *CMaterialSystem::GetMaterial( MaterialHandle_t ) const
-{
-	MissingPackage( "GetMaterial" );
-}
-
-int CMaterialSystem::GetNumMaterials() const
-{
-	MissingPackage( "GetNumMaterials" );
-}
-
-IMaterial *CMaterialSystem::FindProceduralMaterial( const char *, const char *, KeyValues * )
-{
-	MissingPackage( "FindProceduralMaterial" );
-}
-
-IMaterial *CMaterialSystem::FindMaterialEx( char const *, const char *, int, bool, const char * )
-{
-	MissingPackage( "FindMaterialEx" );
-}
-
-bool InitMaterials()
-{
-	MissingPackage( "InitMaterials" );
-}
-
-void ShutdownMaterials()
-{
-	MissingPackage( "ShutdownMaterials" );
-}
-
-void RecomputeMaterialSnapshots()
-{
-	MissingPackage( "RecomputeMaterialSnapshots" );
-}
-
-void RebindMaterialProxies()
-{
-	MissingPackage( "RebindMaterialProxies" );
-}
-
-void ReloadMaterialFiles( IFileList & )
-{
-	MissingPackage( "ReloadMaterialFiles" );
-}
-
-#endif
-
-#if defined( STAGE4_MISSING_SHADERS )
-int CMaterialSystem::ShaderCount() const
-{
-	MissingPackage( "ShaderCount" );
-}
-
-int CMaterialSystem::GetShaders( int, int, IShader ** ) const
-{
-	MissingPackage( "GetShaders" );
-}
-
-int CMaterialSystem::ShaderFlagCount() const
-{
-	MissingPackage( "ShaderFlagCount" );
-}
-
-const char *CMaterialSystem::ShaderFlagName( int ) const
-{
-	MissingPackage( "ShaderFlagName" );
-}
-
-void CMaterialSystem::GetShaderFallback( const char *, char *, int )
-{
-	MissingPackage( "GetShaderFallback" );
-}
-
-bool InitShaders( CreateInterfaceFn )
-{
-	MissingPackage( "InitShaders" );
-}
-
-void ShutdownShaders()
-{
-	MissingPackage( "ShutdownShaders" );
-}
-
-bool LoadModShaders( CreateInterfaceFn )
-{
-	MissingPackage( "LoadModShaders" );
-}
-
-void UnloadModShaders()
-{
-	MissingPackage( "UnloadModShaders" );
-}
-
-void DrawMaterialPasses( IMaterial &, VertexCompressionType_t )
-{
-	MissingPackage( "DrawMaterialPasses" );
-}
-
-#endif
-
-#if defined( STAGE4_MISSING_TEXTURES )
-void CMaterialSystem::DebugPrintUsedTextures()
-{
-	MissingPackage( "DebugPrintUsedTextures" );
-}
-
-void CMaterialSystem::ReloadTextures()
-{
-	MissingPackage( "ReloadTextures" );
-}
-
-void CMaterialSystem::SetAsyncTextureLoadCache( void * )
-{
-	MissingPackage( "SetAsyncTextureLoadCache" );
-}
-
-ITexture *CMaterialSystem::FindTexture( char const *, const char *, bool, int )
-{
-	MissingPackage( "FindTexture" );
-}
-
-bool CMaterialSystem::IsTextureLoaded( char const * ) const
-{
-	MissingPackage( "IsTextureLoaded" );
-}
-
-ITexture *CMaterialSystem::CreateProceduralTexture( const char *, const char *, int, int, ImageFormat, int )
-{
-	MissingPackage( "CreateProceduralTexture" );
-}
-
-void CMaterialSystem::BeginRenderTargetAllocation()
-{
-	MissingPackage( "BeginRenderTargetAllocation" );
-}
-
-void CMaterialSystem::EndRenderTargetAllocation()
-{
-	MissingPackage( "EndRenderTargetAllocation" );
-}
-
-ITexture *CMaterialSystem::CreateRenderTargetTexture( int, int, RenderTargetSizeMode_t, ImageFormat,
-                                                      MaterialRenderTargetDepth_t )
-{
-	MissingPackage( "CreateRenderTargetTexture" );
-}
-
-ITexture *CMaterialSystem::CreateNamedRenderTargetTextureEx( const char *, int, int, RenderTargetSizeMode_t,
-                                                             ImageFormat, MaterialRenderTargetDepth_t, unsigned int,
-                                                             unsigned int )
-{
-	MissingPackage( "CreateNamedRenderTargetTextureEx" );
-}
-
-ITexture *CMaterialSystem::CreateNamedRenderTargetTexture( const char *, int, int, RenderTargetSizeMode_t, ImageFormat,
-                                                           MaterialRenderTargetDepth_t, bool, bool )
-{
-	MissingPackage( "CreateNamedRenderTargetTexture" );
-}
-
-ITexture *CMaterialSystem::CreateNamedRenderTargetTextureEx2( const char *, int, int, RenderTargetSizeMode_t,
-                                                              ImageFormat, MaterialRenderTargetDepth_t, unsigned int,
-                                                              unsigned int )
-{
-	MissingPackage( "CreateNamedRenderTargetTextureEx2" );
-}
-
-void CMaterialSystem::AddTextureAlias( const char *, const char * )
-{
-	MissingPackage( "AddTextureAlias" );
-}
-
-void CMaterialSystem::RemoveTextureAlias( const char * )
-{
-	MissingPackage( "RemoveTextureAlias" );
-}
-
-void CMaterialSystem::SetExcludedTextures( const char * )
-{
-	MissingPackage( "SetExcludedTextures" );
-}
-
-void CMaterialSystem::UpdateExcludedTextures()
-{
-	MissingPackage( "UpdateExcludedTextures" );
-}
-
-void ReloadTextureFiles( IFileList & )
-{
-	MissingPackage( "ReloadTextureFiles" );
-}
-
-void UpdateTextureStreaming()
-{
-	MissingPackage( "UpdateTextureStreaming" );
-}
-
-void AllocateFullScreenTexture()
-{
-	MissingPackage( "AllocateFullScreenTexture" );
-}
-
-void CMaterialSystem::SetRenderTargetFrameBufferSizeOverrides( int, int )
-{
-	MissingPackage( "SetRenderTargetFrameBufferSizeOverrides" );
-}
-
-void CMaterialSystem::GetRenderTargetFrameBufferDimensions( int &, int & )
-{
-	MissingPackage( "GetRenderTargetFrameBufferDimensions" );
-}
-
-ITexture *CMaterialSystem::CreateTextureFromBits( int, int, int, ImageFormat, int, byte * )
-{
-	MissingPackage( "CreateTextureFromBits" );
-}
-
-void CMaterialSystem::OverrideRenderTargetAllocation( bool )
-{
-	MissingPackage( "OverrideRenderTargetAllocation" );
-}
-
-ITextureCompositor *CMaterialSystem::NewTextureCompositor( int, int, const char *, int, uint64, KeyValues *, uint32 )
-{
-	MissingPackage( "NewTextureCompositor" );
-}
-
-void CMaterialSystem::AsyncFindTexture( const char *, const char *, IAsyncTextureOperationReceiver *, void *, bool,
-                                        int )
-{
-	MissingPackage( "AsyncFindTexture" );
-}
-
-ITexture *CMaterialSystem::CreateNamedTextureFromBitsEx( const char *, const char *, int, int, int, ImageFormat, int,
-                                                         byte *, int )
-{
-	MissingPackage( "CreateNamedTextureFromBitsEx" );
-}
-
-bool CMaterialSystem::AddTextureCompositorTemplate( const char *, KeyValues *, int )
-{
-	MissingPackage( "AddTextureCompositorTemplate" );
-}
-
-bool CMaterialSystem::VerifyTextureCompositorTemplates()
-{
-	MissingPackage( "VerifyTextureCompositorTemplates" );
-}
-
-void CMaterialSystem::SuspendTextureStreaming()
-{
-	MissingPackage( "SuspendTextureStreaming" );
-}
-
-void CMaterialSystem::ResumeTextureStreaming()
-{
-	MissingPackage( "ResumeTextureStreaming" );
-}
-
-bool InitTextures()
-{
-	MissingPackage( "InitTextures" );
-}
-
-void ShutdownTextures()
-{
-	MissingPackage( "ShutdownTextures" );
-}
-
-void ReleaseTextureResources()
-{
-	MissingPackage( "ReleaseTextureResources" );
-}
-
-void ReleaseStandardTextures()
-{
-	MissingPackage( "ReleaseStandardTextures" );
-}
-
-void RestoreRenderTargets()
-{
-	MissingPackage( "RestoreRenderTargets" );
-}
-
-void RestoreStandardTextures()
-{
-	MissingPackage( "RestoreStandardTextures" );
-}
-
-void RestoreNonRenderTargetTextures()
-{
-	MissingPackage( "RestoreNonRenderTargetTextures" );
-}
-
-void ResetTextureFiltering()
-{
-	MissingPackage( "ResetTextureFiltering" );
-}
-
-void ResetTempRenderTargets()
-{
-	MissingPackage( "ResetTempRenderTargets" );
-}
-
-StandardTextureView ResolveStandardTexture( StandardTextureId_t )
-{
-	MissingPackage( "ResolveStandardTexture" );
-}
-
-IColorCorrectionSystem &ColorCorrectionInterface()
-{
-	MissingPackage( "ColorCorrectionInterface" );
-}
-
-#endif
-
-#if defined( STAGE4_MISSING_LIGHTMAPS )
-void CMaterialSystem::BeginLightmapAllocation()
-{
-	MissingPackage( "BeginLightmapAllocation" );
-}
-
-void CMaterialSystem::EndLightmapAllocation()
-{
-	MissingPackage( "EndLightmapAllocation" );
-}
-
-int CMaterialSystem::AllocateLightmap( int, int, int[2], IMaterial * )
-{
-	MissingPackage( "AllocateLightmap" );
-}
-
-int CMaterialSystem::AllocateWhiteLightmap( IMaterial * )
-{
-	MissingPackage( "AllocateWhiteLightmap" );
-}
-
-void CMaterialSystem::UpdateLightmap( int, int[2], int[2], float *, float *, float *, float * )
-{
-	MissingPackage( "UpdateLightmap" );
-}
-
-int CMaterialSystem::GetNumSortIDs()
-{
-	MissingPackage( "GetNumSortIDs" );
-}
-
-void CMaterialSystem::GetSortInfo( MaterialSystem_SortInfo_t * )
-{
-	MissingPackage( "GetSortInfo" );
-}
-
-void CMaterialSystem::GetLightmapPageSize( int, int *, int * ) const
-{
-	MissingPackage( "GetLightmapPageSize" );
-}
-
-void CMaterialSystem::ResetMaterialLightmapPageInfo()
-{
-	MissingPackage( "ResetMaterialLightmapPageInfo" );
-}
-
-void CMaterialSystem::BeginUpdateLightmaps()
-{
-	MissingPackage( "BeginUpdateLightmaps" );
-}
-
-void CMaterialSystem::EndUpdateLightmaps()
-{
-	MissingPackage( "EndUpdateLightmaps" );
-}
-
-int CMaterialSystem::AllocateDynamicLightmap( int[2], int *, int )
-{
-	MissingPackage( "AllocateDynamicLightmap" );
-}
-
-void SetLightmapFiltering( bool )
-{
-	MissingPackage( "SetLightmapFiltering" );
-}
-
-LightmapAtlasView BorrowLightmapAtlas()
-{
-	MissingPackage( "BorrowLightmapAtlas" );
-}
-
-StandardTextureView ResolveLightmapTexture( StandardTextureId_t, int )
-{
-	MissingPackage( "ResolveLightmapTexture" );
-}
-
-void ShutdownLightmaps() {}
-
-void ReleaseLightmapPages() {}
-
-void RestoreLightmapPages() {}
-#endif
-
-#if defined( STAGE4_MISSING_CONTEXTS )
-
-bool InitContexts()
-{
-	MissingPackage( "InitContexts" );
-}
-
-void ReleaseContextResources()
-{
-	MissingPackage( "ReleaseContextResources" );
-}
-
-void RestoreContextResources()
-{
-	MissingPackage( "RestoreContextResources" );
-}
-
-void ResetImmediateState()
-{
-	MissingPackage( "ResetImmediateState" );
-}
-
-void SetImmediateFrameTime( float )
-{
-	MissingPackage( "SetImmediateFrameTime" );
-}
-
-void SyncImmediateMatrices()
-{
-	MissingPackage( "SyncImmediateMatrices" );
-}
-
-void SyncImmediateMatrix( MaterialMatrixMode_t )
-{
-	MissingPackage( "SyncImmediateMatrix" );
-}
-
-int ImmediateLightmapPage()
-{
-	MissingPackage( "ImmediateLightmapPage" );
-}
-
-StandardTextureView ImmediateLightmapTexture()
-{
-	MissingPackage( "ImmediateLightmapTexture" );
-}
-
-MorphFormat_t ImmediateMorphFormat()
-{
-	MissingPackage( "ImmediateMorphFormat" );
-}
-
-bool ImmediateFullFrameDepthValid()
-{
-	return false; // No frame-depth image exists in the device-only path.
-}
-
-ITexture *ImmediateRenderTarget( int )
-{
-	MissingPackage( "ImmediateRenderTarget" );
-}
-
-void DrawImmediateClearQuad( unsigned char, unsigned char, unsigned char, unsigned char, bool, bool, bool )
-{
-	MissingPackage( "DrawImmediateClearQuad" );
-}
-
-IMatRenderContext *ImmediateContext()
-{
-	return nullptr;
-}
-
-IMatRenderContext *ThreadContext()
-{
-	return nullptr;
-}
-
-IMatRenderContext *SetThreadContext( IMatRenderContext * )
-{
-	return nullptr;
-}
-
-void ShutdownContexts() {}
-#endif
-
-#if defined( STAGE4_MISSING_QUEUE )
-
-void BeginQueuedFrame( MaterialThreadMode_t, int, float )
-{
-	MissingPackage( "BeginQueuedFrame" );
-}
-
-void SealQueuedFrame()
-{
-	MissingPackage( "SealQueuedFrame" );
-}
-
-CFrameSlot &ProducerFrame()
-{
-	MissingPackage( "ProducerFrame" );
-}
-
-void *AppendPacket( CFrameSlot &, PacketTag, size_t )
-{
-	MissingPackage( "AppendPacket" );
-}
-
-void DrainQueuedPrefix()
-{
-	MissingPackage( "DrainQueuedPrefix" );
-}
-
-void FinishQueuedTransaction()
-{
-	MissingPackage( "FinishQueuedTransaction" );
-}
-
-void QueuePresent()
-{
-	MissingPackage( "QueuePresent" );
-}
-
-void QueueStaticDraw( IMesh *, int, int )
-{
-	MissingPackage( "QueueStaticDraw" );
-}
-
-void QueueStaticDraw( IMesh *, const CPrimList *, int )
-{
-	MissingPackage( "QueueStaticDraw" );
-}
-
-void QueueStaticFlexMesh( IMesh *, IMesh *, int )
-{
-	MissingPackage( "QueueStaticFlexMesh" );
-}
-
-void QueueStaticColorMesh( IMesh *, IMesh *, int )
-{
-	MissingPackage( "QueueStaticColorMesh" );
-}
-
-void QueueStaticPrimitive( IMesh *, MaterialPrimitiveType_t )
-{
-	MissingPackage( "QueueStaticPrimitive" );
-}
-
-void QueueFlush()
-{
-	MissingPackage( "QueueFlush" );
-}
-
-bool IsRenderOwner()
-{
-	return ThreadInMainThread();
-}
-
-void ShutdownQueue() {}
-#endif
 } // namespace materialsystem_mod

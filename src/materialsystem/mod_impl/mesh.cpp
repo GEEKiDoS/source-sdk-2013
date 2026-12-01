@@ -1,6 +1,5 @@
 // Connect context geometry to the device and stage producer mesh builds.
 #include "context_internal.h"
-#include "mod_queue.h"
 
 namespace materialsystem_mod
 {
@@ -310,20 +309,15 @@ void CMatRenderContext::EndBatch()
 	state.m_BatchIndices = state.m_BatchMesh = nullptr;
 }
 
-namespace
-{
-void DrawScreenQuad( CMatRenderContext &context, IMaterial *material, bool resolved )
+void CMatRenderContext::DrawScreenSpaceQuad( IMaterial *material )
 {
 	int x, y, width, height;
-	context.GetViewport( x, y, width, height );
+	GetViewport( x, y, width, height );
 	if ( width <= 0 || height <= 0 )
 		return;
-	CScreenMatrices matrices( context );
-	if ( resolved )
-		ContextAccess::BindResolved( context, material, nullptr );
-	else
-		context.Bind( material );
-	IMesh *mesh = context.GetDynamicMesh();
+	CScreenMatrices matrices( *this );
+	Bind( material );
+	IMesh *mesh = GetDynamicMesh();
 	if ( !mesh )
 		return;
 	const float dx = 1.0f / width, dy = 1.0f / height;
@@ -335,12 +329,11 @@ void DrawScreenQuad( CMatRenderContext &context, IMaterial *material, bool resol
 	builder.End( false, true );
 }
 
-void DrawScreenRect( CMatRenderContext &context, IMaterial *material, int x, int y, int width, int height,
-                     float u0, float v0, float u1, float v1, int textureWidth, int textureHeight,
-                     void *proxy, int xDice, int yDice, bool resolved )
+void CMatRenderContext::DrawScreenSpaceRectangle( IMaterial *material, int x, int y, int width, int height,
+	float u0, float v0, float u1, float v1, int textureWidth, int textureHeight, void *proxy, int xDice, int yDice )
 {
 	int vx, vy, vw, vh;
-	context.GetViewport( vx, vy, vw, vh );
+	GetViewport( vx, vy, vw, vh );
 	if ( width <= 0 || height <= 0 || vw <= 0 || vh <= 0 || textureWidth <= 0 || textureHeight <= 0 )
 		return;
 
@@ -358,12 +351,9 @@ void DrawScreenRect( CMatRenderContext &context, IMaterial *material, int x, int
 	const float du = ( u1 - u0 + 2.0f * halfU ) / textureWidth / xDice;
 	const float dv = ( v1 - v0 + 2.0f * halfV ) / textureHeight / yDice;
 
-	CScreenMatrices matrices( context );
-	if ( resolved )
-		ContextAccess::BindResolved( context, material, nullptr );
-	else
-		context.Bind( material, proxy );
-	IMesh *mesh = context.GetDynamicMesh();
+	CScreenMatrices matrices( *this );
+	Bind( material, proxy );
+	IMesh *mesh = GetDynamicMesh();
 	if ( !mesh )
 		return;
 	CMeshBuilder builder;
@@ -381,31 +371,5 @@ void DrawScreenRect( CMatRenderContext &context, IMaterial *material, int x, int
 		}
 	}
 	builder.End( false, true );
-}
-} // namespace
-
-void CMatRenderContext::DrawScreenSpaceQuad( IMaterial *material )
-{
-	DrawScreenQuad( *this, material, false );
-}
-
-void CMatRenderContext::DrawScreenSpaceRectangle( IMaterial *material, int x, int y, int width, int height,
-                                                  float u0, float v0, float u1, float v1, int textureWidth,
-                                                  int textureHeight, void *proxy, int xDice, int yDice )
-{
-	DrawScreenRect( *this, material, x, y, width, height, u0, v0, u1, v1, textureWidth, textureHeight,
-	                proxy, xDice, yDice, false );
-}
-
-void ContextAccess::DrawScreenQuadResolved( CMatRenderContext &context, IMaterial *material )
-{
-	DrawScreenQuad( context, material, true );
-}
-
-void ContextAccess::DrawScreenRectResolved( CMatRenderContext &context, const packet::DrawScreenRect &draw )
-{
-	const packet::Rect &rect = draw.destination;
-	DrawScreenRect( context, draw.material, rect.x, rect.y, rect.w, rect.h, draw.srcX0, draw.srcY0,
-	                draw.srcX1, draw.srcY1, draw.srcWidth, draw.srcHeight, nullptr, draw.xDice, draw.yDice, true );
 }
 } // namespace materialsystem_mod

@@ -237,19 +237,6 @@ void ShadowMapsDX12_SetInFeatureDepthView( bool inView );
 // True while a native depth view draws one of the first-person viewmodel's private charts (sun or local light). The
 // first-person shadow body draws its arm-less copy there and its weapon copy not at all; the viewmodel stands in.
 bool ShadowMapsDX12_InViewModelDepthView();
-// Retained shadow casters: while a native depth view's caster batch is open (SetRetainedCasterScope), a moving studio
-// model is drawn from a strip list the client builds once per model, LOD, body and skin and registers with the
-// backend (IShaderAPIDX12Lighting::RegisterRetainedCaster), instead of through studiorender and the material system.
-// DrawRetainedCaster is C_BaseAnimating::DoInternalDrawModel's hook: true when it drew the model (or the model draws
-// nothing there), false when the engine must draw it.
-struct ModelRenderInfo_t;
-struct DrawModelState_t;
-void ShadowMapsDX12_SetRetainedCasterScope( bool open );
-bool ShadowMapsDX12_DrawRetainedCaster( const ModelRenderInfo_t &info, const DrawModelState_t &state, const matrix3x4_t *boneToWorld );
-// A static prop caster of the open scope's view, at the LOD the engine's static prop path picks in it.
-class IClientRenderable;
-class IMatRenderContext;
-bool ShadowMapsDX12_DrawRetainedStaticProp( IClientRenderable *prop, IMatRenderContext *context );
 // Latched admission/runtime error (empty when none).
 const char *ShadowMapsDX12_LastError();
 // Client-system validation after shadow admission (CHLClient admits before LevelInitPreEntityAllSystems).
@@ -334,20 +321,9 @@ void ShadowMapsDX12_EndReceiverView();
 void ShadowMapsDX12_RegisterStaticPropReceiver( uint32 ordinal, ICollideable *prop, const StaticPropLump_t &authored );
 void ShadowMapsDX12_PrepareStaticPropReceiver( IClientRenderable *renderable );
 void ShadowMapsDX12_PrepareStaticPropReceivers();
-// Replay of static-prop draws (experimental): the main view's opaque prepass (r_dx12_prop_prepass_replay) and the
-// colour pass after it (r_dx12_prop_color_replay). For one registered prop in that pass: ENGINE submits it through
-// the engine as before, REPLAY adds `slot` to the list for IShaderAPIDX12ScreenSpace::PrepassPropReplay, CAPTURE and
-// VERIFY bracket a single-prop engine draw with PrepassPropCapture( slot.slot, epoch, ..., verify ). Both passes of
-// a prop are decided together once per frame; slot.pixelsPerUnit is non-zero only when both are replayed.
 class IMatRenderContext;
-class IVEfx;
-struct DX12PropReplaySlot;
-enum PropPrepassRoute_t { PROP_PREPASS_ENGINE, PROP_PREPASS_REPLAY, PROP_PREPASS_CAPTURE, PROP_PREPASS_VERIFY };
-PropPrepassRoute_t ShadowMapsDX12_PropPrepassRoute( IClientRenderable *renderable, IMatRenderContext *context, bool colour, DX12PropReplaySlot &slot, uint32 &epoch );
 // r_dx12_prop_cull_pixels: whether a static prop is too small on screen to be drawn in this view (every pass of it).
 bool ShadowMapsDX12_PropCulled( IClientRenderable *renderable, IMatRenderContext *context );
-// Returns the interface the client places decals through; it notes decal positions for the colour replay.
-IVEfx *ShadowMapsDX12_WrapEffects( IVEfx *engine );
 
 // Dynamic caster bookkeeping (clientleafsystem/renderable movement feeds this through RenderableChanged glue):
 // invalidates every light/cascade overlapped by the previous or current bounds.

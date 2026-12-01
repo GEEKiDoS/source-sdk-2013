@@ -786,8 +786,8 @@ struct CHighresLightmapsDX12::Impl
             return uint64(d3d->GetResourceAllocationInfo(0,1,&desc).SizeInBytes);
         };
         const auto gridBytes = [&](const uint32 atlas[3]) { uint64 sum = 0; for (uint32 i=0; i<DX12_PROBE_TABLE_COUNT; ++i) sum += textureBytes(i,atlas); return sum; };
-        uint32 atlas[3] = { g.atlasBricks[0], g.atlasBricks[1], g.atlasBricks[2] };
-        const uint64 required = gridBytes(atlas);
+        uint32 atlasBricks[3] = {g.atlasBricks[0], g.atlasBricks[1], g.atlasBricks[2]};
+        const uint64 required = gridBytes(atlasBricks);
         uint64_t usage = 0, budget = 0;
         const bool known = device->QueryLocalVideoMemory(usage,budget);
         uint32 capacity = g.brickCount;
@@ -806,14 +806,15 @@ struct CHighresLightmapsDX12::Impl
             capacity = uint32(std::min<uint64>(g.brickCount, pool/(uint64(hprobe::kBrickProbes*hprobe::kBrickProbes*hprobe::kBrickProbes)*hprobe::kBytesPerProbe)));
             for (;;)
             {
-                if (capacity) hprobe::AtlasBricks(capacity,atlas);
-                if (!capacity || gridBytes(atlas) <= pool) break;
+                if (capacity) hprobe::AtlasBricks(capacity,atlasBricks);
+                if (!capacity || gridBytes(atlasBricks) <= pool) break;
                 capacity = capacity/10*9;
             }
             if (capacity < kProbeStreamMinBricks)
             {
                 V_snprintf(failureText,sizeof(failureText),"%.0f MiB grid does not fit the adapter budget and its %.0f MiB indirection leaves no streaming pool (%.0f of %.0f MiB in use)",
-                    required/1048576.0,textureBytes(DX12_PROBE_T_INDIRECTION,atlas)/1048576.0,usage/1048576.0,budget/1048576.0);
+                    required/1048576.0,textureBytes(DX12_PROBE_T_INDIRECTION,atlasBricks)/1048576.0,
+                    usage/1048576.0,budget/1048576.0);
                 failure = failureText;
             }
             probeStreaming = true;
@@ -822,7 +823,9 @@ struct CHighresLightmapsDX12::Impl
         for (uint32 i=0; !failure && i<DX12_PROBE_TABLE_COUNT; ++i)
         {
             const bool indirection = i == DX12_PROBE_T_INDIRECTION;
-            uint32 e[3]; for (uint32 axis=0; axis<3; ++axis) e[axis] = indirection ? g.brickDims[axis] : atlas[axis]*hprobe::kBrickProbes;
+            uint32 e[3];
+            for (uint32 axis=0; axis<3; ++axis)
+                e[axis] = indirection ? g.brickDims[axis] : atlasBricks[axis]*hprobe::kBrickProbes;
             if (!MakeTexture3D(d3d,probeTextures[i],e[0],e[1],e[2],kProbeFormats[i])) failure = "texture allocation failed";
             else Texture3DView(d3d,probeTextures[i].resource.Get(),kProbeFormats[i],Slot(d3d,probeViews.Get(),i));
         }
@@ -855,7 +858,7 @@ struct CHighresLightmapsDX12::Impl
             Warning("Highres lightmaps: ambient probe grid unavailable (%s); PBR models use the engine ambient cube\n",status.probeError);
             return false;
         }
-        memcpy(probeGpuAtlas,atlas,sizeof(probeGpuAtlas));
+        memcpy(probeGpuAtlas,atlasBricks,sizeof(probeGpuAtlas));
         for (const auto &texture : probeTextures) status.probeBytes += CommittedBytes(d3d,texture.resource.Get());
         if (probeStreaming)
             Msg("Highres lightmaps: ambient probe grid streams %u of %u bricks near the camera (%.0f MiB resident; the whole grid needs %.0f MiB, %.0f of %.0f MiB in use)\n",
@@ -1127,7 +1130,7 @@ void CHighresLightmapsDX12::Initialize(CShaderDeviceDX12 *device,CShaderAPIDX12 
     if (!m_Impl->bridgeAttempted)
     {
         m_Impl->bridgeAttempted=true;
-        HlightEngineBridge::Initialize(g_pMaterialSystem,this);
+        HlightEngineBridge::Initialize(g_pMaterialSystem, api->m_pMaterialHost, this);
     }
 }
 void CHighresLightmapsDX12::ReleaseDevice()
@@ -1341,7 +1344,7 @@ bool CHighresLightmapsDX12::OnNativeDomain(std::shared_ptr<const HlightNativeDom
     }
     catch (const std::bad_alloc &) { s.Fail("Highres lightmaps: insufficient owned CPU memory"); return false; }
 }
-void CHighresLightmapsDX12::OnNativeLevelInit(IMaterialSystem *materials)
+void CHighresLightmapsDX12::OnNativeLevelInit(IMaterialSystem *pMaterials)
 {
     Impl &s=*m_Impl;
     {
@@ -1351,7 +1354,7 @@ void CHighresLightmapsDX12::OnNativeLevelInit(IMaterialSystem *materials)
         // materials before the domain existed (ordinary); materials kept from a receiver map carry receiver snapshots.
         const bool receiver = s.status.state==DX12_HIGHRES_PENDING || s.status.state==DX12_HIGHRES_READY ||
             s.status.state==DX12_HIGHRES_REJECTED || (s.device && s.device->Lighting().ReceiverFeatureGeneration());
-        if (!materials || !s.device || (!receiver && !s.receiverSnapshots))
+        if (!pMaterials || !s.device || (!receiver && !s.receiverSnapshots))
         {
             if (s.api) s.api->WarmLevelShaderCombos();
             return;
@@ -1362,9 +1365,10 @@ void CHighresLightmapsDX12::OnNativeLevelInit(IMaterialSystem *materials)
     // Snapshots are routed by the committed PBR mode, so commit it first (FRAME_START then has nothing pending).
     COM_TimestampedLog("Highres lightmaps: material snapshots - start");
     s.device->Lighting().CommitPbrOverride();
-    for (MaterialHandle_t h=materials->FirstMaterial(); h!=materials->InvalidMaterial(); h=materials->NextMaterial(h))
+    for (MaterialHandle_t h = pMaterials->FirstMaterial(); h != pMaterials->InvalidMaterial();
+        h = pMaterials->NextMaterial(h))
     {
-        IMaterial *material=materials->GetMaterial(h);
+        IMaterial *material = pMaterials->GetMaterial(h);
         if (material && material->IsPrecached()) material->RefreshPreservingMaterialVars();
     }
     COM_TimestampedLog("Highres lightmaps: material snapshots - end");
@@ -1381,18 +1385,23 @@ void CHighresLightmapsDX12::OnNativeAtlas(std::shared_ptr<const HlightNativeAtla
         COM_TimestampedLog("Highres lightmaps: native atlas - start");
         s.ClearGpu(); s.atlas=std::move(atlas); s.status.state=DX12_HIGHRES_PENDING;
         ID3D12Device *device=s.device?s.device->NativeDevice():nullptr; if (!device || !s.api) { s.Fail("Highres lightmaps: DX12 device unavailable"); return; }
-        // The host does not register every fullbright handle with SetStandardTextureHandle.
-        // Resolve explicit public roles in the drained atlas transaction, never from a draw.
-        IShaderUtil *util = g_pShaderDeviceMgrDX12 ? g_pShaderDeviceMgrDX12->HostShaderUtil() : nullptr;
-        if (!util) { s.Fail("Highres lightmaps: native standard texture resolver unavailable"); return; }
+        // Only the signed stock profile needs to bind a role to discover its handle.
+        IShaderUtil *stockUtil = !s.atlas->allocationGeneration && g_pShaderDeviceMgrDX12 ?
+            g_pShaderDeviceMgrDX12->HostShaderUtil() : nullptr;
+        if (!s.atlas->allocationGeneration && !stockUtil)
+        { s.Fail("Highres lightmaps: stock standard texture resolver unavailable"); return; }
         const StandardTextureId_t specialRoles[] = { TEXTURE_LIGHTMAP_FULLBRIGHT, TEXTURE_LIGHTMAP_BUMPED_FULLBRIGHT };
-        const ShaderAPITextureHandle_t savedBinding = s.api->m_BoundTextures[SHADER_SAMPLER15];
         for (uint32 role = 0; role < 2; ++role)
         {
-            s.api->BindTexture(SHADER_SAMPLER15, INVALID_SHADERAPI_TEXTURE_HANDLE);
-            util->BindStandardTexture(SHADER_SAMPLER15, specialRoles[role]);
-            const ShaderAPITextureHandle_t handle = s.api->m_BoundTextures[SHADER_SAMPLER15];
-            s.api->BindTexture(SHADER_SAMPLER15, savedBinding);
+            ShaderAPITextureHandle_t handle = s.atlas->white[role];
+            if (stockUtil)
+            {
+                const ShaderAPITextureHandle_t saved = s.api->m_BoundTextures[SHADER_SAMPLER15];
+                s.api->BindTexture(SHADER_SAMPLER15, INVALID_SHADERAPI_TEXTURE_HANDLE);
+                stockUtil->BindStandardTexture(SHADER_SAMPLER15, specialRoles[role]);
+                handle = s.api->m_BoundTextures[SHADER_SAMPLER15];
+                s.api->BindTexture(SHADER_SAMPLER15, saved);
+            }
             const auto *texture = s.api->FindTexture(handle);
             if (!texture || !texture->resource || !texture->allocationSerial)
             { s.Fail("Highres lightmaps: unresolved native fullbright role"); return; }

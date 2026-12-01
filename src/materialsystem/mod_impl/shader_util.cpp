@@ -31,7 +31,7 @@ size_t RowBytes( int width, const ImageFormatInfo_t &info )
 	return info.m_IsCompressed ? size_t( Blocks( width ) ) * 16 : size_t( width ) * info.m_NumBytes;
 }
 
-StandardTextureView StandardTexture( StandardTextureId_t id )
+StandardTextureView StandardTexture( StandardTextureId_t id, bool sampling )
 {
 	switch ( id )
 	{
@@ -39,6 +39,8 @@ StandardTextureView StandardTexture( StandardTextureId_t id )
 	case TEXTURE_LIGHTMAP_BUMPED:
 	{
 		const int page = ImmediateLightmapPage();
+		if ( sampling && page >= 0 )
+			FlushLightmapPage( page );
 		return page == MATERIAL_SYSTEM_LIGHTMAP_PAGE_USER_DEFINED ? ImmediateLightmapTexture() :
 			ResolveLightmapTexture( id, page );
 	}
@@ -141,17 +143,23 @@ const ImageFormatInfo_t &CShaderUtil::ImageFormatInfo( ImageFormat format ) cons
 
 void CShaderUtil::BindStandardTexture( Sampler_t sampler, StandardTextureId_t id )
 {
-	g_pShaderAPI->BindTexture( sampler, StandardTexture( id ).handle );
+	const auto handle = StandardTexture( id, true ).handle;
+	g_pShaderAPI->BindTexture( sampler, handle );
+	if ( id == TEXTURE_LIGHTMAP_BUMPED )
+	{
+		g_pShaderAPI->BindTexture( static_cast<Sampler_t>( sampler + 1 ), handle );
+		g_pShaderAPI->BindTexture( static_cast<Sampler_t>( sampler + 2 ), handle );
+	}
 }
 
 void CShaderUtil::BindStandardVertexTexture( VertexTextureSampler_t sampler, StandardTextureId_t id )
 {
-	g_pShaderAPI->BindVertexTexture( sampler, StandardTexture( id ).handle );
+	g_pShaderAPI->BindVertexTexture( sampler, StandardTexture( id, true ).handle );
 }
 
 void CShaderUtil::GetStandardTextureDimensions( int *width, int *height, StandardTextureId_t id )
 {
-	const StandardTextureView view = StandardTexture( id );
+	const StandardTextureView view = StandardTexture( id, false );
 	*width = view.width;
 	*height = view.height;
 }

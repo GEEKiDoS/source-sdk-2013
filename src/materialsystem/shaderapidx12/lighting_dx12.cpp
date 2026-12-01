@@ -28,6 +28,7 @@
 #include <cfloat>
 #include <map>
 #include <memory>
+#include <new>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -40,10 +41,12 @@ namespace shaderapidx12
 {
 namespace
 {
-enum LightingOp { View, Pass, EndPass, Restore, EndScope, Unload, BeginProp, EndProp, Projected, BatchBegin, BatchEnd, SkyClipExempt, CasterCaptureBegin, CasterCaptureEnd, CasterReplay,
-	RetainedRegister, RetainedDraw };
-uint64 PacketKey( const int values[2] ) { uint64 key; memcpy( &key, values, sizeof( key ) ); return key; }
-void SetPacketKey( int values[2], uint64 key ) { memcpy( values, &key, sizeof( key ) ); }
+enum LightingOp
+{
+	View, Pass, EndPass, Restore, EndScope, Unload, BeginProp, EndProp, Projected,
+	BatchBegin, BatchEnd
+};
+constexpr int kCasterReplayKeys = 4096;
 const char *const kPacketError = "Shadowmaps: invalid lighting packet";
 D3D12_CPU_DESCRIPTOR_HANDLE Offset( D3D12_CPU_DESCRIPTOR_HANDLE handle, UINT index, UINT stride )
 {
@@ -970,11 +973,11 @@ bool ReceiverFit( const ReceiverMapDX12 &map, uint32 faceIndex, const ReceiverVe
 		for ( int p = 0; p < 3; ++p )
 		{
 			const double qx = width * v[p].uv[0] - 0.5, qy = height * v[p].uv[1] - 0.5;
-			const double errorX = uvError[p][0] + std::abs( m[0] ) * luxelError[p][0] + std::abs( m[1] ) * luxelError[p][1];
-			const double errorY = uvError[p][1] + std::abs( m[2] ) * luxelError[p][0] + std::abs( m[3] ) * luxelError[p][1];
-			valid = valid && errorX < 0.25 && errorY < 0.25 &&
-				std::abs( qx - ( rx + m[0] * luxel[p][0] + m[1] * luxel[p][1] ) ) <= errorX &&
-				std::abs( qy - ( ry + m[2] * luxel[p][0] + m[3] * luxel[p][1] ) ) <= errorY;
+			const double xError = uvError[p][0] + std::abs( m[0] ) * luxelError[p][0] + std::abs( m[1] ) * luxelError[p][1];
+			const double yError = uvError[p][1] + std::abs( m[2] ) * luxelError[p][0] + std::abs( m[3] ) * luxelError[p][1];
+			valid = valid && xError < 0.25 && yError < 0.25 &&
+				std::abs( qx - ( rx + m[0] * luxel[p][0] + m[1] * luxel[p][1] ) ) <= xError &&
+				std::abs( qy - ( ry + m[2] * luxel[p][0] + m[3] * luxel[p][1] ) ) <= yError;
 		}
 		if ( !valid ) continue;
 		ReceiverPlacementDX12 placement;
@@ -1284,11 +1287,6 @@ struct LightingPacketDX12 final : IRefCounted
 	CUtlVector<DX12ProjectedLightDesc> projected;
 	CUtlVector<float> skyClipPositions; // Pass: float4 clip positions of the sky entry triangles (leases[1] = sky map)
 	float skyClipBias = 0.f;
-	// RetainedRegister: the copied list; RetainedDraw: pose-to-world rows.
-	CUtlVector<DX12RetainedCasterDraw> retainedDraws;
-	CUtlVector<int16> retainedBones;
-	std::vector<std::string> retainedTextures;
-	CUtlVector<float> floats;
 	CUtlVector<ShadowTargetDX12 *> leases;
 	int AddRef() override { return ++references; }
 	int Release() override
@@ -1330,9 +1328,6 @@ struct CLightingDX12::Impl
 	CUtlVector<ShadowTargetDX12 *> targets;
 	uint32 nextTargetGeneration = 1;
 	CUtlVector<LightingPacketDX12 *> freePackets;
-	// Consecutive DrawRetainedCaster calls of the main thread share a RetainedDraw packet (ranges: id, bone count, first
-	// float per draw). It is enqueued before any other packet of the main thread, or when full. Main thread only.
-	LightingPacketDX12 *pendingRetained = nullptr;
 	CUtlMap<uint64_t, LightingStatusDX12, uint32_t> statuses{ DefLessFunc( uint64_t ) };
 	CUtlVector<DX12LightingSelectedLight> selected;
 	using ModelNodes = CUtlVector<DX12ModelLightNode>;
@@ -1625,11 +1620,11 @@ struct CLightingDX12::Impl
 		bool skyClipConstantsExempt = false;
 	};
 	bool shadowCasterSkyClipExempt = false;
-	// Shadow caster reuse: replay state per caster signature (1 every capture batched, 2 one did not). Written by the
-	// recording owner, read by the client thread.
+	// Exact renderable and frame, published by the recording owner under this mutex.
+	// A previous frame or another instance of the same model cannot authorize replay.
 	CThreadFastMutex casterReplayMutex;
-	std::unordered_map<uint64, uint8> casterReplayStates;
-	uint64 casterCaptureSignature = 0;
+	CUtlHashtable<uint64, uint8> casterReplayStates;
+	int casterReplayFrame = INT_MIN;
 	CUtlVector<PassState> passes;
 	// PBR projected lights (recording owner only): the current packet, the texture handles its slots name, and the
 	// descriptor table the PBR draws bind. The table is rebuilt once per recording batch / heap generation / texture
@@ -1845,6 +1840,7 @@ void CLightingDX12::Initialize( CShaderDeviceDX12 *device, CShaderAPIDX12 *api )
 	AUTO_LOCK( m_Impl->mutex );
 	m_Impl->device = device;
 	m_Impl->api = api;
+	m_Impl->casterReplayStates.Reserve( kCasterReplayKeys );
 	m_Impl->neutralPacket.view.constants.cShadowViewport[2] = 1.f;
 	m_Impl->neutralPacket.view.constants.cShadowViewport[3] = 1.f;
 	m_Impl->neutral.packet = &m_Impl->neutralPacket;
@@ -2159,9 +2155,6 @@ void CLightingDX12::Recycle( LightingPacketDX12 *packet )
 }
 void CLightingDX12::Enqueue( LightingPacketDX12 *packet )
 {
-	Impl &s = *m_Impl;
-	if ( ThreadInMainThread() && s.pendingRetained && packet != s.pendingRetained )
-		FlushPendingRetained();
 	if ( g_pMaterialSystem )
 	{
 		CMatRenderContextPtr context( g_pMaterialSystem );
@@ -2185,18 +2178,8 @@ void CLightingDX12::Enqueue( LightingPacketDX12 *packet )
 	else packet->Replay();
 	packet->Release();
 }
-// The queue order of retained draws relative to every other packet of the thread that drew them is kept: those are
-// enqueued only after the pending packet (Enqueue).
-void CLightingDX12::FlushPendingRetained()
-{
-	Impl &s = *m_Impl;
-	LightingPacketDX12 *packet = s.pendingRetained;
-	s.pendingRetained = nullptr;
-	if ( packet ) Enqueue( packet );
-}
 void CLightingDX12::PrepareMap( const DX12LightingMapDesc &map )
 {
-	HlightEngineBridge::EnsureStudioShadowCutouts();
 	// t1026 is uploaded from each view's RuntimeShadowLightGpu packet. Admission needs only CPU
 	// descriptors and immutable selected records: no GPU submission, shared recorder access or fence wait.
 	Impl &s = *m_Impl;
@@ -2594,9 +2577,9 @@ void CLightingDX12::Impl::ModelJob::Compute()
 	rows[2][3] = float( blockedSlots );
 	for ( int i = 0; i < lights.Count(); ++i )
 	{
-		bool selected = false;
-		for ( int slot = 0; slot < limit; ++slot ) selected |= rows[0][slot] == float( i );
-		if ( selected ) continue;
+		bool inSlots = false;
+		for ( int slot = 0; slot < limit; ++slot ) inSlots |= rows[0][slot] == float( i );
+		if ( inSlots ) continue;
 		const auto &contribution = samples[i];
 		const Vector &rgb = contribution.rgb, &direction = contribution.direction;
 		if ( rgb.LengthSqr() == 0.0f || contribution.blocked ) continue;
@@ -2652,80 +2635,112 @@ void CLightingDX12::BeginShadowPass( DX12ShadowTarget_t target, int x, int y, in
 	Enqueue( packet );
 }
 void CLightingDX12::EndShadowPass() { Enqueue( Packet( EndPass ) ); }
-void CLightingDX12::SetShadowCasterSkyClipExempt( bool exempt ) { LightingPacketDX12 *packet = Packet( SkyClipExempt ); packet->flag = exempt; Enqueue( packet ); }
+void CLightingDX12::SetShadowCasterSkyClipExempt( bool exempt )
+{
+	SubmitCasterControl( exempt ? CasterControl::SkyExempt : CasterControl::SkyClip, 0, 0 );
+}
 void CLightingDX12::BeginShadowCasterBatch() { Enqueue( Packet( BatchBegin ) ); }
 void CLightingDX12::EndShadowCasterBatch() { Enqueue( Packet( BatchEnd ) ); }
-void CLightingDX12::BeginShadowCasterCapture( uint64 key, uint64 signature, int frame )
+void CLightingDX12::SubmitCasterControl( CasterControl op, uint64 key, int frame )
 {
-	LightingPacketDX12 *packet = Packet( CasterCaptureBegin );
-	SetPacketKey( packet->values, key ); SetPacketKey( packet->values + 2, signature ); packet->values[4] = frame;
-	Enqueue( packet );
+	struct Command final : CFunctor
+	{
+		Command( CLightingDX12 &owner, CasterControl op, uint64 key, int frame )
+			: m_Owner( owner ), m_Op( op ), m_Key( key ), m_Frame( frame ) {}
+		int AddRef() override { return ++m_Refs; }
+		int Release() override
+		{
+			const int refs = --m_Refs;
+			if ( !refs )
+				this->~Command();
+			return refs;
+		}
+		void operator()() override { m_Owner.ExecuteCasterControl( m_Op, m_Key, m_Frame ); }
+
+		CLightingDX12 &m_Owner;
+		CInterlockedInt m_Refs{ 1 };
+		CasterControl m_Op;
+		uint64 m_Key;
+		int m_Frame;
+	};
+
+	CMatRenderContextPtr ctx( g_pMaterialSystem );
+	ctx->Flush( false );
+	if ( ICallQueue *queue = ctx->GetCallQueue() )
+	{
+		void *storage = ctx->LockRenderData( sizeof( Command ) );
+		if ( !storage )
+			Error( "Shadow caster render-data pool exhausted\n" );
+		auto *command = new ( storage ) Command( *this, op, key, frame );
+		queue->QueueFunctor( command );
+		command->Release();
+		ctx->UnlockRenderData( storage );
+	}
+	else
+		ExecuteCasterControl( op, key, frame );
 }
-void CLightingDX12::EndShadowCasterCapture() { Enqueue( Packet( CasterCaptureEnd ) ); }
+
+void CLightingDX12::ExecuteCasterControl( CasterControl op, uint64 key, int frame )
+{
+	Impl &s = *m_Impl;
+	if ( !s.passes.Count() )
+	{
+		s.Fail( kPacketError );
+		return;
+	}
+	if ( op == CasterControl::Begin )
+		s.api->BeginTaggedCaster( key, frame );
+	else if ( op == CasterControl::Replay )
+		s.api->ReplayTaggedCaster( key );
+	else if ( op == CasterControl::SkyClip || op == CasterControl::SkyExempt )
+		s.shadowCasterSkyClipExempt = op == CasterControl::SkyExempt;
+	else
+	{
+		const auto &tagged = s.api->m_TaggedCasters;
+		if ( !tagged.active )
+			return;
+		const uint8 state = s.api->EndTaggedCaster() ? 1 : 2;
+		AUTO_LOCK( s.casterReplayMutex );
+		if ( s.casterReplayFrame != tagged.frame )
+		{
+			s.casterReplayFrame = tagged.frame;
+			s.casterReplayStates.RemoveAll();
+		}
+		if ( s.casterReplayStates.Count() < kCasterReplayKeys )
+			s.casterReplayStates.Insert( tagged.key, state );
+	}
+}
+
+void CLightingDX12::BeginShadowCasterCapture( uint64 key, int frame )
+{
+	SubmitCasterControl( CasterControl::Begin, key, frame );
+}
+
+void CLightingDX12::EndShadowCasterCapture()
+{
+	SubmitCasterControl( CasterControl::End, 0, 0 );
+}
+
 void CLightingDX12::ReplayShadowCaster( uint64 key )
 {
-	LightingPacketDX12 *packet = Packet( CasterReplay );
-	SetPacketKey( packet->values, key );
-	Enqueue( packet );
+	SubmitCasterControl( CasterControl::Replay, key, 0 );
 }
-int CLightingDX12::ShadowCasterReplayState( uint64 signature )
+
+int CLightingDX12::ShadowCasterReplayState( uint64 key, int frame )
 {
 	Impl &s = *m_Impl;
 	AUTO_LOCK( s.casterReplayMutex );
-	const auto found = s.casterReplayStates.find( signature );
-	return found == s.casterReplayStates.end() ? 0 : found->second;
+	if ( frame != s.casterReplayFrame )
+		return 0;
+	const auto found = s.casterReplayStates.Find( key );
+	return found == s.casterReplayStates.InvalidHandle() ? 0 : s.casterReplayStates[found];
 }
 void CLightingDX12::ResetShadowCasterReplay()
 {
 	Impl &s = *m_Impl;
 	AUTO_LOCK( s.casterReplayMutex );
-	s.casterReplayStates.clear();
-}
-void CLightingDX12::RegisterRetainedCaster( uint32 id, uint32 generation, const DX12RetainedCasterDesc &desc )
-{
-	LightingPacketDX12 *packet = Packet( RetainedRegister );
-	packet->values[0] = int( id ); packet->values[1] = int( generation ); packet->values[2] = int( desc.boneCount );
-	packet->retainedDraws.CopyArray( desc.draws, int( desc.drawCount ) );
-	packet->retainedBones.CopyArray( desc.bones, int( desc.boneMapCount ) );
-	packet->retainedTextures.clear();
-	for ( DX12RetainedCasterDraw &draw : packet->retainedDraws )
-	{
-		// The names are copied; the draw keeps an index into them (as a pointer-sized integer) instead.
-		const bool named = draw.texture && *draw.texture;
-		if ( named ) packet->retainedTextures.emplace_back( draw.texture );
-		draw.texture = named ? reinterpret_cast<const char *>( packet->retainedTextures.size() ) : nullptr;
-	}
-	Enqueue( packet );
-}
-void CLightingDX12::DrawRetainedCaster( uint32 id, const float *poseToWorld, uint32 boneCount )
-{
-	Impl &s = *m_Impl;
-	if ( !ThreadInMainThread() )
-	{
-		LightingPacketDX12 *packet = Packet( RetainedDraw );
-		packet->ranges.RemoveAll();
-		packet->ranges.AddToTail( id ); packet->ranges.AddToTail( boneCount ); packet->ranges.AddToTail( 0 );
-		packet->floats.CopyArray( poseToWorld, int( boneCount * 12 ) );
-		Enqueue( packet );
-		return;
-	}
-	if ( !s.pendingRetained )
-	{
-		s.pendingRetained = Packet( RetainedDraw );
-		s.pendingRetained->ranges.RemoveAll();
-		s.pendingRetained->floats.RemoveAll();
-	}
-	LightingPacketDX12 &packet = *s.pendingRetained;
-	packet.ranges.AddToTail( id ); packet.ranges.AddToTail( boneCount ); packet.ranges.AddToTail( uint32( packet.floats.Count() ) );
-	packet.floats.AddMultipleToTail( int( boneCount * 12 ), poseToWorld );
-	if ( packet.ranges.Count() >= 3 * 256 )
-		FlushPendingRetained();
-}
-uint32 CLightingDX12::RetainedCasterGeneration() { return m_Impl->api ? m_Impl->api->RetainedCasterGeneration() : 0; }
-uint32 CLightingDX12::RetainedCasterTemplates() { return m_Impl->api ? m_Impl->api->RetainedCasterTemplates() : 0; }
-void CLightingDX12::DrainShadowQueueIfNeeded( IMatRenderContext *context )
-{
-	HlightEngineBridge::DrainShadowQueueIfNeeded( context );
+	s.casterReplayStates.RemoveAll();
+	s.casterReplayFrame = INT_MIN;
 }
 void CLightingDX12::CopyShadowDepthRect( DX12ShadowTarget_t dst, DX12ShadowTarget_t src, int dstX, int dstY, int srcX, int srcY, int width, int height )
 {
@@ -2927,12 +2942,6 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 		s.propScopes.Tail()->Release(); s.propScopes.RemoveMultipleFromTail( 1 );
 		return;
 	}
-	if ( packet->operation == SkyClipExempt )
-	{
-		if ( !s.passes.Count() ) { s.Fail( kPacketError ); return; }
-		s.shadowCasterSkyClipExempt = packet->flag;
-		return;
-	}
 	if ( packet->operation == BatchBegin )
 	{
 		if ( !s.passes.Count() ) { s.Fail( kPacketError ); return; }
@@ -2944,43 +2953,6 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 	{
 		if ( !s.passes.Count() ) { s.Fail( kPacketError ); return; }
 		s.api->FlushShadowCasterBatch( true );
-		return;
-	}
-	if ( packet->operation == CasterCaptureBegin || packet->operation == CasterCaptureEnd || packet->operation == CasterReplay )
-	{
-		if ( !s.passes.Count() ) { s.Fail( kPacketError ); return; }
-		if ( packet->operation == CasterCaptureBegin )
-		{
-			s.casterCaptureSignature = PacketKey( packet->values + 2 );
-			s.api->BeginTaggedCaster( PacketKey( packet->values ), packet->values[4] );
-		}
-		else if ( packet->operation == CasterCaptureEnd )
-		{
-			const uint8 state = s.api->EndTaggedCaster() ? 1 : 2;
-			AUTO_LOCK( s.casterReplayMutex );
-			// The latest capture decides: a model drawn retained after an engine-path frame becomes reusable again.
-			s.casterReplayStates[s.casterCaptureSignature] = state;
-		}
-		else
-			s.api->ReplayTaggedCaster( PacketKey( packet->values ) );
-		return;
-	}
-	if ( packet->operation == RetainedRegister )
-	{
-		s.api->RegisterRetainedCaster( uint32( packet->values[0] ), uint32( packet->values[1] ), uint32( packet->values[2] ),
-			packet->retainedDraws, packet->retainedBones, packet->retainedTextures );
-		return;
-	}
-	if ( packet->operation == RetainedDraw )
-	{
-		if ( !s.passes.Count() ) { s.Fail( kPacketError ); return; }
-		const CUtlVector<uint32> &draws = packet->ranges;
-		for ( int i = 0; i + 2 < draws.Count(); i += 3 )
-		{
-			const uint32 floats = draws[i + 1] * 12;
-			if ( uint64( draws[i + 2] ) + floats > uint64( packet->floats.Count() ) ) { s.Fail( kPacketError ); return; }
-			s.api->DrawRetainedCaster( draws[i], packet->floats.Base() + draws[i + 2], draws[i + 1] );
-		}
 		return;
 	}
 	if ( packet->operation == View )
@@ -3225,6 +3197,7 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 	}
 	if ( packet->operation == Unload )
 	{
+		s.api->ClearStudioCasters();
 		const uint32 map = packet->map.mapGeneration;
 		{
 			AUTO_LOCK( s.mutex );
@@ -3850,8 +3823,8 @@ bool CLightingDX12::ResolveSunReceiverDraw( const SunReceiverDrawDX12 &draw, Sun
 		}
 	}
 	if ( normalsChanged )
-		for ( auto cached = map.draws.begin(); cached != map.draws.end(); )
-			if ( cached->first[39] ) cached = map.draws.erase( cached ); else ++cached;
+		for ( auto drawIt = map.draws.begin(); drawIt != map.draws.end(); )
+			if ( drawIt->first[39] ) drawIt = map.draws.erase( drawIt ); else ++drawIt;
 	if ( !world && !submodel ) { map.draws.emplace( key, ReceiverDrawProofDX12{} ); return true; }
 	if ( page == map.pages.end() )
 	{

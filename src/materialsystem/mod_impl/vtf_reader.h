@@ -74,9 +74,9 @@ public:
 	CVtfReader( const CVtfReader & ) = delete;
 	CVtfReader &operator=( const CVtfReader & ) = delete;
 
-	// Keep pData alive until Reset, the next Load, or destruction. A failed load leaves no texture.
-	// Invalid input produces one warning for this load; the texture manager owns fallback and caching.
-	bool Load( const void *pData, size_t nSize, const char *pName = nullptr );
+	// Keep pData alive until Reset, the next Load, or destruction. Returns null on success or a static
+	// diagnostic on failure. A failed load leaves no texture; the texture manager owns reporting and fallback.
+	const char *Load( const void *pData, size_t nSize );
 	void Reset();
 
 	const VtfInfo_t &GetInfo() const { return m_Info; }
@@ -89,7 +89,7 @@ public:
 	int GetResourceCount() const { return m_nResourceCount; }
 
 	const VtfResource_t *GetResource( int nIndex ) const;
-	const VtfResource_t *FindResource( uint32_t nTag ) const;
+	const VtfResource_t *FindVtfResource( uint32_t nTag ) const;
 
 private:
 	static constexpr int kMaxMipCount = 16;      // 16-bit dimensions

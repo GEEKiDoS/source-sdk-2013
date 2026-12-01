@@ -15,6 +15,7 @@
 #include "tracy_dx12.h"
 #include "filesystem.h"
 #include "icvar.h"
+#include "materialsystem/mod_impl/mod_dx12_host.h"
 #include "shaderapi/ishaderutil.h"
 #include "tier0/dbg.h"
 #include "tier0/icommandline.h"
@@ -655,6 +656,10 @@ bool CShaderDeviceDX12::BeginRecording()
 		frame.retained.RemoveAll();
 		frame.modelRows.clear();
 		frame.fence = 0;
+		for ( WorkerSegment *segment : frame.workerOrder )
+			segment->pipelines.reset();
+		frame.workerUsed = 0;
+		frame.workerOrder.RemoveAll();
 	}
 	{
 		// The allocator's previous list completed on the GPU (fence above); reset runs in submission order.
@@ -751,6 +756,10 @@ uint64_t CShaderDeviceDX12::Submit( bool bWait )
 		op.extraLists[i] = frame.extraLists[i].Get();
 		op.laneEnds[i] = m_RecordLanes[i].head;
 	}
+	op.segments = frame.workerOrder.Base();
+	Assert( frame.workerUsed == frame.workerOrder.Count() );
+	op.segmentCount = static_cast<unsigned>( frame.workerOrder.Count() );
+	m_pWorkerTail = nullptr;
 	m_nSceneList = 0;
 	m_bSceneBoundaryPending = false;
 	EnqueueSubmission( op );
@@ -1460,7 +1469,8 @@ void CShaderDeviceDX12::SetFrameGenFpsLimit( float flFps )
 //-----------------------------------------------------------------------------
 // Purpose: Replays recorded commands onto the native list; the device performs descriptor copies
 //-----------------------------------------------------------------------------
-void CCommandRecorderDX12::Replay( ID3D12GraphicsCommandList *list, ID3D12Device *device, const unsigned char *data, size_t size, ConstantState &constants )
+void CCommandRecorderDX12::Replay( ID3D12GraphicsCommandList *list, ID3D12Device *device, const unsigned char *data,
+                                   size_t size, ConstantState &constants, bool warmPipelinesOnly )
 {
 	ZoneNamedN( replayZone, "DX12 CommandReplay", DX12_ZONES_ACTIVE );
 	size_t offset = 0;
@@ -1662,7 +1672,7 @@ void CCommandRecorderDX12::Replay( ID3D12GraphicsCommandList *list, ID3D12Device
 			RecordedPipelineDX12 *request;
 			UINT stencil, indexed, count, instances, first;
 			get( request ); get( stencil ); get( indexed ); get( count ); get( instances ); get( first );
-			ID3D12PipelineState *pso = request->ResolveForDraw();
+			ID3D12PipelineState *pso = warmPipelinesOnly ? request->ResolveWarmForDraw() : request->ResolveForDraw();
 			if ( !pso ) break; // A refusal, or a pipeline still compiling without a fallback, drops this draw.
 			if ( drawPipeline != pso ) { list->SetPipelineState( pso ); ++binds[Pipelines]; }
 			if ( drawStencil != stencil ) list->OMSetStencilRef( stencil );
@@ -2007,17 +2017,38 @@ HRESULT CShaderDeviceDX12::RunSubmission( const SubmitOpDX12 &op )
 	{
 		ZoneNamedN( submitZone, "DX12 Submit Execute", DX12_ZONES_ACTIVE );
 		hr = op.list->Close();
-		ID3D12CommandList *lists[3] = { op.list };
+		// Stage-6 lists are opt-in. Keep the existing fixed-size submission for the serial path.
+		ID3D12CommandList *serialLists[3] = { op.list };
 		UINT count = 1;
 		for ( unsigned i = 0; i < ARRAYSIZE( op.extraLists ) && op.extraLists[i]; ++i )
 		{
 			m_RecordLanes[i].Wait( op.laneEnds[i] );
 			const HRESULT closed = op.extraLists[i]->Close();
 			if ( FAILED( closed ) ) hr = closed;
-			lists[count++] = op.extraLists[i];
+			serialLists[count++] = op.extraLists[i];
 		}
-		if ( SUCCEEDED( hr ) )
-			m_pQueue->ExecuteCommandLists( count, lists );
+		if ( op.segmentCount )
+		{
+			ID3D12CommandList *lists[3 + 2 * kMaxWorkerSegments];
+			memcpy( lists, serialLists, count * sizeof( lists[0] ) );
+			for ( unsigned i = 0; i < op.segmentCount; ++i )
+			{
+				WorkerSegment &segment = *op.segments[i];
+				segment.ready.Wait();
+				const HRESULT recorded = segment.result.load( std::memory_order_acquire );
+				if ( FAILED( recorded ) )
+					hr = recorded;
+				const HRESULT closed = segment.continuation->Close();
+				if ( FAILED( closed ) )
+					hr = closed;
+				lists[count++] = segment.list.Get();
+				lists[count++] = segment.continuation.Get();
+			}
+			if ( SUCCEEDED( hr ) )
+				m_pQueue->ExecuteCommandLists( count, lists );
+		}
+		else if ( SUCCEEDED( hr ) )
+			m_pQueue->ExecuteCommandLists( count, serialLists );
 		// Signal even after a failed Close so fence waits cannot hang; the error is reported at the next flush.
 		const HRESULT hrSignal = m_pQueue->Signal( m_pFence.Get(), op.value );
 		if ( SUCCEEDED( hr ) )
@@ -2077,10 +2108,11 @@ void CShaderDeviceDX12::FlushCommandChunk( unsigned char *pChunk, size_t nBytes 
 	SubmitOpDX12 op{};
 	op.kind = SubmitOpDX12::Replay;
 	auto &frame = m_Frames[m_nFrameIndex];
-	op.list = m_nSceneList ? frame.extraLists[m_nSceneList - 1].Get() : frame.list.Get();
+	auto *serial = m_nSceneList ? frame.extraLists[m_nSceneList - 1].Get() : frame.list.Get();
+	op.list = m_pWorkerTail ? m_pWorkerTail->continuation.Get() : serial;
 	op.chunk = pChunk;
 	op.chunkBytes = nBytes;
-	op.constants = &frame.constants[m_nSceneList];
+	op.constants = m_pWorkerTail ? &m_pWorkerTail->continuationConstants : &frame.constants[m_nSceneList];
 	if ( ParallelRecording() && m_Recorder.ChunkHasExternal() )
 	{
 		// External callbacks have submit-thread affinity and may carry mutable
@@ -2089,7 +2121,7 @@ void CShaderDeviceDX12::FlushCommandChunk( unsigned char *pChunk, size_t nBytes 
 		EnqueueSubmission( op );
 		DrainSubmissions();
 	}
-	else if ( m_nSceneList && m_RecordLanes[m_nSceneList - 1].thread )
+	else if ( !m_pWorkerTail && m_nSceneList && m_RecordLanes[m_nSceneList - 1].thread )
 		m_RecordLanes[m_nSceneList - 1].Push( op );
 	else
 		EnqueueSubmission( op );
@@ -2131,8 +2163,9 @@ bool CShaderDeviceDX12::BeginSceneDrawList()
 {
 	if ( !m_bSceneBoundaryPending ) return false;
 	m_bSceneBoundaryPending = false;
-	if ( m_nSceneList >= ARRAYSIZE( m_RecordLanes ) || !m_RecordLanes[m_nSceneList].thread ||
-		m_bShadowTimingEnabled || m_bGpuEventTiming || m_nGpuPixOverflow ) return false;
+	if ( m_pWorkerTail || m_nSceneList >= ARRAYSIZE( m_RecordLanes ) || !m_RecordLanes[m_nSceneList].thread ||
+	     m_bShadowTimingEnabled || m_bGpuEventTiming || m_nGpuPixOverflow )
+		return false;
 	FrameContext &frame = m_Frames[m_nFrameIndex];
 	auto &allocator = frame.extraAllocators[m_nSceneList];
 	auto &list = frame.extraLists[m_nSceneList];
@@ -2151,6 +2184,115 @@ bool CShaderDeviceDX12::BeginSceneDrawList()
 	m_RecordLanes[m_nSceneList++].Push( reset );
 	ResumeGpuPIXEvents();
 	return true;
+}
+
+bool CShaderDeviceDX12::PrepareWorkerRecording( unsigned lanes, unsigned segmentsPerSubmission )
+{
+	Assert( IsRecordingOwner() && m_WorkerLanes.IsEmpty() && lanes && segmentsPerSubmission );
+	Assert( segmentsPerSubmission <= kMaxWorkerSegments );
+	const auto makeList = [this]( auto &allocator, auto &list )
+	{
+		if ( FAILED( m_pDevice->CreateCommandAllocator( D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS( &allocator ) ) ) )
+			return false;
+		return SUCCEEDED( m_pDevice->CreateCommandList( 0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr,
+		                                                IID_PPV_ARGS( &list ) ) ) &&
+		    SUCCEEDED( list->Close() );
+	};
+	for ( FrameContext &frame : m_Frames )
+	{
+		frame.workerSlots.EnsureCapacity( static_cast<int>( segmentsPerSubmission ) );
+		frame.workerOrder.EnsureCapacity( static_cast<int>( segmentsPerSubmission ) );
+		for ( unsigned i = 0; i < segmentsPerSubmission; ++i )
+		{
+			auto *segment = new WorkerSegment;
+			frame.workerSlots.AddToTail( segment );
+			if ( !makeList( segment->allocator, segment->list ) ||
+			     !makeList( segment->continuationAllocator, segment->continuation ) )
+			{
+				ReleaseWorkerRecording();
+				return false;
+			}
+		}
+	}
+	m_WorkerLanes.EnsureCapacity( static_cast<int>( lanes ) );
+	for ( unsigned i = 0; i < lanes; ++i )
+		m_WorkerLanes.AddToTail( new CWorkerRecordingLaneDX12 );
+	return true;
+}
+
+CShaderDeviceDX12::WorkerSegment *
+CShaderDeviceDX12::ReserveWorkerSegment( CPipelineCacheDX12 &pipeline,
+                                         const std::shared_ptr<const CWarmPipelinesDX12> &pipelines,
+                                         uint32_t descriptors, size_t uploadBytes )
+{
+	Assert( IsRecordingOwner() && m_bRecording && pipelines );
+	// Exclusive timestamp/statistics scopes and PIX overflow cannot be moved across a direct-list boundary.
+	if ( m_bShadowTimingEnabled || m_bGpuEventTiming || m_nGpuPixOverflow )
+		return nullptr;
+	auto &frame = m_Frames[m_nFrameIndex];
+	if ( frame.workerUsed == frame.workerSlots.Count() )
+		return nullptr;
+	WorkerSegment &segment = *frame.workerSlots[frame.workerUsed];
+	if ( !pipeline.ReserveWorkerSlices( descriptors, uploadBytes, NextFenceValue(), segment.descriptors,
+	                                    segment.upload ) )
+		return nullptr;
+	++frame.workerUsed;
+	segment.pipelines = pipelines;
+	segment.ready.Reset();
+	segment.fence = NextFenceValue();
+	segment.queued = false;
+	return &segment;
+}
+
+CWorkerRecordingLaneDX12 *CShaderDeviceDX12::BeginWorkerSegment( WorkerSegment &segment, unsigned lane )
+{
+	Assert( lane && lane <= static_cast<unsigned>( m_WorkerLanes.Count() ) );
+	HRESULT hr = segment.allocator->Reset();
+	if ( SUCCEEDED( hr ) )
+		hr = segment.list->Reset( segment.allocator.Get(), nullptr );
+	if ( FAILED( hr ) )
+	{
+		segment.result.store( hr, std::memory_order_release );
+		segment.ready.Set();
+		return nullptr;
+	}
+	auto *recorder = m_WorkerLanes[static_cast<int>( lane - 1 )];
+	recorder->Begin( segment.list.Get(), m_pDevice.Get(), segment.descriptors, segment.upload );
+	return recorder;
+}
+
+void CShaderDeviceDX12::EndWorkerSegment( WorkerSegment &segment, CWorkerRecordingLaneDX12 &lane )
+{
+	segment.result.store( lane.End(), std::memory_order_release );
+	segment.ready.Set();
+}
+
+void CShaderDeviceDX12::QueueWorkerSegment( WorkerSegment &segment )
+{
+	Assert( IsRecordingOwner() && m_bRecording && segment.fence == NextFenceValue() && !segment.queued );
+	SuspendGpuPIXEvents();
+	m_Recorder.Flush();
+	SubmitOpDX12 reset{};
+	reset.kind = SubmitOpDX12::Reset;
+	reset.allocator = segment.continuationAllocator.Get();
+	reset.list = segment.continuation.Get();
+	EnqueueSubmission( reset );
+	m_Frames[m_nFrameIndex].workerOrder.AddToTail( &segment );
+	m_pWorkerTail = &segment;
+	segment.queued = true;
+	ResumeGpuPIXEvents();
+}
+
+void CShaderDeviceDX12::ReleaseWorkerRecording()
+{
+	m_pWorkerTail = nullptr;
+	m_WorkerLanes.PurgeAndDeleteElements();
+	for ( FrameContext &frame : m_Frames )
+	{
+		frame.workerOrder.Purge();
+		frame.workerSlots.PurgeAndDeleteElements();
+		frame.workerUsed = 0;
+	}
 }
 
 void CShaderDeviceDX12::ReleaseCommandChunks()
@@ -2288,6 +2430,10 @@ void CShaderDeviceDX12::ShutdownDevice()
 		Submit( true );
 	if ( m_nFenceValue && !m_bFailed )
 		WaitForFence( m_nFenceValue );
+	// Device loss can skip the final submission. Still join CPU recording before releasing device state or lanes.
+	for ( FrameContext &frame : m_Frames )
+		for ( int i = 0; i < frame.workerUsed; ++i )
+			frame.workerSlots[i]->ready.Wait();
 	m_Highres.ReleaseDevice();
 	m_Lighting.Shutdown();
 	if ( g_pHardwareConfigDX12 ) g_pHardwareConfigDX12->SetResourceBindingTier( 0 );
@@ -2367,6 +2513,7 @@ void CShaderDeviceDX12::ShutdownDevice()
 		m_FreeChunks.AddToTail( pChunk );
 	}
 	ReleaseCommandChunks();
+	ReleaseWorkerRecording();
 	for ( int nFrame = 0; nFrame < ARRAYSIZE( m_Frames ); ++nFrame )
 	{
 		FrameContext &frame = m_Frames[nFrame];
@@ -3913,12 +4060,6 @@ void CShaderDeviceDX12::DestroyStaticMesh( IMesh *pMesh )
 {
 	CGeometryTransactionDX12 transaction;
 	transaction.Begin();
-	// Prop prepass captures and retained shadow caster lists name mesh buffers.
-	if ( g_pShaderAPIDX12 )
-	{
-		g_pShaderAPIDX12->InvalidatePropPrepass();
-		g_pShaderAPIDX12->DropRetainedCasters();
-	}
 	delete pMesh;
 }
 
@@ -4099,7 +4240,8 @@ bool CShaderDeviceMgrDX12::Connect( CreateInterfaceFn factory )
 		return false;
 	}
 	m_pMaterialHost = static_cast<materialsystem_mod::IMaterialSystemDX12Host *>(
-	    factory( materialsystem_mod::kDX12HostVersion, nullptr ) );
+		factory( materialsystem_mod::kDX12HostVersion, nullptr ) );
+	g_pShaderAPIDX12->SetMaterialHost( m_pMaterialHost );
 	ConnectTier1Libraries( &factory, 1 );
 	ConnectTier2Libraries( &factory, 1 );
 	// Registers this module's development commands (shader_precache, dx12_memreport) with the host cvar system. FCVAR_CHEAT gates
@@ -4126,6 +4268,7 @@ bool CShaderDeviceMgrDX12::Connect( CreateInterfaceFn factory )
 void CShaderDeviceMgrDX12::Disconnect()
 {
 	Shutdown();
+	g_pShaderAPIDX12->SetMaterialHost( nullptr );
 	m_DxSupport.Clear();
 	if ( m_pfnHostFactory )
 	{

@@ -45,22 +45,11 @@ float4 DX12TreeSwaySines( float slowTime, float fastScale )
 
 #if defined( g_flTime )
 	float3 DX12TreeSine( float3 angle ) { return DX12TreeSine( float4( angle, 0 ) ).xyz; }
-	float3 ComputeTreeSway( float3 vPositionOS, float flTime )
+	float3 ComputeTreeSway( float3 vPositionOS, float flTime, float3 vModelRoot, float3 vWindDirAndIntensityOS )
 	{
 		static const float g_flWindOffsetScale = 19;
 
 		float flWindIntensity = length( g_vWindDir );
-
-		// Model root position is the translation component of the model to world matrix
-		float3 vModelRoot = float3( hlsl_float4x3_element( cModel[0],3,0 ), hlsl_float4x3_element( cModel[0],3,1 ), hlsl_float4x3_element( cModel[0],3,2 ) );
-
-		// Transform the wind direction into model space
-#ifdef _PS3
-		float3 vWindDirAndIntensityOS = mul( float3( g_vWindDir, 0 ), ( float3x3 )cModel[0] );
-#else
-		float3 vWindDirAndIntensityOS = mul( ( float3x3 )cModel[0], float3( g_vWindDir, 0 ) );
-#endif // !_PS3
-
 		float flSwayScaleHeight = saturate( ( vPositionOS.z - g_flHeight * g_flStartHeight ) /
 											( ( 1.0 - g_flStartHeight ) * g_flHeight ) );
 
@@ -125,6 +114,18 @@ float4 DX12TreeSwaySines( float slowTime, float fastScale )
 		vPositionOffset.xyz += flWindIntensity * ( vScrumbleScale.xyz * DX12TreeSine( g_flScrumbleSpeed * flTime.xxx + vScrumblePosOS.yzx + flWindTimeOffset.xxx ) );
 
 		return vPositionOS.xyz + vPositionOffset.xyz;
+	}
+
+	float3 ComputeTreeSway( float3 vPositionOS, float flTime )
+	{
+		float3 vModelRoot = float3( hlsl_float4x3_element( cModel[0], 3, 0 ),
+			hlsl_float4x3_element( cModel[0], 3, 1 ), hlsl_float4x3_element( cModel[0], 3, 2 ) );
+#ifdef _PS3
+		float3 vWindDirAndIntensityOS = mul( float3( g_vWindDir, 0 ), (float3x3)cModel[0] );
+#else
+		float3 vWindDirAndIntensityOS = mul( (float3x3)cModel[0], float3( g_vWindDir, 0 ) );
+#endif
+		return ComputeTreeSway( vPositionOS, flTime, vModelRoot, vWindDirAndIntensityOS );
 	}
 #endif
 

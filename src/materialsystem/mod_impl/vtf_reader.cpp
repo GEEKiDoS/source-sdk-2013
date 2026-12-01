@@ -1,6 +1,7 @@
 // Reads desktop VTFs without depending on the stock bitmap or VTF libraries.
 #include "vtf_reader.h"
 
+#include <algorithm>
 #include <limits.h>
 #include <memory>
 #include <stdlib.h>
@@ -8,10 +9,6 @@
 
 #include "thirdparty/miniz/miniz.h"
 #include "thirdparty/zstd/zstd.h"
-
-struct MaterialSystem_Config_t;
-
-#include "../materialsystem_global.h"
 
 namespace materialsystem_mod
 {
@@ -171,16 +168,13 @@ void CVtfReader::Reset()
 	m_nResourceCount = 0;
 }
 
-bool CVtfReader::Load( const void *pData, size_t nSize, const char *pName )
+const char *CVtfReader::Load( const void *pData, size_t nSize )
 {
 	Reset();
-	if ( const char *pError = Parse( { static_cast<const unsigned char *>( pData ), nSize } ) )
-	{
+	const char *error = Parse( { static_cast<const unsigned char *>( pData ), nSize } );
+	if ( error )
 		Reset();
-		Warning( "VTF %s: %s\n", pName ? pName : "<memory>", pError );
-		return false;
-	}
-	return true;
+	return error;
 }
 
 VtfBytes_t CVtfReader::GetImage( int nMip, int nFrame, int nFace ) const
@@ -198,7 +192,7 @@ const VtfResource_t *CVtfReader::GetResource( int nIndex ) const
 	return nIndex >= 0 && nIndex < m_nResourceCount ? &m_Resources[nIndex] : nullptr;
 }
 
-const VtfResource_t *CVtfReader::FindResource( uint32_t nTag ) const
+const VtfResource_t *CVtfReader::FindVtfResource( uint32_t nTag ) const
 {
 	for ( int i = 0; i < m_nResourceCount; ++i )
 	{
@@ -220,7 +214,7 @@ bool CVtfReader::ParseResources( VtfBytes_t file, size_t nHeaderSize )
 		const uint32_t nTypeAndFlags = Read<uint32_t>( file.m_pData + nEntry );
 		const uint32_t nTag = nTypeAndFlags & 0xffffff;
 		const uint32_t nFlags = nTypeAndFlags >> 24;
-		if ( FindResource( nTag ) )
+		if ( FindVtfResource( nTag ) )
 			return false;
 		VtfResource_t &resource = m_Resources[m_nResourceCount++];
 		resource.m_nTag = nTag;
@@ -280,7 +274,7 @@ const char *CVtfReader::Parse( VtfBytes_t file )
 		return "unsupported VTF version";
 	const size_t nHeaderSize = Read<uint32_t>( p + 12 );
 	constexpr size_t kMinHeaderByVersion[] = { 63, 63, 65, kDictionaryOffset };
-	const size_t nMinHeader = kMinHeaderByVersion[Min( nMinor, 3u )];
+	const size_t nMinHeader = kMinHeaderByVersion[std::min( nMinor, 3u )];
 	if ( nHeaderSize < nMinHeader || nHeaderSize > file.m_nSize )
 		return "invalid header size";
 
@@ -303,7 +297,7 @@ const char *CVtfReader::Parse( VtfBytes_t file )
 	if ( !m_Info.m_nWidth || !m_Info.m_nHeight || !m_Info.m_nDepth || !m_Info.m_nFrameCount || !m_Info.m_nMipCount ||
 	    m_Info.m_nMipCount > kMaxMipCount )
 		return "invalid texture dimensions or subresource counts";
-	const int nLargest = Max( Max( m_Info.m_nWidth, m_Info.m_nHeight ), m_Info.m_nDepth );
+	const int nLargest = std::max( { m_Info.m_nWidth, m_Info.m_nHeight, m_Info.m_nDepth } );
 	if ( !( nLargest >> ( m_Info.m_nMipCount - 1 ) ) )
 		return "too many mip levels for the dimensions";
 
@@ -335,12 +329,12 @@ const char *CVtfReader::Parse( VtfBytes_t file )
 			return "invalid resource directory or data range";
 		if ( nThumbnailBytes )
 		{
-			const VtfResource_t *pThumbnail = FindResource( VTF_RESOURCE_THUMBNAIL );
+			const VtfResource_t *pThumbnail = FindVtfResource( VTF_RESOURCE_THUMBNAIL );
 			if ( !pThumbnail || nThumbnailBytes > pThumbnail->m_Data.m_nSize )
 				return "missing or truncated thumbnail";
 			m_Thumbnail = { pThumbnail->m_Data.m_pData, nThumbnailBytes };
 		}
-		const VtfResource_t *pImage = FindResource( VTF_RESOURCE_IMAGE );
+		const VtfResource_t *pImage = FindVtfResource( VTF_RESOURCE_IMAGE );
 		if ( !pImage )
 			return "missing image resource";
 		image = pImage->m_Data;
@@ -349,9 +343,9 @@ const char *CVtfReader::Parse( VtfBytes_t file )
 	size_t nBytesPerFace = 0;
 	for ( int i = m_Info.m_nMipCount - 1; i >= 0; --i )
 	{
-		const int nWidth = Max( 1, m_Info.m_nWidth >> i );
-		const int nHeight = Max( 1, m_Info.m_nHeight >> i );
-		const int nDepth = Max( 1, m_Info.m_nDepth >> i );
+		const int nWidth = std::max( 1, m_Info.m_nWidth >> i );
+		const int nHeight = std::max( 1, m_Info.m_nHeight >> i );
+		const int nDepth = std::max( 1, m_Info.m_nDepth >> i );
 		const uint64_t nBytes = format.ImageBytes( nWidth, nHeight, nDepth );
 		if ( nBytes > kMaxImageBytes / m_Info.m_nFrameCount - nBytesPerFace )
 			return "image is too large for texture staging";
@@ -377,7 +371,7 @@ const char *CVtfReader::Parse( VtfBytes_t file )
 		nTotalBytes += m_Mips[i].m_nImageBytes * nImagesPerMip;
 	}
 
-	const VtfResource_t *pAXC = nMinor == 6 ? FindResource( VTF_RESOURCE_AXC ) : nullptr;
+	const VtfResource_t *pAXC = nMinor == 6 ? FindVtfResource( VTF_RESOURCE_AXC ) : nullptr;
 	if ( pAXC )
 		return Decompress( image, pAXC->m_Data, nTotalBytes );
 	if ( nTotalBytes > image.m_nSize )

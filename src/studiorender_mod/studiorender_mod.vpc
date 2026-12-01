@@ -1,4 +1,4 @@
-// Win64 pass-through to the SDK studio renderer, with ABI call counts.
+// Native studio rendering through the public Source material system.
 $Macro SRCDIR ".."
 $Macro OUTBINNAME "studiorender_mod"
 $Macro OUTBINDIR "$SRCDIR\..\game\bin"
@@ -6,6 +6,10 @@ $Include "$SRCDIR\vpc_scripts\source_dll_base.vpc"
 
 $Configuration
 {
+	$General
+	{
+		$AdditionalProjectDependencies "tier1;mathlib"
+	}
 	$Compiler
 	{
 		$Create/UsePrecompiledHeader "Not Using Precompiled Headers"
@@ -13,30 +17,30 @@ $Configuration
 		$AdditionalOptions "$BASE /std:c++17"
 		$PreprocessorDefinitions "$BASE;NOMINMAX"
 	}
-	$Linker
-	{
-		$ModuleDefinitionFile "studiorender_mod.def"
-	}
 }
 
 $Project "studiorender_mod"
 {
 	$Folder "Source Files"
 	{
-		-$File "$SRCDIR\public\tier0\memoverride.cpp"
-		$File "studiorender_mod.cpp"
-		$File "$SRCDIR\materialsystem\mod_impl\abi_surface.cpp"
-		$File "$SRCDIR\materialsystem\mod_impl\abi_entry.asm"
-		{
-			$Configuration
-			{
-				$CustomBuildStep
-				{
-					$CommandLine "$QUOTE$(VCToolsInstallDir)bin\Hostx64\x64\ml64.exe$QUOTE /nologo /c /Cp /Zi /Fo$QUOTE$(IntDir)\$(InputName).obj$QUOTE $QUOTE$(InputPath)$QUOTE"
-					$Description "Assembling renderer ABI entries"
-					$Outputs "$(IntDir)\$(InputName).obj"
-				}
-			}
-		}
+		$File "studio_context.cpp"
+		$File "studio_queue.cpp"
+		$File "studio_model.cpp"
+		$File "studio_vtx.cpp"
+		$File "studio_queries.cpp"
+		$File "studio_surface.cpp"
+		$File "studio_pose.cpp"
+		$File "studio_lighting.cpp"
+		$File "studio_face.cpp"
+		$File "studio_decals.cpp"
+		$File "studio_depth.cpp"
+		$File "studio_props.cpp"
+		$File "studio_internal.h"
+		$File "$SRCDIR\common\studio_draw_dx12.h"
+	}
+	$Folder "Link Libraries"
+	{
+		$Lib tier2
+		$Lib mathlib
 	}
 }

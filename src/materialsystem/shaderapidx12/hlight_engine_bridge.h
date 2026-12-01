@@ -12,7 +12,7 @@
 #include <vector>
 
 class IMaterialSystem;
-class IMatRenderContext;
+namespace materialsystem_mod { class IMaterialSystemDX12Host; }
 
 namespace shaderapidx12
 {
@@ -51,6 +51,8 @@ struct HlightNativeAtlas
 {
     std::shared_ptr<const HlightNativeDomain> domain;
     uint64 layoutGeneration = 0;
+    uint64 allocationGeneration = 0; // Owned page-table generation; zero identifies the stock profile.
+    ShaderAPITextureHandle_t white[2] = {INVALID_SHADERAPI_TEXTURE_HANDLE, INVALID_SHADERAPI_TEXTURE_HANDLE};
     std::vector<HlightNativePage> pages;
     std::vector<HlightNativePlacement> placements; // indexed by exact native face ordinal
     std::vector<HlightNativeModelRange> models;
@@ -99,12 +101,10 @@ namespace HlightEngineBridge
 {
 // Unsupported profiles return false and expose a reason; ordinary maps remain operational.
 // Install before the first map load. Hook enable/disable is all-or-nothing.
-bool Initialize(IMaterialSystem *materials, IHlightNativeSink *sink);
+bool Initialize(IMaterialSystem *materials, materialsystem_mod::IMaterialSystemDX12Host *host, IHlightNativeSink *sink);
 void Shutdown();
 bool Supported();
 const char *CompatibilityError();
-// Try the optional, build-pinned studio depth admission hooks before the first map draw.
-void EnsureStudioShadowCutouts();
 // Pair around owned-client level shutdown BEFORE entity/leaf teardown. Nested native
 // transactions preserve prior queue permission, ideal mode, and service-thread selection.
 void BeginClientLevelShutdown();
@@ -116,8 +116,6 @@ void EndClientResourceReadmission();
 // only; nests with the transactions above. Returns false when the bridge is unsupported or the queue did not drain.
 bool BeginMaterialTransaction();
 void EndMaterialTransaction();
-// Main-thread producer, only between complete shadow caster submissions with no mesh locked.
-void DrainShadowQueueIfNeeded(IMatRenderContext *context);
 }
 }
 #endif

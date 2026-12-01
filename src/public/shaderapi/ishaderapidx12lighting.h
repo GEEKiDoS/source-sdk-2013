@@ -45,9 +45,7 @@
 // Same typedef as shaderapi/ishaderapi.h (kept here so tools that include this header need no renderer headers).
 typedef intp ShaderAPITextureHandle_t;
 
-#define SHADERAPIDX12_LIGHTING_INTERFACE_VERSION "ShaderAPIDX12Lighting_016"
-
-class IMatRenderContext;
+#define SHADERAPIDX12_LIGHTING_INTERFACE_VERSION "ShaderAPIDX12Lighting_018"
 
 //-----------------------------------------------------------------------------
 // Fixed contract literals (HLSL twins are emitted by gencommon / declared in shadowmap_lighting.hlsli)
@@ -379,30 +377,6 @@ struct DX12LightingViewPacket
 	uint32	tileSpecularCount;			// == 4 * tileCount when tileSpecular is set, else 0
 };
 
-// One studio model strip of a retained shadow caster (IShaderAPIDX12Lighting::RegisterRetainedCaster), as
-// studiorender's R_StudioDrawGroupHWSkin draws it under the depth-write override.
-#define DX12_RETAINED_CASTER_SKINNED	0x1	// SKINNING combo: bones[boneFirst + hardware slot]; else rigid: bones[boneFirst]
-#define DX12_RETAINED_CASTER_ALPHATEST	0x2	// __DepthWrite1x: base texture alpha clipped at alphaRef
-#define DX12_RETAINED_CASTER_NOCULL	0x4	// __DepthWritex1
-#define DX12_RETAINED_CASTER_PALETTE_BONES	53	// hardware bone slots of a skinned strip (DX12VSBones.cModel)
-struct DX12RetainedCasterDraw
-{
-	uint64	meshToken;				// studiomeshgroup_t::m_pMesh
-	int32	firstIndex, indexCount;	// OptimizedModel::StripHeader_t indexOffset / numIndices
-	uint32	boneFirst, boneCount;	// range of DX12RetainedCasterDesc::bones (-1: slot never loaded, reads bone 0)
-	uint32	flags;					// DX12_RETAINED_CASTER_*
-	float	alphaRef;
-	const char *texture;			// $basetexture name when alpha tested (copied)
-};
-struct DX12RetainedCasterDesc
-{
-	uint32	drawCount;
-	const DX12RetainedCasterDraw *draws;
-	uint32	boneMapCount;
-	const int16 *bones;				// palette slot -> index of DrawRetainedCaster's matrices, per draw
-	uint32	boneCount;				// the matrices DrawRetainedCaster supplies (the model bones the strips use)
-};
-
 //-----------------------------------------------------------------------------
 // Interface
 //-----------------------------------------------------------------------------
@@ -494,32 +468,17 @@ public:
 	// receiver's playable sealed sky region set this around their draw; the backend keeps the draw
 	// in the sun chart but uploads cShadowSkyClip.w = 0. Instanced batches split on this state.
 	virtual void SetShadowCasterSkyClipExempt( bool exempt ) = 0;
-	// Main-thread producer at a complete shadow draw boundary with no mesh locked.
-	// Replays pending native calls only under command-arena pressure; preserves pass and batching state.
-	virtual void DrainShadowQueueIfNeeded( IMatRenderContext *context ) = 0;
 	// Queued, inside an open caster batch: shadow caster reuse within a frame. The draws between
 	// BeginShadowCasterCapture and EndShadowCasterCapture are batched as usual and recorded under `key` (one renderable
 	// in one depth-view kind; `frame` scopes the keys); ReplayShadowCaster adds that recording to the batch of the
-	// current pass instead of an engine draw. `signature` names how the caster draws (model, skin, body).
-	virtual void BeginShadowCasterCapture( uint64 key, uint64 signature, int frame ) = 0;
+	// current pass instead of an engine draw, after this exact caster's capture completed.
+	virtual void BeginShadowCasterCapture( uint64 key, int frame ) = 0;
 	virtual void EndShadowCasterCapture() = 0;
 	virtual void ReplayShadowCaster( uint64 key ) = 0;
-	// Synchronous: 1 when the last completed capture of `signature` went entirely into batches, 2 when it did not, 0
-	// when none completed yet. Only a signature in state 1 may be replayed.
-	virtual int ShadowCasterReplayState( uint64 signature ) = 0;
-	// Synchronous: forgets every signature (level shutdown: model pointers are reused).
+	// Synchronous: 1 for a complete capture of this key and frame, 2 for an incomplete one, 0 when not yet ready.
+	virtual int ShadowCasterReplayState( uint64 key, int frame ) = 0;
+	// Synchronous: forgets every capture result before level teardown reuses model and renderable addresses.
 	virtual void ResetShadowCasterReplay() = 0;
-	// Retained shadow casters: the strips of a studio model the depth-write override would draw, listed once by the
-	// client (RegisterRetainedCaster) and drawn from bone matrices into the open caster batch (DrawRetainedCaster)
-	// instead of through studiorender and the material system. Lists name static meshes: every DestroyStaticMesh drops
-	// them all and advances RetainedCasterGeneration; a registration made under an older generation is ignored.
-	virtual void RegisterRetainedCaster( uint32 id, uint32 generation, const DX12RetainedCasterDesc &desc ) = 0;	// queued, copies
-	// Queued, inside an open caster batch. poseToWorld: boneCount row-major 3x4 matrices (ComputePoseToWorld).
-	virtual void DrawRetainedCaster( uint32 id, const float *poseToWorld, uint32 boneCount ) = 0;
-	virtual uint32 RetainedCasterGeneration() = 0;	// synchronous
-	// Synchronous: the depth-write variants the backend has seen drawn (bit alphaTest*2 + noCull); a list needing one
-	// it has not seen must be drawn through the engine until it has.
-	virtual uint32 RetainedCasterTemplates() = 0;
 };
 
 #endif // ISHADERAPIDX12LIGHTING_H

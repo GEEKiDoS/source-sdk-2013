@@ -39,7 +39,6 @@ bool InitMaterials();
 void ShutdownMaterials();
 void RecomputeMaterialSnapshots();
 void ReloadMaterialFiles( IFileList &files );
-void RebindMaterialProxies();
 void AssignMaterialEnumerationIDs();
 bool MaterialHasReferences( IMaterial &material );
 void ReplayMaterialVarDelta( const packet::MaterialVarDelta &delta );
