@@ -433,25 +433,6 @@ static void HandleRelaunching()
 }
 
 #if defined( _WIN64 ) && defined( L4D2 )
-// A pass-through shim transfers the SDK load reference to the launcher. The owned graph needs only its own DLL.
-static bool PreloadRendererShim( const std::wstring &path, HMODULE &shim, HMODULE &stock )
-{
-	shim = LoadLibraryExW( path.c_str(), NULL, LOAD_WITH_ALTERED_SEARCH_PATH );
-	auto usesOwned = shim ? reinterpret_cast<bool ( * )()>(
-		GetProcAddress( shim, "RendererShim_UsesOwnedMaterialSystem" ) ) : nullptr;
-	if ( usesOwned && usesOwned() )
-		return true;
-	auto initialize = shim ? reinterpret_cast<HMODULE ( * )()>( GetProcAddress( shim, "RendererShim_Init" ) ) : NULL;
-	stock = initialize ? initialize() : nullptr;
-	if ( stock )
-		return true;
-
-	const std::wstring message = L"Could not initialize " + path +
-		L".\n\nUse -stockmaterialsystem to load the SDK DLL directly.";
-	MessageBoxW( 0, message.c_str(), L"Launcher Error", MB_OK );
-	return false;
-}
-
 // Keep the owners and their target images mapped until LauncherMain returns.
 // In particular, never let a failed activation unload code behind a live detour.
 static void InstallOwnerHooks( HMODULE owner, const char *entry, const char *errorVariable, const char *missingTarget )
@@ -488,8 +469,7 @@ static void InstallLightmapHooks( HMODULE owner, HMODULE stockMaterial )
 // Release in dependency order, including the launcher.dll load-failure exit.
 struct PreloadedModules
 {
-	HMODULE filesystem = NULL, material = NULL, studio = NULL, server = NULL, renderer = NULL;
-	HMODULE materialShim = NULL;
+	HMODULE filesystem = NULL, stockMaterial = NULL, studio = NULL, server = NULL, renderer = NULL;
 	static bool Retire( HMODULE owner, const char *entry )
 	{
 		if ( !owner ) return true;
@@ -498,22 +478,13 @@ struct PreloadedModules
 		FreeLibrary( owner );
 		return true;
 	}
-	static void FinishShim( HMODULE shim )
-	{
-		if ( !shim )
-			return;
-		auto dump = reinterpret_cast<void ( * )()>( GetProcAddress( shim, "RendererShim_Dump" ) );
-		if ( dump )
-			dump();
-		FreeLibrary( shim );
-	}
 
 	~PreloadedModules()
 	{
-		FinishShim( materialShim );
 		const bool rendererDone = Retire( renderer, "HlightBridge_RetirePreload" );
 		const bool serverDone = Retire( server, "L4D2_BSP21_RetirePreload" );
-		if ( rendererDone && material ) FreeLibrary( material );
+		if ( rendererDone && stockMaterial )
+			FreeLibrary( stockMaterial );
 		if ( rendererDone && studio ) FreeLibrary( studio );
 		if ( serverDone && filesystem ) FreeLibrary( filesystem );
 	}
@@ -538,7 +509,7 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 #if defined( L4D2 )
 	bool bStockMaterialSystem = false;
 	bool bStockStudioRender = false;
-	std::wstring sMaterialShim, sStudioRender;
+	std::wstring sMaterialSystem, sStudioRender;
 #endif
 	int nArgs = 0;
 	LPWSTR *pArgs = CommandLineToArgvW( GetCommandLineW(), &nArgs );
@@ -583,7 +554,7 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 		sRendererDll = sBin + L"shaderapidx12.dll";
 #if defined( L4D2 )
 		if ( !bStockMaterialSystem )
-			sMaterialShim = sBin + L"materialsystem_mod.dll";
+			sMaterialSystem = sBin + L"materialsystem_mod.dll";
 		if ( !bStockStudioRender )
 			sStudioRender = sBin + L"studiorender_mod.dll";
 #endif
@@ -634,8 +605,8 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 		if ( bDx12Requested )
 			bRedirected = AddModuleRedirect( L"shaderapidx9", sRendererDll.c_str(), error, sizeof( error ) / sizeof( error[0] ) );
 #if defined( L4D2 )
-		if ( bRedirected && !sMaterialShim.empty() )
-			bRedirected = AddModuleRedirect( L"materialsystem", sMaterialShim.c_str(), error, _countof( error ) );
+		if ( bRedirected && !sMaterialSystem.empty() )
+			bRedirected = AddModuleRedirect( L"materialsystem", sMaterialSystem.c_str(), error, _countof( error ) );
 		if ( bRedirected && !sStudioRender.empty() )
 			bRedirected = AddModuleRedirect( L"studiorender", sStudioRender.c_str(), error, _countof( error ) );
 
@@ -691,11 +662,8 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 	PreloadedModules preloads;
 	const std::string sdkBin = std::string( szGameInstallDir ) + "\\bin\\x64\\";
 	preloads.filesystem = Launcher_LoadModule( (sdkBin + "filesystem_stdio.dll").c_str() );
-	if ( sMaterialShim.empty() )
-		preloads.material = Launcher_LoadModule( (sdkBin + "materialsystem.dll").c_str() );
-	else if ( !PreloadRendererShim( sMaterialShim, preloads.materialShim, preloads.material ) )
-		return 1;
-	const bool ownedMaterials = preloads.materialShim && !preloads.material;
+	if ( sMaterialSystem.empty() )
+		preloads.stockMaterial = Launcher_LoadModule( ( sdkBin + "materialsystem.dll" ).c_str() );
 
 	if ( bDx12Requested && sStudioRender.empty() )
 		preloads.studio = Launcher_LoadModule( (sdkBin + "studiorender.dll").c_str() );
@@ -706,17 +674,7 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 	if ( bDx12Requested )
 	{
 		preloads.renderer = LoadLibraryExW( sRendererDll.c_str(), NULL, LOAD_WITH_ALTERED_SEARCH_PATH );
-		InstallLightmapHooks( preloads.renderer, preloads.material );
-		if ( preloads.materialShim && !ownedMaterials && preloads.renderer )
-		{
-			auto observe = reinterpret_cast<bool ( * )( HMODULE )>(
-				GetProcAddress( preloads.materialShim, "RendererShim_ObserveBackend" ) );
-			if ( !observe || !observe( preloads.renderer ) )
-			{
-				MessageBoxW( 0, L"Could not instrument the DX12 material-system backend.", L"Launcher Error", MB_OK );
-				return 1;
-			}
-		}
+		InstallLightmapHooks( preloads.renderer, preloads.stockMaterial );
 	}
 
 #endif

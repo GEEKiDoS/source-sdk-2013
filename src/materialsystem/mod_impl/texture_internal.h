@@ -105,6 +105,7 @@ shaderapidx12::IMatSysBackendDX12 &TextureBackend();
 void ReadNativeTextureExtent( TextureState &state );
 void SetTextureSampler( const TextureState &state, ShaderAPITextureHandle_t handle );
 bool DownloadTextureNow( CTexture &texture, Rect_t *rect, uint32 flags );
+bool QueueProceduralSubrect( CTexture &texture, const Rect_t &rect );
 bool UploadFileTexture( CTexture &texture, const CVtfReader &reader, uint32 flags );
 bool AllocateTargetStorage( CTexture &texture, bool allocate = true );
 void ResolveTemporaryTarget( ITexture &texture );

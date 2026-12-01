@@ -22,10 +22,9 @@ struct MaterialVarDelta;
 
 // System owns the factory, device/module lifetime and config. Interface pointers are borrowed;
 // stateful operations require the immediate owner (or an outer material transaction).
-bool OwnedBringUpRequested();
 void *CreateOwnedInterface( const char *name, int *result );
 void *HostFactory( const char *name, int *result );
-CreateInterfaceFn ModuleFactory( CSysModule *module ); // The shim owns CreateInterface; don't link tier1's factory.
+CreateInterfaceFn ModuleFactory( CSysModule *module ); // Keep the owned factory separate from tier1's.
 IShaderDynamicAPI &DynamicAPI();
 IMaterialSystemHardwareConfig &HardwareCaps();
 shaderapidx12::IMatSysBackendDX12 &TextureBackend();
@@ -144,7 +143,7 @@ IMatRenderContext *SetThreadContext( IMatRenderContext *context );
 void ReleaseContextResources();
 void RestoreContextResources();
 void ResetImmediateState();
-void SetImmediateFrameTime( float frameTime );
+void BeginImmediateFrame( float frameTime );
 void SyncImmediateMatrices();
 void SyncImmediateMatrix( MaterialMatrixMode_t mode );
 int ImmediateLightmapPage();

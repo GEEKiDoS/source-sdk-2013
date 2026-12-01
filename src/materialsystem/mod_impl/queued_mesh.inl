@@ -348,11 +348,6 @@ IMesh *NewMesh( CFrameSlot &slot, VertexFormat_t format, MaterialIndexFormat_t i
 	                                    MeshReference( slot, indices ) );
 }
 
-IMesh *CQueuedContext::CreateStaticMesh( VertexFormat_t format, const char *group, IMaterial *material )
-{
-	return CImmediateAccess()->CreateStaticMesh( format, group, material );
-}
-
 void CQueuedContext::DestroyStaticMesh( IMesh *mesh ) { CImmediateAccess()->DestroyStaticMesh( mesh ); }
 
 IVertexBuffer *CQueuedContext::CreateStaticVertexBuffer( VertexFormat_t format, int count, const char *group )

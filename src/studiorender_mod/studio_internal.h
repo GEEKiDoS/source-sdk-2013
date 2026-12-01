@@ -41,7 +41,7 @@ struct CPreparedSkinVertex
 
 struct CPreparedFlexDelta
 {
-	Vector m_Position, m_Normal;
+	short m_Delta[7]; // Fixed-point XYZ position, wrinkle, XYZ normal.
 	unsigned short m_Vertex;
 	unsigned char m_Speed, m_Side;
 };
@@ -104,6 +104,7 @@ struct CPreparedStrip
 	CStudioRange m_VertexRemap;   // draw vertex -> source mesh vertex
 	CStudioRange m_SourceIndices; // triangle list in draw-vertex indices, for CPU consumers
 	bool m_OriginalColorLayout;
+	bool m_StreamFlex;
 };
 
 struct CPreparedLod
@@ -119,6 +120,17 @@ struct CStudioFlexVertex
 	Vector4D m_Tangent;
 };
 
+// Padded model-space rows for SIMD accumulation; tangent W retains its original handedness.
+struct CStudioFlexResult
+{
+	Vector4D m_Position, m_Normal, m_Tangent;
+};
+
+struct CStudioFlexOffset
+{
+	float m_Data[8]; // Same layout as the packed delta, with an unused last lane.
+};
+
 struct CStudioEyeState
 {
 	Vector m_Origin, m_Forward, m_Up, m_Right;
@@ -129,15 +141,23 @@ struct CStudioScratch
 {
 	// Model-sized storage, allocated at admission. Only the recording owner mutates it after publication.
 	CUtlVector<matrix3x4_t> m_Pose;
-	CUtlVector<CStudioFlexVertex> m_FlexVertices, m_TransientVertices;
+	CUtlVector<CStudioFlexResult> m_FlexVertices;
+	CUtlVector<CStudioFlexVertex> m_TransientVertices;
+	CUtlVector<CStudioFlexOffset> m_FlexOffsets;
 	CUtlVector<float> m_FlexWeights, m_FlexDelayedWeights;
 	CUtlVector<CStudioEyeState> m_Eyes;
 	CUtlVector<unsigned> m_FlexMeshEpoch, m_FlexVertexEpoch, m_EyeEpoch;
 	CUtlVector<unsigned short> m_FlexTouched;
+	CUtlVector<int> m_FlexTouchedCount;
 	unsigned m_FaceEpoch = 0;
 	Vector m_MouthInward;
 	float m_MouthIllumination = 0, m_MouthGammaIllumination = 0;
 	int m_FlexedMesh = -1;
+	// The immediate material context keeps this pose until another studio instance or debug axes overwrite it.
+	int m_LoadedBoneWeights = -1;
+	int m_LoadedPaletteFirst = -1, m_LoadedPaletteCount = -1;
+	int m_LoadedRigidBone = -1;
+	bool m_LoadedSoftwarePose = false;
 };
 
 struct CPreparedModel
@@ -154,6 +174,7 @@ struct CPreparedModel
 	IStudioDrawDX12 *m_pNativeDraw = nullptr;
 	int m_Flags = 0;
 	int m_MaterialSlotCount = 0, m_SkinCount = 0, m_ColorMeshCount = 0, m_FlexCount = 0;
+	float m_FlexScale = 0;
 	CUtlVector<CPreparedLod> m_Lods;
 	CUtlVector<CPreparedBodyPart> m_BodyParts;
 	CUtlVector<CPreparedSubmodel> m_Submodels;
@@ -298,6 +319,8 @@ void GetTriangles( const CPreparedList &list, const matrix3x4_t *pBones, GetTria
 int GetMaterialList( const CPreparedList &list, int count, IMaterial **ppMaterials );
 int GetMaterialList( const studiohdr_t &hdr, int count, IMaterial **ppMaterials );
 
+void InitStudioQueue();
+void ShutdownStudioQueue();
 void AddModelRef( const CPreparedModel &model );
 void ReleaseModel( const CPreparedModel &model );
 void RetireModel( CPreparedModel &model );
@@ -313,8 +336,8 @@ void SubmitDestroyDecalList( CStudioDecalHandle &handle );
 void BuildPose( const CPreparedModel &model, int lod, const matrix3x4_t *pBones, matrix3x4_t *pPose );
 void BeginFaceDraw( const CStudioPacket &draw, CStudioScratch &scratch );
 void EvaluateFace( const CStudioPacket &draw, int submodel, CStudioScratch &scratch );
-void FlexMesh( const CStudioPacket &draw, int mesh, CStudioScratch &scratch );
-const CStudioFlexVertex *FindFlexVertex( const CStudioScratch &scratch, const CPreparedMesh &mesh, int sourceVertex );
+void FlexMesh( const CStudioPacket &draw, int mesh, CStudioScratch &scratch, bool resolveCpu = true );
+const CStudioFlexResult *FindFlexVertex( const CStudioScratch &scratch, const CPreparedMesh &mesh, int sourceVertex );
 float MouthLight( const CStudioScratch &scratch, const Vector &normal );
 bool IsMouthMaterial( IMaterial &material );
 void InitFaceResources();

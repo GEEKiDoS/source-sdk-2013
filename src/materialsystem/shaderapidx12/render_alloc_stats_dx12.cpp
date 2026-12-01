@@ -43,7 +43,9 @@ void *s_Vtable[kSdkSlots + 1];
 RecordedFrame_t s_History[kHistoryFrames];
 unsigned s_nHead;
 unsigned s_nFrameCount;
-thread_local FrameAllocations_t s_Current;
+// A frame can span an exclusive material transaction. The recording-owner handoff serializes this state.
+FrameAllocations_t s_Current;
+bool s_bFrameOpen;
 thread_local bool s_bCounting;
 
 void SetCountRequested( IConVar *pVar, const char *, float )
@@ -129,6 +131,7 @@ void RestoreAllocator()
 	if ( !s_bInstalled )
 		return;
 	s_bCounting = false;
+	s_bFrameOpen = false;
 	ThreadInterlockedCompareExchangePointer( reinterpret_cast<void *volatile *>( s_ppAllocatorVtable ),
 		s_pOriginalVtable, s_Vtable + 1 );
 	s_bInstalled = false;
@@ -236,14 +239,14 @@ void BeginRenderAllocFrame()
 		s_nHead = s_nFrameCount = 0;
 	}
 	s_Current.m_nCalls = s_Current.m_nSamples = 0;
-	s_bCounting = true;
+	s_bFrameOpen = s_bCounting = true;
 }
 
 void FinishRenderAllocFrame()
 {
-	if ( !s_bInstalled || !s_bCounting )
+	if ( !s_bFrameOpen )
 		return;
-	s_bCounting = false;
+	s_bFrameOpen = s_bCounting = false;
 	RecordedFrame_t &frame = s_History[s_nHead];
 	frame.m_nCalls = s_Current.m_nCalls;
 	frame.m_nSamples = s_Current.m_nSamples;
@@ -261,10 +264,9 @@ void FinishRenderAllocFrame()
 	}
 }
 
-void CancelRenderAllocFrame()
+void SetRenderAllocOwner( bool active )
 {
-	if ( s_bInstalled )
-		s_bCounting = false;
+	s_bCounting = active && s_bFrameOpen;
 }
 
 void PrintRenderAllocStats( unsigned nFrames )

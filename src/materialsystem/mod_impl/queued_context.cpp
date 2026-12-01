@@ -240,7 +240,6 @@ public:
 	void PrintfVA( char *format, va_list args ) override;
 	float Knob( char *name, float *value ) override;
 
-	IMesh *CreateStaticMesh( VertexFormat_t format, const char *group, IMaterial *material ) override;
 	void DestroyStaticMesh( IMesh *mesh ) override;
 	IVertexBuffer *CreateStaticVertexBuffer( VertexFormat_t format, int count, const char *group ) override;
 	IIndexBuffer *CreateStaticIndexBuffer( MaterialIndexFormat_t format, int count, const char *group ) override;
@@ -860,7 +859,10 @@ void CQueuedContext::DestroyOcclusionQueryObject( OcclusionQueryObjectHandle_t q
 
 int CQueuedContext::OcclusionQuery_GetNumPixelsRendered( OcclusionQueryObjectHandle_t query )
 {
-	return CImmediateAccess()->OcclusionQuery_GetNumPixelsRendered( query );
+	// The SDK getter observes the last published count; only the ordered poll needs the recording owner.
+	if ( query )
+		Queue( Tag::PollQuery, query );
+	return ContextAccess::CachedOcclusionQueryResult( query );
 }
 
 int CQueuedContext::SelectionMode( bool enabled ) { return CImmediateAccess()->SelectionMode( enabled ); }

@@ -42,6 +42,7 @@ enum class PacketTag : uint16
 	ClearSelectionNames, LoadSelectionName, PushSelectionName, PopSelectionName,
 	FlexWeights, PushDeformation, PopDeformation, MeshMarkDrawn, Print,
 	DispatchCompute, BeginSceneView, EndSceneView, ForwardInputs, PostSceneOutput,
+	PollQuery,
 };
 
 struct alignas( kPacketAlignment ) PacketHeader
@@ -102,7 +103,7 @@ struct Clear { bool color, alpha, depth, stencil, obeyStencil; };
 struct Light { int index; FrameSpan description; };
 struct Flashlight { FrameSpan state; Matrix worldToTexture; ITexture *depthTexture; };
 struct LightmapUpdate { int page, width, height, x, y; FrameSpan planes[4]; };
-struct TextureUpload { ITexture *texture; Rect region; int frame, face, mip, stride; FrameSpan bytes; };
+struct TextureUpload { ITexture *texture; Rect region; ImageFormat format; int stride; const void *bytes; };
 struct MeshRef { IMesh *mesh; MeshBuildId build; }; // Real device mesh or logical build, not a replay-time guess.
 struct MeshUnlock
 {
@@ -184,4 +185,5 @@ void QueueFlush();
 // The texture package executes these tags directly on the immediate LUT bank, even on a main-thread prefix drain.
 void ReplayColorCorrectionPacket( const PacketHeader &header );
 void ReplayLightmapPacket( const PacketHeader &header );
+void ReplayTextureUpload( const packet::TextureUpload &upload );
 } // namespace materialsystem_mod

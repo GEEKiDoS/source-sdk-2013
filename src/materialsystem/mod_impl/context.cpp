@@ -29,18 +29,21 @@ struct ThreadSelection
 };
 thread_local ThreadSelection s_Selection;
 
-// In mode 0, the final render-data pin ends the lifetime. Reuse mapped slabs on the
-// next allocation; a new high-water mark never moves an existing client pointer.
+// Studio returns unlocked bone and flex inputs that it reads later. Match the SDK's two
+// rotating frame arenas so neither a later lock nor the next BeginFrame can overwrite them.
 class CImmediateRenderData
 {
 public:
 	~CImmediateRenderData()
 	{
-		while ( m_Head )
+		for ( Slab *head : m_Heads )
 		{
-			Slab *slab = m_Head;
-			m_Head = slab->m_Next;
-			VirtualFree( slab, 0, MEM_RELEASE );
+			while ( head )
+			{
+				Slab *slab = head;
+				head = slab->m_Next;
+				VirtualFree( slab, 0, MEM_RELEASE );
+			}
 		}
 	}
 
@@ -48,7 +51,7 @@ public:
 	{
 		Assert( size >= 0 );
 		const size_t bytes = ( static_cast<size_t>( Max( 1, size ) ) + kAlignment - 1 ) & ~( kAlignment - 1 );
-		Slab **link = m_Current ? &m_Current : &m_Head;
+		Slab **link = m_Current ? &m_Current : &m_Heads[m_Slot];
 		while ( *link && ( *link )->m_Capacity - ( *link )->m_Used < bytes )
 			link = &( *link )->m_Next;
 		if ( !*link )
@@ -71,11 +74,17 @@ public:
 	void Release()
 	{
 		Assert( m_Pins > 0 );
-		if ( --m_Pins != 0 )
+		--m_Pins;
+	}
+
+	void BeginFrame()
+	{
+		if ( m_Pins != 0 )
 			return;
-		for ( Slab *slab = m_Head; slab; slab = slab->m_Next )
+		m_Slot ^= 1;
+		m_Current = m_Heads[m_Slot];
+		for ( Slab *slab = m_Current; slab; slab = slab->m_Next )
 			slab->m_Used = 0;
-		m_Current = m_Head;
 	}
 
 	bool Contains( const void *pointer ) const
@@ -83,7 +92,7 @@ public:
 		if ( !pointer )
 			return true; // Public IsRenderData(NULL) contract.
 		const uintptr_t address = reinterpret_cast<uintptr_t>( pointer );
-		for ( Slab *slab = m_Head; slab; slab = slab->m_Next )
+		for ( Slab *slab = m_Heads[m_Slot]; slab; slab = slab->m_Next )
 		{
 			const uintptr_t base = reinterpret_cast<uintptr_t>( slab->Bytes() );
 			if ( address - base < slab->m_Used )
@@ -102,14 +111,41 @@ private:
 		unsigned char *Bytes() { return reinterpret_cast<unsigned char *>( this + 1 ); }
 	};
 
-	Slab *m_Head = nullptr, *m_Current = nullptr;
+	Slab *m_Heads[2] = {}, *m_Current = nullptr;
+	int m_Slot = 0;
 	int m_Pins = 0;
 };
 
 struct ContextQuery
 {
-	ShaderAPIOcclusionQuery_t m_Handle;
-	bool m_HasResult = false;
+	static constexpr unsigned kSlots = 4;
+
+	~ContextQuery()
+	{
+		for ( auto handle : m_Handles )
+		{
+			if ( handle )
+				g_pShaderAPI->DestroyOcclusionQueryObject( handle );
+		}
+	}
+
+	bool Poll( unsigned slot, bool flush = false )
+	{
+		const unsigned bit = 1u << slot;
+		if ( !( m_Pending & bit ) )
+			return true;
+		const int result = g_pShaderAPI->OcclusionQuery_GetNumPixelsRendered( m_Handles[slot], flush );
+		if ( result == OCCLUSION_QUERY_RESULT_PENDING )
+			return false;
+		m_Pending &= ~bit;
+		if ( result >= 0 )
+			m_LastResult = result;
+		return true;
+	}
+
+	ShaderAPIOcclusionQuery_t m_Handles[kSlots]{};
+	unsigned m_Next = 0, m_Pending = 0; // Recording owner only.
+	CInterlockedInt m_LastResult{ OCCLUSION_QUERY_RESULT_PENDING }; // Published to the queued producer.
 };
 
 ConVar mat_hdr_manual_tonemap_rate( "mat_hdr_manual_tonemap_rate", "1.0" );
@@ -568,8 +604,9 @@ void ResetImmediateState()
 	// DX12 render parameters include one-shot commands, e.g. DispatchUpscaler. Do not replay the cache.
 }
 
-void SetImmediateFrameTime( float frameTime )
+void BeginImmediateFrame( float frameTime )
 {
+	s_Immediate->m_State->m_RenderData.BeginFrame();
 	ImmediateState().m_FrameTime = frameTime;
 }
 
@@ -1543,18 +1580,22 @@ void CMatRenderContext::PopSelectionName()
 
 OcclusionQueryObjectHandle_t CMatRenderContext::CreateOcclusionQueryObject()
 {
-	const auto query = g_pShaderAPI->CreateOcclusionQueryObject();
-	return query ? reinterpret_cast<OcclusionQueryObjectHandle_t>( new ContextQuery{ query } )
-	             : INVALID_OCCLUSION_QUERY_OBJECT_HANDLE;
+	auto *query = new ContextQuery;
+	for ( auto &handle : query->m_Handles )
+	{
+		handle = g_pShaderAPI->CreateOcclusionQueryObject();
+		if ( !handle )
+		{
+			delete query;
+			return INVALID_OCCLUSION_QUERY_OBJECT_HANDLE;
+		}
+	}
+	return reinterpret_cast<OcclusionQueryObjectHandle_t>( query );
 }
 
 void CMatRenderContext::DestroyOcclusionQueryObject( OcclusionQueryObjectHandle_t handle )
 {
-	if ( auto *query = reinterpret_cast<ContextQuery *>( handle ) )
-	{
-		g_pShaderAPI->DestroyOcclusionQueryObject( query->m_Handle );
-		delete query;
-	}
+	delete reinterpret_cast<ContextQuery *>( handle );
 }
 
 void CMatRenderContext::BeginOcclusionQueryDrawing( OcclusionQueryObjectHandle_t handle )
@@ -1562,8 +1603,12 @@ void CMatRenderContext::BeginOcclusionQueryDrawing( OcclusionQueryObjectHandle_t
 	if ( auto *query = reinterpret_cast<ContextQuery *>( handle ) )
 	{
 		Flush();
-		query->m_HasResult = false;
-		g_pShaderAPI->BeginOcclusionQueryDrawing( query->m_Handle );
+		const unsigned slot = query->m_Next;
+		// Preserve outstanding results if the GPU is far enough behind that the ring wraps.
+		if ( !query->Poll( slot ) )
+			query->Poll( slot, true );
+		query->m_Pending &= ~( 1u << slot );
+		g_pShaderAPI->BeginOcclusionQueryDrawing( query->m_Handles[slot] );
 	}
 }
 
@@ -1572,24 +1617,36 @@ void CMatRenderContext::EndOcclusionQueryDrawing( OcclusionQueryObjectHandle_t h
 	if ( auto *query = reinterpret_cast<ContextQuery *>( handle ) )
 	{
 		Flush();
-		g_pShaderAPI->EndOcclusionQueryDrawing( query->m_Handle );
-		query->m_HasResult = true;
+		const unsigned slot = query->m_Next;
+		g_pShaderAPI->EndOcclusionQueryDrawing( query->m_Handles[slot] );
+		query->m_Pending |= 1u << slot;
+		query->m_Next = ( slot + 1 ) % ContextQuery::kSlots;
 	}
 }
 
 int CMatRenderContext::OcclusionQuery_GetNumPixelsRendered( OcclusionQueryObjectHandle_t handle )
 {
-	const auto *query = reinterpret_cast<const ContextQuery *>( handle );
+	auto *query = reinterpret_cast<ContextQuery *>( handle );
 	if ( !query )
 		return OCCLUSION_QUERY_RESULT_ERROR;
-	return query->m_HasResult ? g_pShaderAPI->OcclusionQuery_GetNumPixelsRendered( query->m_Handle )
-	                         : OCCLUSION_QUERY_RESULT_PENDING;
+	for ( unsigned i = 0; query->m_Pending && i < ContextQuery::kSlots; ++i )
+		query->Poll( ( query->m_Next + i ) % ContextQuery::kSlots );
+	return query->m_LastResult;
+}
+
+int ContextAccess::CachedOcclusionQueryResult( OcclusionQueryObjectHandle_t handle )
+{
+	const auto *query = reinterpret_cast<const ContextQuery *>( handle );
+	return query ? static_cast<int>( query->m_LastResult ) : OCCLUSION_QUERY_RESULT_ERROR;
 }
 
 void CMatRenderContext::ResetOcclusionQueryObject( OcclusionQueryObjectHandle_t handle )
 {
 	if ( auto *query = reinterpret_cast<ContextQuery *>( handle ) )
-		query->m_HasResult = false;
+	{
+		query->m_Pending = 0;
+		query->m_LastResult = OCCLUSION_QUERY_RESULT_PENDING;
+	}
 }
 
 void CMatRenderContext::PushDeformation( const DeformationBase_t *deformation )
