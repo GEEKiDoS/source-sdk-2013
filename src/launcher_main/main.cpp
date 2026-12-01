@@ -453,14 +453,14 @@ static void InstallOwnerHooks( HMODULE owner, const char *entry, const char *err
 	SetEnvironmentVariableA( errorVariable, reason[0] ? reason : NULL );
 }
 
-static void InstallLightmapHooks( HMODULE owner, HMODULE stockMaterial )
+static void InstallLightmapHooks( HMODULE owner )
 {
-	using Installer = bool ( * )( HMODULE );
+	using Installer = bool ( * )();
 	auto install = owner ?
-		reinterpret_cast<Installer>( GetProcAddress( owner, "HlightBridge_EarlyInstall_002" ) ) : NULL;
+		reinterpret_cast<Installer>( GetProcAddress( owner, "HlightBridge_EarlyInstall_003" ) ) : NULL;
 	char reason[256] = {};
 	if ( install )
-		install( stockMaterial );
+		install();
 	else
 		sprintf_s( reason, "High-resolution lightmap owner %s failed (Win32 %lu)", owner ? "lookup" : "load", GetLastError() );
 	SetEnvironmentVariableA( "HLIGHT_PRELOAD_ERROR", reason[0] ? reason : NULL );
@@ -469,7 +469,7 @@ static void InstallLightmapHooks( HMODULE owner, HMODULE stockMaterial )
 // Release in dependency order, including the launcher.dll load-failure exit.
 struct PreloadedModules
 {
-	HMODULE filesystem = NULL, stockMaterial = NULL, studio = NULL, server = NULL, renderer = NULL;
+	HMODULE filesystem = NULL, studio = NULL, server = NULL, renderer = NULL;
 	static bool Retire( HMODULE owner, const char *entry )
 	{
 		if ( !owner ) return true;
@@ -483,8 +483,6 @@ struct PreloadedModules
 	{
 		const bool rendererDone = Retire( renderer, "HlightBridge_RetirePreload" );
 		const bool serverDone = Retire( server, "L4D2_BSP21_RetirePreload" );
-		if ( rendererDone && stockMaterial )
-			FreeLibrary( stockMaterial );
 		if ( rendererDone && studio ) FreeLibrary( studio );
 		if ( serverDone && filesystem ) FreeLibrary( filesystem );
 	}
@@ -507,7 +505,6 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 	bool bLegacyRendererRequested = false;
 	bool bRubikonPhysicsRequested = false;
 #if defined( L4D2 )
-	bool bStockMaterialSystem = false;
 	bool bStockStudioRender = false;
 	std::wstring sMaterialSystem, sStudioRender;
 #endif
@@ -531,8 +528,6 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 #if defined( L4D2 )
 		else if ( wcscmp( pArg, L"-dedicated" ) == 0 )
 			bLegacyRendererRequested = true; // Dedicated never preloads the renderer or redirects either rendering DLL.
-		else if ( wcscmp( pArg, L"-stockmaterialsystem" ) == 0 )
-			bStockMaterialSystem = true;
 		else if ( wcscmp( pArg, L"-stockstudiorender" ) == 0 )
 			bStockStudioRender = true;
 #endif
@@ -553,8 +548,7 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 		const std::wstring sBin = sExePath.substr( 0, slash + 1 ) + L"bin\\x64\\";
 		sRendererDll = sBin + L"shaderapidx12.dll";
 #if defined( L4D2 )
-		if ( !bStockMaterialSystem )
-			sMaterialSystem = sBin + L"materialsystem_mod.dll";
+		sMaterialSystem = sBin + L"materialsystem_mod.dll";
 		if ( !bStockStudioRender )
 			sStudioRender = sBin + L"studiorender_mod.dll";
 #endif
@@ -605,7 +599,7 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 		if ( bDx12Requested )
 			bRedirected = AddModuleRedirect( L"shaderapidx9", sRendererDll.c_str(), error, sizeof( error ) / sizeof( error[0] ) );
 #if defined( L4D2 )
-		if ( bRedirected && !sMaterialSystem.empty() )
+		if ( bRedirected && bDx12Requested )
 			bRedirected = AddModuleRedirect( L"materialsystem", sMaterialSystem.c_str(), error, _countof( error ) );
 		if ( bRedirected && !sStudioRender.empty() )
 			bRedirected = AddModuleRedirect( L"studiorender", sStudioRender.c_str(), error, _countof( error ) );
@@ -662,9 +656,6 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 	PreloadedModules preloads;
 	const std::string sdkBin = std::string( szGameInstallDir ) + "\\bin\\x64\\";
 	preloads.filesystem = Launcher_LoadModule( (sdkBin + "filesystem_stdio.dll").c_str() );
-	if ( sMaterialSystem.empty() )
-		preloads.stockMaterial = Launcher_LoadModule( ( sdkBin + "materialsystem.dll" ).c_str() );
-
 	if ( bDx12Requested && sStudioRender.empty() )
 		preloads.studio = Launcher_LoadModule( (sdkBin + "studiorender.dll").c_str() );
 	const std::string serverPath = std::string( pRootDir ) + "\\mod_l4d2\\bin\\x64\\server.dll";
@@ -674,7 +665,7 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 	if ( bDx12Requested )
 	{
 		preloads.renderer = LoadLibraryExW( sRendererDll.c_str(), NULL, LOAD_WITH_ALTERED_SEARCH_PATH );
-		InstallLightmapHooks( preloads.renderer, preloads.stockMaterial );
+		InstallLightmapHooks( preloads.renderer );
 	}
 
 #endif

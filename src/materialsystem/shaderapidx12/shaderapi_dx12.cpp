@@ -735,28 +735,6 @@ static bool IsUpscalerLodBiasMaterialEligible( const IMaterial *pMaterial )
 		V_strnicmp( name, "ui/", 3 ) && V_strnicmp( name, "_rt_", 4 );
 }
 
-// The stock x64 runtime appends DrawMesh at slot 71 on both CMaterial and CMaterialSubRect.
-// The owned host does not implement this private layout.
-class IStockMaterialDrawDX12 : public IMaterial
-{
-public:
-	virtual int GetReferenceCount() const = 0;
-	virtual void SetEnumerationID( int ) = 0;
-	virtual void SetNeedsWhiteLightmap( bool ) = 0;
-	virtual bool GetNeedsWhiteLightmap() const = 0;
-	virtual void Uncache( bool ) = 0;
-	virtual void Precache() = 0;
-	virtual bool PrecacheVars( KeyValues *, KeyValues *, void *, int ) = 0;
-	virtual void ReloadTextures() = 0;
-	virtual void SetMinLightmapPageID( int ) = 0;
-	virtual void SetMaxLightmapPageID( int ) = 0;
-	virtual int GetMinLightmapPageID() const = 0;
-	virtual int GetMaxLightmapPageID() const = 0;
-	virtual void *GetShader() const = 0;
-	virtual bool IsPrecachedVars() const = 0;
-	virtual void DrawMesh( VertexCompressionType_t ) = 0;
-};
-
 //-----------------------------------------------------------------------------
 // Purpose: Constructor
 //-----------------------------------------------------------------------------
@@ -1423,10 +1401,7 @@ void CShaderAPIDX12::DrawMaterialMesh( CMeshDX12 *pMesh, int nFirstIndex, int nI
 	{
 		ZoneNamedN( materialDispatch, "DX12 MaterialShaderDispatch", DX12_DRAW_ZONES_ACTIVE );
 		const VertexCompressionType_t compression = CompressionType( pMesh->GetVertexFormat() );
-		if ( m_pMaterialHost )
-			m_pMaterialHost->DrawMaterial( m_pBoundMaterial, compression );
-		else
-			reinterpret_cast<IStockMaterialDrawDX12 *>( m_pBoundMaterial )->DrawMesh( compression );
+		m_pMaterialHost->DrawMaterial( m_pBoundMaterial, compression );
 	}
 	m_pRenderMesh = pPreviousMesh;
 	m_nRenderFirstIndex = nPreviousFirst;
@@ -6342,7 +6317,7 @@ void CShaderAPIDX12::BeginFrame()
 	if ( m_pDevice && m_pDevice->IsRecordingOwner() )
 	{
 		ObserveRecordingOwner();
-		m_ParallelRecording.BeginFrame( m_pMaterialHost && m_pMaterialHost->IsQueuedRenderFrame() );
+		m_ParallelRecording.BeginFrame( m_pMaterialHost->IsQueuedRenderFrame() );
 		BeginRenderAllocFrame();
 	}
 	++m_nFrameCounter;

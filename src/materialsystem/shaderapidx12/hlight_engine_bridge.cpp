@@ -26,7 +26,6 @@ constexpr uintptr_t kWorldBrush = 0x752638, kLoadingBrush = 0x69FDA0;
 constexpr uintptr_t kMapName = 0x69F310, kSortInfo = 0x69E530, kSortCount = 0x6984C8;
 constexpr uintptr_t kModelLoader = 0x470748, kOverlayManager = 0x470FC0;
 constexpr uintptr_t kNativeBspHeader = 0x69EDF0, kNativeLumpOverrides = 0x69F420;
-constexpr uintptr_t kMaterialSystem = 0xF1550, kMaterialSystemVtable = 0xB6470;
 constexpr uintptr_t kScratch[4] = { 0x598280, 0x5D8280, 0x618280, 0x658280 };
 constexpr uint32 kMaxLuxels = 16384;
 constexpr uint32 kNativeBump = 8, kNativeDisplacement = 0x800;
@@ -166,14 +165,9 @@ struct PreservedFragment
     FragmentKey key;
     std::vector<PreservedVertex> vertices;
 };
-struct ThreadState
-{
-    int ideal = 0, service = -1;
-    bool allowed = false, changed = false;
-};
 struct State
 {
-    uintptr_t engine = 0, stockModule = 0;
+    uintptr_t engine = 0;
     IMaterialSystem *materials = nullptr;
     materialsystem_mod::IMaterialSystemDX12Host *host = nullptr;
     IHlightNativeSink *sink = nullptr;
@@ -195,7 +189,6 @@ struct State
     uint64 releasedLayoutGeneration = 0;
     bool awaitingRestore = false;
     unsigned transactionDepth = 0;
-    ThreadState threading;
     std::atomic<bool> capture{false};
     std::atomic_flag buildBusy = ATOMIC_FLAG_INIT;
 } g;
@@ -218,51 +211,13 @@ template<class F> bool OwnedWork(F &&work)
 bool BeginTransaction()
 {
     if (!ThreadInMainThread()) { Failure("High-resolution lightmaps: native lifecycle left the main thread"); return false; }
-    if (g.host)
-    {
-        if (!g.transactionDepth++) g.host->BeginMaterialTransaction();
-        return true;
-    }
-    if (!g.stockModule) return false;
-    if (g.transactionDepth++) return true;
-    const uintptr_t material = reinterpret_cast<uintptr_t>(g.materials);
-    if (!Readable(material + 0x2F04, 0x16A))
-    {
-        --g.transactionDepth;
-        Failure("High-resolution lightmaps: material thread state unavailable");
-        return false;
-    }
-    g.threading.ideal = Load<int>(material + 0x2F08);
-    g.threading.service = Load<int>(material + 0x2F10);
-    g.threading.allowed = Load<uint8>(material + 0x306D) != 0;
-    g.threading.changed = g.threading.allowed || g.materials->GetThreadMode() != MATERIAL_SINGLE_THREADED;
-    if (g.threading.changed) g.materials->AllowThreading(false, g.threading.service);
-    if (g.materials->GetThreadMode() != MATERIAL_SINGLE_THREADED)
-    {
-        if (g.threading.changed)
-        {
-            g.materials->AllowThreading(g.threading.allowed, g.threading.service);
-            g.materials->SetThreadMode(static_cast<MaterialThreadMode_t>(g.threading.ideal), g.threading.service);
-        }
-        --g.transactionDepth;
-        Failure("High-resolution lightmaps: material queue did not become quiescent");
-        return false;
-    }
+    if (!g.transactionDepth++) g.host->BeginMaterialTransaction();
     return true;
 }
 void EndTransaction()
 {
     if (!g.transactionDepth || --g.transactionDepth) return;
-    if (g.host)
-    {
-        g.host->EndMaterialTransaction();
-        return;
-    }
-    if (g.threading.changed)
-    {
-        g.materials->AllowThreading(g.threading.allowed, g.threading.service);
-        g.materials->SetThreadMode(static_cast<MaterialThreadMode_t>(g.threading.ideal), g.threading.service);
-    }
+    g.host->EndMaterialTransaction();
 }
 
 void Retire()
@@ -404,28 +359,6 @@ bool PublishDomain(uintptr_t brush, bool cached)
     return true;
 }
 
-bool SnapshotStockPages(HlightNativeAtlas &atlas)
-{
-    Assert(g.stockModule && !g.host);
-    const uintptr_t lightmaps = reinterpret_cast<uintptr_t>(g.materials) + 0x3A0;
-    if (!Readable(lightmaps, 0x5C)) return false;
-    // Native binding checks material+0x3F8 (lightmaps+0x58). The handle
-    // vector retains old tail slots when a repack reduces the active pages.
-    const int count = Load<int>(lightmaps + 0x58), slots = Load<int>(lightmaps + 0x48), capacity = Load<int>(lightmaps + 0x40);
-    const uintptr_t pageInfo = Load<uintptr_t>(lightmaps + 0x30), handles = Load<uintptr_t>(lightmaps + 0x38);
-    if (count < 0 || count > 65536 || slots < count || capacity < slots || !Readable(pageInfo, size_t(count) * 8) || !Readable(handles, size_t(count) * 8)) return false;
-    atlas.pages.resize(count);
-    for (int p = 0; p < count; ++p)
-    {
-        auto &page = atlas.pages[p];
-        page.handle = Load<ShaderAPITextureHandle_t>(handles + size_t(p) * 8);
-        page.width = Load<uint16>(pageInfo + size_t(p) * 8);
-        page.height = Load<uint16>(pageInfo + size_t(p) * 8 + 2);
-        if (!page.width || !page.height || page.width > 16384 || page.height > 16384) return false;
-    }
-    return true;
-}
-
 bool SnapshotHostPages(HlightNativeAtlas &atlas)
 {
     Assert(g.host && g.transactionDepth);
@@ -457,7 +390,7 @@ bool SnapshotAtlas(std::shared_ptr<HlightNativeAtlas> &out)
         !Readable(surfaces, faces * 64) || !Readable(lighting, faces * 64)) return false;
     auto atlas = std::make_shared<HlightNativeAtlas>();
     atlas->domain = g.domain;
-    if (!(g.host ? SnapshotHostPages(*atlas) : SnapshotStockPages(*atlas))) return false;
+    if (!SnapshotHostPages(*atlas)) return false;
     const int count = static_cast<int>(atlas->pages.size());
     if (!g.nextLayoutGeneration) return false;
     atlas->layoutGeneration = g.nextLayoutGeneration++;
@@ -1138,12 +1071,9 @@ static bool InstallHooks()
     { RemoveHooks(); V_strncpy(g.compatibility, "High-resolution lightmaps: atomic entry-hook activation failed", sizeof(g.compatibility)); return false; }
     return true;
 }
-extern "C" __declspec(dllexport) bool HlightBridge_EarlyInstall_002(HMODULE stockMaterial)
+extern "C" __declspec(dllexport) bool HlightBridge_EarlyInstall_003()
 {
     g.installed = InstallHooks();
-    if (g.installed && stockMaterial && stockMaterial == GetModuleHandleW(L"materialsystem.dll") &&
-        ModuleHash(stockMaterial, "dd8059fa55f22e8088a6b9ec33adc7425ea857f916b3264b8055159a4bc8d4f2"))
-        g.stockModule = reinterpret_cast<uintptr_t>(stockMaterial);
     return g.installed;
 }
 // LauncherMain can fail or return before a renderer is activated.
@@ -1155,12 +1085,12 @@ extern "C" __declspec(dllexport) bool HlightBridge_RetirePreload()
         return true;
     if (!RemoveHooks()) return false;
     g.installed = false;
-    g.stockModule = 0;
     return true;
 }
 bool Initialize(IMaterialSystem *pMaterials, materialsystem_mod::IMaterialSystemDX12Host *host, IHlightNativeSink *sink)
 {
-    if (g.supported) return pMaterials == g.materials && host == g.host && sink == g.sink;
+    Assert(host);
+    if (g.supported) return pMaterials == g.materials && sink == g.sink;
     if (!pMaterials || !sink || !ThreadInMainThread())
     { V_strncpy(g.compatibility, "High-resolution lightmaps: bridge requires main-thread material-system initialization", sizeof(g.compatibility)); return false; }
     g.host = host;
@@ -1170,17 +1100,6 @@ bool Initialize(IMaterialSystem *pMaterials, materialsystem_mod::IMaterialSystem
         if (GetEnvironmentVariableA("HLIGHT_PRELOAD_ERROR", loadError, sizeof(loadError)))
             V_snprintf(g.compatibility, sizeof(g.compatibility), "High-resolution lightmaps: %s", loadError);
         return false;
-    }
-    if (!host)
-    {
-        const uintptr_t material = reinterpret_cast<uintptr_t>(pMaterials);
-        if (!g.stockModule || material != g.stockModule + kMaterialSystem ||
-            !Readable(material, sizeof(uintptr_t)) || Load<uintptr_t>(material) != g.stockModule + kMaterialSystemVtable)
-        {
-            V_strncpy(g.compatibility, "High-resolution lightmaps: unsupported stock material system profile",
-                sizeof(g.compatibility));
-            return false;
-        }
     }
     g.materials = pMaterials;
     g.sink = sink;
@@ -1210,7 +1129,7 @@ void Shutdown()
     if (!RemoveHooks()) Error("High-resolution lightmaps: cannot retire native entry hooks\n");
     g.installed = false;
     EndTransaction();
-    g.sink = nullptr; g.materials = nullptr; g.host = nullptr; g.stockModule = 0;
+    g.sink = nullptr; g.materials = nullptr; g.host = nullptr;
     g.lastDomain.reset(); g.identityPresent = {}; g.observedMap[0] = 0;
     g.beforeRGB.clear(); g.finalRGB.clear(); g.scratchLuxels = 0;
     V_strncpy(g.compatibility, "High-resolution lightmaps: native bridge is shut down", sizeof(g.compatibility));
@@ -1235,7 +1154,7 @@ void EndClientResourceReadmission()
 }
 bool BeginMaterialTransaction()
 {
-    return (g.host || g.supported) && BeginTransaction();
+    return g.host && BeginTransaction();
 }
 void EndMaterialTransaction()
 {

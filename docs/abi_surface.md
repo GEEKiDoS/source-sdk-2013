@@ -34,9 +34,8 @@ The SDK material factory registers `VMaterialSystem082` and `080` (same object),
 and `replace_proxy_IMaterialProxy003`. The studio factory registers `VStudioRender025`.
 Factory rows count requests through the shim, not stock-local factory calls. Both DLLs forward `cvar` data.
 
-- Both `-stock*` switches: passed module, exit-dump and clean-exit checks.
-
-- `-stockmaterialsystem` alone: passed module, exit-dump and clean-exit checks.
+- The Stage 0 stock material comparisons below are historical. DX12 now requires the owned material system.
+  `-stockstudiorender` remains available for an isolated studio comparison.
 
 - `-stockstudiorender` alone: passed module, exit-dump and clean-exit checks.
 
@@ -1022,8 +1021,8 @@ Additional joins not represented as owned vtable slots:
   dedicated servers and DX9 stock. Other backend versions, e.g. the dynamic API, resolve through the device factory.
 - **2:** `replace_proxy_IMaterialProxy003` is consumed from the game when available. SDK material-var inline reads
   bypass vtables; cache data and bank selection must agree. No direct `IMaterialVar::Create` or `Destroy` source caller.
-- **3:** `MaterialSystemDX12Host001::DrawMaterial` replaces the backend's private material slot 71 only on the
-  owned path. Native shader stages and shader-side fog combos stay in the backend API.
+- **3:** `MaterialSystemDX12Host002::DrawMaterial` dispatches draws to the owned material system.
+  Native shader stages and shader-side fog combos stay in the backend API.
 - **5:** The same host interface lends ordered pages and the two white handles inside a material transaction;
   engine bridge publishes the final face-to-page generation, not the allocation call alone.
 - **6/7:** Shader API layout and `VertexFormatSize` are backend-owned; replay never reconstructs a queue mesh from

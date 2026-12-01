@@ -46,9 +46,9 @@ py -3.12 -B "$runner" --quiet-cpu --deploy "$deploy" -- bash -c '
 ```
 
 Use a new label for each capture. Both capture commands accept launcher arguments after `--`, for example
-`capture poses_stock -- -stockmaterialsystem -stockstudiorender` or
-`demo_stock_4 4 -- -stockmaterialsystem -stockstudiorender` on a build with the Stage 0 switches. Compare
-reference and candidate captures with the same commands and content.
+`capture poses_stockstudio -- -stockstudiorender` or `demo_stockstudio_4 4 -- -stockstudiorender`.
+DX12 always uses the owned material system on current builds. Reproduce historical stock material
+results only with the recorded reference revision, and compare with the same commands and content.
 
 ## Image poses
 
@@ -198,12 +198,12 @@ the default is `-1`.
 
 ```bash
 export L4D2_JOB_ROOT=C:/l4d2_scratch/Rewrite/AllocCounter
-py -3.12 -B C:/l4d2_work/tools/gpurun.py --quiet-cpu --deploy C:/l4d2_wt/AllocCounter -- \
-  py -3.12 -B scripts/rewrite/profile_demo.py --alloc-count alloc4_baseline 4 -- \
-    -stockmaterialsystem -stockstudiorender
+py -3.12 -B C:/l4d2_work/tools/gpurun.py --quiet-cpu --deploy C:/l4d2_wt/Integ -- \
+  py -3.12 -B scripts/rewrite/profile_demo.py --alloc-count alloc4_owned 4
 ```
 
-At four resident lights with stock materialsystem/studiorender and `mat_queue_mode -1`, the timed window
+The historical measurement below used the Stage 0 stock material and studio DLLs, not the owned
+stack in the current recipe. At four resident lights with `mat_queue_mode -1`, the timed window
 recorded **343.45 requests/frame** (131 min, 1,045 max; 51,517 requests over 150 interior frames).
 The recording owner was TID 15128, distinct from main TID 16680. The explicit recent-frame report
 sampled 685 requests in `shaderapidx12.dll` and 3 in `studiorender.dll`.
