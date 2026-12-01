@@ -1,6 +1,7 @@
 // Load mounted images and stage regenerators and uploads.
 
 #include "texture_internal.h"
+#include "mod_queue.h"
 #include "filesystem.h"
 #include "materialsystem/imaterialsystemhardwareconfig.h"
 #include "materialsystem/materialsystem_config.h"
@@ -13,7 +14,31 @@ namespace materialsystem_mod
 {
 namespace
 {
-IVTFTexture *s_Staging; // Owner-only scratch; borrowed separately by a nested download.
+// CPU staging images belong to the current recording owner and to the producer, respectively.
+IVTFTexture *s_Staging, *s_ProducerStaging;
+
+class CProceduralStaging
+{
+public:
+	explicit CProceduralStaging( IVTFTexture *&scratch )
+	    : m_Scratch( scratch ), m_Image( scratch ? scratch : CreateVTFTexture() )
+	{
+		m_Scratch = nullptr;
+	}
+	~CProceduralStaging()
+	{
+		// A nested regenerator can have returned its own scratch image since we borrowed this one.
+		if ( m_Scratch )
+			DestroyVTFTexture( m_Scratch );
+		m_Scratch = m_Image;
+	}
+
+	IVTFTexture *Image() const { return m_Image; }
+
+private:
+	IVTFTexture *&m_Scratch;
+	IVTFTexture *m_Image;
+};
 
 int CreationFlags( uint32 flags, bool managed )
 {
@@ -208,9 +233,8 @@ bool UploadProcedural( CTexture &texture, Rect_t *rect )
 		return false;
 	}
 
-	// One SDK staging image is reused on the owner. Never deserialize authored VTFs into it.
-	IVTFTexture *vtf = s_Staging ? s_Staging : CreateVTFTexture();
-	s_Staging = nullptr;
+	CProceduralStaging staging( s_Staging );
+	IVTFTexture *vtf = staging.Image();
 	const bool initialized = vtf->Init( size.width, size.height, size.depth, state.m_SourceFormat,
 	    static_cast<int>( state.m_Flags ), state.m_Frames, state.m_Mips );
 	if ( initialized )
@@ -250,12 +274,67 @@ bool UploadProcedural( CTexture &texture, Rect_t *rect )
 		if ( allocate )
 			SetTextureSampler( state, state.m_Handles[0] );
 	}
-	if ( s_Staging )
-		DestroyVTFTexture( s_Staging );
-	s_Staging = vtf;
 	return initialized;
 }
 } // namespace
+
+bool QueueProceduralSubrect( CTexture &texture, const Rect_t &rect )
+{
+	if ( IsRenderOwner() )
+		return false;
+
+	const auto &state = TextureAccess::Data( texture );
+	// Only an update to existing storage can be asynchronous; creation and multi-subresource downloads
+	// keep their current result and upload semantics.
+	if ( state.m_Source != TextureState::Source::Procedural || !state.m_Regenerator || state.m_Handles.IsEmpty() ||
+	     state.m_Actual.depth != 1 || texture.IsCubeMap() || state.m_Mips != 1 || state.m_Frames != 1 ||
+	     state.m_SourceFormat >= IMAGE_FORMAT_R8 || MipSkip( state ) != state.m_MipBias )
+		return false;
+
+	const auto layout = TextureLayout( state.m_SourceFormat );
+	const TextureExtent size = state.m_Actual;
+	const Rect_t region = ScaleRect( rect, state.m_MipBias, size, layout.block );
+	if ( region.width <= 0 || region.height <= 0 )
+		return true;
+
+	CProceduralStaging staging( s_ProducerStaging );
+	IVTFTexture *vtf = staging.Image();
+	if ( !vtf->Init( size.width, size.height, 1, state.m_SourceFormat, static_cast<int>( state.m_Flags ), 1, 1 ) )
+		return false;
+	Rect_t requested = region;
+	state.m_Regenerator->RegenerateTextureBits( &texture, vtf, &requested );
+
+	const size_t stride = layout.Row( region.width );
+	const int rows = ( region.height + layout.block - 1 ) / layout.block;
+	const size_t sourceStride = vtf->RowSizeInBytes( 0 );
+	const byte *source = vtf->ImageData( 0, 0, 0 ) +
+	    ( region.y / layout.block ) * sourceStride + ( region.x / layout.block ) * layout.bytes;
+	auto &slot = ProducerFrame();
+	auto *bytes = static_cast<byte *>( AllocateGeometry( slot, rows * stride, 1 ) );
+	if ( stride == sourceStride )
+		memcpy( bytes, source, rows * stride );
+	else
+		for ( int row = 0; row < rows; ++row )
+			memcpy( bytes + row * stride, source + row * sourceStride, stride );
+
+	RetainPacketTexture( slot, &texture );
+	auto *upload = static_cast<packet::TextureUpload *>( AppendPacket(
+	    slot, PacketTag::TextureUpload, sizeof( packet::TextureUpload ) ) );
+	*upload = { &texture, { region.x, region.y, region.width, region.height }, state.m_SourceFormat,
+		static_cast<int>( stride ), bytes };
+	return true;
+}
+
+void ReplayTextureUpload( const packet::TextureUpload &upload )
+{
+	const auto &r = upload.region;
+	const auto &handles = TextureAccess::Data( *upload.texture ).m_Handles;
+	if ( handles.IsEmpty() )
+		return;
+	g_pShaderAPI->ModifyTexture( handles[0] );
+	g_pShaderAPI->TexSubImage2D( 0, 0, r.x, r.y, 0, r.w, r.h, upload.format, upload.stride, false,
+	    const_cast<void *>( upload.bytes ) );
+}
 
 void ShutdownTextureUpload()
 {
@@ -263,6 +342,11 @@ void ShutdownTextureUpload()
 	{
 		DestroyVTFTexture( s_Staging );
 		s_Staging = nullptr;
+	}
+	if ( s_ProducerStaging )
+	{
+		DestroyVTFTexture( s_ProducerStaging );
+		s_ProducerStaging = nullptr;
 	}
 }
 

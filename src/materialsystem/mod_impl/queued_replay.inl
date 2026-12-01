@@ -262,6 +262,7 @@ void ReplayPacket( const PacketHeader &header, void *immediate )
 	case Tag::UpdateLightmap:
 	case Tag::BeginLightmapUpdates:
 	case Tag::EndLightmapUpdates: ReplayLightmapPacket( header ); break;
+	case Tag::TextureUpload: ReplayTextureUpload( Read<packet::TextureUpload>( header ) ); break;
 	case Tag::MeshUnlock:
 	case Tag::DrawMesh:
 	case Tag::DrawMeshList:
