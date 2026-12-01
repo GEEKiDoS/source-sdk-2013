@@ -49,6 +49,41 @@ void TrackResourceMemoryDX12( ID3D12Device *device, ID3D12Resource *resource, co
 // Snapshots owned metadata only; never dereferences registered resource pointers.
 void PrintResourceMemoryReportDX12( ID3D12Device *device, bool detailed );
 
+class CCommandRecorderDX12;
+
+// Packet value: a physical resource/subresource and its state contract. No pointer to mutable owner state.
+struct ResourceSegmentUseDX12
+{
+	ID3D12Resource *resource;
+	UINT subresource;
+	D3D12_RESOURCE_STATES entry, exit;
+	bool readOnly; // Imported scene resources are borrowed in their published read state.
+
+	// Record after the last use on the producing list. The ordered owner records the matching END_ONLY.
+	D3D12_RESOURCE_BARRIER SplitTo( D3D12_RESOURCE_STATES nextEntry ) const;
+};
+
+// A borrowed reference to the one ordered-owner state slot, never a copy or worker state cache.
+class CResourceStateRefDX12
+{
+public:
+	CResourceStateRefDX12( ID3D12Resource *resource, UINT subresource, D3D12_RESOURCE_STATES &state )
+		: m_Resource( resource ), m_Subresource( subresource ), m_State( state ) {}
+
+	bool MakeTransition( D3D12_RESOURCE_STATES next, D3D12_RESOURCE_BARRIER &barrier ) const;
+	bool Transition( CCommandRecorderDX12 &list, D3D12_RESOURCE_STATES next ) const;
+	ResourceSegmentUseDX12 DeclareSegment( D3D12_RESOURCE_STATES entry, D3D12_RESOURCE_STATES exit,
+		bool readOnly ) const;
+	void EnterSegment( CCommandRecorderDX12 &ordered, const ResourceSegmentUseDX12 &use ) const;
+	void CommitSegmentExit( const ResourceSegmentUseDX12 &use ) const;
+	D3D12_RESOURCE_BARRIER EndSplit( const D3D12_RESOURCE_BARRIER &begin ) const;
+
+private:
+	ID3D12Resource *m_Resource;
+	UINT m_Subresource;
+	D3D12_RESOURCE_STATES &m_State;
+};
+
 template <typename T>
 struct ByteSpanDX12
 {

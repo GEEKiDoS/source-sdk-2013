@@ -1013,15 +1013,7 @@ bool ReceiverEquivalent( const ReceiverMapDX12 &map, const ReceiverPlacementDX12
 }
 void Transition( CCommandRecorderDX12 *list, ID3D12Resource *resource, D3D12_RESOURCE_STATES &state, D3D12_RESOURCE_STATES after )
 {
-	if ( state == after ) return;
-	D3D12_RESOURCE_BARRIER barrier{};
-	barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-	barrier.Transition.pResource = resource;
-	barrier.Transition.StateBefore = state;
-	barrier.Transition.StateAfter = after;
-	barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-	list->ResourceBarrier( 1, &barrier );
-	state = after;
+	CResourceStateRefDX12( resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, state ).Transition( *list, after );
 }
 bool CpuHeap( ID3D12Device *device, D3D12_DESCRIPTOR_HEAP_TYPE type, UINT count, Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> &heap )
 {

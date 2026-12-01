@@ -426,17 +426,8 @@ bool CreateUpload( ID3D12Device *pDevice, CCommandRecorderDX12 *pList, ID3D12Res
 		for ( UINT nRow = 0; nRow < nRows; ++nRow )
 			memcpy( pDestBytes + ( static_cast<size_t>( nSlice ) * nRows + nRow ) * footprint.Footprint.RowPitch, pSourceBytes + ( static_cast<size_t>( nSlice ) * nRows + nRow ) * nSourceRow, nCopyRow );
 	}
-	if ( state != D3D12_RESOURCE_STATE_COPY_DEST )
-	{
-		D3D12_RESOURCE_BARRIER barrier{};
-		barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-		barrier.Transition.pResource = pTarget;
-		barrier.Transition.StateBefore = state;
-		barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
-		barrier.Transition.Subresource = nSubresource;
-		pList->ResourceBarrier( 1, &barrier );
-		state = D3D12_RESOURCE_STATE_COPY_DEST;
-	}
+	const CResourceStateRefDX12 subresource( pTarget, nSubresource, state );
+	subresource.Transition( *pList, D3D12_RESOURCE_STATE_COPY_DEST );
 	D3D12_TEXTURE_COPY_LOCATION dst{};
 	dst.pResource = pTarget;
 	dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
@@ -448,14 +439,8 @@ bool CreateUpload( ID3D12Device *pDevice, CCommandRecorderDX12 *pList, ID3D12Res
 	src.PlacedFootprint = footprint;
 	pList->CopyTextureRegion( &dst, 0, 0, 0, &src, nullptr );
 	++g_FirstUse.uploads;
-	D3D12_RESOURCE_BARRIER barrier{};
-	barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-	barrier.Transition.pResource = pTarget;
-	barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
-	barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-	barrier.Transition.Subresource = nSubresource;
-	pList->ResourceBarrier( 1, &barrier );
-	state = barrier.Transition.StateAfter;
+	subresource.Transition( *pList,
+		D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE );
 	return true;
 }
 } // namespace
@@ -767,50 +752,23 @@ void CShaderAPIDX12::ResolveMotionTarget()
 	if ( !pRecord || !( pRecord->flags & TEXTURE_CREATE_RENDERTARGET ) || !EnsureTextureResident( *pRecord ) )
 		return;
 	const int nSub = pRecord->currentCopy * Faces( *pRecord ) * pRecord->mipLevels;
-	D3D12_RESOURCE_STATES &destinationState = pRecord->subresourceStates[nSub];
+	const CResourceStateRefDX12 destination( pRecord->resource.Get(), 0,
+		pRecord->subresourceStates[pRecord->StateBase( Faces( *pRecord ) )] );
 	CCommandRecorderDX12 *pList = m_pDevice->CommandList();
 	if ( m_nMotionTargetSamples > 1 )
 	{
-		if ( destinationState != D3D12_RESOURCE_STATE_RESOLVE_DEST )
-		{
-			D3D12_RESOURCE_BARRIER barrier{};
-			barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-			barrier.Transition.pResource = pRecord->resource.Get();
-			barrier.Transition.Subresource = nSub;
-			barrier.Transition.StateBefore = destinationState;
-			barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_RESOLVE_DEST;
-			pList->ResourceBarrier( 1, &barrier );
-			destinationState = barrier.Transition.StateAfter;
-		}
+		destination.Transition( *pList, D3D12_RESOURCE_STATE_RESOLVE_DEST );
 		TransitionMotionTarget( D3D12_RESOURCE_STATE_RESOLVE_SOURCE );
 		pList->ResolveSubresource( pRecord->resource.Get(), 0, m_pMotionTarget.Get(), 0, DXGI_FORMAT_R16G16B16A16_FLOAT );
 	}
 	else if ( pRecord->resource.Get() != m_pMotionTarget.Get() )
 	{
-		if ( destinationState != D3D12_RESOURCE_STATE_COPY_DEST )
-		{
-			D3D12_RESOURCE_BARRIER barrier{};
-			barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-			barrier.Transition.pResource = pRecord->resource.Get();
-			barrier.Transition.Subresource = nSub;
-			barrier.Transition.StateBefore = destinationState;
-			barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
-			pList->ResourceBarrier( 1, &barrier );
-			destinationState = barrier.Transition.StateAfter;
-		}
+		destination.Transition( *pList, D3D12_RESOURCE_STATE_COPY_DEST );
 		TransitionMotionTarget( D3D12_RESOURCE_STATE_COPY_SOURCE );
 		pList->CopyResource( pRecord->resource.Get(), m_pMotionTarget.Get() );
 	}
-	if ( destinationState != D3D12_RESOURCE_STATE_RENDER_TARGET )
+	if ( destination.Transition( *pList, D3D12_RESOURCE_STATE_RENDER_TARGET ) )
 	{
-		D3D12_RESOURCE_BARRIER barrier{};
-		barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-		barrier.Transition.pResource = pRecord->resource.Get();
-		barrier.Transition.Subresource = nSub;
-		barrier.Transition.StateBefore = destinationState;
-		barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
-		pList->ResourceBarrier( 1, &barrier );
-		destinationState = barrier.Transition.StateAfter;
 		pRecord->sampledStateValid = false;
 		++m_nTextureStateEpoch;
 	}
@@ -945,17 +903,8 @@ bool CShaderAPIDX12::RefreshTextureStaging( TextureRecord &texture, int nFace, i
 	D3D12_RESOURCE_STATES &state = texture.subresourceStates[texture.StateBase( Faces( texture ) ) + nSub];
 	texture.sampledStateValid = false;
 	++m_nTextureStateEpoch;
-	if ( state != D3D12_RESOURCE_STATE_COPY_SOURCE )
-	{
-		D3D12_RESOURCE_BARRIER b{};
-		b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-		b.Transition.pResource = texture.resource.Get();
-		b.Transition.Subresource = nSub;
-		b.Transition.StateBefore = state;
-		b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
-		m_pDevice->CommandList()->ResourceBarrier( 1, &b );
-		state = D3D12_RESOURCE_STATE_COPY_SOURCE;
-	}
+	CResourceStateRefDX12( texture.resource.Get(), nSub, state ).Transition( *m_pDevice->CommandList(),
+		D3D12_RESOURCE_STATE_COPY_SOURCE );
 	D3D12_TEXTURE_COPY_LOCATION source{}, destination{};
 	source.pResource = texture.resource.Get();
 	source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
@@ -1761,17 +1710,8 @@ bool CShaderAPIDX12::UploadTextureRegion( TextureRecord &t, int nFace, int nLeve
 	if ( !m_Pipeline.UploadStructured( m_TextureRegionScratch.Base(), nBytes, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, nFence, &pUpload, &nOffset ) )
 		return false;
 	const UINT nSub = static_cast<UINT>( nFace * t.mipLevels + nLevel );
-	D3D12_RESOURCE_STATES &state = t.subresourceStates[t.StateBase( Faces( t ) ) + nSub];
-	D3D12_RESOURCE_BARRIER barrier{};
-	barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-	barrier.Transition.pResource = t.resource.Get();
-	barrier.Transition.Subresource = nSub;
-	if ( state != D3D12_RESOURCE_STATE_COPY_DEST )
-	{
-		barrier.Transition.StateBefore = state;
-		barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
-		pList->ResourceBarrier( 1, &barrier );
-	}
+	const CResourceStateRefDX12 subresource( t.resource.Get(), nSub, t.subresourceStates[t.StateBase( Faces( t ) ) + nSub] );
+	subresource.Transition( *pList, D3D12_RESOURCE_STATE_COPY_DEST );
 	D3D12_TEXTURE_COPY_LOCATION src{}, dst{};
 	src.pResource = pUpload;
 	src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
@@ -1781,10 +1721,8 @@ bool CShaderAPIDX12::UploadTextureRegion( TextureRecord &t, int nFace, int nLeve
 	dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
 	dst.SubresourceIndex = nSub;
 	pList->CopyTextureRegion( &dst, static_cast<UINT>( x ), static_cast<UINT>( y ), static_cast<UINT>( z ), &src, nullptr );
-	barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
-	barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-	pList->ResourceBarrier( 1, &barrier );
-	state = barrier.Transition.StateAfter;
+	subresource.Transition( *pList,
+		D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE );
 	PinTextureMemory( nRowBytes * static_cast<size_t>( height ), t.name.Get(), false );
 	return true;
 }
@@ -2331,16 +2269,8 @@ bool PrepareSampledTextureDX12( CShaderAPIDX12 &api, ShaderAPITextureHandle_t hT
 				}
 				const D3D12_RESOURCE_STATES sampledState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 				if ( ( state & sampledState ) != sampledState )
-				{
-					D3D12_RESOURCE_BARRIER barrier{};
-					barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-					barrier.Transition.pResource = t.resource.Get();
-					barrier.Transition.StateBefore = state;
-					barrier.Transition.StateAfter = sampledState;
-					barrier.Transition.Subresource = nSub;
-					api.m_pDevice->CommandList()->ResourceBarrier( 1, &barrier );
-					state = sampledState;
-				}
+					CResourceStateRefDX12( t.resource.Get(), nSub, state ).Transition(
+						*api.m_pDevice->CommandList(), sampledState );
 			}
 		}
 		t.sampledStateValid = !bLimitedRange;
@@ -2572,18 +2502,14 @@ bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &bin
 	auto transition = [&]( CShaderAPIDX12::TextureRecord &texture, D3D12_RESOURCE_STATES desired )
 	{
 		const int faces = Faces( texture ), base = texture.StateBase( faces );
-		D3D12_RESOURCE_BARRIER barriers[2]{};
+		D3D12_RESOURCE_BARRIER barriers[2];
 		UINT count = 0;
 		for ( int plane = 0; plane < texture.statePlanes; ++plane )
 		{
 			const UINT sub = plane * faces * texture.mipLevels;
-			D3D12_RESOURCE_STATES &state = texture.subresourceStates[base + sub];
-			if ( state == desired )
-				continue;
-			D3D12_RESOURCE_BARRIER &barrier = barriers[count++];
-			barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-			barrier.Transition = { texture.resource.Get(), sub, state, desired };
-			state = desired;
+			const CResourceStateRefDX12 state( texture.resource.Get(), sub, texture.subresourceStates[base + sub] );
+			if ( state.MakeTransition( desired, barriers[count] ) )
+				++count;
 		}
 		if ( count )
 		{
@@ -2870,7 +2796,8 @@ void CShaderAPIDX12::ReadPixels( Rect_t *srcRect, Rect_t *dstRect, unsigned char
 	const ImageFormat sourceFormat = bScene ? CShaderDeviceDX12::kSceneImageFormat : pRecord->format;
 	ID3D12Resource *pSource = binding.color;
 	D3D12_RESOURCE_STATES sceneState = D3D12_RESOURCE_STATE_RENDER_TARGET, temporaryState = D3D12_RESOURCE_STATE_RENDER_TARGET;
-	D3D12_RESOURCE_STATES *pState = pRecord ? &pRecord->subresourceStates[pRecord->currentCopy * Faces( *pRecord ) * pRecord->mipLevels] : &sceneState;
+	D3D12_RESOURCE_STATES *pState =
+		pRecord ? &pRecord->subresourceStates[pRecord->StateBase( Faces( *pRecord ) )] : &sceneState;
 	Microsoft::WRL::ComPtr<ID3D12Resource> pTemporary;
 	Rect_t readRect = *srcRect;
 	// The integer-HDR cubemap merger decodes the RGBA8888 readback with gamma 2.2
@@ -2957,17 +2884,9 @@ void CShaderAPIDX12::ReadPixels( Rect_t *srcRect, Rect_t *dstRect, unsigned char
 		return;
 	if ( bScene && !pTemporary )
 		m_pDevice->TransitionSceneColor( D3D12_RESOURCE_STATE_COPY_SOURCE );
-	else if ( *pState != D3D12_RESOURCE_STATE_COPY_SOURCE )
-	{
-		D3D12_RESOURCE_BARRIER b{};
-		b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-		b.Transition.pResource = pSource;
-		b.Transition.Subresource = 0;
-		b.Transition.StateBefore = *pState;
-		b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
-		m_pDevice->CommandList()->ResourceBarrier( 1, &b );
-		*pState = D3D12_RESOURCE_STATE_COPY_SOURCE;
-	}
+	else
+		CResourceStateRefDX12( pSource, 0, *pState ).Transition( *m_pDevice->CommandList(),
+			D3D12_RESOURCE_STATE_COPY_SOURCE );
 	D3D12_TEXTURE_COPY_LOCATION from{}, to{};
 	from.pResource = pSource;
 	from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
@@ -3093,16 +3012,7 @@ bool CShaderAPIDX12::BlitTexture( ID3D12Resource *pSource, D3D12_RESOURCE_STATES
 			m_pDevice->TransitionSceneColor( desired );
 			return;
 		}
-		if ( state == desired )
-			return;
-		D3D12_RESOURCE_BARRIER barrier{};
-		barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-		barrier.Transition.pResource = pResource;
-		barrier.Transition.Subresource = 0;
-		barrier.Transition.StateBefore = state;
-		barrier.Transition.StateAfter = desired;
-		pList->ResourceBarrier( 1, &barrier );
-		state = desired;
+		CResourceStateRefDX12( pResource, 0, state ).Transition( *pList, desired );
 	};
 	ResolveTextureRecord *pResolvedRecord = nullptr;
 	D3D12_RESOURCE_STATES *pActiveSourceState = &sourceState;
@@ -3417,7 +3327,9 @@ void CShaderAPIDX12::CopyTextureRegionDX12( ShaderAPITextureHandle_t hSource, Sh
 			{
 				const int nMip = nSub % pSrcRecord->mipLevels, nFace = nSub / pSrcRecord->mipLevels;
 				const size_t nBytes = MipBytes( MAX( 1, pSrcRecord->width >> nMip ), MAX( 1, pSrcRecord->height >> nMip ), 1, pSrcRecord->format );
-				if ( !CreateUpload( m_pDevice->NativeDevice(), m_pDevice->CommandList(), pSrcResource, pSrcRecord->pixels.Base() + SubresourceOffset( *pSrcRecord, nFace, nMip ), nBytes, nSub, pSrcRecord->subresourceStates[nBase + nSub], m_pDevice ) )
+				auto &state = pSrcRecord->subresourceStates[pSrcRecord->StateBase( Faces( *pSrcRecord ) ) + nSub];
+				if ( !CreateUpload( m_pDevice->NativeDevice(), m_pDevice->CommandList(), pSrcResource,
+					pSrcRecord->pixels.Base() + SubresourceOffset( *pSrcRecord, nFace, nMip ), nBytes, nSub, state, m_pDevice ) )
 					return;
 				pSrcRecord->dirtySubresources[nBase + nSub] = 0;
 			}
@@ -3427,8 +3339,10 @@ void CShaderAPIDX12::CopyTextureRegionDX12( ShaderAPITextureHandle_t hSource, Sh
 	Rect_t sourceRect = pSourceRect ? *pSourceRect : Rect_t{ 0, 0, static_cast<int>( srcDesc.Width ), static_cast<int>( srcDesc.Height ) };
 	Rect_t destinationRect = pDestinationRect ? *pDestinationRect : Rect_t{ 0, 0, static_cast<int>( dstDesc.Width ), static_cast<int>( dstDesc.Height ) };
 	D3D12_RESOURCE_STATES sceneSourceState = D3D12_RESOURCE_STATE_RENDER_TARGET, sceneDestinationState = D3D12_RESOURCE_STATE_RENDER_TARGET;
-	D3D12_RESOURCE_STATES &fromState = pSrcRecord ? pSrcRecord->subresourceStates[pSrcRecord->currentCopy * Faces( *pSrcRecord ) * pSrcRecord->mipLevels] : sceneSourceState;
-	D3D12_RESOURCE_STATES &toState = pDstRecord ? pDstRecord->subresourceStates[pDstRecord->currentCopy * Faces( *pDstRecord ) * pDstRecord->mipLevels] : sceneDestinationState;
+	D3D12_RESOURCE_STATES &fromState = pSrcRecord ?
+		pSrcRecord->subresourceStates[pSrcRecord->StateBase( Faces( *pSrcRecord ) )] : sceneSourceState;
+	D3D12_RESOURCE_STATES &toState = pDstRecord ?
+		pDstRecord->subresourceStates[pDstRecord->StateBase( Faces( *pDstRecord ) )] : sceneDestinationState;
 	const ImageFormat fromFormat = pSrcRecord ? pSrcRecord->format : CShaderDeviceDX12::kSceneImageFormat, toFormat = pDstRecord ? pDstRecord->format : CShaderDeviceDX12::kSceneImageFormat;
 	if ( BlitTexture( pSrcResource, fromState, bSceneSource, fromFormat, pDstResource, toState, bSceneDestination, toFormat, sourceRect, destinationRect, ( pSrcRecord && ( pSrcRecord->flags & TEXTURE_CREATE_SRGB ) != 0 ), ( pDstRecord && ( pDstRecord->flags & TEXTURE_CREATE_SRGB ) != 0 ) ) )
 	{
@@ -3509,19 +3423,12 @@ void CShaderAPIDX12::CopyTextureToTexture( ShaderAPITextureHandle_t source, Shad
 	}
 	auto transition = [&]( TextureRecord &texture, int nCopy, int nSubresource, D3D12_RESOURCE_STATES next )
 	{
-		D3D12_RESOURCE_STATES &state = texture.subresourceStates[nCopy * nCount * texture.statePlanes + nSubresource];
-		if ( state == next )
+		auto &state = texture.subresourceStates[nCopy * nCount * texture.statePlanes + nSubresource];
+		if ( !CResourceStateRefDX12( texture.resources[nCopy].resource.Get(), nSubresource, state ).Transition(
+			*m_pDevice->CommandList(), next ) )
 			return;
 		texture.sampledStateValid = false;
 		++m_nTextureStateEpoch;
-		D3D12_RESOURCE_BARRIER barrier{};
-		barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-		barrier.Transition.pResource = texture.resources[nCopy].resource.Get();
-		barrier.Transition.Subresource = nSubresource;
-		barrier.Transition.StateBefore = state;
-		barrier.Transition.StateAfter = next;
-		m_pDevice->CommandList()->ResourceBarrier( 1, &barrier );
-		state = next;
 	};
 	for ( int nCopy = 0; nCopy < src.copies; ++nCopy )
 	{
