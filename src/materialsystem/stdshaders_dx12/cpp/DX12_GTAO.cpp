@@ -13,50 +13,12 @@
 #include "gtao_main_cs51.inc"
 #include "gtao_temporal_cs51.inc"
 #include "gtao_denoise_cs51.inc"
+#include "dx12_effect_passes.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
-namespace
-{
-// Mirrors cbuffer GtaoParams : register( b0, space1 ) in gtao_common.hlsli.
-struct GtaoConstantsDX12
-{
-	int32 viewportSize[2];
-	float viewportPixelSize[2];
-	float depthUnpackConsts[2];
-	float cameraTanHalfFOV[2];
-	float ndcToViewMul[2];
-	float ndcToViewAdd[2];
-	float ndcToViewMulXPixelSize[2];
-	float effectRadius, effectFalloffRange, radiusMultiplier, finalValuePower;
-	float denoiseBlurBeta, sampleDistributionPower, thinOccluderCompensation, depthMIPSamplingOffset;
-	int32 noiseIndex, sliceCount, stepsPerSlice, denoiseFinal;
-	int32 sceneOrigin[2];
-	float depthScale[2];
-	float pad[2];
-	// Viewmodel depth (z < 0.1): x, y its DepthRange-compressed unpack, z the lateral-consistency scale, w enabled.
-	float viewModelDepth[4];
-};
-static_assert( sizeof( GtaoConstantsDX12 ) == 36 * sizeof( float ), "GTAO cbuffer layout mismatch" );
-struct GtaoTemporalConstantsDX12
-{
-	float prevWorldToClip[16];
-	float clipToWorld[16];
-	float temporalParams[4];
-	float temporalViewport[4];
-	float temporalOriginScale[4];
-	float temporalDepth[4];
-};
-static_assert( sizeof( GtaoTemporalConstantsDX12 ) == 48 * sizeof( float ), "GTAO temporal cbuffer layout mismatch" );
-
-const int kGtaoDepthMipLevels = 5;
-
-int GroupCount( int nSize, int nPixelsPerGroup )
-{
-	return ( nSize + nPixelsPerGroup - 1 ) / nPixelsPerGroup;
-}
-}
+using namespace DX12EffectPasses;
 
 BEGIN_VS_SHADER( DX12_GTAO, "DX12 GTAO compute passes" )
 	BEGIN_SHADER_PARAMS
@@ -195,8 +157,10 @@ BEGIN_VS_SHADER( DX12_GTAO, "DX12 GTAO compute passes" )
 				const ShaderAPITextureHandle_t hDepthMips = GetShaderAPITextureBindHandle( DEPTHMIPS, -1 );
 				for ( int nMip = 0; nMip < kGtaoDepthMipLevels; ++nMip )
 					dispatch.m_Uav[nMip] = DX12MaterialTexture( hDepthMips, nMip );
-				dispatch.m_nGroupsX = GroupCount( constants.viewportSize[0], 16 );
-				dispatch.m_nGroupsY = GroupCount( constants.viewportSize[1], 16 );
+				const GroupCount groups = Groups( { uint32( constants.viewportSize[0] ),
+					uint32( constants.viewportSize[1] ) }, 16, 16 );
+				dispatch.m_nGroupsX = groups.x;
+				dispatch.m_nGroupsY = groups.y;
 				break;
 			}
 			case 1:
@@ -209,8 +173,10 @@ BEGIN_VS_SHADER( DX12_GTAO, "DX12 GTAO compute passes" )
 				dispatch.m_nDynamicIndex = dynamicIndex.GetIndex();
 				dispatch.m_Srv[0] = DX12MaterialSceneDepth();
 				dispatch.m_Uav[0] = DX12MaterialTexture( GetShaderAPITextureBindHandle( VIEWDEPTH, -1 ) );
-				dispatch.m_nGroupsX = GroupCount( constants.viewportSize[0], 8 );
-				dispatch.m_nGroupsY = GroupCount( constants.viewportSize[1], 8 );
+				const GroupCount groups = Groups( { uint32( constants.viewportSize[0] ),
+					uint32( constants.viewportSize[1] ) }, 8, 8 );
+				dispatch.m_nGroupsX = groups.x;
+				dispatch.m_nGroupsY = groups.y;
 				break;
 			}
 			case 2:
@@ -223,8 +189,10 @@ BEGIN_VS_SHADER( DX12_GTAO, "DX12 GTAO compute passes" )
 				dispatch.m_Srv[0] = DX12MaterialTexture( GetShaderAPITextureBindHandle( DEPTHMIPS, -1 ), 0, kGtaoDepthMipLevels );
 				dispatch.m_Uav[0] = DX12MaterialTexture( GetShaderAPITextureBindHandle( AOOUT, -1 ) );
 				dispatch.m_Uav[1] = DX12MaterialTexture( GetShaderAPITextureBindHandle( EDGES, -1 ) );
-				dispatch.m_nGroupsX = GroupCount( constants.viewportSize[0], 8 );
-				dispatch.m_nGroupsY = GroupCount( constants.viewportSize[1], 8 );
+				const GroupCount groups = Groups( { uint32( constants.viewportSize[0] ),
+					uint32( constants.viewportSize[1] ) }, 8, 8 );
+				dispatch.m_nGroupsX = groups.x;
+				dispatch.m_nGroupsY = groups.y;
 				break;
 			}
 			case 4:
@@ -243,8 +211,10 @@ BEGIN_VS_SHADER( DX12_GTAO, "DX12 GTAO compute passes" )
 				dispatch.m_Srv[4] = DX12MaterialTexture( GetShaderAPITextureBindHandle( MOTION, -1 ) );
 				dispatch.m_Uav[0] = DX12MaterialTexture( GetShaderAPITextureBindHandle( HISTORYOUT, -1 ) );
 				dispatch.m_Uav[1] = DX12MaterialTexture( GetShaderAPITextureBindHandle( HISTORYDEPTHOUT, -1 ) );
-				dispatch.m_nGroupsX = GroupCount( static_cast<int>( temporalConstants.temporalViewport[0] ), 8 );
-				dispatch.m_nGroupsY = GroupCount( static_cast<int>( temporalConstants.temporalViewport[1] ), 8 );
+				const GroupCount groups = Groups( { uint32( temporalConstants.temporalViewport[0] ),
+					uint32( temporalConstants.temporalViewport[1] ) }, 8, 8 );
+				dispatch.m_nGroupsX = groups.x;
+				dispatch.m_nGroupsY = groups.y;
 				break;
 			}
 			default:
@@ -259,8 +229,10 @@ BEGIN_VS_SHADER( DX12_GTAO, "DX12 GTAO compute passes" )
 				dispatch.m_Srv[0] = DX12MaterialTexture( GetShaderAPITextureBindHandle( AOIN, -1 ) );
 				dispatch.m_Srv[1] = DX12MaterialTexture( GetShaderAPITextureBindHandle( EDGES, -1 ) );
 				dispatch.m_Uav[0] = DX12MaterialTexture( GetShaderAPITextureBindHandle( AOOUT, -1 ) );
-				dispatch.m_nGroupsX = GroupCount( constants.viewportSize[0], 16 );
-				dispatch.m_nGroupsY = GroupCount( constants.viewportSize[1], 8 );
+				const GroupCount groups = Groups( { uint32( constants.viewportSize[0] ),
+					uint32( constants.viewportSize[1] ) }, 16, 8 );
+				dispatch.m_nGroupsX = groups.x;
+				dispatch.m_nGroupsY = groups.y;
 				break;
 			}
 			}

@@ -95,7 +95,7 @@ def render_thread(game, process, main_tid, busy):
 	return render_tid, {'queued_cpu_seconds': queued[render_tid], 'immediate_cpu_seconds': immediate.get(render_tid, 0)}
 
 
-def measure(label, config, extra, count_allocations, queue_mode):
+def measure(label, config, extra, count_allocations, queue_mode, *, warmup=True):
 	digest = sha256(DEMO_PATH)
 	if digest != DEMO:
 		raise RuntimeError(f'wrong fixture: {DEMO_PATH} SHA-256 {digest}, expected {DEMO}')
@@ -123,6 +123,11 @@ def measure(label, config, extra, count_allocations, queue_mode):
 			controls.update(debug_controls)
 		check_cvars(game, controls)
 		game.settle(3)
+		if warmup:
+			# A paused view doesn't exercise the driver work triggered by the moving demo.
+			ask(game, 'demo_resume', rf'\b{MARKERS[1]}\b')
+			ask(game, 'demo_gototick 14980', rf'\b{MARKERS[0]}\b', 60)
+			game.settle(3)
 		process = psutil.Process(game.r.procs['game'].pid)
 		window = game.r.windows('game')[0][0]
 		main_tid = USER32.GetWindowThreadProcessId(window, None)
@@ -164,6 +169,7 @@ def measure(label, config, extra, count_allocations, queue_mode):
 	n = len(presents)
 	result = {
 		'config': config, 'size': SIZE, 'demo_sha256': digest, 'demo_ticks': TICKS, 'launch_tail': extra,
+		'warmup_replay': warmup,
 		'qpc_start_ns': start, 'qpc_end_ns': stop, 'elapsed_seconds': (stop - start) / 1e9, 'presents': n,
 		'frame_ms': sum(intervals) / len(intervals), 'main_tid': main_tid, 'render_tid': worker,
 		'main_cpu_ms': busy[main_tid] * 1000 / n, 'render_cpu_ms': busy[worker] * 1000 / n,
@@ -181,12 +187,13 @@ def main():
 	parser.add_argument('--alloc-count', action='store_true', help='count tier0 requests on the recording owner')
 	parser.add_argument('--queue-mode', choices=(-1, 2), type=int, default=-1,
 		help='material system queue mode for the measured window')
+	parser.add_argument('--no-warmup', action='store_true', help='measure the first replay for startup diagnostics')
 	parser.add_argument('label')
 	parser.add_argument('config', choices=('4', '16', 'off'))
 	parser.add_argument('launch_args', nargs=argparse.REMAINDER)
 	args = parser.parse_args()
 	extra = args.launch_args[1:] if args.launch_args[:1] == ['--'] else args.launch_args
-	measure(args.label, args.config, extra, args.alloc_count, args.queue_mode)
+	measure(args.label, args.config, extra, args.alloc_count, args.queue_mode, warmup=not args.no_warmup)
 
 
 if __name__ == '__main__':

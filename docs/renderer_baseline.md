@@ -112,7 +112,9 @@ SHA-256 `c0f4a72feca7a2a32a832d32548fb6f9754f6980fefc6cd1524a459ebb27c2b1`), the
 hot-path work. The window spans **demo ticks 15004–15543** (server ticks 14888–15427), about 9 s at 60 Hz.
 The sampler leaves the source file intact, adds two pause/echo commands after the pinned packets in a
 temporary playback copy, and seeks to tick 14980 before the start marker. The copy is removed from the
-game after the run. The sampler warms the paused view and resumes playback at `demo_timescale 1`.
+game after the run. The sampler warms the paused view, plays the whole window once at `demo_timescale 1`,
+then seeks back and waits at the start marker before timing the second pass in the same process. Use
+`profile_demo.py --no-warmup LABEL 4` to measure the first pass for startup diagnostics.
 The demo lane uses native SMAA T2x (`r_upscaler 5`).
 
 The sampler uses Windows user+kernel thread time via `psutil.Process.threads()` just before resume and when
@@ -130,10 +132,31 @@ The 4- and 16-light settings are caps (`r_shadowmap_max_realtime_lights`), not g
 frame. `off` is `r_shadowmap_enable 0`: no realtime local shadow maps, but static sun visibility and baked
 lighting stay enabled. It does not mean every shadow feature is disabled.
 
+### Driver warm-up
+
+Loading the pipeline library and warming a paused view are not enough to measure steady-state CPU use.
+In the archived 4-light traces, the four NVIDIA worker threads still spent seconds in `nvgpucomp64.dll`
+on the first moving pass, then went idle. The table counts samples whose instruction pointer was inside
+the compiler DLL, split by elapsed time since trace start:
+
+| Trace | 0–3 s | 3–6 s | 6 s–end | Graphics cache-miss creates / Present |
+|---|---:|---:|---:|---:|
+| `Stage3Flex/simd_stock` (stock providers, all game threads) | 6,636 | 3,590 | 0 | 0 / 220 |
+| `Stage6Light/trace_1796088240546723300/trace_base4a` (four NVIDIA workers) | 6,293 | 2,039 | 0 | 0 / 222 |
+| `Stage6Light/trace_1796088240546723300/trace_new4a` (four NVIDIA workers) | 4,341 | 1,207 | 0 | 0 / 225 |
+
+`-dx12psotrace` logs timestamped graphics cache-miss creates; `psoCreates` in `-dx12stats` reports the
+same path per frame. Both Stage 6 traces also logged 1,219 pipeline-library loads and no recipe compiles
+during loading. The burst isn't evidence of per-frame PSO key churn or of `--deploy` discarding the
+library: the renderer stores it under `%LOCALAPPDATA%/SourceDX12` (or `SOURCE_DX12_CACHE_HOME/SourceDX12`
+for an isolated capture), outside the game files that `gpurun.py` restores. The untimed playback lets
+the driver finish its first-use work without changing the renderer or disabling driver optimizations.
+
 ## Timing results
 
-Both runs used `--quiet-cpu`. Resident lights are the number reported by `r_shadowmap_stats` directly after
-the window, not the number of baked lights. Frame, CPU, and GPU columns are milliseconds per frame.
+These historical timings used `--quiet-cpu` and the first replay (now `--no-warmup`).
+Resident lights are the number reported by `r_shadowmap_stats` directly after the window, not the
+number of baked lights. Frame, CPU, and GPU columns are milliseconds per frame.
 
 | Capture | Light cap | Resident | Window (s) | Presents | GPU samples | Frame | Main CPU | Render candidate | GPU |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|

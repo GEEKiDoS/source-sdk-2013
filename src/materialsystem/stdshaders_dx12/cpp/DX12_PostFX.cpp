@@ -19,23 +19,15 @@
 #include "postfx_glare_cs51.inc"
 #include "postfx_jpeg_cs51.inc"
 #include "postfx_dof_input_cs51.inc"
+#include "dx12_effect_passes.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
+using namespace DX12EffectPasses;
+
 namespace
 {
-// Mirrors cbuffer PostConstants : register( b0, space1 ) in postfx_common.hlsli.
-struct PostConstantsDX12
-{
-	uint32 srcWidth, srcHeight, dstWidth, dstHeight;
-	float texelX, texelY, p0, p1;
-	float p2, pad0, pad1, pad2;
-};
-static_assert( sizeof( PostConstantsDX12 ) == 12 * sizeof( float ), "PostFX cbuffer layout mismatch" );
-
-const int kPostThreadGroupSize = 8;
-
 template < class StaticIndex, class DynamicIndex >
 void SelectShader( ShaderAPIDX12ComputeDispatch_t &dispatch, const char *pName )
 {
@@ -91,7 +83,7 @@ BEGIN_VS_SHADER( DX12_PostFX, "DX12 post-processing compute passes" )
 			constants.p1 = pParams0[3];
 			const float *pParams1 = params[PARAMS1]->GetVecValue();
 			constants.p2 = pParams1[0];
-			if ( nPass == 7 || nPass == 9 || nPass == 10 || nPass == 11 )
+			if ( PostUsesParams1( nPass ) )
 			{
 				constants.pad0 = pParams1[1];
 				constants.pad1 = pParams1[2];
@@ -101,8 +93,9 @@ BEGIN_VS_SHADER( DX12_PostFX, "DX12 post-processing compute passes" )
 			ShaderAPIDX12ComputeDispatch_t dispatch = {};
 			dispatch.m_pConstants = &constants;
 			dispatch.m_nConstantBytes = sizeof( constants );
-			dispatch.m_nGroupsX = ( constants.dstWidth + kPostThreadGroupSize - 1 ) / kPostThreadGroupSize;
-			dispatch.m_nGroupsY = ( constants.dstHeight + kPostThreadGroupSize - 1 ) / kPostThreadGroupSize;
+			const GroupCount groups = PostGroups( nPass, { constants.dstWidth, constants.dstHeight } );
+			dispatch.m_nGroupsX = groups.x;
+			dispatch.m_nGroupsY = groups.y;
 			dispatch.m_nGroupsZ = 1;
 			dispatch.m_Srv[0] = DX12MaterialTexture( GetShaderAPITextureBindHandle( SRCTEXTURE, -1 ), params[SRCMIP]->GetIntValue(), 1 );
 			dispatch.m_Uav[0] = DX12MaterialTexture( GetShaderAPITextureBindHandle( DSTTEXTURE, -1 ), params[DSTMIP]->GetIntValue() );
@@ -131,7 +124,7 @@ BEGIN_VS_SHADER( DX12_PostFX, "DX12 post-processing compute passes" )
 				SelectShader< postfx_flare_cs51_Static_Index, postfx_flare_cs51_Dynamic_Index >( dispatch, "postfx_flare_cs51" );
 				break;
 			case 4:
-				if ( constants.p1 > 0.f )
+				if ( PostUsesSource2( nPass, constants.p1 ) )
 					dispatch.m_Srv[1] = DX12MaterialTexture( GetShaderAPITextureBindHandle( SRCTEXTURE2, -1 ), params[SRCMIP2]->GetIntValue(), 1 );
 				SelectShader< postfx_kawase_down_cs51_Static_Index, postfx_kawase_down_cs51_Dynamic_Index >( dispatch, "postfx_kawase_down_cs51" );
 				break;
@@ -151,8 +144,6 @@ BEGIN_VS_SHADER( DX12_PostFX, "DX12 post-processing compute passes" )
 			}
 			case 10:
 				SelectShader< postfx_jpeg_cs51_Static_Index, postfx_jpeg_cs51_Dynamic_Index >( dispatch, "postfx_jpeg_cs51" );
-				dispatch.m_nGroupsX = ( constants.dstWidth + 15 ) / 16;
-				dispatch.m_nGroupsY = ( constants.dstHeight + 15 ) / 16;
 				break;
 			case 6:
 			case 8:
@@ -164,13 +155,7 @@ BEGIN_VS_SHADER( DX12_PostFX, "DX12 post-processing compute passes" )
 				dispatch.m_pShaderName = "postfx_glare_cs51";
 				dispatch.m_nStaticIndex = staticIndex.GetIndex();
 				dispatch.m_nDynamicIndex = dynamicIndex.GetIndex();
-				if ( nPass == 8 )
-				{
-					// One 8x8 group reduces a source rectangle to each destination texel.
-					dispatch.m_nGroupsX = constants.dstWidth;
-					dispatch.m_nGroupsY = constants.dstHeight;
-				}
-				if ( nPass == 6 || nPass == 9 )
+				if ( PostUsesSource2( nPass, constants.p1 ) )
 					dispatch.m_Srv[1] = DX12MaterialTexture( GetShaderAPITextureBindHandle( SRCTEXTURE2, -1 ), params[SRCMIP2]->GetIntValue(), 1 );
 				break;
 			}
