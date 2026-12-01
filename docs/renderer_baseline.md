@@ -212,3 +212,42 @@ The `mat_queue_mode 0` check counted on main TID 17284 (1,351.94 requests/frame)
 main-thread work that the queued run excludes, so it is not a like-for-like allocation target.
 Both runs confirmed the disabled report and exited cleanly, including a quit after re-enabling
 the counter in immediate mode. Raw results: `alloc4_baseline/` and `alloc4_mode0_lifetime/`.
+
+## Stage 6 cutover gate
+
+**Not accepted for visual parity.** All eight fixed poses were captured with verified camera coordinates.
+None met every archived Stage 4 owned repeat limit against the archived Stage 4/5 references. The candidate
+used the ambient cube on all three maps. Comparing instead with a fresh Stage 5 `7acdecdf` capture with the
+same probe fallback, and **without changing the limits**, viewmodel, infected, glass and spotlight passed.
+Roof and hallway exceeded at least one pixel threshold, street exceeded the mean and three pixel fractions,
+and mall floor exceeded the mean and nonzero fraction. Thus matching probe residency explains part, not all,
+of the difference. The fixed-tick owner draw/triangle census also differed; only relight matched exactly.
+
+Queue mode 2 completed c1m1–c1m4, the c1m1→c1m2 map change and `valve.bik` playback on `-dx12debug`
+with no reported device errors or assertions. Alt+Tab is not a fresh Stage 6 pass: the switch away reached
+a different window from the test witness, so return was not verified. The [renderer decisions](renderer_rewrite_decisions.md)
+record the worker experiment and the NVRHI decision. Raw image witnesses: `Rewrite/Stage6Final/{poses.json,matched_s5.json}`.
+
+Warmed `test_3_2.dem`, ticks 15004–15543, i5-9400F / GTX 1050. Times are **A/B repeats**, not switch-off/on.
+Owner is the observed recording thread, distinct from the window thread. GPU uses interior native timestamp
+blocks; frame uses DXGI Present intervals. Counted frames are separate from both timing windows.
+
+| Lights / queue | Frame ms | Main CPU ms | Owner CPU ms | GPU ms | Owner tier0 requests / counted frames |
+|---|---:|---:|---:|---:|---:|
+| 4 / −1 | 72.98 / 73.47 | 13.63 / 15.29 | 15.74 / 16.74 | 68.12 / 55.77 | 5 / 30 |
+| 16 / −1 | 114.00 / 124.06 | 24.20 / 24.97 | 26.96 / 28.83 | 95.50 / 119.33 | 18 / 60 |
+| off / −1 | 36.61 / 35.89 | 8.94 / 9.42 | 9.31 / 9.67 | 33.47 / 31.12 | 57 / 150 |
+| 4 / 2 | 92.96 / 93.33 | 15.76 / 14.73 | 17.80 / 16.67 | 63.61 / 90.09 | 9 / 60 |
+
+At four lights both CPU threads were below GPU time in both queue modes. The counted caster scopes saw zero
+tier0 requests across 75,085, 207,447 and 90,461 worker draws in the three shadow-enabled lanes, respectively.
+There were no worker draws with shadows off. This is not a claim of zero whole-frame or driver allocations.
+The final frame times exceed the historical Stage 4/5 references. Adapter budgets varied enough that some
+replays admitted no probe streaming pool; these runs do not establish a like-for-like historical speedup.
+
+A contemporaneous Stage 5 replay with the same frame-only timer and queue −1 also ran much slower
+than the archive. Mean of the two runs, Stage 5 → Stage 6 (frame / GPU ms): four lights **73.57 / 58.64 →
+73.23 / 61.95**; sixteen **121.29 / 110.05 → 119.03 / 107.41**; shadows off **31.99 / 30.67 →
+36.25 / 32.29**. Four-light GPU and shadows-off frame/GPU did not show neutrality. With shadows off
+there were no caster-worker draws, so the shadows-off delta cannot be attributed to executing caster lists.
+The no-regression gate remains open; the two samples do not establish the cause of the difference.
