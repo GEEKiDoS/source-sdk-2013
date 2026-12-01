@@ -38,20 +38,21 @@ def elapsed(before, after):
 	return {tid: after[tid] - total for tid, total in before.items() if tid in after}
 
 
-def marked_demo(data):
+def marked_demo(data, *, final_command='demo_pause'):
 	# dem_consolecmd: command byte, demo tick, byte length, NUL-terminated text.
 	start, end = PACKET_ENDS
-	def marker(tick, name):
-		command = f'demo_pause; echo {name}\0'.encode('ascii')
-		return struct.pack('<Bii', 4, tick, len(command)) + command
-	return data[:start] + marker(TICKS[0], MARKERS[0]) + data[start:end] + marker(TICKS[1], MARKERS[1]) + data[end:]
+	def marker(tick, name, command):
+		text = f'{command}; echo {name}\0'.encode('ascii')
+		return struct.pack('<Bii', 4, tick, len(text)) + text
+	return (data[:start] + marker(TICKS[0], MARKERS[0], 'demo_pause') + data[start:end]
+		+ marker(TICKS[1], MARKERS[1], final_command) + data[end:])
 
 
 def watch_window(game, process):
 	# Tail until the embedded command pauses playback at the last packet of the window.
 	with (MOD / 'console.log').open('rb') as log:
 		log.seek(0, os.SEEK_END)
-		before = thread_times(process)
+		before = thread_times(process) if process else {}
 		start = time.perf_counter_ns()
 		game.send('demo_resume')
 		lines = bytearray()
@@ -70,7 +71,7 @@ def watch_window(game, process):
 			if end_marker not in lines:
 				time.sleep(0.005)
 		stop = time.perf_counter_ns()
-		after = thread_times(process)
+		after = thread_times(process) if process else {}
 	(game.out / 'window.log').write_bytes(lines)
 	return start, stop, elapsed(before, after), lines
 
@@ -95,7 +96,7 @@ def render_thread(game, process, main_tid, busy):
 	return render_tid, {'queued_cpu_seconds': queued[render_tid], 'immediate_cpu_seconds': immediate.get(render_tid, 0)}
 
 
-def measure(label, config, extra, count_allocations, *, warmup=True):
+def measure(label, config, extra, count_allocations, *, warmup=True, gpu_only=False):
 	digest = sha256(DEMO_PATH)
 	if digest != DEMO:
 		raise RuntimeError(f'wrong fixture: {DEMO_PATH} SHA-256 {digest}, expected {DEMO}')
@@ -127,9 +128,8 @@ def measure(label, config, extra, count_allocations, *, warmup=True):
 			ask(game, 'demo_resume', rf'\b{MARKERS[1]}\b')
 			ask(game, 'demo_gototick 14980', rf'\b{MARKERS[0]}\b', 60)
 			game.settle(3)
-		process = psutil.Process(game.r.procs['game'].pid)
-		window = game.r.windows('game')[0][0]
-		main_tid = USER32.GetWindowThreadProcessId(window, None)
+		process = None if gpu_only else psutil.Process(game.r.procs['game'].pid)
+		main_tid = None if gpu_only else USER32.GetWindowThreadProcessId(game.r.windows('game')[0][0], None)
 		start, stop, busy, stats = watch_window(game, process)
 		ask(game, 'r_shadowmap_stats; echo REWRITE_STATS_END', r'\bREWRITE_STATS_END\b')
 		allocations = None
@@ -150,14 +150,14 @@ def measure(label, config, extra, count_allocations, *, warmup=True):
 			game.settle(1)
 			ask(game, 'mat_dx12_alloc_stats', 'render allocation counting is inactive')
 			calibration = {'source': 'dx12-recording-owner'}
-		else:
+		elif not gpu_only:
 			worker, calibration = render_thread(game, process, main_tid, busy)
 		binaries = identity(game)
 		game.quit()
 	finally:
 		game.finish()
 	presents = [ms for (ms,) in struct.iter_unpack('<d', present.read_bytes()) if start / 1e6 <= ms < stop / 1e6]
-	if len(presents) < STATS_FRAMES * 3 or main_tid not in busy:
+	if len(presents) < STATS_FRAMES * 3 or (not gpu_only and main_tid not in busy):
 		raise RuntimeError('measurement is missing Present or main-thread samples')
 	intervals = [b - a for a, b in zip(presents, presents[1:])]
 	# Exclude edge blocks that can include paused frames or lag across the end boundary.
@@ -170,15 +170,19 @@ def measure(label, config, extra, count_allocations, *, warmup=True):
 		'config': config, 'size': SIZE, 'demo_sha256': digest, 'demo_ticks': TICKS, 'launch_tail': extra,
 		'warmup_replay': warmup,
 		'qpc_start_ns': start, 'qpc_end_ns': stop, 'elapsed_seconds': (stop - start) / 1e9, 'presents': n,
-		'frame_ms': sum(intervals) / len(intervals), 'main_tid': main_tid, 'render_tid': worker,
-		'main_cpu_ms': busy[main_tid] * 1000 / n, 'render_cpu_ms': busy[worker] * 1000 / n,
+		'frame_ms': sum(intervals) / len(intervals),
 		'gpu_frames': gpu_frames, 'gpu_ms': sum(ms * count for ms, count in gpu) / gpu_frames,
 		'render_allocations': allocations,
-		'thread_cpu_seconds': dict(Counter(busy).most_common()), 'render_tid_check': calibration,
 		'cvars': controls, 'binaries': binaries,
 	}
+	if not gpu_only:
+		result.update(main_tid=main_tid, render_tid=worker, main_cpu_ms=busy[main_tid] * 1000 / n,
+			render_cpu_ms=busy[worker] * 1000 / n, thread_cpu_seconds=dict(Counter(busy).most_common()),
+			render_tid_check=calibration)
 	save(game.out / 'profile.json', result)
-	print({key: result[key] for key in ('config', 'presents', 'main_cpu_ms', 'render_cpu_ms', 'frame_ms', 'gpu_ms')})
+	keys = ('config', 'presents', 'frame_ms', 'gpu_ms') if gpu_only else (
+		'config', 'presents', 'main_cpu_ms', 'render_cpu_ms', 'frame_ms', 'gpu_ms')
+	print({key: result[key] for key in keys})
 
 
 def main():

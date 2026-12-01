@@ -43,11 +43,11 @@ VISUAL = {
 ACTOR_CVARS = {'z_infected_decals': 1, 'flex_rules': 1, 'flex_smooth': 0}
 
 
-def snap(game, label):
+def snap(game, label, *, submit=None):
 	name = 'rewrite_' + uuid.uuid4().hex
 	source = MOD / 'screenshots' / (name + '.tga')
 	game.files.remember(source)
-	game.send('hideconsole; screenshot ' + name)
+	(submit or game.send)('hideconsole; screenshot ' + name)
 
 	def complete():
 		try:
@@ -149,9 +149,9 @@ def capture(label, extra):
 		game.finish()
 
 
-def compare(reference, candidate):
+def compare(reference, candidate, poses=POSES):
 	rows = {}
-	for name in POSES:
+	for name in poses:
 		with Image.open(reference / f'{name}.png') as left, Image.open(candidate / f'{name}.png') as right:
 			if left.size != SIZE or right.size != SIZE or left.mode != 'RGB' or right.mode != 'RGB':
 				raise ValueError(f'{name}: both images must be {SIZE} RGB')
