@@ -164,10 +164,14 @@ PreparedModelRangeDX12 *CParallelRecordingDX12::Begin( CShaderDeviceDX12 &device
 {
 	if ( !g_pThreadPool || !g_pThreadPool->NumThreads() )
 		return nullptr;
+	auto &job = *m_Jobs[m_Next];
+	// Admission must not stall the owner behind FIFO descriptor writes for an older range.
+	// If the lane is still busy, record this range in its original place on the ordered list.
+	if ( job.m_Published && !job.AccessEvent()->Check() )
+		return nullptr;
 	auto *segment = device.ReserveWorkerSegment( pipeline, {}, 0, uploadBytes );
 	if ( !segment )
 		return nullptr;
-	auto &job = *m_Jobs[m_Next];
 	job.Join();
 	job.m_Segment = segment;
 	job.m_Range.count = 0;

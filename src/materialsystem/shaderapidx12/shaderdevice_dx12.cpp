@@ -1981,9 +1981,8 @@ void CShaderDeviceDX12::DrainRecording()
 		g_pShaderAPIDX12->FinishPreparedModelRange();
 	m_Recorder.Flush();
 	DrainSubmissions();
-	if ( m_pWorkerTail )
-		for ( WorkerSegment *segment : m_Frames[m_nFrameIndex].workerOrder )
-			segment->ready.Wait();
+	for ( WorkerSegment *segment : m_Frames[m_nFrameIndex].workerOrder )
+		segment->ready.Wait();
 }
 
 //-----------------------------------------------------------------------------
@@ -2046,22 +2045,27 @@ HRESULT CShaderDeviceDX12::RunSubmission( const SubmitOpDX12 &op )
 		if ( op.segmentCount )
 		{
 			ID3D12CommandList *lists[3 + 2 * kMaxWorkerSegments];
-			memcpy( lists, serialLists, count * sizeof( lists[0] ) );
-			for ( unsigned i = 0; i < op.segmentCount; ++i )
+			UINT out = 0, next = 0;
+			for ( UINT scene = 0; scene < count; ++scene )
 			{
-				WorkerSegment &segment = *op.segments[i];
-				segment.ready.Wait();
-				const HRESULT recorded = segment.result.load( std::memory_order_acquire );
-				if ( FAILED( recorded ) )
-					hr = recorded;
-				const HRESULT closed = segment.continuation->Close();
-				if ( FAILED( closed ) )
-					hr = closed;
-				lists[count++] = segment.list.Get();
-				lists[count++] = segment.continuation.Get();
+				lists[out++] = serialLists[scene];
+				while ( next < op.segmentCount && op.segments[next]->afterSceneList == scene )
+				{
+					WorkerSegment &segment = *op.segments[next++];
+					segment.ready.Wait();
+					const HRESULT recorded = segment.result.load( std::memory_order_acquire );
+					if ( FAILED( recorded ) )
+						hr = recorded;
+					const HRESULT closed = segment.continuation->Close();
+					if ( FAILED( closed ) )
+						hr = closed;
+					lists[out++] = segment.list.Get();
+					lists[out++] = segment.continuation.Get();
+				}
 			}
+			Assert( next == op.segmentCount );
 			if ( SUCCEEDED( hr ) )
-				m_pQueue->ExecuteCommandLists( count, lists );
+				m_pQueue->ExecuteCommandLists( out, lists );
 		}
 		else if ( SUCCEEDED( hr ) )
 			m_pQueue->ExecuteCommandLists( count, serialLists );
@@ -2179,7 +2183,7 @@ bool CShaderDeviceDX12::BeginSceneDrawList()
 {
 	if ( !m_bSceneBoundaryPending ) return false;
 	m_bSceneBoundaryPending = false;
-	if ( m_pWorkerTail || m_nSceneList >= ARRAYSIZE( m_RecordLanes ) || !m_RecordLanes[m_nSceneList].thread ||
+	if ( m_nSceneList >= ARRAYSIZE( m_RecordLanes ) || !m_RecordLanes[m_nSceneList].thread ||
 	     m_bShadowTimingEnabled || m_bGpuEventTiming || m_nGpuPixOverflow )
 		return false;
 	FrameContext &frame = m_Frames[m_nFrameIndex];
@@ -2193,6 +2197,7 @@ bool CShaderDeviceDX12::BeginSceneDrawList()
 	}
 	SuspendGpuPIXEvents();
 	m_Recorder.Flush();
+	m_pWorkerTail = nullptr;
 	SubmitOpDX12 reset{};
 	reset.kind = SubmitOpDX12::Reset;
 	reset.allocator = allocator.Get();
@@ -2301,6 +2306,7 @@ void CShaderDeviceDX12::QueueWorkerSegment( WorkerSegment &segment, CWorkerSegme
 	reset.list = segment.continuation.Get();
 	EnqueueSubmission( reset );
 	m_Frames[m_nFrameIndex].workerOrder.AddToTail( &segment );
+	segment.afterSceneList = m_nSceneList;
 	m_pWorkerTail = &segment;
 	segment.queued = true;
 	ResumeGpuPIXEvents();

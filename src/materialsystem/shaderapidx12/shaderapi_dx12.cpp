@@ -70,7 +70,7 @@ void CShaderAPIDX12::BeginPreparedCasterRange( unsigned uploadBytes )
 {
 	Assert( !m_PreparedRange );
 	ObserveCasterRecordingOwner();
-	if ( r_dx12_worker_casters.GetBool() )
+	if ( r_dx12_worker_casters.GetBool() && m_CasterBatch.groupCount >= 32 )
 		m_PreparedRange = BeginPreparedModelRange( uploadBytes );
 }
 

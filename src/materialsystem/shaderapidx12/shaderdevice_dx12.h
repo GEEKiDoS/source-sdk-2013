@@ -280,6 +280,7 @@ public:
 		CThreadManualEvent ready;
 		std::atomic<HRESULT> result{ S_OK }; // Worker publishes before signalling ready.
 		uint64_t fence = 0;
+		unsigned afterSceneList = 0; // Ordered owner: index of the serial scene list preceding this placeholder.
 		bool queued = false;
 	};
 
