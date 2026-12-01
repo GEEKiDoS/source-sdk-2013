@@ -24,13 +24,6 @@ namespace shaderapidx12
 typedef void ( *ExternalFnDX12 )( ID3D12GraphicsCommandList *, ID3D12Device *, const void * ) noexcept;
 // Callbacks recorded with submitThread=false must be pure: list commands from the payload only.
 
-// Fence-retained by the pipeline cache; workers never dereference shader API state.
-struct DrawModelRowsDX12
-{
-	virtual void Read( float *out ) = 0;
-	virtual ~DrawModelRowsDX12() = default;
-};
-
 struct RecordedPipelineDX12
 {
 	virtual ID3D12PipelineState *Resolve() = 0;
@@ -89,6 +82,7 @@ public:
 		ResolveQueryData,
 		CopyDescriptorTable,
 		ResolveSrvTable,
+		ResolvePinnedSrvTable,
 		WriteNativeCbvTable,
 		DrawBindings,
 		ConstantArena,
@@ -120,13 +114,15 @@ public:
 		D3D12_GPU_DESCRIPTOR_HANDLE gpu;
 		UINT stride, missing;
 	};
-	void ResolveSrvTable( const D3D12_CPU_DESCRIPTOR_HANDLE (&src)[32], ID3D12Resource *const (&textures)[32],
-		const D3D12_SHADER_RESOURCE_VIEW_DESC (&views)[32], UINT missing, UINT stride, D3D12_CPU_DESCRIPTOR_HANDLE cpu,
-		D3D12_GPU_DESCRIPTOR_HANDLE gpu, uint64_t fence, uint64_t generation, uint64_t epoch )
+
+	void ResolveSrvTable( const D3D12_CPU_DESCRIPTOR_HANDLE ( &src )[32], ID3D12Resource *const ( &textures )[32],
+	    const D3D12_SHADER_RESOURCE_VIEW_DESC ( &views )[32], UINT missing, UINT stride, D3D12_CPU_DESCRIPTOR_HANDLE cpu,
+	    D3D12_GPU_DESCRIPTOR_HANDLE gpu, uint64_t fence, uint64_t generation, uint64_t epoch, bool pinned = false )
 	{
 		unsigned n = 0;
 		for ( UINT mask = missing; mask; mask &= mask - 1 ) ++n;
-		auto *out = reinterpret_cast<SrvPacket *>( Begin( Op::ResolveSrvTable, sizeof( SrvPacket ) + n * sizeof( views[0] ) ) );
+		const Op op = pinned ? Op::ResolvePinnedSrvTable : Op::ResolveSrvTable;
+		auto *out = reinterpret_cast<SrvPacket *>( Begin( op, sizeof( SrvPacket ) + n * sizeof( views[0] ) ) );
 		out->epoch = epoch; out->generation = generation; out->fence = fence; out->cpu = cpu; out->gpu = gpu;
 		out->stride = stride; out->missing = missing;
 		memcpy( out->set.sources, src, sizeof( src ) ); memcpy( out->set.textures, textures, sizeof( textures ) );
@@ -411,7 +407,8 @@ public:
 		// replaces m_pLastHeader, and Flush prevents elision across list boundaries.
 		const size_t payloadBytes = sizeof( dsv ) + 20 + stored * sizeof( D3D12_RECT );
 		const size_t commandBytes = ( sizeof( Header ) + payloadBytes + 7 ) & ~size_t( 7 );
-		if ( m_pLastHeader && m_pLastHeader->op == Op::ClearDepthStencilView && m_pLastHeader->size == commandBytes )
+		if ( m_pLastHeader && m_pLastHeader->op == Op::ClearDepthStencilView &&
+		     m_pLastHeader->size == commandBytes )
 		{
 			const unsigned char *previous = reinterpret_cast<const unsigned char *>( m_pLastHeader + 1 );
 			auto same = [&]( const auto &value )
@@ -491,10 +488,9 @@ public:
 	// The CPU source is draw-local; never give its pointer to the workers.
 	// The mapped destination is reserved exclusively through the list fence. `bytes` are copied into a slice of
 	// `reserve` bytes; a shorter copy leaves the tail unwritten for a draw that never reads it.
-	void UploadConstant( UINT slot, const void *source, UINT bytes, UINT reserve, DrawModelRowsDX12 *rows, UINT offset, UINT mask )
+	void UploadConstant( UINT slot, const void *source, UINT bytes, UINT reserve )
 	{
-		auto *p = Begin( Op::UploadConstant, 5 * sizeof( UINT ) + sizeof( rows ) + bytes );
-		Put( p, rows ); Put( p, offset ); Put( p, mask );
+		auto *p = Begin( Op::UploadConstant, 3 * sizeof( UINT ) + bytes );
 		Put( p, slot );
 		Put( p, bytes ); Put( p, reserve );
 		memcpy( p, source, bytes );

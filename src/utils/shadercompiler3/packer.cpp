@@ -1216,7 +1216,7 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
                         } else {
                             if (binding.Space != 0)
                                 throw std::runtime_error("Compute resource must use space0: " + sh.logical);
-                            // Compute root: 2 static samplers, 8 UAVs, 16 SRVs (SHADERAPIDX12_COMPUTE_MAX_UAVS / _MAX_SRVS).
+                            // Compute root: 2 static samplers, 8 UAVs and 16 SRVs.
                             const bool uav = binding.Type == D3D_SIT_UAV_RWTYPED || binding.Type == D3D_SIT_UAV_RWSTRUCTURED || binding.Type == D3D_SIT_UAV_RWBYTEADDRESS ||
                                              binding.Type == D3D_SIT_UAV_APPEND_STRUCTURED || binding.Type == D3D_SIT_UAV_CONSUME_STRUCTURED || binding.Type == D3D_SIT_UAV_RWSTRUCTURED_WITH_COUNTER;
                             const unsigned maxSlots = binding.Type == D3D_SIT_SAMPLER ? 2u : uav ? 8u : 16u;

@@ -42,6 +42,7 @@ namespace shaderapidx12
 {
 class CPipelineCacheDX12;
 class CWarmPipelinesDX12;
+class CWorkerSegmentRefDX12;
 
 struct ShaderRecordDX12
 {
@@ -255,11 +256,7 @@ public:
 
 	// Replays every recorded command before returning; required before rewriting or freeing CPU RTV/DSV descriptors
 	// that recorded OMSetRenderTargets/Clear*View calls still name.
-	void DrainRecording()
-	{
-		m_Recorder.Flush();
-		DrainSubmissions();
-	}
+	void DrainRecording();
 
 	void RequestSceneRecordingBoundary() { m_bSceneBoundaryPending = true; }
 	bool BeginSceneDrawList();
@@ -271,34 +268,35 @@ public:
 	{
 		const CWarmPipelinesDX12 &Pipelines() const { return *pipelines; }
 
+		D3D12_GPU_VIRTUAL_ADDRESS UploadBase() const { return upload.gpu; }
+
 	private:
 		friend class CShaderDeviceDX12;
 		Microsoft::WRL::ComPtr<ID3D12CommandAllocator> allocator, continuationAllocator;
 		Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> list, continuation;
-		CCommandRecorderDX12::ConstantState continuationConstants;
 		DescriptorSliceDX12 descriptors;
 		UploadSliceDX12 upload;
 		std::shared_ptr<const CWarmPipelinesDX12> pipelines;
 		CThreadManualEvent ready;
 		std::atomic<HRESULT> result{ S_OK }; // Worker publishes before signalling ready.
 		uint64_t fence = 0;
-		bool queued = false;
+		unsigned afterSceneList = 0; // Ordered owner: index of the serial scene list preceding this placeholder.
+		CWorkerSegmentRefDX12 *job = nullptr;
 	};
 
 	bool PrepareWorkerRecording( unsigned lanes, unsigned segmentsPerSubmission );
+
+	bool HasWorkerRecording() const { return !m_WorkerLanes.IsEmpty(); }
+
+	bool CanSplitGraphicsList() const { return !m_bShadowTimingEnabled && !m_bGpuEventTiming && !m_nGpuPixOverflow; }
 	WorkerSegment *ReserveWorkerSegment( CPipelineCacheDX12 &pipeline,
 	                                     const std::shared_ptr<const CWarmPipelinesDX12> &pipelines,
 	                                     uint32_t descriptors, size_t uploadBytes );
 	CWorkerRecordingLaneDX12 *BeginWorkerSegment( WorkerSegment &segment, unsigned lane );
 	void EndWorkerSegment( WorkerSegment &segment, CWorkerRecordingLaneDX12 &lane );
 	// Split only between native query scopes. The packet owner must invalidate its ordinary graphics memo afterwards.
-	void QueueWorkerSegment( WorkerSegment &segment );
+	void QueueWorkerSegment( WorkerSegment &segment, CWorkerSegmentRefDX12 *job );
 
-	void RetainModelRows( const std::shared_ptr<DrawModelRowsDX12> &rows )
-	{
-		auto &held = m_Frames[m_nFrameIndex].modelRows;
-		if ( held.empty() || held.back() != rows ) held.push_back( rows );
-	}
 	bool ParallelRecording() const { return m_RecordLanes[0].thread != nullptr; }
 
 	// Waits until the worker has issued every queued operation (header-inline so callers outside the DLL can use it).
@@ -435,6 +433,7 @@ public:
 	int ReserveRetainedResources( int count );
 	void RetainReservedResource( int index, ID3D12Pageable *resource );
 	int RetainedResourceCapacity() const { return m_Frames[m_nFrameIndex].retained.NumAllocated(); }
+	int RecordingChunkCount() const { return m_AllChunks.Count(); }
 	// Workers enqueue handles only; the recording owner drains at public API boundaries.
 	void QueueTextureDeletion( uintptr_t hTexture );
 	void TakeTextureDeletionRequests( CUtlVector<uintptr_t> &handles );
@@ -620,6 +619,7 @@ private:
 		uint32_t overlayCount = 0;
 		uint8_t depth = 0;
 	};
+	bool m_bFrameTiming = false;
 	bool m_bGpuEventTiming = false, m_bGpuEventTimingCommandLine = false, m_bGpuEventTimingRuntime = false;
 	bool m_bGpuEventUnavailable = false, m_bGpuEventCoverOpen = false;
 	Microsoft::WRL::ComPtr<ID3D12QueryHeap> m_pGpuEventHeap;
@@ -655,7 +655,8 @@ private:
 			Execute,
 			Present,
 			Replay,
-			Reset
+			Reset,
+			WorkerSegmentRef
 		} kind = Execute;
 
 		ID3D12GraphicsCommandList *list = nullptr;
@@ -671,6 +672,7 @@ private:
 		uint64_t laneEnds[2]{};
 		WorkerSegment *const *segments = nullptr;
 		unsigned segmentCount = 0;
+		unsigned segmentSequence = 0; // WorkerSegmentRef: immutable slot number within this submission.
 		// Present only: frame id for the provider's present markers, and whether this present interpolates.
 		uint32_t frameId = 0;
 		bool framegenActive = false;
@@ -752,9 +754,7 @@ private:
 		Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> extraLists[2];
 		CCommandRecorderDX12::ConstantState constants[3];
 		CUtlVector<WorkerSegment *> workerSlots;
-		CUtlVector<WorkerSegment *> workerOrder;
-		int workerUsed = 0;
-		std::vector<std::shared_ptr<DrawModelRowsDX12>> modelRows;
+		int workerUsed = 0, workerQueued = 0;
 		uint64_t fence = 0;
 		CUtlVector<ID3D12Pageable *> retained;
 	};

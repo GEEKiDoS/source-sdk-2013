@@ -576,7 +576,7 @@ commons). Two measures apply to every model, not just infected:
   (the pixel stage rebuilds it as `g_PbrModelEyePos` (c56, `StoreEyePosInPixelShaderConstant`) − `toEye`) and a vertex
   color only under `VERTEXCOLOR` (`$vertexcolor`; now a pixel static too). The dynamic combo `LOCAL_LIGHTS` (both
   stages) compiles the four engine-light attenuations, their interpolant and the pixel loop out when the draw has no
-  engine model light or `IShaderAPIDX12Lighting::ModelLocalLighting` reports every slot a blacked-out duplicate of a
+  engine model light or the prepared model-light rows identify every slot as a blacked-out duplicate of a
   runtime light. pbr_model_ps51 has 24 dynamic combos and static strides 24·TANGENT + 48·ENHANCED + 96·ALPHATEST +
   192·INFECTED + 384·VERTEXCOLOR + 768·LIGHTPASS. Measured on the infected-only first version: 6.2 instead of 8.7–10.2 ns per vertex,
   main pass 19.2 → 18.3 ms at 200 commons (c1m2, GTX 1050).
@@ -1231,13 +1231,13 @@ gtao_main_cs51.fxc cs gtao_main_cs51 native -
 
 ShaderCompiler3 compiles this with the `cs_6_0` profile, emits the VCS v6 combo table and a normal
 `<logical>_Static_Index` / `<logical>_Dynamic_Index` include, and passes both artifacts to its validation stage. It validates a compute program, requires `b0 space1` for
-the constants cbuffer (at most 512 bytes, `SHADERAPIDX12_COMPUTE_MAX_CONSTANTS`) and `t*`, `u*`, `s*` resources in space 0, then publishes
+the constants cbuffer (at most 512 bytes) and `t*`, `u*`, `s*` resources in space 0, then publishes
 `<game>/shaders/csh/<logical>.vcs`.
 
-Compute includes intentionally contain no graphics native-cbuffer block writer. Material C++ passes the reflected
-`b0` bytes directly through `IShaderAPIDX12Compute::Dispatch`, binds SRV/UAV resources to the generic root signature,
-and calls `Draw( false )` for material bookkeeping. The runtime loader opens `VcsStage::Compute`, which reads from
-`shaders/csh/` and rejects non-compute programs.
+The owned material system loads compute combos and submits texture and buffer views through its ordered render context.
+Compute shaders do not have a material or a graphics native-cbuffer writer. A DX12 session using the stock material
+system does not run these effects.
+The runtime loader opens `VcsStage::Compute`, which reads from `shaders/csh/` and rejects non-compute programs.
 
 ## NekoToon studio materials
 
@@ -1484,7 +1484,7 @@ over its 985 MiB budget before the grid, so uploading it whole made WDDM page th
 (`0x887a0006`).
 
 Enhanced PBR models without a validated static-prop receiver use the archived `r_model_local_lights` budget
-(default 4, range 1–4; 0 selects the full per-pixel list). `IShaderAPIDX12Lighting::ModelLocalLighting` consumes an exact
+(default 4, range 1–4; 0 selects the full per-pixel list). The model-light snapshot uses an exact
 lighting origin, a retained view light table and the validated map BSP. On a result-cache miss it prepares independent
 light ranges (attenuation, cone, irradiance, visibility). At most two pool workers classify 32-unit receiver cells
 against fixed map emitters. The BSP test clips possible and certain parameter intervals for the whole family of
@@ -1519,7 +1519,7 @@ in pass order. Splitting the existing replay stream alone would parallelize driv
 Static and dynamic props are therefore lit by the same carriers: probes (or the ambient cube) plus the
 runtime light table, which holds every map light and the sun. The engine's per-model light list
 (`cLightInfo`, dynamic models only) repeats the static worldlights and the sun as a directional light,
-unshadowed, so `ModelLocalLighting` blacks out each slot whose light matches a runtime-table origin, and
+unshadowed, so model-light preparation blacks out each slot whose light matches a runtime-table origin, and
 the directional slot while the view has a runtime sun. Slots keep their order because the vertex
 shader's attenuation follows it. Engine dynamic lights (muzzle flashes, fire) match nothing and remain.
 
@@ -1798,9 +1798,8 @@ capture and colour mip chain remain full resolution so the reflected radiance co
 History is dropped after a skipped/failed frame, a viewport change or a recreated target. The noise sequence advances
 with the frame counter so the temporal upscaler integrates what the SSR history leaves.
 
-GTAO is split around SSR: its term is computed after the motion vectors and before `DispatchSSR` (the main and final
-denoise passes publish it through `IShaderAPIDX12Compute::SetAmbientOcclusionTerm`), and applied after SSR's
-correction, so receivers and reflected hits both carry AO.
+GTAO is split around SSR: its term is computed after the motion vectors and published as a forward input before
+SSR traces. GTAO darkens the opaque scene after SSR's correction, so receivers and reflected hits both carry AO.
 
 ### Forward screen-space effects
 
@@ -2061,12 +2060,12 @@ DLSS reconstructing 1280x720 to 1920x1080.
 
 ## Exact glare reach bound
 
-`DX12_PostFX` pass 8 (`postfx_glare_cs51` `REDUCE 1`) reduces the glare input to
+`postfx_glare_cs51` (`REDUCE 1`) reduces the glare input to
 componentwise RGB maxima in a fixed 16x16 FP16 target, then to its 1x1 mip 4.
 Each group covers a disjoint integer source rectangle, so odd dimensions and
 all edge texels are included. Maxima of FP16 source channels remain exactly
 representable; storing a summed luminance in FP16 instead could round the bound
-down. Glare pass 6 binds that 1x1 maximum at SRV 1. Its RGB sum conservatively
+down. The glare gather binds that 1x1 maximum at SRV 1. Its RGB sum conservatively
 bounds any bilinear-clamped source sample, and the source screen mask is at most
 one. With a small FP32 rounding guard on the bound only, the gather stops when
 the remaining distances exceed every possible source half-length (or emits zero

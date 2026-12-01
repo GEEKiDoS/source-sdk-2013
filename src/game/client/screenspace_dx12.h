@@ -10,19 +10,23 @@
 #endif
 
 class Vector;
+class IMaterialSystem;
 class IMaterialSystemHardwareConfig;
 class IMatRenderContext;
+class IMatRenderContextDX12;
 class IShaderAPIDX12ScreenSpace;
 class CViewSetup;
 struct DX12VolumetricSettings;
 
-void ScreenSpaceDX12_Init( IMaterialSystemHardwareConfig *pHardwareConfig );
+void ScreenSpaceDX12_Init( IMaterialSystem *pMaterialSystem, IMaterialSystemHardwareConfig *pHardwareConfig );
 void ScreenSpaceDX12_Shutdown();
+IMatRenderContextDX12 *ScreenSpaceDX12_NativeContext( IMatRenderContext *pRenderContext );
 bool ScreenSpaceDX12_Available();
+bool ScreenSpaceDX12_NativeEffectsAvailable();
 IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_GetAPI();
 IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_DepthPrepass();
-IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_ViewModelContacts();
-IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_ViewModelBounce();
+bool ScreenSpaceDX12_ViewModelContacts();
+bool ScreenSpaceDX12_ViewModelBounce();
 bool ScreenSpaceDX12_ContactDebug();
 IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_BeginView( IMatRenderContext *pRenderContext, const Vector &eye, const Vector &forward, bool &contacts, bool &ssr );
 void ScreenSpaceDX12_BeginVolumetrics( const CViewSetup &view );

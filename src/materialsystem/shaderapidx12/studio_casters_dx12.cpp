@@ -11,12 +11,11 @@ namespace shaderapidx12
 {
 namespace
 {
-constexpr int kTaggedCasters = 4096;
 constexpr int kTaggedDraws = 16384;
 constexpr int kTaggedFloats = 4 * 1024 * 1024;
 
 ConVar r_dx12_caster_runs( "r_dx12_caster_runs", "1", FCVAR_NONE,
-    "Reuse the resolved pipeline and bindings for compatible non-studio shadow caster draws." );
+    "Reuse resolved bindings between compatible shadow caster groups." );
 
 void AddCasterRefs( const CStudioCasterStrip &strip )
 {
@@ -78,7 +77,7 @@ void SetStudioDepthVars( const CStudioCasterStrip &strip )
 
 void CShaderAPIDX12::InitializeCasterStorage()
 {
-	m_CasterBatch.palettes.EnsureCapacity( kCasterInstances * kCasterPaletteFloats );
+	m_CasterBatch.instances.reset( new CasterInstanceRowsDX12 );
 	m_CasterBatch.paletteStaging.EnsureCapacity( kCasterInstances * kCasterPaletteFloats );
 	m_TaggedCasters.casters.Reserve( kTaggedCasters );
 	m_TaggedCasters.draws.EnsureCapacity( kTaggedDraws );
@@ -199,22 +198,23 @@ void CShaderAPIDX12::AddShadowCasterInstance( const CasterDrawDX12 &draw, const 
 	}
 
 	const uint16 instance = uint16( batch.instanceCount++ );
+	auto &source = *batch.instances;
 	if ( draw.vsDynamicIndex & 2 )
 	{
 		const uint32 palette = batch.paletteCount++;
 		const uint32 first = palette * kCasterPaletteFloats;
-		if ( batch.palettes.Count() < int( first + kCasterPaletteFloats ) )
-			batch.palettes.SetCountNonDestructively( first + kCasterPaletteFloats );
-		memcpy( &batch.palettes[first], rows, rowFloats * sizeof( float ) );
-		batch.palette[instance] = uint16( palette );
+		if ( source.palettes.Count() < int( first + kCasterPaletteFloats ) )
+			source.palettes.SetCountNonDestructively( first + kCasterPaletteFloats );
+		memcpy( &source.palettes[first], rows, rowFloats * sizeof( float ) );
+		source.palette[instance] = uint16( palette );
 	}
 	else
-		memcpy( batch.rows[instance], rows, sizeof( batch.rows[instance] ) );
-	batch.next[instance] = 0xFFFF;
+		memcpy( source.rows[instance], rows, sizeof( source.rows[instance] ) );
+	source.next[instance] = 0xFFFF;
 	if ( group->tail == 0xFFFF )
 		group->head = instance;
 	else
-		batch.next[group->tail] = instance;
+		source.next[group->tail] = instance;
 	group->tail = instance;
 	++group->count;
 }
@@ -340,37 +340,61 @@ void CShaderAPIDX12::FlushShadowCasterBatch( bool close )
 			batch.active = false;
 		return;
 	}
-	uint32 rigid = 0, skinned = 0;
-	if ( batch.paletteStaging.Count() < int( batch.paletteCount * kCasterPaletteFloats ) )
-		batch.paletteStaging.SetCountNonDestructively( batch.paletteCount * kCasterPaletteFloats );
-	for ( uint32 i = 0; i < batch.groupCount; ++i )
-	{
-		CasterGroupDX12 &group = batch.groups[i];
-		if ( group.vsDynamicIndex & 2 )
-		{
-			group.first = skinned;
-			for ( uint16 j = group.head; j != 0xFFFF; j = batch.next[j] )
-				memcpy( &batch.paletteStaging[skinned++ * kCasterPaletteFloats],
-				    &batch.palettes[batch.palette[j] * kCasterPaletteFloats], kCasterPaletteFloats * sizeof( float ) );
-		}
-		else
-		{
-			group.first = rigid;
-			for ( uint16 j = group.head; j != 0xFFFF; j = batch.next[j] )
-				memcpy( batch.staging[rigid++], batch.rows[j], sizeof( batch.rows[j] ) );
-		}
-	}
-	const size_t rigidStride = sizeof( batch.staging[0] ), paletteStride = kCasterPaletteFloats * sizeof( float );
-	const size_t rigidBytes = rigid * rigidStride, skinnedBytes = skinned * paletteStride;
-	const uint64_t fence = m_pDevice->NextFenceValue();
+	constexpr unsigned rigidStride = sizeof( batch.staging[0] ), paletteStride = kCasterPaletteFloats * sizeof( float );
+	const unsigned rigidBytes = ( batch.instanceCount - batch.paletteCount ) * rigidStride;
+	const unsigned skinnedBytes = batch.paletteCount * paletteStride;
+	BeginPreparedCasterRange( rigidBytes + skinnedBytes );
 	D3D12_GPU_VIRTUAL_ADDRESS rigidBase = 0, skinnedBase = 0;
-	if ( ( rigid && !m_Pipeline.UploadTransient( batch.staging, rigidBytes, rigidBytes, D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT, fence, rigidBase ) ) ||
-	    ( skinned && !m_Pipeline.UploadTransient( batch.paletteStaging.Base(), skinnedBytes, skinnedBytes, D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT, fence, skinnedBase ) ) )
+	if ( m_PreparedRange )
 	{
-		m_pDevice->Lighting().FailRecording( SHADOWMAP_ERR_RESIDENCY );
-		ClearCasterBatch();
-		batch.active = !close;
-		return;
+		m_PreparedRange->instances.swap( batch.instances );
+		rigidBase = m_PreparedRange->uploadBase;
+		skinnedBase = rigidBase + rigidBytes;
+		unsigned rigid = 0, skinned = 0;
+		for ( unsigned i = 0; i < batch.groupCount; ++i )
+		{
+			auto &group = batch.groups[i];
+			const bool skin = ( group.vsDynamicIndex & 2 ) != 0;
+			auto &first = skin ? skinned : rigid;
+			group.first = first;
+			first += group.count;
+			const unsigned offset = skin ? rigidBytes + group.first * paletteStride : group.first * rigidStride;
+			m_PreparedRange->copies[i] = { offset, group.head, skin };
+		}
+		m_PreparedRange->copyCount = batch.groupCount;
+	}
+	else
+	{
+		const auto &source = *batch.instances;
+		unsigned rigid = 0, skinned = 0;
+		if ( batch.paletteStaging.Count() < int( batch.paletteCount * kCasterPaletteFloats ) )
+			batch.paletteStaging.SetCountNonDestructively( batch.paletteCount * kCasterPaletteFloats );
+		for ( unsigned i = 0; i < batch.groupCount; ++i )
+		{
+			auto &group = batch.groups[i];
+			if ( group.vsDynamicIndex & 2 )
+			{
+				group.first = skinned;
+				for ( uint16 j = group.head; j != 0xffff; j = source.next[j] )
+					memcpy( &batch.paletteStaging[skinned++ * kCasterPaletteFloats],
+					    &source.palettes[source.palette[j] * kCasterPaletteFloats], paletteStride );
+			}
+			else
+			{
+				group.first = rigid;
+				for ( uint16 j = group.head; j != 0xffff; j = source.next[j] )
+					memcpy( batch.staging[rigid++], source.rows[j], rigidStride );
+			}
+		}
+		const uint64_t fence = m_pDevice->NextFenceValue();
+		if ( ( rigid && !m_Pipeline.UploadTransient( batch.staging, rigidBytes, rigidBytes, D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT, fence, rigidBase ) ) ||
+		    ( skinned && !m_Pipeline.UploadTransient( batch.paletteStaging.Base(), skinnedBytes, skinnedBytes, D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT, fence, skinnedBase ) ) )
+		{
+			m_pDevice->Lighting().FailRecording( SHADOWMAP_ERR_RESIDENCY );
+			ClearCasterBatch();
+			batch.active = !close;
+			return;
+		}
 	}
 
 	const StateSnapshot_t savedSnapshot = m_hActiveSnapshotId;
@@ -395,15 +419,11 @@ void CShaderAPIDX12::FlushShadowCasterBatch( bool close )
 		swap( a.version, b.version );
 		swap( a.byteSize, b.byteSize );
 		swap( a.mirrorVersions, b.mirrorVersions );
-		swap( a.rows, b.rows );
-		swap( a.rowsOffset, b.rowsOffset );
-		swap( a.rowsMask, b.rowsMask );
 		swap( a.written, b.written );
 	};
 	batch.active = false;
 
-	// Only captured non-studio draws reuse a resolved run. Studio groups execute their real material
-	// exactly once: this resolves the animated alpha texture, cutout threshold and sway constants.
+	// Preserve the batch's original group order. A new material run resolves the actual depth shader and cutout inputs.
 	uint16 order[kCasterGroups];
 	for ( uint32 i = 0; i < batch.groupCount; ++i )
 		order[i] = uint16( i );
@@ -413,8 +433,20 @@ void CShaderAPIDX12::FlushShadowCasterBatch( bool close )
 		    return CasterRunKeyLess( batch.groups[a], batch.groups[b] );
 	    } );
 	const CasterGroupDX12 *runFirst = nullptr;
+	// Partition after instancing and sorting: changing collection capacity would break grouping across jobs.
+	// The first job fills the fence-owned transform slice for all groups, including later segments.
+	const unsigned jobs = ( batch.groupCount + 127 ) / 128;
+	const unsigned groupsPerJob = m_PreparedRange ? ( batch.groupCount + jobs - 1 ) / jobs : batch.groupCount;
+	unsigned nextJob = groupsPerJob;
 	for ( uint32 i = 0; i < batch.groupCount; ++i )
 	{
+		if ( i == nextJob )
+		{
+			FinishPreparedModelRange();
+			BeginPreparedCasterRange( 0 );
+			runFirst = nullptr;
+			nextJob += groupsPerJob;
+		}
 		const CasterGroupDX12 &group = batch.groups[order[i]];
 		m_CasterEmit.instances = group.count;
 		m_CasterEmit.transforms = group.vsDynamicIndex & 2 ?
@@ -423,6 +455,26 @@ void CShaderAPIDX12::FlushShadowCasterBatch( bool close )
 		m_CasterEmit.vertexShader = batch.instancedVS[group.studio.m_Sway.m_Mode][group.vsDynamicIndex];
 		if ( group.studio.m_pDepthMaterial )
 		{
+			// The stage-3 packet already froze the depth material inputs. A single-pass no-sway range can share
+			// the preceding resolved draw: geometry and the instance SRV are its only varying arguments.
+			// Keep the real material path for time-varying sway and for material, layout or pass changes.
+			if ( m_PreparedRange && runFirst && runFirst->studio.m_pDepthMaterial && r_dx12_caster_runs.GetBool() &&
+			    !group.studio.m_Sway.m_Mode && !CasterRunKeyLess( *runFirst, group ) &&
+			    runFirst->mesh->PrimitiveType() == group.mesh->PrimitiveType() &&
+			    SameCasterMaterial( runFirst->studio, group.studio ) )
+			{
+				VertexBindingDX12 streams[16]{};
+				streams[0] = { group.vertices, group.byteOffset, group.firstVertex, group.vertexCount, 1, group.format };
+				m_CasterEmit.active = true;
+				const bool emitted = ContinueCasterRun( streams, group );
+				m_CasterEmit.active = false;
+				if ( emitted )
+				{
+					++m_DrawStats.casterRunDraws;
+					++m_DrawStats.casterInstancedDraws;
+					continue;
+				}
+			}
 			if ( !context )
 			{
 				context = g_pMaterialSystem->GetRenderContext();
@@ -442,9 +494,14 @@ void CShaderAPIDX12::FlushShadowCasterBatch( bool close )
 			}
 			SetNumBoneWeights( group.studio.m_BoneWeights );
 			m_pDevice->Lighting().SetShadowCasterSkyClipExemptForDraw( group.skyClipExempt );
+			const unsigned before = m_PreparedRange ? m_PreparedRange->count : 0;
+			m_CasterEmit.runReady = false;
 			m_CasterEmit.active = true;
 			group.studio.m_pMesh->Draw( group.firstIndex, group.indexCount );
 			m_CasterEmit.active = false;
+			runFirst = m_PreparedRange && m_CasterEmit.runReady && m_PreparedRange->count == before + 1 ?
+			    &group :
+			    nullptr;
 		}
 		else
 		{
@@ -470,6 +527,7 @@ void CShaderAPIDX12::FlushShadowCasterBatch( bool close )
 		}
 		++m_DrawStats.casterInstancedDraws;
 	}
+	FinishPreparedModelRange();
 	m_CasterEmit = {};
 	if ( context )
 	{

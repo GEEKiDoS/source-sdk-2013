@@ -8,6 +8,11 @@
 
 class CBasePerMaterialContextData;
 
+namespace shaderapidx12
+{
+class IMatSysBackendDX12;
+}
+
 namespace materialsystem_mod
 {
 namespace packet
@@ -22,6 +27,7 @@ void *HostFactory( const char *name, int *result );
 CreateInterfaceFn ModuleFactory( CSysModule *module ); // Keep the owned factory separate from tier1's.
 IShaderDynamicAPI &DynamicAPI();
 IMaterialSystemHardwareConfig &HardwareCaps();
+shaderapidx12::IMatSysBackendDX12 &TextureBackend();
 CMaterialSystem &MaterialSystem();
 void ReleaseShaderObjects();
 void RestoreShaderObjects( CreateInterfaceFn factory, int changeFlags );
@@ -113,6 +119,14 @@ void TextureReflectivity( ITexture &texture, Vector &reflect );
 StandardTextureView ResolveStandardTexture( StandardTextureId_t id );
 void RetainTexture( ITexture *texture );
 void ReleaseTexture( ITexture *texture );
+
+// Prepare backing generations and shader combos on the drained material lifecycle, not in a view.
+void InitBounceTargets();
+void RestoreContactShaders();
+void RestoreBounceShaders();
+void ReleaseContactResources();
+void ReleaseBounceShaders();
+void ShutdownBounceTargets();
 IColorCorrectionSystem &ColorCorrectionInterface();
 
 // Lightmaps (5). Producer allocates sort IDs and publishes the page table after updates drain.

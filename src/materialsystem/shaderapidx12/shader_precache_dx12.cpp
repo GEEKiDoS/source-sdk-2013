@@ -593,7 +593,9 @@ static bool ReflectNative( const VcsPayload &payload, VcsStage stage, const char
 					return false;
 				}
 				const bool bSrv = binding.Type == D3D_SIT_TEXTURE || binding.Type == D3D_SIT_TBUFFER || binding.Type == D3D_SIT_STRUCTURED || binding.Type == D3D_SIT_BYTEADDRESS;
-				const UINT nMaxSlots = binding.Type == D3D_SIT_SAMPLER ? 2u : bSrv ? UINT( SHADERAPIDX12_COMPUTE_MAX_SRVS ) : UINT( SHADERAPIDX12_COMPUTE_MAX_UAVS );
+				const UINT nMaxSlots = binding.Type == D3D_SIT_SAMPLER ? 2u :
+				    bSrv                                               ? ComputeBindings::kMaxSRVs :
+				                                                         ComputeBindings::kMaxUAVs;
 				if ( binding.BindPoint >= nMaxSlots || !binding.BindCount || binding.BindCount > nMaxSlots - binding.BindPoint )
 				{
 					error = "compute resource exceeds root-signature slot range";

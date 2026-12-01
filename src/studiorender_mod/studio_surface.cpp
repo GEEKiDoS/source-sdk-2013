@@ -1,5 +1,6 @@
 // Replays studio surface and projected-light passes through the public material context.
 #include "studio_surface.h"
+#include "../common/studio_draw_dx12.h"
 
 #include "materialsystem/imaterialsystemhardwareconfig.h"
 #include "materialsystem/imaterialvar.h"
@@ -571,7 +572,8 @@ bool DrawSurfaceGroup( IMatRenderContext &ctx, const CStudioPacket &draw, const 
 	const bool flex = flexEnabled && scratch.m_FlexedMesh == strip.m_Mesh;
 	if ( software || ( flex && !flexStream ) ? !config.bNoSoftware : !config.bNoHardware )
 		for ( int i = 0; i < stripCount; ++i )
-			DrawGeometry( ctx, draw, ( &strip )[i], scratch, pColor, software, flex, lighting, axes, flex && flexStream );
+			DrawGeometry( ctx, draw, ( &strip )[i], scratch, pColor, software, flex, lighting, axes,
+			              flex && flexStream );
 	return translucent;
 }
 

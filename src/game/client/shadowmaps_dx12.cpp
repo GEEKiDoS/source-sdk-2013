@@ -4755,8 +4755,11 @@ void ShadowMapsDX12_CommitPbrOverride()
 	if ( g_Lighting->CommitPbrOverride() ) RefreshAllPrecachedMaterials();
 	g_Lighting->EndMaterialTransaction();
 }
-bool ShadowMapsDX12_ProjectedLightsAvailable() { return g_Lighting!=NULL; }
-void ShadowMapsDX12_PublishProjectedLights( const DX12ProjectedLightPacket &packet ) { g_Lighting->BeginProjectedLights(packet); }
+
+bool ShadowMapsDX12_ProjectedLightsAvailable()
+{
+	return g_Lighting && ScreenSpaceDX12_NativeEffectsAvailable();
+}
 bool ShadowMapsDX12_Active() { return !g_DeviceResetPending && g_Admitted && !g_Error[0] && g_State.runtimeActive; }
 
 void ShadowMapsDX12_RegisterStaticPropReceiver( uint32 ordinal, ICollideable *prop, const StaticPropLump_t &authored )

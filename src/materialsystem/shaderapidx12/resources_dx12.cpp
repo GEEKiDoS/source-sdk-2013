@@ -312,6 +312,71 @@ HRESULT CreateCommittedResourceDX12( ID3D12Device *device, const D3D12_HEAP_PROP
 	return hr;
 }
 
+D3D12_RESOURCE_BARRIER ResourceSegmentUseDX12::SplitTo( D3D12_RESOURCE_STATES nextEntry ) const
+{
+	Assert( !readOnly && exit != nextEntry );
+	D3D12_RESOURCE_BARRIER barrier{};
+	barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+	barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_BEGIN_ONLY;
+	barrier.Transition = { resource, subresource, exit, nextEntry };
+	return barrier;
+}
+
+bool CResourceStateRefDX12::MakeTransition( D3D12_RESOURCE_STATES next, D3D12_RESOURCE_BARRIER &barrier ) const
+{
+	if ( m_State == next )
+		return false;
+	barrier = {};
+	barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+	barrier.Transition = { m_Resource, m_Subresource, m_State, next };
+	m_State = next;
+	return true;
+}
+
+bool CResourceStateRefDX12::Transition( CCommandRecorderDX12 &list, D3D12_RESOURCE_STATES next ) const
+{
+	D3D12_RESOURCE_BARRIER barrier;
+	if ( !MakeTransition( next, barrier ) )
+		return false;
+	list.ResourceBarrier( 1, &barrier );
+	return true;
+}
+
+ResourceSegmentUseDX12 CResourceStateRefDX12::DeclareSegment( D3D12_RESOURCE_STATES entry,
+	D3D12_RESOURCE_STATES exit, bool readOnly ) const
+{
+	Assert( !readOnly || entry == exit );
+	return { m_Resource, m_Subresource, entry, exit, readOnly };
+}
+
+void CResourceStateRefDX12::EnterSegment( CCommandRecorderDX12 &ordered, const ResourceSegmentUseDX12 &use ) const
+{
+	Assert( use.resource == m_Resource && use.subresource == m_Subresource );
+	if ( use.readOnly )
+		Assert( m_State == use.entry );
+	else
+		Transition( ordered, use.entry );
+}
+
+void CResourceStateRefDX12::CommitSegmentExit( const ResourceSegmentUseDX12 &use ) const
+{
+	Assert( use.resource == m_Resource && use.subresource == m_Subresource && m_State == use.entry );
+	if ( !use.readOnly )
+		m_State = use.exit;
+}
+
+D3D12_RESOURCE_BARRIER CResourceStateRefDX12::EndSplit( const D3D12_RESOURCE_BARRIER &begin ) const
+{
+	Assert( begin.Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION &&
+		begin.Flags == D3D12_RESOURCE_BARRIER_FLAG_BEGIN_ONLY && begin.Transition.pResource == m_Resource &&
+		begin.Transition.Subresource == m_Subresource && begin.Transition.StateBefore == m_State );
+	auto end = begin;
+	end.Flags = D3D12_RESOURCE_BARRIER_FLAG_END_ONLY;
+	m_State = end.Transition.StateAfter;
+	return end;
+}
+
+
 namespace
 {
 struct CComputeBufferDX12 final : IComputeBuffer

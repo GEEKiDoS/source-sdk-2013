@@ -793,7 +793,7 @@ void CShaderAPIDX12::SetMotionPass( int nMode )
 		memcpy( m_MotionMainProj, m_Matrices[MATERIAL_PROJECTION].Base(), sizeof( m_MotionMainProj ) );
 		m_nMotionMainFrame = m_nFrameCounter;
 		m_nMotionHistoryCurrent ^= 1;
-		m_MotionHistory[m_nMotionHistoryCurrent].Clear();
+		m_MotionHistory[m_nMotionHistoryCurrent].PrepareWriter( m_MotionHistory[m_nMotionHistoryCurrent ^ 1] );
 		m_nMotionPassDraws = m_nMotionPassObjects = 0;
 		m_hMotionResolvedHandle = 0;
 		m_nMotionResolvedFrame = ~0ull;
@@ -869,17 +869,17 @@ bool CShaderAPIDX12::FillMotionBlock( const VertexBindingDX12 &vertexBinding, CI
 
 		MotionHistoryTableDX12 &write = m_MotionHistory[m_nMotionHistoryCurrent];
 		const MotionHistoryTableDX12 &read = m_MotionHistory[m_nMotionHistoryCurrent ^ 1];
-		const UtlHashHandle_t hFound = read.entries.Find( nKey );
-		const bool bHit = hFound != read.entries.InvalidHandle() &&
-		    read.entries[hFound].materialVS == nMaterialVS &&
-		    read.entries[hFound].count == static_cast<uint32_t>( nRows ) &&
-		    read.entries[hFound].offset + read.entries[hFound].count * 12 <= static_cast<uint32_t>( read.rows.Count() );
-		memcpy( m_MotionBlock.cPrevModel, bHit ? read.rows.Base() + read.entries[hFound].offset : pCurrent, sizeof( float ) * nRows * 12 );
-		if ( write.entries.Find( nKey ) == write.entries.InvalidHandle() )
+		const UtlHashHandle_t hFound = read.Find( nKey );
+		const bool bHit = hFound != read.InvalidHandle() &&
+		    read[hFound].materialVS == nMaterialVS && read[hFound].count == static_cast<uint32_t>( nRows ) &&
+		    read[hFound].offset + read[hFound].count * 12 <= static_cast<uint32_t>( read.rows.Count() );
+		memcpy( m_MotionBlock.cPrevModel, bHit ? read.rows.Base() + read[hFound].offset : pCurrent,
+		    sizeof( float ) * nRows * 12 );
+		if ( write.Find( nKey ) == write.InvalidHandle() )
 		{
 			const MotionHistoryEntryDX12 entry{ static_cast<uint32_t>( write.rows.Count() ), static_cast<uint32_t>( nRows ), nMaterialVS };
 			write.rows.AddMultipleToTail( nRows * 12, pCurrent );
-			write.entries.Insert( nKey, entry );
+			write.Insert( nKey, entry );
 		}
 	}
 	// Any draw whose previous VP or model rows differ from the current ones (or are not finite) can emit velocity.

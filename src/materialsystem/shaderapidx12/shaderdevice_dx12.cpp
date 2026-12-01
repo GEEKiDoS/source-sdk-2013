@@ -590,9 +590,10 @@ void CShaderDeviceDX12::FlushRecorderChunk( void *pContext, unsigned char *pChun
 bool CShaderDeviceDX12::CreateFrameObjects()
 {
 	static const bool s_bShadowTiming = CommandLine() && CommandLine()->CheckParm( "-dx12stats" ) && CommandLine()->CheckParm( "-dx12shadowstats" );
-	static const bool s_bGpuEvents = CommandLine() && CommandLine()->CheckParm( "-dx12stats" );
+	m_bFrameTiming = CommandLine() && CommandLine()->CheckParm( "-dx12stats" );
 	m_bShadowTimingEnabled = s_bShadowTiming;
-	m_bGpuEventTimingCommandLine = s_bGpuEvents;
+	// Frame timestamps bracket the submitted list sequence. Named scopes, unlike this pair, prohibit splits.
+	m_bGpuEventTimingCommandLine = m_bFrameTiming && !CommandLine()->CheckParm( "-dx12frameonly" );
 	m_bGpuEventTiming = m_bGpuEventTimingCommandLine || m_bGpuEventTimingRuntime;
 	if ( m_bGpuEventTiming )
 		ResetGpuTimingOverlay();
@@ -630,7 +631,7 @@ bool CShaderDeviceDX12::CreateFrameObjects()
 		return false;
 	InitBreadcrumbs();
 	// The first list is created open; it does not pass through BeginRecording.
-	if ( ( m_bShadowTimingEnabled || m_bGpuEventTiming ) && EnsureGpuTiming() )
+	if ( EnsureGpuTiming() )
 		GpuTimingAfterSubmit();
 	return true;
 }
@@ -654,12 +655,10 @@ bool CShaderDeviceDX12::BeginRecording()
 			if ( resource )
 				resource->Release();
 		frame.retained.RemoveAll();
-		frame.modelRows.clear();
 		frame.fence = 0;
-		for ( WorkerSegment *segment : frame.workerOrder )
-			segment->pipelines.reset();
-		frame.workerUsed = 0;
-		frame.workerOrder.RemoveAll();
+		for ( int i = 0; i < frame.workerQueued; ++i )
+			frame.workerSlots[i]->pipelines.reset();
+		frame.workerUsed = frame.workerQueued = 0;
 	}
 	{
 		// The allocator's previous list completed on the GPU (fence above); reset runs in submission order.
@@ -672,7 +671,7 @@ bool CShaderDeviceDX12::BeginRecording()
 			return false;
 	}
 	m_bRecording = true;
-	if ( ( m_bShadowTimingEnabled || m_bGpuEventTiming ) && !m_bGpuTimingStopping && EnsureGpuTiming() )
+	if ( !m_bGpuTimingStopping && EnsureGpuTiming() )
 		GpuTimingAfterSubmit();
 	return true;
 }
@@ -738,6 +737,9 @@ uint64_t CShaderDeviceDX12::Submit( bool bWait )
 		Warning( "ShaderAPIDX12: Submit rejected (wrong owner or no recording)\n" );
 		return 0;
 	}
+	if ( g_pShaderAPIDX12 )
+		g_pShaderAPIDX12->FinishPreparedModelRange();
+	m_Lighting.FinishPropAdmissions();
 	const bool bTiming = GpuTimingBeforeSubmit();
 	// A logical occlusion interval can cross any Submit (including descriptor-pressure waits),
 	// but D3D12 requires each native Begin/End pair to stay on this list before it is closed.
@@ -756,9 +758,9 @@ uint64_t CShaderDeviceDX12::Submit( bool bWait )
 		op.extraLists[i] = frame.extraLists[i].Get();
 		op.laneEnds[i] = m_RecordLanes[i].head;
 	}
-	op.segments = frame.workerOrder.Base();
-	Assert( frame.workerUsed == frame.workerOrder.Count() );
-	op.segmentCount = static_cast<unsigned>( frame.workerOrder.Count() );
+	op.segments = frame.workerSlots.Base();
+	Assert( frame.workerUsed == frame.workerQueued );
+	op.segmentCount = static_cast<unsigned>( frame.workerQueued );
 	m_pWorkerTail = nullptr;
 	m_nSceneList = 0;
 	m_bSceneBoundaryPending = false;
@@ -1519,7 +1521,9 @@ void CCommandRecorderDX12::Replay( ID3D12GraphicsCommandList *list, ID3D12Device
 				unsigned long slot;
 				_BitScanForward64( &slot, pending );
 				const uint64_t bit = uint64_t( 1 ) << slot;
-				const uint64_t value = slot == 0 ? constants.srv.ptr : slot == 2 ? constants.srv.ptr + 16u * constants.stride : next.values[slot];
+				uint64_t value = next.values[slot];
+				if ( !value && ( slot == 0 || slot == 2 ) )
+					value = constants.srv.ptr + ( slot == 2 ? 16u * constants.stride : 0 );
 				if ( ( bound.used & bit ) && bound.values[slot] == value ) continue;
 				if ( next.tables & bit ) { list->SetGraphicsRootDescriptorTable( slot, { value } ); ++binds[Tables]; }
 				else if ( next.srvs & bit ) { list->SetGraphicsRootShaderResourceView( slot, value ); ++binds[Srvs]; }
@@ -1823,16 +1827,10 @@ void CCommandRecorderDX12::Replay( ID3D12GraphicsCommandList *list, ID3D12Device
 			break;
 		case Op::UploadConstant:
 		{
-			DrawModelRowsDX12 *rows; UINT rowOffset, mask, slot, bytes, reserve;
-			get( rows ); get( rowOffset ); get( mask ); get( slot ); get( bytes ); get( reserve );
+			UINT slot, bytes, reserve;
+			get( slot ); get( bytes ); get( reserve );
 			const UINT padded = ( reserve + 255 ) & ~255u;
 			memcpy( constants.mapped, p, bytes );
-			if ( rows )
-			{
-				float resolved[7][4]; rows->Read( resolved[0] );
-				for ( UINT i=0; i<7; ++i ) if ( mask & (1u << i) )
-					memcpy( constants.mapped + rowOffset + i*16, resolved[i], 16 );
-			}
 			if ( bytes == reserve && padded != bytes ) memset( constants.mapped + bytes, 0, padded - bytes );
 			constants.addresses[slot] = constants.cursor;
 			constants.sizes[slot] = padded;
@@ -1855,6 +1853,7 @@ void CCommandRecorderDX12::Replay( ID3D12GraphicsCommandList *list, ID3D12Device
 			break;
 		}
 		case Op::ResolveSrvTable:
+		case Op::ResolvePinnedSrvTable:
 		{
 			const auto &in = *reinterpret_cast<const SrvPacket *>( p );
 			constants.stride = in.stride;
@@ -1864,8 +1863,9 @@ void CCommandRecorderDX12::Replay( ID3D12GraphicsCommandList *list, ID3D12Device
 				uint64_t hash = 0;
 				for ( unsigned i = 0; i < 16; ++i ) hash = ( hash ^ in.set.sources[i].ptr ) * 1099511628211ull;
 				auto &entry = constants.entries[Mix32HashFunctor()( uint32_t( hash ) ^ uint32_t( hash >> 32 ) ) % ARRAYSIZE( constants.entries )];
-				if ( entry.fence == in.fence && entry.generation == in.generation && entry.epoch == in.epoch &&
-					!memcmp( &entry.set, &in.set, sizeof( in.set ) ) )
+				if ( header.op != Op::ResolvePinnedSrvTable && entry.fence == in.fence &&
+				    entry.generation == in.generation && entry.epoch == in.epoch &&
+				    !memcmp( &entry.set, &in.set, sizeof( in.set ) ) )
 				{
 					constants.srv = entry.gpu;
 					++binds[SrvHits];
@@ -1976,6 +1976,17 @@ void CCommandRecorderDX12::Replay( ID3D12GraphicsCommandList *list, ID3D12Device
 		list2->Release();
 }
 
+void CShaderDeviceDX12::DrainRecording()
+{
+	if ( g_pShaderAPIDX12 )
+		g_pShaderAPIDX12->FinishPreparedModelRange();
+	m_Recorder.Flush();
+	DrainSubmissions();
+	const auto &frame = m_Frames[m_nFrameIndex];
+	for ( int i = 0; i < frame.workerQueued; ++i )
+		frame.workerSlots[i]->ready.Wait();
+}
+
 //-----------------------------------------------------------------------------
 // Purpose: Leaves fullscreen and destroys every view
 //-----------------------------------------------------------------------------
@@ -2008,6 +2019,12 @@ HRESULT CShaderDeviceDX12::RunSubmission( const SubmitOpDX12 &op )
 			m_FreeChunks.AddToTail( op.chunk );
 		}
 		break;
+	case SubmitOpDX12::WorkerSegmentRef:
+		// Descriptor copies and native CBV writes must have run before the job records static table bindings.
+		for ( unsigned i = 0; i < ARRAYSIZE( m_RecordLanes ); ++i )
+			m_RecordLanes[i].Wait( op.laneEnds[i] );
+		StartPreparedModelJob( op.segments[op.segmentSequence]->job );
+		break;
 	case SubmitOpDX12::Reset:
 		hr = op.allocator->Reset();
 		if ( SUCCEEDED( hr ) )
@@ -2017,7 +2034,7 @@ HRESULT CShaderDeviceDX12::RunSubmission( const SubmitOpDX12 &op )
 	{
 		ZoneNamedN( submitZone, "DX12 Submit Execute", DX12_ZONES_ACTIVE );
 		hr = op.list->Close();
-		// Stage-6 lists are opt-in. Keep the existing fixed-size submission for the serial path.
+		// No caster segments: the scene lists alone fit in the fixed submission array.
 		ID3D12CommandList *serialLists[3] = { op.list };
 		UINT count = 1;
 		for ( unsigned i = 0; i < ARRAYSIZE( op.extraLists ) && op.extraLists[i]; ++i )
@@ -2030,22 +2047,27 @@ HRESULT CShaderDeviceDX12::RunSubmission( const SubmitOpDX12 &op )
 		if ( op.segmentCount )
 		{
 			ID3D12CommandList *lists[3 + 2 * kMaxWorkerSegments];
-			memcpy( lists, serialLists, count * sizeof( lists[0] ) );
-			for ( unsigned i = 0; i < op.segmentCount; ++i )
+			UINT out = 0, next = 0;
+			for ( UINT scene = 0; scene < count; ++scene )
 			{
-				WorkerSegment &segment = *op.segments[i];
-				segment.ready.Wait();
-				const HRESULT recorded = segment.result.load( std::memory_order_acquire );
-				if ( FAILED( recorded ) )
-					hr = recorded;
-				const HRESULT closed = segment.continuation->Close();
-				if ( FAILED( closed ) )
-					hr = closed;
-				lists[count++] = segment.list.Get();
-				lists[count++] = segment.continuation.Get();
+				lists[out++] = serialLists[scene];
+				while ( next < op.segmentCount && op.segments[next]->afterSceneList == scene )
+				{
+					WorkerSegment &segment = *op.segments[next++];
+					segment.ready.Wait();
+					const HRESULT recorded = segment.result.load( std::memory_order_acquire );
+					if ( FAILED( recorded ) )
+						hr = recorded;
+					const HRESULT closed = segment.continuation->Close();
+					if ( FAILED( closed ) )
+						hr = closed;
+					lists[out++] = segment.list.Get();
+					lists[out++] = segment.continuation.Get();
+				}
 			}
+			Assert( next == op.segmentCount );
 			if ( SUCCEEDED( hr ) )
-				m_pQueue->ExecuteCommandLists( count, lists );
+				m_pQueue->ExecuteCommandLists( out, lists );
 		}
 		else if ( SUCCEEDED( hr ) )
 			m_pQueue->ExecuteCommandLists( count, serialLists );
@@ -2112,7 +2134,9 @@ void CShaderDeviceDX12::FlushCommandChunk( unsigned char *pChunk, size_t nBytes 
 	op.list = m_pWorkerTail ? m_pWorkerTail->continuation.Get() : serial;
 	op.chunk = pChunk;
 	op.chunkBytes = nBytes;
-	op.constants = m_pWorkerTail ? &m_pWorkerTail->continuationConstants : &frame.constants[m_nSceneList];
+	// A worker placeholder waits for the prefix pass lane. Its serial continuations then replay in the same
+	// submission FIFO, preserving the CPU-side descriptor/constant stream even if a draw is mid-resolution.
+	op.constants = &frame.constants[m_nSceneList];
 	if ( ParallelRecording() && m_Recorder.ChunkHasExternal() )
 	{
 		// External callbacks have submit-thread affinity and may carry mutable
@@ -2163,8 +2187,7 @@ bool CShaderDeviceDX12::BeginSceneDrawList()
 {
 	if ( !m_bSceneBoundaryPending ) return false;
 	m_bSceneBoundaryPending = false;
-	if ( m_pWorkerTail || m_nSceneList >= ARRAYSIZE( m_RecordLanes ) || !m_RecordLanes[m_nSceneList].thread ||
-	     m_bShadowTimingEnabled || m_bGpuEventTiming || m_nGpuPixOverflow )
+	if ( m_nSceneList >= ARRAYSIZE( m_RecordLanes ) || !m_RecordLanes[m_nSceneList].thread || !CanSplitGraphicsList() )
 		return false;
 	FrameContext &frame = m_Frames[m_nFrameIndex];
 	auto &allocator = frame.extraAllocators[m_nSceneList];
@@ -2177,6 +2200,7 @@ bool CShaderDeviceDX12::BeginSceneDrawList()
 	}
 	SuspendGpuPIXEvents();
 	m_Recorder.Flush();
+	m_pWorkerTail = nullptr;
 	SubmitOpDX12 reset{};
 	reset.kind = SubmitOpDX12::Reset;
 	reset.allocator = allocator.Get();
@@ -2201,7 +2225,6 @@ bool CShaderDeviceDX12::PrepareWorkerRecording( unsigned lanes, unsigned segment
 	for ( FrameContext &frame : m_Frames )
 	{
 		frame.workerSlots.EnsureCapacity( static_cast<int>( segmentsPerSubmission ) );
-		frame.workerOrder.EnsureCapacity( static_cast<int>( segmentsPerSubmission ) );
 		for ( unsigned i = 0; i < segmentsPerSubmission; ++i )
 		{
 			auto *segment = new WorkerSegment;
@@ -2225,9 +2248,9 @@ CShaderDeviceDX12::ReserveWorkerSegment( CPipelineCacheDX12 &pipeline,
                                          const std::shared_ptr<const CWarmPipelinesDX12> &pipelines,
                                          uint32_t descriptors, size_t uploadBytes )
 {
-	Assert( IsRecordingOwner() && m_bRecording && pipelines );
+	Assert( IsRecordingOwner() && m_bRecording );
 	// Exclusive timestamp/statistics scopes and PIX overflow cannot be moved across a direct-list boundary.
-	if ( m_bShadowTimingEnabled || m_bGpuEventTiming || m_nGpuPixOverflow )
+	if ( !CanSplitGraphicsList() )
 		return nullptr;
 	auto &frame = m_Frames[m_nFrameIndex];
 	if ( frame.workerUsed == frame.workerSlots.Count() )
@@ -2240,7 +2263,6 @@ CShaderDeviceDX12::ReserveWorkerSegment( CPipelineCacheDX12 &pipeline,
 	segment.pipelines = pipelines;
 	segment.ready.Reset();
 	segment.fence = NextFenceValue();
-	segment.queued = false;
 	return &segment;
 }
 
@@ -2267,19 +2289,29 @@ void CShaderDeviceDX12::EndWorkerSegment( WorkerSegment &segment, CWorkerRecordi
 	segment.ready.Set();
 }
 
-void CShaderDeviceDX12::QueueWorkerSegment( WorkerSegment &segment )
+void CShaderDeviceDX12::QueueWorkerSegment( WorkerSegment &segment, CWorkerSegmentRefDX12 *job )
 {
-	Assert( IsRecordingOwner() && m_bRecording && segment.fence == NextFenceValue() && !segment.queued );
+	auto &frame = m_Frames[m_nFrameIndex];
+	Assert( IsRecordingOwner() && m_bRecording && segment.fence == NextFenceValue() );
+	Assert( frame.workerQueued < frame.workerUsed && frame.workerSlots[frame.workerQueued] == &segment );
 	SuspendGpuPIXEvents();
 	m_Recorder.Flush();
+	SubmitOpDX12 ref{};
+	ref.kind = SubmitOpDX12::WorkerSegmentRef;
+	ref.segments = frame.workerSlots.Base();
+	ref.segmentSequence = static_cast<unsigned>( frame.workerQueued++ );
+	segment.job = job;
+	segment.afterSceneList = m_nSceneList;
+	if ( !m_pWorkerTail )
+		for ( unsigned i = 0; i < m_nSceneList; ++i )
+			ref.laneEnds[i] = m_RecordLanes[i].head;
+	EnqueueSubmission( ref );
 	SubmitOpDX12 reset{};
 	reset.kind = SubmitOpDX12::Reset;
 	reset.allocator = segment.continuationAllocator.Get();
 	reset.list = segment.continuation.Get();
 	EnqueueSubmission( reset );
-	m_Frames[m_nFrameIndex].workerOrder.AddToTail( &segment );
 	m_pWorkerTail = &segment;
-	segment.queued = true;
 	ResumeGpuPIXEvents();
 }
 
@@ -2289,9 +2321,8 @@ void CShaderDeviceDX12::ReleaseWorkerRecording()
 	m_WorkerLanes.PurgeAndDeleteElements();
 	for ( FrameContext &frame : m_Frames )
 	{
-		frame.workerOrder.Purge();
 		frame.workerSlots.PurgeAndDeleteElements();
-		frame.workerUsed = 0;
+		frame.workerUsed = frame.workerQueued = 0;
 	}
 }
 
@@ -2474,7 +2505,7 @@ void CShaderDeviceDX12::ShutdownDevice()
 	m_pGpuEventReadback.Reset();
 	m_pGpuEventHeap.Reset();
 	m_pGpuEventData = nullptr;
-	m_bGpuEventTiming = m_bGpuEventUnavailable = m_bGpuEventCoverOpen = false;
+	m_bFrameTiming = m_bGpuEventTiming = m_bGpuEventUnavailable = m_bGpuEventCoverOpen = false;
 	m_nGpuEventSlot = m_nGpuEventCoverSlot = 0;
 	m_nGpuEventResolveStartSlot = m_nGpuEventResolveCount = 0;
 	m_nGpuPixDepth = m_nGpuPixOverflow = m_nGpuPixOverflowClosed = 0;
@@ -2525,7 +2556,6 @@ void CShaderDeviceDX12::ShutdownDevice()
 				resource->Release();
 		frame.retained.RemoveAll();
 		frame.allocator.Reset();
-		frame.modelRows.clear();
 		frame.fence = 0;
 	}
 	ReportDebugMessages();
@@ -2648,7 +2678,7 @@ void CShaderDeviceDX12::SpewDriverInfo() const
 //-----------------------------------------------------------------------------
 bool CShaderDeviceDX12::EnsureGpuTiming()
 {
-	if ( ( !m_bShadowTimingEnabled && !m_bGpuEventTiming ) || m_bTimestampUnavailable )
+	if ( ( !m_bFrameTiming && !m_bGpuEventTiming ) || m_bTimestampUnavailable )
 		return false;
 	if ( m_pTimestampHeap )
 	{

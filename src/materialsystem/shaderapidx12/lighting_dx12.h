@@ -20,6 +20,15 @@ bool ValidateShadowDepthRestoreShaderDX12( const D3D12_SHADER_BYTECODE &bytecode
 bool ValidateInstancedCasterShaderDX12( const D3D12_SHADER_BYTECODE &bytecode );
 bool RequiresStaticPropReceiverShaderDX12( const char *logical );
 
+// Published by the ordered material owner after the model's origin is known. Draw packets own their row bytes.
+struct ModelLightSnapshot
+{
+	uint64 epoch = 0;
+	Vector origin{ 0, 0, 0 };
+	int limit = 0;
+	float rows[7][4] = { { -1.f, -1.f, -1.f, -1.f } };
+};
+
 struct SunReceiverStreamDX12
 {
 	const CVertexBufferDX12 *buffer = nullptr;
@@ -75,8 +84,6 @@ public:
 	void CopyShadowDepthRect( DX12ShadowTarget_t dst, DX12ShadowTarget_t src, int dstX, int dstY, int srcX, int srcY, int width, int height ) override;
 	void EndView() override;
 	void UnloadMap( uint32 mapGeneration ) override;
-	void BeginStaticPropReceiver( const DX12StaticPropReceiver &receiver ) override;
-	void EndStaticPropReceiver() override;
 	void RegisterStaticPropReceiver( uint64 renderableToken, const DX12StaticPropReceiver &receiver ) override;
 	void GetStaticPropVisibilityStats( uint32 mapGeneration, DX12StaticPropVisibilityStats &stats ) override;
 	void RegisterModelMeshMetadata( const DX12ModelMeshMetadata &metadata ) override;
@@ -90,8 +97,8 @@ public:
 	bool PbrOverride() override;
 	bool BeginMaterialTransaction() override;
 	void EndMaterialTransaction() override;
-	void SetProjectedLightTextures( const ShaderAPITextureHandle_t *cookies, const ShaderAPITextureHandle_t *depths, int count ) override;
-	void BeginProjectedLights( const DX12ProjectedLightPacket &packet ) override;
+	void ApplyProjectedLights( const DX12ProjectedLightDesc *lights, uint32 count,
+	    const ShaderAPITextureHandle_t *cookies, const ShaderAPITextureHandle_t *depths );
 	bool GetSunContactDirection( float out[4] );
 	// Up to `limit` realtime-shadowed local lights of the current view for Bend contact masks, nearest relative to their
 	// radius first: world origin (w 1) and lightId. Returns the count.
@@ -99,17 +106,18 @@ public:
 	// Largest shadow-camera near distance of the current view's realtime local lights (r_shadowmap_local_near unless
 	// capped for a tiny light); 0 without one.
 	float GetLocalShadowNear();
-	int ModelLocalLighting( int limit, float rows[7][4] ) override;
-	int CaptureModelRows( int limit, std::shared_ptr<DrawModelRowsDX12> &out );
+	int PrepareModelRows( int limit, ModelLightSnapshot &out );
 	bool ResolveSunReceiverDraw( const SunReceiverDrawDX12 &draw, SunReceiverCoordinatesDX12 &coordinates );
 	void ForgetSunReceiverTexture( ShaderAPITextureHandle_t texture );
 	bool PrepareStaticPropDraw( uint64 meshToken, const SunReceiverDrawDX12 &draw,
 		const float modelToWorld[12], CPipelineCacheDX12::BindingInputDX12 &input );
+	void FinishPropAdmissions();
 	// Recording owner. The registered static prop this mesh draws at this pose: its lighting origin, false when there
 	// is none (or r_dx12_prop_lighting_origin is 0).
 	bool StaticPropLightingOrigin( uint64 meshToken, const float modelToWorld[12], Vector &origin );
 
 	bool ShadowPassActive() const;
+	CResourceStateRefDX12 ShadowTargetState() const;
 	bool PrepareShadowDraw( RenderTargetBindingDX12 &target, D3D12_VIEWPORT &viewport, D3D12_RECT &scissor );
 	// Recording owner, inside a shadow pass. Sky-clipped sun passes: the pixel stage every opaque depth-only caster draw
 	// runs (shadow_sky_clip_ps51) and the space-6 sky map table / constants of the pass; NULL / neutral otherwise.
@@ -120,7 +128,6 @@ public:
 	void SetShadowCasterSkyClipExemptForDraw( bool exempt );
 	bool PrepareReceiverDraw( bool lightingAbi, CPipelineCacheDX12::BindingInputDX12 &input, bool cheapAuxiliary = false );
 	// Recording owner, before PrepareBindings: the current projected-light descriptor table for a PS that reflects space 5.
-	int GetBounceSpots( DX12ProjectedLightDesc *lights, ShaderAPITextureHandle_t *cookies ) const;
 	bool PreparePbrSpots( CPipelineCacheDX12::BindingInputDX12 &input );
 	bool PresentationBlocked();
 	void FailRecording( const char *error );

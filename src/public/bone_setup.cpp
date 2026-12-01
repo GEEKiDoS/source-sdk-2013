@@ -29,23 +29,6 @@
 #include "bone_setup_console_server_cvars.inc"
 #include "tier0/memdbgon.h"
 
-class CBoneSetup
-{
-public:
-	CBoneSetup( const CStudioHdr *pStudioHdr, int boneMask, const float poseParameter[], IPoseDebugger *pPoseDebugger = NULL );
-	void InitPose( Vector pos[], Quaternion q[] );
-	void AccumulatePose( Vector pos[], Quaternion q[], int sequence, float cycle, float flWeight, float flTime, CIKContext *pIKContext );
-	void CalcAutoplaySequences(	Vector pos[], Quaternion q[], float flRealTime, CIKContext *pIKContext );
-private:
-	void AddSequenceLayers( Vector pos[], Quaternion q[], mstudioseqdesc_t &seqdesc, int sequence, float cycle, float flWeight, float flTime, CIKContext *pIKContext );
-	void AddLocalLayers( Vector pos[], Quaternion q[], mstudioseqdesc_t &seqdesc, int sequence, float cycle, float flWeight, float flTime, CIKContext *pIKContext );
-public:
-	const CStudioHdr *m_pStudioHdr;
-	int m_boneMask;
-	const float *m_flPoseParameter;
-	IPoseDebugger *m_pPoseDebugger;
-};
-
 // -----------------------------------------------------------------
 template <typename T>
 class CBoneSetupMemoryPool
@@ -2715,7 +2698,7 @@ bool CalcPoseSingle(
 // Purpose: calculate a pose for a single sequence
 //			adds autolayers, runs local ik rukes
 //-----------------------------------------------------------------------------
-void CBoneSetup::AddSequenceLayers(
+void IBoneSetup::AddSequenceLayers(
    Vector pos[], 
    Quaternion q[], 
    mstudioseqdesc_t &seqdesc,
@@ -2808,7 +2791,7 @@ void CBoneSetup::AddSequenceLayers(
 // Purpose: calculate a pose for a single sequence
 //			adds autolayers, runs local ik rukes
 //-----------------------------------------------------------------------------
-void CBoneSetup::AddLocalLayers(
+void IBoneSetup::AddLocalLayers(
 	Vector pos[], 
 	Quaternion q[], 
 	mstudioseqdesc_t &seqdesc,
@@ -2878,36 +2861,18 @@ void CBoneSetup::AddLocalLayers(
 	}
 }
 
-//-----------------------------------------------------------------------------
-// Purpose: my sleezy attempt at an interface only class
-//-----------------------------------------------------------------------------
-
-IBoneSetup::IBoneSetup( const CStudioHdr *pStudioHdr, int boneMask, const float poseParameter[], IPoseDebugger *pPoseDebugger )
+IBoneSetup::IBoneSetup( const CStudioHdr *pStudioHdr, int boneMask, const float poseParameter[],
+	IPoseDebugger *pPoseDebugger )
+	: m_pStudioHdr( pStudioHdr ), m_boneMask( boneMask ), m_flPoseParameter( poseParameter ),
+	  m_pPoseDebugger( pPoseDebugger )
 {
-	m_pBoneSetup = new CBoneSetup( pStudioHdr, boneMask, poseParameter, pPoseDebugger );
 }
 
-IBoneSetup::~IBoneSetup( void )
-{
-	if ( m_pBoneSetup )
-	{
-		delete m_pBoneSetup;
-	}
-}
+IBoneSetup::~IBoneSetup() = default;
 
 void IBoneSetup::InitPose( Vector pos[], Quaternion q[] )
 {
-	::InitPose( m_pBoneSetup->m_pStudioHdr, pos, q, m_pBoneSetup->m_boneMask );
-}
-
-void IBoneSetup::AccumulatePose( Vector pos[], Quaternion q[], int sequence, float cycle, float flWeight, float flTime, CIKContext *pIKContext )
-{
-	m_pBoneSetup->AccumulatePose( pos, q, sequence, cycle, flWeight, flTime, pIKContext );
-}
-
-void IBoneSetup::CalcAutoplaySequences(	Vector pos[], Quaternion q[], float flRealTime, CIKContext *pIKContext )
-{
-	m_pBoneSetup->CalcAutoplaySequences( pos, q, flRealTime, pIKContext );
+	::InitPose( m_pStudioHdr, pos, q, m_boneMask );
 }
 
 void CalcBoneAdj( const CStudioHdr *pStudioHdr, Vector pos[], Quaternion q[], const float controllers[], int boneMask );
@@ -2915,20 +2880,12 @@ void CalcBoneAdj( const CStudioHdr *pStudioHdr, Vector pos[], Quaternion q[], co
 // takes a "controllers[]" array normalized to 0..1 and adds in the adjustments to pos[], and q[].
 void IBoneSetup::CalcBoneAdj( Vector pos[], Quaternion q[], const float controllers[] )
 {
-	::CalcBoneAdj( m_pBoneSetup->m_pStudioHdr, pos, q, controllers, m_pBoneSetup->m_boneMask );
+	::CalcBoneAdj( m_pStudioHdr, pos, q, controllers, m_boneMask );
 }
 
 CStudioHdr *IBoneSetup::GetStudioHdr()
 {
-	return (CStudioHdr *)m_pBoneSetup->m_pStudioHdr;
-}
-
-CBoneSetup::CBoneSetup( const CStudioHdr *pStudioHdr, int boneMask, const float poseParameter[], IPoseDebugger *pPoseDebugger )
-{
-	m_pStudioHdr = pStudioHdr;
-	m_boneMask = boneMask;
-	m_flPoseParameter = poseParameter;
-	m_pPoseDebugger = pPoseDebugger;
+	return const_cast<CStudioHdr *>( m_pStudioHdr );
 }
 
 #if 0
@@ -2983,7 +2940,7 @@ void CalcPose(
 // Purpose: accumulate a pose for a single sequence on top of existing animation
 //			adds autolayers, runs local ik rukes
 //-----------------------------------------------------------------------------
-void CBoneSetup::AccumulatePose(
+void IBoneSetup::AccumulatePose(
 	Vector pos[], 
 	Quaternion q[], 
 	int sequence, 
@@ -3884,11 +3841,11 @@ CIKContext::CIKContext()
 void CIKContext::Init( const CStudioHdr *pStudioHdr, const QAngle &angles, const Vector &pos, float flTime, int iFramecounter, int boneMask )
 {
 	m_pStudioHdr = pStudioHdr;
-	m_ikChainRule.RemoveAll(); // m_numikrules = 0;
-	if (pStudioHdr->numikchains())
+	// Keep each chain's scratch storage. Lock-only contexts need no rule lists at all.
+	for ( auto &rules : m_ikChainRule )
+		rules.RemoveAll();
+	if ( pStudioHdr->numikchains() )
 	{
-		m_ikChainRule.SetSize( pStudioHdr->numikchains() );
-
 		// FIXME: Brutal hackery to prevent a crash
 		if (m_target.Count() == 0)
 		{
@@ -3974,12 +3931,16 @@ void CIKContext::AddDependencies( mstudioseqdesc_t &seqdesc, int iSequence, floa
 
 		ikrule.flRuleWeight = flWeight;
 
+		if ( ikrule.chain >= m_ikChainRule.Count() )
+			m_ikChainRule.SetCountNonDestructively( m_pStudioHdr->numikchains() );
+		auto &rules = m_ikChainRule[ikrule.chain];
+
 		if (ikrule.flRuleWeight * ikrule.flWeight > 0.999)
 		{
 			if ( ikrule.type != IK_UNLATCH)
 			{
 				// clear out chain if rule is 100%
-				m_ikChainRule.Element( ikrule.chain ).RemoveAll( );
+				rules.RemoveAll();
 				if ( ikrule.type == IK_RELEASE)
 				{
 					continue;
@@ -3987,8 +3948,7 @@ void CIKContext::AddDependencies( mstudioseqdesc_t &seqdesc, int iSequence, floa
 			}
 		}
 
- 		int nIndex = m_ikChainRule.Element( ikrule.chain ).AddToTail( );
-  		m_ikChainRule.Element( ikrule.chain ).Element( nIndex ) = ikrule;
+		rules[rules.AddToTail()] = ikrule;
 	}
 }
 
@@ -4667,8 +4627,10 @@ void CIKContext::AutoIKRelease( void )
 								OutputDebugString( buf );
 								*/
 
-								int nIndex = m_ikChainRule.Element( ikrule.chain ).AddToTail( );
-  								m_ikChainRule.Element( ikrule.chain ).Element( nIndex ) = ikrule;
+								if ( ikrule.chain >= m_ikChainRule.Count() )
+									m_ikChainRule.SetCountNonDestructively( m_pStudioHdr->numikchains() );
+								auto &rules = m_ikChainRule[ikrule.chain];
+								rules[rules.AddToTail()] = ikrule;
 							}
 							else
 							{
@@ -5112,7 +5074,7 @@ void CIKContext::SolveLock(
 //-----------------------------------------------------------------------------
 // Purpose: run all animations that automatically play and are driven off of poseParameters
 //-----------------------------------------------------------------------------
-void CBoneSetup::CalcAutoplaySequences(
+void IBoneSetup::CalcAutoplaySequences(
    Vector pos[], 
    Quaternion q[], 
    float flRealTime,

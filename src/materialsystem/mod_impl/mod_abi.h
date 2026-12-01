@@ -8,14 +8,21 @@
 #include "materialsystem/ishaderapi.h"
 #include "materialsystem/itexture.h"
 #include "shaderapi/ishaderutil.h"
+#include "imatgpu_dx12.h"
 
 namespace materialsystem_mod
 {
-class CMaterialSystem final : public IMaterialSystem
+class CMaterialSystem final : public IMaterialSystem, public IMaterialSystemDX12
 {
 public:
 	bool IsInStubMode() const;
 	bool InEditorMode() const;
+
+	IMatRenderContextDX12 *QueryRenderContext( IMatRenderContext *context, const char *version ) override;
+	ITexture *CreateRenderTarget( const RenderTargetDescDX12 &desc ) override;
+	IComputeShader *LoadComputeShader( const char *name, int staticIndex, int dynamicIndex ) override;
+	IComputeBuffer *CreateComputeBuffer( uint64 byteSize, uint32 stride, bool allowUAV,
+		const void *initialBytes ) override;
 
 	bool Connect( CreateInterfaceFn factory ) override;
 	void Disconnect() override;
@@ -175,12 +182,32 @@ public:
 	void ResumeTextureStreaming() override;
 };
 
-class CMatRenderContext : public IMatRenderContext
+class CMatRenderContext : public IMatRenderContext, public IMatRenderContextDX12
 {
 public:
 	explicit CMatRenderContext( MaterialContextType_t type );
 	~CMatRenderContext();
 	MaterialContextType_t GetContextType() const;
+
+	void Dispatch( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants,
+		GroupCount groups ) override;
+	const SceneTargets &GetSceneTargets() const override;
+	void BeginSceneView() override;
+	void EndSceneView() override;
+	void SetForwardInputs( const ForwardInputsDX12 &inputs ) override;
+	void SetPostSceneOutput( ITexture *texture ) override;
+	void DispatchSceneSSR() override;
+	void BeginSceneVolumetrics( const DX12VolumetricSettings &settings ) override;
+	void DrawSceneVolumetrics() override;
+	void SetProjectedLights( const ProjectedLightDX12 *lights, uint32 count ) override;
+	void BeginSceneContacts( bool viewModel, bool reuseDepth ) override;
+	void EndSceneContacts() override;
+	void EndSceneViewModelContacts() override;
+	void DrawSceneBounce( bool viewModel ) override;
+
+	// Ordered scene executors publish a mask/history only when its dispatch was recorded.
+	bool DispatchSceneCompute( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants,
+	    GroupCount groups );
 
 	int AddRef() override;
 	int Release() override;
@@ -398,6 +425,8 @@ private:
 	struct State;
 	friend struct ContextAccess;
 	friend void BeginImmediateFrame( float frameTime );
+	friend void ReleaseContextResources();
+	friend void RestoreContextResources();
 	State *m_State;
 };
 

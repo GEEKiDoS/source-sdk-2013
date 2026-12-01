@@ -1,0 +1,42 @@
+# Renderer rewrite decisions
+
+## Keep the native D3D12 backend
+
+Do not introduce NVRHI for the parallel-recording cutover. On the i5-9400F / GTX 1050,
+worker casters were neutral at four shadowed lights (40.50 vs 40.51 ms/Present) and improved
+16-light recording-owner CPU (49.56 vs 51.76 ms/Present) and GPU time (65.80 vs 68.15 ms).
+These are comparisons between two **native** paths, not an NVRHI benchmark. They show that
+command-list granularity and draw ordering matter on this workload; an RHI would not decide
+either for us. Keeping native barriers, descriptors and upload storage costs maintenance but
+does not introduce another cache or ownership boundary in the measured path.
+
+Reopen the decision only when **all three** conditions hold:
+
+1. A second graphics backend is committed, not merely possible.
+2. The integration demonstrably preserves native device, queue, swap-chain, PSO and root-signature
+   ownership (including pipeline-library reuse and upscaler interop), without per-draw allocations or locks.
+3. A warmed, paired four-light replay shows frame, owner CPU and GPU time within native repeat noise.
+
+There is no committed second backend, validated integration, or matched NVRHI replay in this gate.
+
+## Keep ordinary model draws ordered
+
+The final retry compared minimum **24-draw** worker lists with ordered model draws; both arms used worker
+casters. The collector already coalesced across CPU descriptor and constant writes, and submitted worker and
+continuation lists together in one `ExecuteCommandLists`. Model segments declared no exit barriers. Crossing a
+GPU command, attachment change or ordered draw to collect more work would have changed execution order.
+
+Pinned demo, queue mode −1, one warm replay per arm; measured pair order reversed on repeat.
+Times are ms per Present (GPU: interior native timestamp blocks). These are the model retry, not cutover timings.
+
+| Shadowed lights | Ordered frame, A/B | Worker frame, A/B | Ordered GPU, A/B | Worker GPU, A/B |
+|---|---:|---:|---:|---:|
+| 4 | 40.90 / 46.88 | 44.69 / 54.27 | 39.10 / 43.24 | 43.62 / 52.74 |
+| 16 | 113.24 / 113.52 | 82.86 / 91.59 | 106.67 / 118.63 | 84.56 / 92.68 |
+| off | 37.63 / 36.56 | 37.05 / 35.80 | 35.96 / 37.06 | 35.74 / 32.87 |
+
+At four lights the worker actually recorded 37,495 and 31,325 colour/depth draws across the timed windows.
+Frame and GPU time increased in both paired comparisons. Although the other configurations improved in this
+trial and absolute timings varied substantially, the requirement was no regression **at every setting**.
+Remove the ordinary model collector, its switches and queue hooks; keep shadow caster recording. The data
+do not isolate a GPU idle bubble or a particular barrier as the cause.

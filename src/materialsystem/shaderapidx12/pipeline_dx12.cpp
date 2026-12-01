@@ -65,6 +65,14 @@ bool CPipelineCacheDX12::Initialize( ID3D12Device *pDevice, bool lowTier, IFileS
 		else
 			m_UploadHeap.Type = D3D12_HEAP_TYPE_UPLOAD;
 	}
+	// A device reset destroys GPU storage, not our knowledge of the warmed graphics working set.
+	while ( m_nDrawUploadPages < m_nDrawUploadHighWater )
+	{
+		auto *page = CreateUploadPage( StandardUploadPageBytes() );
+		if ( !page )
+			break;
+		MarkDrawUploadPage( *page );
+	}
 	m_NullSrvDesc = {};
 	m_NullSrvDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
 	m_NullSrvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
@@ -446,6 +454,7 @@ void CPipelineCacheDX12::Shutdown()
 		if ( m_UploadPages[i].mapped )
 			m_UploadPages[i].resource->Unmap( 0, nullptr );
 	m_UploadPages.Purge();
+	m_nDrawUploadPages = 0;
 	m_nUploadPageHint = 0;
 	m_nUploadFrame = 0;
 	m_nLastUploadTrimFrame = ~0ull;
@@ -515,6 +524,44 @@ void CPipelineCacheDX12::ReleaseResourceDescriptor( D3D12_CPU_DESCRIPTOR_HANDLE 
 	}
 }
 
+void CPipelineCacheDX12::MarkDrawUploadPage( UploadPage &page )
+{
+	if ( !page.drawPage && page.capacity == StandardUploadPageBytes() )
+	{
+		page.drawPage = true;
+		++m_nDrawUploadPages;
+		m_nDrawUploadHighWater = MAX( m_nDrawUploadHighWater, m_nDrawUploadPages );
+	}
+}
+
+CPipelineCacheDX12::UploadPage *CPipelineCacheDX12::CreateUploadPage( size_t bytes )
+{
+	D3D12_RESOURCE_DESC desc{};
+	desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+	desc.Width = MAX( StandardUploadPageBytes(), ( bytes + 65535u ) & ~size_t( 65535u ) ) + kConstantBufferMaxBytes;
+	desc.Height = desc.SampleDesc.Count = 1;
+	desc.DepthOrArraySize = desc.MipLevels = 1;
+	desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+	UploadPage page{};
+	if ( FAILED( CreateCommittedResourceDX12( m_pDevice, &m_UploadHeap, D3D12_HEAP_FLAG_NONE, &desc,
+	         D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS( &page.resource ), "upload pages", "DX12 upload page" ) ) )
+		return nullptr;
+	void *mapped = nullptr;
+	D3D12_RANGE read{};
+	if ( FAILED( page.resource->Map( 0, &read, &mapped ) ) )
+		return nullptr;
+	page.mapped = static_cast<unsigned char *>( mapped );
+	page.gpu = page.resource->GetGPUVirtualAddress();
+	page.capacity = static_cast<size_t>( desc.Width ) - kConstantBufferMaxBytes;
+	m_nUploadPageHint = m_UploadPages.AddToTail( page );
+	++m_Stats.uploadPagesCreated;
+	++m_Stats.uploadFramePagesCreated;
+	++m_Stats.uploadPoolPages;
+	m_Stats.uploadPoolCapacityBytes += page.capacity;
+	m_Stats.uploadPoolBufferBytes += desc.Width;
+	return &m_UploadPages[m_nUploadPageHint];
+}
+
 //-----------------------------------------------------------------------------
 // Purpose: Sub-allocates from fence-retired upload pages, optionally
 //          swapping red/blue of vertex colors while copying
@@ -565,35 +612,12 @@ bool CPipelineCacheDX12::AllocateUploadLocked( const void *pData, size_t nBytes,
 			}
 	if ( !chosen )
 	{
-		const D3D12_HEAP_PROPERTIES &heap = m_UploadHeap;
-		D3D12_RESOURCE_DESC desc{};
-		desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-		const size_t nDefaultPageBytes = m_bVramFit ? 2u * 1024u * 1024u : 4u * 1024u * 1024u;
-		desc.Width = MAX( nDefaultPageBytes, ( nAllocationBytes + 65535u ) & ~size_t( 65535u ) ) + kConstantBufferMaxBytes;
-		desc.Height = 1;
-		desc.DepthOrArraySize = 1;
-		desc.MipLevels = 1;
-		desc.SampleDesc.Count = 1;
-		desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-		UploadPage page{};
-		if ( FAILED( CreateCommittedResourceDX12( m_pDevice, &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS( &page.resource ), "upload pages", "DX12 upload page" ) ) )
+		chosen = CreateUploadPage( nAllocationBytes );
+		if ( !chosen )
 			return false;
-		void *pMapped = nullptr;
-		D3D12_RANGE read{};
-		if ( FAILED( page.resource->Map( 0, &read, &pMapped ) ) )
-			return false;
-		page.mapped = static_cast<unsigned char *>( pMapped );
-		page.gpu = page.resource->GetGPUVirtualAddress();
-		page.capacity = static_cast<size_t>( desc.Width ) - kConstantBufferMaxBytes;
-		*m_UploadPages.AddToTailGetPtr() = page;
-		chosen = &m_UploadPages.Tail();
-		m_nUploadPageHint = m_UploadPages.Count() - 1;
-		++m_Stats.uploadPagesCreated;
-		++m_Stats.uploadFramePagesCreated;
-		++m_Stats.uploadPoolPages;
-		m_Stats.uploadPoolCapacityBytes += page.capacity;
-		m_Stats.uploadPoolBufferBytes += desc.Width;
 	}
+	if ( !ppSource )
+		MarkDrawUploadPage( *chosen );
 	if ( ppMapped )
 		*ppMapped = chosen->mapped + offset;
 	else
@@ -648,6 +672,7 @@ bool CPipelineCacheDX12::ReserveWorkerSlices( uint32_t descriptors, size_t bytes
 		if ( !AllocateUploadLocked( nullptr, bytes, bytes, alignment, nRetireFence, uploadSlice.gpu,
 		                            &uploadSlice.resource, &uploadSlice.offset, nullptr, 0, 0, &uploadSlice.mapped ) )
 			return false;
+		MarkDrawUploadPage( m_UploadPages[m_nUploadPageHint] );
 	}
 	uploadSlice.bytes = bytes;
 	descriptorSlice =
@@ -884,7 +909,8 @@ void CPipelineCacheDX12::BindDrawState( CCommandRecorderDX12 *pList, const D3D12
 // Purpose: Uploads constants and binds descriptor heaps, SRV/sampler tables and
 //          root CBVs for one draw, skipping state already bound in this recording
 //-----------------------------------------------------------------------------
-bool CPipelineCacheDX12::CaptureConstant( CCommandRecorderDX12 *list, UINT slot, const void *source, size_t bytes, size_t copyBytes, uint64_t fence, const BindingInputDX12 &input )
+bool CPipelineCacheDX12::CaptureConstant( CCommandRecorderDX12 *list, UINT slot, const void *source,
+	size_t bytes, size_t copyBytes, uint64_t fence )
 {
 	const UINT padded = ( static_cast<UINT>( bytes ) + 255 ) & ~255u;
 	// Carve immutable output slices from one owner-side page reservation.
@@ -899,12 +925,12 @@ bool CPipelineCacheDX12::CaptureConstant( CCommandRecorderDX12 *list, UINT slot,
 		m_nCaptureRemaining = grant;
 		m_nCaptureFence = fence;
 	}
-	list->UploadConstant( slot, source, static_cast<UINT>( copyBytes ), static_cast<UINT>( bytes ), slot == 9 ? input.rows : nullptr, input.rowsOffset, input.rowsMask );
+	list->UploadConstant( slot, source, static_cast<UINT>( copyBytes ), static_cast<UINT>( bytes ) );
 	m_nCaptureRemaining -= padded;
 	return true;
 }
 
-bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const BindingInputDX12 &input )
+bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const BindingInputDX12 &input, bool publish )
 {
 	if ( !pList )
 		return false;
@@ -1030,7 +1056,7 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 				continue;
 			}
 			m_NativeTableCache[stage].fence = 0; // A later allocation may abort this draw after changing a slot.
-			if ( !CaptureConstant( pList, i, input.nativeData[i], nBytes, nCopy, input.retireFence, input ) )
+			if ( !CaptureConstant( pList, i, input.nativeData[i], nBytes, nCopy, input.retireFence ) )
 				return false;
 			++m_Stats.constantUploads;
 			last = { input.retireFence, version, nBytes, nCopy, 0 };
@@ -1056,8 +1082,9 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 	{
 		ZoneNamedN( ___tracy_scoped_zone, "DX12 SRVBindings", DX12_DRAW_ZONES_ACTIVE );
 		const auto heap = ResourceHeapGeneration();
-		if ( input.texturesUnchanged && m_bLastSrvTableIsPrevious && m_LastSrvTable.fence == input.retireFence &&
-			m_LastSrvTable.heapGeneration == heap && m_LastSrvTable.descriptorEpoch == m_nSrvDescriptorEpoch )
+		if ( input.texturesUnchanged && ( !publish || m_LastSrvTable.gpu.ptr ) &&
+		    m_bLastSrvTableIsPrevious && m_LastSrvTable.fence == input.retireFence &&
+		    m_LastSrvTable.heapGeneration == heap && m_LastSrvTable.descriptorEpoch == m_nSrvDescriptorEpoch )
 			++m_Stats.srvTableHits;
 		else
 		{
@@ -1070,7 +1097,8 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 				if ( input.textures[i] ) RetainExternalResource( input.textures[i], input.retireFence );
 			}
 			pList->ResolveSrvTable( input.srvSources, input.textures, input.srvDescs, missing, UINT( resourceStride ),
-				table.cpu, table.gpu, input.retireFence, heap, m_nSrvDescriptorEpoch );
+			    table.cpu, table.gpu, input.retireFence, heap, m_nSrvDescriptorEpoch, publish );
+			m_LastSrvTable.gpu = publish ? table.gpu : D3D12_GPU_DESCRIPTOR_HANDLE{};
 			m_bLastSrvTableIsPrevious = !missing;
 			m_LastSrvTable.fence = input.retireFence;
 			m_LastSrvTable.heapGeneration = heap;
@@ -1089,7 +1117,8 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 		ZoneNamedN( ___tracy_scoped_zone, "DX12 RootTables", DX12_DRAW_ZONES_ACTIVE );
 		// Capture desired root arguments, not differences against the last draw
 		// on this thread. Binding state belongs to the worker's native list.
-		auto &packet = pList->CaptureBindings();
+		auto &packet = publish ? m_LastBindings.packet : pList->CaptureBindings();
+		packet.used = 0;
 		static_assert( kHighresRootParameterCount == ARRAYSIZE( packet.values ) );
 		packet.root = input.highresAbi ? m_pHighresRoot.Get() : input.lightingAbi ? m_pLightingRoot.Get() : m_pRoot.Get();
 		packet.heaps[0] = m_Bindings.ResourceHeap().Heap();
@@ -1099,11 +1128,11 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 			bit( kRootLightingView ) | bit( kRootLightingVisibility ) | bit( kRootProbeTable ) | bit( kRootHighresTable );
 		packet.srvs = bit( kRootInstanceTransforms ) | bit( kRootPropTriangles );
 		packet.uavs = bit( kRootHighresFailure );
-		packet.Set( 0, 0 ); // The worker resolves both views of the captured SRV set.
+		packet.Set( 0, publish ? m_LastSrvTable.gpu.ptr : 0 );
 		packet.Set( 1, input.samplerTables.pixel.gpu.ptr );
 		if ( input.vertexTextures )
 		{
-			packet.Set( 2, 0 );
+			packet.Set( 2, publish ? m_LastSrvTable.gpu.ptr + 16u * resourceStride : 0 );
 			packet.Set( 3, input.samplerTables.vertex.gpu.ptr );
 		}
 		packet.used |= ( ( bit( ARRAYSIZE( constantAddresses ) ) - 1 ) << kRootVertexConstants );
@@ -1145,7 +1174,8 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 			packet.Set( kRootHighresConstants, input.highresConstants );
 			packet.Set( kRootHighresFailure, input.highresFailure );
 		}
-		m_LastBindings.packet = packet;
+		if ( !publish )
+			m_LastBindings.packet = packet;
 		m_LastBindings.fence = input.retireFence;
 		m_LastBindings.heapGeneration = ResourceHeapGeneration();
 		m_LastBindings.valid = true;
@@ -1157,14 +1187,16 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 // Purpose: The whole last packet again with only the instance transforms moved: the replay worker sets just that
 //          root SRV when its bound state is the packet's, and everything when a chunk boundary reset that state.
 //-----------------------------------------------------------------------------
-bool CPipelineCacheDX12::RebindInstanceTransforms( CCommandRecorderDX12 *pList, D3D12_GPU_VIRTUAL_ADDRESS transforms, uint64_t nRetireFence )
+bool CPipelineCacheDX12::RebindInstanceTransforms( CCommandRecorderDX12 *pList, D3D12_GPU_VIRTUAL_ADDRESS transforms,
+    uint64_t nRetireFence, bool publish )
 {
 	CCommandRecorderDX12::DrawBindings &last = m_LastBindings.packet;
 	if ( !pList || !m_LastBindings.valid || m_LastBindings.fence != nRetireFence || m_LastBindings.heapGeneration != ResourceHeapGeneration() ||
 		!( last.used & last.srvs & ( uint64_t( 1 ) << kRootInstanceTransforms ) ) )
 		return false;
 	last.values[kRootInstanceTransforms] = transforms;
-	pList->CaptureBindings() = last;
+	if ( !publish )
+		pList->CaptureBindings() = last;
 	return true;
 }
 
@@ -1214,7 +1246,7 @@ void CPipelineCacheDX12::Reclaim( uint64_t nCompletedFence )
 			page.idleSinceFrame = m_nUploadFrame;
 		}
 		const int nMinPages = m_bVramFit ? 2 : kUploadMinPages;
-		if ( bTrimUploads && m_UploadPages.Count() > nMinPages && !page.used &&
+		if ( bTrimUploads && !page.drawPage && m_UploadPages.Count() > nMinPages && !page.used &&
 		     page.fence <= nCompletedFence && page.idleSinceFrame != ~0ull && m_nUploadFrame >= page.idleSinceFrame &&
 		     m_nUploadFrame - page.idleSinceFrame >= kUploadIdleFrames )
 		{

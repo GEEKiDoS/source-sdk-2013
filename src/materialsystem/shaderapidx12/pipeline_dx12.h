@@ -223,8 +223,6 @@ public:
 		uint64_t constantShaderIds[6] = {};
 		uint32_t consumedRegisters[6] = {};
 		// Native space-1 CBVs: slots 0-7 VS b0-b7, 8-15 PS b0-b7; only stages flagged in nativeStage are bound.
-		DrawModelRowsDX12 *rows = nullptr;
-		UINT rowsOffset = 0, rowsMask = 0;
 		const void *nativeData[16] = {};
 		uint32_t nativeSizes[16] = {};
 		// Leading bytes of nativeData a draw actually reads, 0 = all of nativeSizes. A rigid draw reads one bone row of the
@@ -272,10 +270,18 @@ public:
 		bool texturesUnchanged = false;
 	};
 
-	bool PrepareBindings( CCommandRecorderDX12 *pList, const BindingInputDX12 &input );
+	bool PrepareBindings( CCommandRecorderDX12 *pList, const BindingInputDX12 &input, bool publish = false );
+
+	const CCommandRecorderDX12::DrawBindings &PreparedRoots() const { return m_LastBindings.packet; }
+
+	static void BindPreparedInstance( CCommandRecorderDX12 &commands, D3D12_GPU_VIRTUAL_ADDRESS transforms )
+	{
+		commands.SetGraphicsRootShaderResourceView( kRootInstanceTransforms, transforms );
+	}
 	// A caster batch run (CShaderAPIDX12::FlushShadowCasterBatch): the bindings of the previous PrepareBindings with only
 	// the instance-transform root SRV moved. False when there was no previous packet in this fence and heap generation.
-	bool RebindInstanceTransforms( CCommandRecorderDX12 *pList, D3D12_GPU_VIRTUAL_ADDRESS transforms, uint64_t nRetireFence );
+	bool RebindInstanceTransforms( CCommandRecorderDX12 *pList, D3D12_GPU_VIRTUAL_ADDRESS transforms,
+	    uint64_t nRetireFence, bool publish = false );
 	void BeginNativeCapture() { m_bLastSrvTableIsPrevious = false; m_nCaptureRemaining = 0; memset( m_LastNativeSlots, 0, sizeof( m_LastNativeSlots ) ); memset( m_NativeTableCache, 0, sizeof( m_NativeTableCache ) ); }
 
 	// Typed null view matching the space-6 declaration of slot t0..t11: Texture2D<float> even slots below the SSR pair,
@@ -548,7 +554,11 @@ private:
 		D3D12_GPU_VIRTUAL_ADDRESS gpu = 0;
 		size_t capacity = 0, used = 0;
 		uint64_t fence = 0, idleSinceFrame = ~0ull;
+		bool drawPage = false; // Standard-sized direct-read pages form the reusable graphics working set.
 	};
+	size_t StandardUploadPageBytes() const { return ( m_bVramFit ? 2u : 4u ) * 1024u * 1024u; }
+	UploadPage *CreateUploadPage( size_t bytes );
+	void MarkDrawUploadPage( UploadPage &page );
 
 	struct RetiredResource
 	{
@@ -574,7 +584,8 @@ private:
 	// Typed-null space-6 table for draws without screen-space inputs; rebuilt per recording fence / heap generation.
 	bool PrepareScreenSpaceNullTable( uint64_t nRetireFence );
 	bool AllocateUploadLocked( const void *pData, size_t nBytes, size_t nAllocationBytes, size_t nAlignment, uint64_t nRetireFence, D3D12_GPU_VIRTUAL_ADDRESS &nGpuAddress, ID3D12Resource **ppSource, size_t *pSourceOffset, const uint32_t *pSwapOffsets, size_t nSwapCount, size_t nVertexStride, unsigned char **ppMapped = nullptr );
-	bool CaptureConstant( CCommandRecorderDX12 *list, UINT slot, const void *source, size_t bytes, size_t copyBytes, uint64_t fence, const BindingInputDX12 &input );
+	bool CaptureConstant( CCommandRecorderDX12 *list, UINT slot, const void *source,
+		size_t bytes, size_t copyBytes, uint64_t fence );
 	uint64_t m_nCaptureFence = 0;
 	UINT m_nCaptureRemaining = 0;
 	void RetainGeometryLocked( ID3D12Resource *pResource, uint64_t nRetireFence );
@@ -583,6 +594,7 @@ private:
 	CBindingCacheDX12 m_Bindings;
 	CUtlVector<UploadPage> m_UploadPages;
 	int m_nUploadPageHint = 0;
+	int m_nDrawUploadPages = 0, m_nDrawUploadHighWater = 0;
 	uint64_t m_nUploadFrame = 0, m_nLastUploadTrimFrame = ~0ull;
 	// Heap properties for upload pages; chosen per adapter architecture in Initialize.
 	D3D12_HEAP_PROPERTIES m_UploadHeap{};

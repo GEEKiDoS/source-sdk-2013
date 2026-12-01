@@ -8,7 +8,7 @@ class IMaterial;
 class IMesh;
 class ITexture;
 
-#define STUDIO_DRAW_DX12_INTERFACE_VERSION "StudioDrawDX12_002"
+#define STUDIO_DRAW_DX12_INTERFACE_VERSION "StudioDrawDX12_004"
 
 struct CStudioTreeSway
 {

@@ -1,6 +1,7 @@
 // Own the material app system, DX12 device and lifecycle transactions.
 #include "mod_core.h"
 #include "mod_queue.h"
+#include "../shaderapidx12/matsys_backend_dx12.h"
 #include "filesystem.h"
 #include "materialsystem/materialsystem_config.h"
 #include "materialsystem/imaterialsystemhardwareconfig.h"
@@ -50,6 +51,8 @@ CreateInterfaceFn s_BackendFactory;
 CreateInterfaceFn s_ModeFactory;
 HMODULE s_BackendModule;
 IShaderDynamicAPI *s_DynamicAPI;
+shaderapidx12::IMatSysBackendDX12 *s_TextureBackend;
+CInterlockedInt s_FramebufferResized; // Present signals; the producer restores targets at quiescence.
 IMaterialSystemHardwareConfig *s_HardwareCaps;
 IMaterialProxyFactory *s_ProxyFactory;
 CUtlVector<MaterialBufferReleaseFunc_t> s_ReleaseCallbacks;
@@ -297,10 +300,11 @@ bool BindBackend( CreateInterfaceFn factory )
 	g_pShaderAPI = GetInterface<IShaderAPI>( factory, SHADERAPI_INTERFACE_VERSION );
 	g_pShaderShadow = GetInterface<IShaderShadow>( factory, SHADERSHADOW_INTERFACE_VERSION );
 	s_DynamicAPI = GetInterface<IShaderDynamicAPI>( factory, SHADERDYNAMIC_INTERFACE_VERSION );
+	s_TextureBackend = GetInterface<shaderapidx12::IMatSysBackendDX12>( factory, MATSYS_BACKEND_DX12_INTERFACE_VERSION );
 	s_HardwareCaps =
 	    GetInterface<IMaterialSystemHardwareConfig>( factory, MATERIALSYSTEM_HARDWARECONFIG_INTERFACE_VERSION );
 	g_pMaterialSystemHardwareConfig = s_HardwareCaps;
-	return g_pShaderDevice && g_pShaderAPI && g_pShaderShadow && s_DynamicAPI && s_HardwareCaps;
+	return g_pShaderDevice && g_pShaderAPI && g_pShaderShadow && s_DynamicAPI && s_HardwareCaps && s_TextureBackend;
 }
 
 void *InterfaceResult( void *value, int *result )
@@ -471,6 +475,11 @@ IShaderDynamicAPI &DynamicAPI()
 	return *s_DynamicAPI;
 }
 
+shaderapidx12::IMatSysBackendDX12 &TextureBackend()
+{
+	return *s_TextureBackend;
+}
+
 IMaterialSystemHardwareConfig &HardwareCaps()
 {
 	return *s_HardwareCaps;
@@ -480,6 +489,8 @@ void *CreateOwnedInterface( const char *name, int *result )
 {
 	if ( !V_strcmp( name, MATERIAL_SYSTEM_INTERFACE_VERSION ) )
 		return InterfaceResult( static_cast<IMaterialSystem *>( &s_MaterialSystem ), result );
+	if ( !V_strcmp( name, MATERIALSYSTEM_DX12_INTERFACE_VERSION ) )
+		return InterfaceResult( static_cast<IMaterialSystemDX12 *>( &s_MaterialSystem ), result );
 	if ( !V_strcmp( name, MATERIALSYSTEM_CONFIG_VERSION ) )
 		return InterfaceResult( &g_config, result );
 	if ( !V_strcmp( name, SHADER_UTIL_INTERFACE_VERSION ) )
@@ -556,6 +567,7 @@ void CMaterialSystem::Disconnect()
 	g_pShaderShadow = nullptr;
 	g_pShaderUtil = nullptr;
 	s_DynamicAPI = nullptr;
+	s_TextureBackend = nullptr;
 	s_HardwareCaps = nullptr;
 	s_ModeFactory = nullptr;
 	s_BackendFactory = nullptr;
@@ -573,6 +585,25 @@ void CMaterialSystem::Disconnect()
 void *CMaterialSystem::QueryInterface( const char *name )
 {
 	return CreateOwnedInterface( name, nullptr );
+}
+
+IMatRenderContextDX12 *CMaterialSystem::QueryRenderContext( IMatRenderContext *context, const char *version )
+{
+	return context && !V_strcmp( version, MATRENDERCONTEXT_DX12_INTERFACE_VERSION ) ?
+		static_cast<CMatRenderContext *>( context ) : nullptr;
+}
+
+IComputeShader *CMaterialSystem::LoadComputeShader( const char *name, int staticIndex, int dynamicIndex )
+{
+	CMaterialTransaction transaction;
+	return TextureBackend().LoadComputeShader( name, staticIndex, dynamicIndex );
+}
+
+IComputeBuffer *CMaterialSystem::CreateComputeBuffer( uint64 byteSize, uint32 stride, bool allowUAV,
+	const void *initialBytes )
+{
+	CMaterialTransaction transaction;
+	return TextureBackend().CreateComputeBuffer( byteSize, stride, allowUAV, initialBytes );
 }
 
 InitReturnVal_t CMaterialSystem::Init()
@@ -616,6 +647,8 @@ void CMaterialSystem::Shutdown()
 {
 	ShutdownQueue();
 	s_ActualMode = MATERIAL_SINGLE_THREADED;
+	ReleaseContactResources();
+	ShutdownBounceTargets();
 	ModShutdown();
 	if ( s_ContextsReady )
 		ShutdownContexts();
@@ -976,7 +1009,12 @@ void ReplayEndFrame()
 void ReplayPresent()
 {
 	g_pShaderAPI->FlushBufferedPrimitives();
+	int width, height, nextWidth, nextHeight;
+	g_pShaderDevice->GetBackBufferDimensions( width, height );
 	g_pShaderDevice->Present();
+	g_pShaderDevice->GetBackBufferDimensions( nextWidth, nextHeight );
+	if ( width != nextWidth || height != nextHeight )
+		s_FramebufferResized = 1;
 }
 
 void CMaterialSystem::BeginFrame( float frameTime )
@@ -984,6 +1022,14 @@ void CMaterialSystem::BeginFrame( float frameTime )
 	if ( !ThreadInMainThread() || s_InFrame )
 		return;
 	ConsumeDeviceEvents();
+	if ( s_FramebufferResized && !s_Released )
+	{
+		CMaterialTransaction transaction;
+		s_FramebufferResized = 0;
+		RestoreRenderTargets();
+		for ( auto restore : s_RestoreCallbacks )
+			restore( 0 );
+	}
 	if ( s_TexturesReady )
 		UpdateTextureStreaming();
 	const int requested = mat_queue_mode.GetInt();
@@ -1073,6 +1119,8 @@ void ReleaseShaderObjects()
 		return;
 	s_Released = true;
 	g_pShaderAPI->FlushBufferedPrimitives();
+	ReleaseContactResources();
+	ReleaseBounceShaders();
 	if ( s_ContextsReady )
 		ReleaseContextResources();
 	if ( s_TexturesReady )
@@ -1098,6 +1146,7 @@ void RestoreShaderObjects( CreateInterfaceFn factory, int changeFlags )
 	g_pShaderAPI->SetAnisotropicLevel( g_config.m_nForceAnisotropicLevel );
 	if ( s_TexturesReady )
 	{
+		s_FramebufferResized = 0;
 		RestoreRenderTargets();
 		RestoreStandardTextures();
 		g_pColorCorrectionSystem->RestoreTextures();
@@ -1105,6 +1154,8 @@ void RestoreShaderObjects( CreateInterfaceFn factory, int changeFlags )
 	RestoreLightmapPages();
 	if ( s_ContextsReady )
 		RestoreContextResources();
+	RestoreContactShaders();
+	RestoreBounceShaders();
 	for ( auto restore : s_RestoreCallbacks )
 		restore( changeFlags );
 	if ( s_TexturesReady )

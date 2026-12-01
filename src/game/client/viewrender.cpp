@@ -17,6 +17,7 @@
 #include "motionvectors_dx12.h"
 #include "upscaler_dx12.h"
 #include "postprocess_dx12.h"
+#include "../../materialsystem/mod_impl/imatgpu_dx12.h"
 #include "gtao_dx12.h"
 #include "pbr_debug_dx12.h"
 #include "screenspace_dx12.h"
@@ -101,7 +102,6 @@
 #include "c_basecombatweapon.h"
 #endif // L4D2
 #include "tier0/memdbgon.h"
-
 
 static void testfreezeframe_f( void )
 {
@@ -1520,8 +1520,11 @@ void CViewRender::DrawViewModelDepthPrepass()
 	// Depth of field filters the scene before the viewmodels are drawn, so it needs the scene behind them.
 	if ( Terror_IsDepthOfFieldEnabled( view->GetViewSetup() ) )
 		return;
-	CUtlVector< ClientViewModelRenderable_t > opaqueViewModelList( 32 );
-	CUtlVector< ClientViewModelRenderable_t > translucentViewModelList( 32 );
+	// The client view thread keeps depth-pass scratch separate from the colour pass.
+	static thread_local CUtlVector<ClientViewModelRenderable_t> opaqueViewModelList( 32 );
+	static thread_local CUtlVector<ClientViewModelRenderable_t> translucentViewModelList( 32 );
+	opaqueViewModelList.RemoveAll();
+	translucentViewModelList.RemoveAll();
 #else
 	CUtlVector< IClientRenderable * > opaqueViewModelList( 32 );
 	CUtlVector< IClientRenderable * > translucentViewModelList( 32 );
@@ -1629,8 +1632,11 @@ void CViewRender::DrawViewModels( const CViewSetup &viewRender, bool drawViewmod
 	{
 
 #if defined( L4D2 )
-		CUtlVector< ClientViewModelRenderable_t > opaqueViewModelList( 32 );
-		CUtlVector< ClientViewModelRenderable_t > translucentViewModelList( 32 );
+		// The client view thread reuses the lists across sequential views.
+		static thread_local CUtlVector<ClientViewModelRenderable_t> opaqueViewModelList( 32 );
+		static thread_local CUtlVector<ClientViewModelRenderable_t> translucentViewModelList( 32 );
+		opaqueViewModelList.RemoveAll();
+		translucentViewModelList.RemoveAll();
 #else
 		CUtlVector< IClientRenderable * > opaqueViewModelList( 32 );
 		CUtlVector< IClientRenderable * > translucentViewModelList( 32 );
@@ -1726,19 +1732,21 @@ void CViewRender::DrawViewModels( const CViewSetup &viewRender, bool drawViewmod
 
 			// Contacts need the viewmodel projection and compressed depth, not the world bracket's depth.
 			// Refraction captures the scene first; the optional replay uses the exact colour-pass list.
-			IShaderAPIDX12ScreenSpace *pViewModelContacts = nullptr;
-			IShaderAPIDX12ScreenSpace *pViewModelBounce = nullptr;
+			IMatRenderContextDX12 *pNativeScene = nullptr;
+			bool bViewModelContacts = false, bViewModelBounce = false;
 			if ( bShouldDrawPlayerViewModel && hasOpaqueReceiver && bUseDepthHack && !bShouldDrawToolViewModels &&
 				CurrentViewID() == VIEW_MAIN && viewRender.m_eStereoEye == STEREO_EYE_MONO && !viewRender.m_bOrtho &&
 				!building_cubemaps.GetBool() && !g_pIntroData && pRenderContext->GetRenderTarget() == nullptr )
 			{
-				pViewModelContacts = ScreenSpaceDX12_ViewModelContacts();
-				pViewModelBounce = ScreenSpaceDX12_ViewModelBounce();
-				if ( pViewModelContacts )
+				bViewModelContacts = ScreenSpaceDX12_ViewModelContacts();
+				bViewModelBounce = ScreenSpaceDX12_ViewModelBounce();
+				if ( bViewModelContacts || bViewModelBounce )
+					pNativeScene = ScreenSpaceDX12_NativeContext( pRenderContext );
+				if ( pNativeScene && bViewModelContacts )
 				{
 					PIXEVENT( pRenderContext, "Viewmodel contact depth" );
 					const bool reuseMainDepth = m_bViewModelDepthInScene;
-					pViewModelContacts->BeginViewModelContacts( reuseMainDepth );
+					pNativeScene->BeginSceneContacts( true, reuseMainDepth );
 					if ( !reuseMainDepth )
 					{
 						DrawRenderablesInList( opaqueViewModelList );
@@ -1746,11 +1754,11 @@ void CViewRender::DrawViewModels( const CViewSetup &viewRender, bool drawViewmod
 						render->SetColorModulation( one );
 						render->SetBlend( 1.0f );
 					}
-					pViewModelContacts->EndContactDepth();
+					pNativeScene->EndSceneContacts();
 				}
 			}
 
-			const bool captureViewModel = pViewModelBounce || UpscalerDX12_RayReconstructionView();
+			const bool captureViewModel = ( pNativeScene && bViewModelBounce ) || UpscalerDX12_RayReconstructionView();
 			if ( captureViewModel )
 				pRenderContext->SetIntRenderingParameter( INT_RENDERPARM_DX12_PBR_GBUFFER_PASS, DX12_GBUFFER_PASS_VIEWMODEL );
 			{
@@ -1761,7 +1769,8 @@ void CViewRender::DrawViewModels( const CViewSetup &viewRender, bool drawViewmod
 			{
 				PIXEVENT( pRenderContext, "Viewmodel material guides" );
 				pRenderContext->SetIntRenderingParameter( INT_RENDERPARM_DX12_PBR_GBUFFER_PASS, DX12_GBUFFER_PASS_END );
-				if ( pViewModelBounce ) pViewModelBounce->DrawViewModelBounce();
+				if ( pNativeScene && bViewModelBounce )
+					pNativeScene->DrawSceneBounce( true );
 			}
 			if ( MotionVectorsDX12_Enabled() && viewRender.m_eStereoEye == STEREO_EYE_MONO && !building_cubemaps.GetBool() )
 			{
@@ -1772,8 +1781,8 @@ void CViewRender::DrawViewModels( const CViewSetup &viewRender, bool drawViewmod
 				PIXEVENT( pRenderContext, "Viewmodel transparency" );
 				DrawRenderablesInList( translucentViewModelList, STUDIO_TRANSPARENCY );
 			}
-			if ( pViewModelContacts )
-				pViewModelContacts->EndViewModelContacts();
+			if ( pNativeScene && bViewModelContacts )
+				pNativeScene->EndSceneViewModelContacts();
 		}
 	}
 
@@ -3027,6 +3036,10 @@ void CViewRender::RenderView( const CViewSetup &viewRender, int nClearFlags, int
 		render->SceneBegin();
 
 		pRenderContext.GetFrom( materials );
+		static auto *const nativeSystem = static_cast<IMaterialSystemDX12 *>(
+			materials->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) );
+		if ( nativeSystem )
+			nativeSystem->QueryRenderContext( pRenderContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION )->BeginSceneView();
 		// The native integer-HDR capture sets an exposure bracket before each view and divides by it
 		// when merging the readbacks. Don't replace it with the player camera's exposure.
 		const bool bDX12HDRCubemap = building_cubemaps.GetBool() && ScreenSpaceDX12_Available() &&
@@ -3186,6 +3199,7 @@ void CViewRender::RenderView( const CViewSetup &viewRender, int nClearFlags, int
 		if ( bMainTemporalViewEligible )
 		{
 			pRenderContext.GetFrom( materials );
+			PostProcessDX12_SetUpscalerOutput( pRenderContext );
 			bTemporalUpscaled = UpscalerDX12_Dispatch( pRenderContext, viewRender, !MotionVectorsDX12_FrameValid( NULL ) );
 			pRenderContext.SafeRelease();
 		}
@@ -3346,6 +3360,8 @@ void CViewRender::RenderView( const CViewSetup &viewRender, int nClearFlags, int
 		}
 
 		pRenderContext = materials->GetRenderContext();
+		if ( nativeSystem )
+			nativeSystem->QueryRenderContext( pRenderContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION )->EndSceneView();
 		pRenderContext->SetRenderTarget( saveRenderTarget );
 		pRenderContext.SafeRelease();
 
@@ -6626,11 +6642,22 @@ void ShadowMapDepthFootprint_t::AddQuad( const Vector v[4] )
 // A pending or incomplete capture leaves the engine draw intact in subsequent charts.
 static ConVar r_shadowmap_caster_reuse( "r_shadowmap_caster_reuse", "1", FCVAR_NONE,
 	"Reuse completed moving-caster draws in later shadow charts of the same frame and depth-view kind" );
-struct ShadowCasterReuse_t
+struct ShadowCasterReuse_t : CUtlHashtable<uint64>
 {
+	void BeginFrame( int nextFrame )
+	{
+		if ( frame != nextFrame )
+		{
+			frame = nextFrame;
+			RemoveAll();
+			// The first insertion into an empty table would otherwise shrink it.
+			m_nMinSize = MAX( m_nMinSize, m_table.Count() );
+		}
+	}
+
 	int frame = -1;
-	CUtlHashtable<uint64> captured;
 };
+// Owned by the client view producer.
 static ShadowCasterReuse_t s_ShadowCasterReuse;
 static uint64 ShadowCasterReuseKey( IClientRenderable *renderable )
 {
@@ -6681,6 +6708,56 @@ static void ClassifyShadowDrawBatch( ShadowDrawBatch_t &batch )
 	}
 }
 
+class CShadowDrawWork
+{
+public:
+	CShadowDrawWork( ShadowDrawBatch_t *batches, int count ) : m_Batches( batches ), m_Count( count ) {}
+
+	void Run()
+	{
+		for ( int i = m_Next++; i < m_Count; i = m_Next++ )
+			ClassifyShadowDrawBatch( m_Batches[i] );
+	}
+
+private:
+	ShadowDrawBatch_t *m_Batches;
+	int m_Count;
+	CInterlockedInt m_Next{ 0 };
+};
+
+class CShadowDrawJob final : public CJob
+{
+public:
+	CShadowDrawJob()
+	{
+		SetFlags( JF_QUEUE );
+		SetDescription( "ShadowDraw.Classify" );
+	}
+
+	bool Queue( CShadowDrawWork &work )
+	{
+		// Abort can leave a finished job in the engine queue. Only the sole owner can reset it.
+		const bool ownsJob = AddRef() == 2;
+		Release();
+		if ( !ownsJob )
+			return false;
+		SlamStatus( JOB_STATUS_UNSERVICED );
+		AccessEvent()->Reset();
+		m_Work = &work;
+		g_pThreadPool->AddJob( this );
+		return true;
+	}
+
+private:
+	JobStatus_t DoExecute() override
+	{
+		m_Work->Run();
+		return JOB_OK;
+	}
+
+	CShadowDrawWork *m_Work = nullptr;
+};
+
 static bool BeginShadowOverlayCaster( ShadowMapDepthFootprint_t &footprint, const ShadowMapSceneCaster_t &caster,
 	const ShadowMapDepthFootprint_t &projected )
 {
@@ -6710,7 +6787,12 @@ static void AddChangedShadowBounds( ShadowMapDepthFootprint_t &footprint, const 
 class CFeatureShadowDepthView : public CRendering3dView
 {
 public:
-	CFeatureShadowDepthView( CViewRender *mainView ) : CRendering3dView( mainView ), m_pScene( NULL ), m_pReceiverVis( NULL ) {}
+	explicit CFeatureShadowDepthView( CViewRender *mainView )
+		: CRendering3dView( mainView ), m_pScene( nullptr ), m_pReceiverVis( nullptr )
+	{
+		for ( auto &job : m_ClassifyJobs )
+			job = new CShadowDrawJob;
+	}
 	~CFeatureShadowDepthView() { ClearWorldScratch(); }
 	void ClearWorldScratch()
 	{
@@ -6829,12 +6911,28 @@ public:
 				job.scene=&s; job.volume=&volume; job.output=m_Candidates.Base();
 				job.first=b*batchSize; job.end=MIN(job.first+batchSize,candidateCount);
 			}
-			if ( batches >= 4 && r_threaded_renderables.GetBool() )
-				ParallelProcess("ShadowDraw.Classify",m_Batches.Base(),batches,&ClassifyShadowDrawBatch,NULL,NULL,3);
+			const int jobs = batches >= 4 && r_threaded_renderables.GetBool() && g_pThreadPool ?
+				MIN( static_cast<int>( ARRAYSIZE( m_ClassifyJobs ) ), g_pThreadPool->NumThreads() ) : 0;
+			if ( jobs > 1 )
+			{
+				CShadowDrawWork work( m_Batches.Base(), batches );
+				bool queued[ARRAYSIZE( m_ClassifyJobs )];
+				for ( int i = 0; i < jobs; ++i )
+					queued[i] = m_ClassifyJobs[i]->Queue( work );
+				work.Run();
+				for ( int i = 0; i < jobs; ++i )
+					if ( queued[i] )
+						m_ClassifyJobs[i]->Abort();
+			}
 			else
-				for ( int b=0;b<batches;++b ) ClassifyShadowDrawBatch(m_Batches[b]);
+			{
+				for ( auto &batch : m_Batches )
+					ClassifyShadowDrawBatch( batch );
+			}
 			// Workers have joined. Keep original index order, batching, and all
 			// entity/rope/particle/material callbacks on the rendering caller.
+			ShadowCasterReuse_t &reuse = s_ShadowCasterReuse;
+			reuse.BeginFrame( gpGlobals->framecount );
 			for ( int i = 0; i < candidateCount; ++i )
 			{
 				int casterIndex = m_Candidates[i].index;
@@ -6860,10 +6958,8 @@ public:
 					if ( s.skyClip ) s.lighting->SetShadowCasterSkyClipExempt( modelCaster && caster.skyRegion >= 0 && caster.skyRegion == s.skyRegion );
 					const uint64 key = modelCaster && s.instanceCasters && r_shadowmap_caster_reuse.GetBool() ?
 						ShadowCasterReuseKey( caster.renderable ) : 0;
-					ShadowCasterReuse_t &reuse = s_ShadowCasterReuse;
-					if ( reuse.frame != gpGlobals->framecount ) { reuse.frame = gpGlobals->framecount; reuse.captured.RemoveAll(); }
 					const int state = key ? s.lighting->ShadowCasterReplayState( key, gpGlobals->framecount ) : 2;
-					const bool captured = key && reuse.captured.Find( key ) != reuse.captured.InvalidHandle();
+					const bool captured = key && reuse.HasElement( key );
 					if ( captured && state == 1 )
 						s.lighting->ReplayShadowCaster( key );
 					else
@@ -6871,7 +6967,11 @@ public:
 						const bool capture = key && !captured && state != 2;
 						if ( capture ) s.lighting->BeginShadowCasterCapture( key, gpGlobals->framecount );
 						DrawOpaqueRenderable( caster.renderable, modelinfo->IsTranslucentTwoPass(caster.renderable->GetModel()), DEPTH_MODE_SHADOW );
-						if ( capture ) { s.lighting->EndShadowCasterCapture(); reuse.captured.Insert( key ); }
+						if ( capture )
+						{
+							s.lighting->EndShadowCasterCapture();
+							reuse.Insert( key );
+						}
 					}
 					// SetupBones/custom draw callbacks can refresh bounds during drawing.
 					if ( sampleBounds ) AddChangedShadowBounds(*s.overlayFootprint,caster);
@@ -6917,6 +7017,7 @@ public:
 		}
 	}
 private:
+	CRefPtr<CShadowDrawJob> m_ClassifyJobs[3]; // Published and joined by the client view producer.
 	CUtlVector<ShadowDrawBatch_t> m_Batches;
 	CUtlVector<ShadowDrawCandidate_t> m_Candidates;
 	struct WorldScratch_t { IWorldRenderList *list; ClientWorldListInfo_t *info; };
@@ -7453,27 +7554,32 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 	}
 
 	IShaderAPIDX12ScreenSpace *pScreenSpace = nullptr;
+	CMatRenderContextPtr pEffectContext;
+	IMatRenderContextDX12 *pNativeScene = nullptr;
 	bool bContacts = false, bSSR = false;
+	const bool bBounce = ScreenSpaceDX12_ViewModelBounce();
 	if ( bDrawEntities && bMainSceneView )
 	{
-		CMatRenderContextPtr pEffectContext( materials );
+		pEffectContext.GetFrom( materials );
 		// Native color is represented by NULL; BeginView replay verifies the actual scene color/depth pair.
 		if ( pEffectContext->GetRenderTarget() == nullptr )
 		{
 			Vector forward;
 			AngleVectors( angles, &forward );
 			pScreenSpace = ScreenSpaceDX12_BeginView( pEffectContext, origin, forward, bContacts, bSSR );
+			if ( pScreenSpace )
+				pNativeScene = ScreenSpaceDX12_NativeContext( pEffectContext );
 		}
 	}
-	if ( pScreenSpace && bContacts )
+	if ( pNativeScene && bContacts )
 	{
-		pScreenSpace->BeginContactDepth( m_pMainView->ViewModelDepthInScene() );
+		pNativeScene->BeginSceneContacts( false, m_pMainView->ViewModelDepthInScene() );
 		if ( !pPrepassScope )
 		{
 			DrawWorld( waterZAdjust );
 			DrawOpaqueRenderables( DEPTH_MODE_NORMAL, true );
 		}
-		pScreenSpace->EndContactDepth();
+		pNativeScene->EndSceneContacts();
 	}
 
 	// PBR shaders write their G-buffer (world normal, F0/roughness) beside the scene color in the opaque scene pass of the main view only.
@@ -7481,7 +7587,8 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 	if ( bGBuffer )
 	{
 		CMatRenderContextPtr pGBufferContext( materials );
-		pGBufferContext->SetIntRenderingParameter( INT_RENDERPARM_DX12_PBR_GBUFFER_PASS, ScreenSpaceDX12_ViewModelBounce() ? DX12_GBUFFER_PASS_BOUNCE : DX12_GBUFFER_PASS_BEGIN );
+		pGBufferContext->SetIntRenderingParameter( INT_RENDERPARM_DX12_PBR_GBUFFER_PASS,
+			bBounce ? DX12_GBUFFER_PASS_BOUNCE : DX12_GBUFFER_PASS_BEGIN );
 	}
 	if ( viewID == VIEW_MAIN )
 	{
@@ -7551,10 +7658,10 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 		}
 		if ( pScreenSpace )
 		{
-			if ( ScreenSpaceDX12_ViewModelBounce() )
-				pScreenSpace->DrawBounce();
-			if ( bSSR )
-				pScreenSpace->DispatchSSR();
+			if ( pNativeScene && bBounce )
+				pNativeScene->DrawSceneBounce( false );
+			if ( pNativeScene && bSSR )
+				pNativeScene->DispatchSceneSSR();
 			pScreenSpace->EndView();
 		}
 		else if ( pPrepassScope )

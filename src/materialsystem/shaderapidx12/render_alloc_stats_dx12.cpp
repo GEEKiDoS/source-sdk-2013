@@ -35,7 +35,7 @@ struct RecordedFrame_t : FrameAllocations_t
 CInterlockedInt s_nEnabled;
 CInterlockedInt s_nReportFrames;
 CInterlockedInt s_nRejected;
-bool s_bInstalled;
+CInterlockedInt s_bInstalled;
 HMODULE s_hBackend;
 void ***s_ppAllocatorVtable;
 void **s_pOriginalVtable;
@@ -47,7 +47,9 @@ unsigned s_nFrameCount;
 FrameAllocations_t s_Current;
 bool s_bFrameOpen;
 thread_local bool s_bCounting;
-
+thread_local bool s_bOwnerCounting;
+thread_local bool s_bWorkerCounting;
+thread_local unsigned s_nWorkerCalls;
 void SetCountRequested( IConVar *pVar, const char *, float )
 {
 	s_nEnabled = ConVarRef( pVar ).GetBool() ? 1 : 0;
@@ -60,7 +62,9 @@ void CountRequest( const void *pCaller )
 {
 	// Keep realloc(nullptr) or allocator-internal callbacks from counting their nested calls twice.
 	s_bCounting = false;
-	if ( s_Current.m_nCalls++ % kSampleStride == 0 && s_Current.m_nSamples < kSamplesPerFrame )
+	if ( s_bWorkerCounting )
+		++s_nWorkerCalls;
+	if ( s_bOwnerCounting && s_Current.m_nCalls++ % kSampleStride == 0 && s_Current.m_nSamples < kSamplesPerFrame )
 		s_Current.m_Sites[s_Current.m_nSamples++] = pCaller;
 }
 
@@ -130,8 +134,7 @@ void RestoreAllocator()
 {
 	if ( !s_bInstalled )
 		return;
-	s_bCounting = false;
-	s_bFrameOpen = false;
+	s_bCounting = s_bOwnerCounting = s_bFrameOpen = false;
 	ThreadInterlockedCompareExchangePointer( reinterpret_cast<void *volatile *>( s_ppAllocatorVtable ),
 		s_pOriginalVtable, s_Vtable + 1 );
 	s_bInstalled = false;
@@ -214,6 +217,23 @@ CON_COMMAND( mat_dx12_alloc_stats, "Report recent DX12 recording-owner allocatio
 }
 }
 
+WorkerAllocScopeDX12 BeginWorkerAllocScope()
+{
+	const WorkerAllocScopeDX12 scope{ s_nWorkerCalls, s_bInstalled != 0 && s_nEnabled != 0, s_bCounting,
+		s_bWorkerCounting };
+	if ( scope.active )
+		s_bCounting = s_bWorkerCounting = true;
+	return scope;
+}
+
+bool EndWorkerAllocScope( WorkerAllocScopeDX12 scope, unsigned &requests )
+{
+	s_bCounting = scope.previous;
+	s_bWorkerCounting = scope.previousWorker;
+	requests = s_nWorkerCalls - scope.start;
+	return scope.active && s_bInstalled && s_nEnabled;
+}
+
 void BeginRenderAllocFrame()
 {
 	if ( !s_nEnabled )
@@ -239,14 +259,14 @@ void BeginRenderAllocFrame()
 		s_nHead = s_nFrameCount = 0;
 	}
 	s_Current.m_nCalls = s_Current.m_nSamples = 0;
-	s_bFrameOpen = s_bCounting = true;
+	s_bOwnerCounting = s_bFrameOpen = s_bCounting = true;
 }
 
 void FinishRenderAllocFrame()
 {
 	if ( !s_bFrameOpen )
 		return;
-	s_bFrameOpen = s_bCounting = false;
+	s_bOwnerCounting = s_bFrameOpen = s_bCounting = false;
 	RecordedFrame_t &frame = s_History[s_nHead];
 	frame.m_nCalls = s_Current.m_nCalls;
 	frame.m_nSamples = s_Current.m_nSamples;
@@ -266,7 +286,8 @@ void FinishRenderAllocFrame()
 
 void SetRenderAllocOwner( bool active )
 {
-	s_bCounting = active && s_bFrameOpen;
+	s_bOwnerCounting = active && s_bFrameOpen;
+	s_bCounting = s_bOwnerCounting || s_bWorkerCounting;
 }
 
 void PrintRenderAllocStats( unsigned nFrames )
