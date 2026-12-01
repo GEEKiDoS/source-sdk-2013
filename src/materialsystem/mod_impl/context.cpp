@@ -116,8 +116,34 @@ private:
 
 struct ContextQuery
 {
-	ShaderAPIOcclusionQuery_t m_Handle;
-	bool m_HasResult = false;
+	static constexpr unsigned kSlots = 4;
+
+	~ContextQuery()
+	{
+		for ( auto handle : m_Handles )
+		{
+			if ( handle )
+				g_pShaderAPI->DestroyOcclusionQueryObject( handle );
+		}
+	}
+
+	bool Poll( unsigned slot, bool flush = false )
+	{
+		const unsigned bit = 1u << slot;
+		if ( !( m_Pending & bit ) )
+			return true;
+		const int result = g_pShaderAPI->OcclusionQuery_GetNumPixelsRendered( m_Handles[slot], flush );
+		if ( result == OCCLUSION_QUERY_RESULT_PENDING )
+			return false;
+		m_Pending &= ~bit;
+		if ( result >= 0 )
+			m_LastResult = result;
+		return true;
+	}
+
+	ShaderAPIOcclusionQuery_t m_Handles[kSlots]{};
+	unsigned m_Next = 0, m_Pending = 0; // Recording owner only.
+	CInterlockedInt m_LastResult{ OCCLUSION_QUERY_RESULT_PENDING }; // Published to the queued producer.
 };
 
 ConVar mat_hdr_manual_tonemap_rate( "mat_hdr_manual_tonemap_rate", "1.0" );
@@ -1405,18 +1431,22 @@ void CMatRenderContext::PopSelectionName()
 
 OcclusionQueryObjectHandle_t CMatRenderContext::CreateOcclusionQueryObject()
 {
-	const auto query = g_pShaderAPI->CreateOcclusionQueryObject();
-	return query ? reinterpret_cast<OcclusionQueryObjectHandle_t>( new ContextQuery{ query } )
-	             : INVALID_OCCLUSION_QUERY_OBJECT_HANDLE;
+	auto *query = new ContextQuery;
+	for ( auto &handle : query->m_Handles )
+	{
+		handle = g_pShaderAPI->CreateOcclusionQueryObject();
+		if ( !handle )
+		{
+			delete query;
+			return INVALID_OCCLUSION_QUERY_OBJECT_HANDLE;
+		}
+	}
+	return reinterpret_cast<OcclusionQueryObjectHandle_t>( query );
 }
 
 void CMatRenderContext::DestroyOcclusionQueryObject( OcclusionQueryObjectHandle_t handle )
 {
-	if ( auto *query = reinterpret_cast<ContextQuery *>( handle ) )
-	{
-		g_pShaderAPI->DestroyOcclusionQueryObject( query->m_Handle );
-		delete query;
-	}
+	delete reinterpret_cast<ContextQuery *>( handle );
 }
 
 void CMatRenderContext::BeginOcclusionQueryDrawing( OcclusionQueryObjectHandle_t handle )
@@ -1424,8 +1454,12 @@ void CMatRenderContext::BeginOcclusionQueryDrawing( OcclusionQueryObjectHandle_t
 	if ( auto *query = reinterpret_cast<ContextQuery *>( handle ) )
 	{
 		Flush();
-		query->m_HasResult = false;
-		g_pShaderAPI->BeginOcclusionQueryDrawing( query->m_Handle );
+		const unsigned slot = query->m_Next;
+		// Preserve outstanding results if the GPU is far enough behind that the ring wraps.
+		if ( !query->Poll( slot ) )
+			query->Poll( slot, true );
+		query->m_Pending &= ~( 1u << slot );
+		g_pShaderAPI->BeginOcclusionQueryDrawing( query->m_Handles[slot] );
 	}
 }
 
@@ -1434,24 +1468,36 @@ void CMatRenderContext::EndOcclusionQueryDrawing( OcclusionQueryObjectHandle_t h
 	if ( auto *query = reinterpret_cast<ContextQuery *>( handle ) )
 	{
 		Flush();
-		g_pShaderAPI->EndOcclusionQueryDrawing( query->m_Handle );
-		query->m_HasResult = true;
+		const unsigned slot = query->m_Next;
+		g_pShaderAPI->EndOcclusionQueryDrawing( query->m_Handles[slot] );
+		query->m_Pending |= 1u << slot;
+		query->m_Next = ( slot + 1 ) % ContextQuery::kSlots;
 	}
 }
 
 int CMatRenderContext::OcclusionQuery_GetNumPixelsRendered( OcclusionQueryObjectHandle_t handle )
 {
-	const auto *query = reinterpret_cast<const ContextQuery *>( handle );
+	auto *query = reinterpret_cast<ContextQuery *>( handle );
 	if ( !query )
 		return OCCLUSION_QUERY_RESULT_ERROR;
-	return query->m_HasResult ? g_pShaderAPI->OcclusionQuery_GetNumPixelsRendered( query->m_Handle )
-	                         : OCCLUSION_QUERY_RESULT_PENDING;
+	for ( unsigned i = 0; query->m_Pending && i < ContextQuery::kSlots; ++i )
+		query->Poll( ( query->m_Next + i ) % ContextQuery::kSlots );
+	return query->m_LastResult;
+}
+
+int ContextAccess::CachedOcclusionQueryResult( OcclusionQueryObjectHandle_t handle )
+{
+	const auto *query = reinterpret_cast<const ContextQuery *>( handle );
+	return query ? static_cast<int>( query->m_LastResult ) : OCCLUSION_QUERY_RESULT_ERROR;
 }
 
 void CMatRenderContext::ResetOcclusionQueryObject( OcclusionQueryObjectHandle_t handle )
 {
 	if ( auto *query = reinterpret_cast<ContextQuery *>( handle ) )
-		query->m_HasResult = false;
+	{
+		query->m_Pending = 0;
+		query->m_LastResult = OCCLUSION_QUERY_RESULT_PENDING;
+	}
 }
 
 void CMatRenderContext::PushDeformation( const DeformationBase_t *deformation )

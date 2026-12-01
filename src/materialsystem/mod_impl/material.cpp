@@ -6,6 +6,7 @@
 #include "materialsystem/imaterialsystemhardwareconfig.h"
 #include "texture_group_names.h"
 #include "mod_core.h"
+#include "mod_queue.h"
 #include "shaderapi/ishaderapi.h"
 #include "shaderlib/BaseShader.h"
 #include "tier1/KeyValues.h"
@@ -1569,6 +1570,9 @@ IMaterial *CMaterialSystem::CreateMaterial( const char *name, KeyValues *keys )
 	if ( !material )
 		material = s_Materials.m_Error;
 	material->IncrementReferenceCount();
+	// A queued caller may capture the material in an opaque draw before any producer Bind.
+	if ( !IsRenderOwner() )
+		CMaterialRegistry::Precache( *material );
 	return material;
 }
 
@@ -1583,9 +1587,13 @@ IMaterial *CMaterialSystem::FindProceduralMaterial( const char *name, const char
 	if ( CMaterial *material = s_Materials.Find( normalized, true ) )
 	{
 		DeleteKeys( keys );
+		if ( !IsRenderOwner() )
+			CMaterialRegistry::Precache( *material );
 		return material;
 	}
 	CMaterial *material = s_Materials.Add( normalized, group, true, keys, MATERIAL_FINDCONTEXT_NONE );
+	if ( material && !IsRenderOwner() )
+		CMaterialRegistry::Precache( *material );
 	return material ? material : &ErrorMaterial();
 }
 
@@ -1612,7 +1620,11 @@ IMaterial *CMaterialSystem::FindMaterialEx( const char *name, const char *group,
 		return &ErrorMaterial();
 	auto &state = CMaterialRegistry::Get( *material );
 	if ( CMaterialRegistry::EnsureVars( *material ) )
+	{
+		if ( !IsRenderOwner() )
+			CMaterialRegistry::Precache( *material );
 		return material;
+	}
 	if ( complain && state.loadFailure )
 		WarnMaterialOnce( normalized, state.loadFailure, prefix ? prefix : "" );
 	return &ErrorMaterial();

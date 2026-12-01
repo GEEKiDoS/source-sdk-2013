@@ -153,9 +153,11 @@ each run's `profile.json`. Both image manifests and all six timing manifests agr
 
 With `sv_cheats 1` on a local replay, set `mat_dx12_alloc_count 1` to count SDK tier0 `Alloc`/`Realloc`
 requests from shader API `BeginFrame` to device `Present` on the DX12 recording owner. That is the
-material-queue worker when queued, or the main thread in immediate mode. A nested allocator call is not a
-second request. The counter excludes allocations that bypass tier0 (including direct CRT/Win32 heap
-calls) and work on other threads. It counts frame-wide requests, not just requests made during draws.
+material-queue worker when queued, or the main thread in immediate mode. If recording ownership is
+transferred mid-frame, the same tally continues on the new owner and the report names the Present
+owner. A nested allocator call is not a second request. The counter excludes allocations that bypass
+tier0 (including direct CRT/Win32 heap calls) and work on non-owner threads. It counts frame-wide
+requests, not just requests made during draws.
 
 The native allocator keeps its state and all other vtable entries. Only the opt-in counter interposes
 the four allocation entries of the recognized SDK 2013 MP x64 ABI. Changes apply at the next recording
@@ -167,8 +169,9 @@ does not invalidate an in-flight wrapper call.
 (up to 1024). It reports on the recording owner at the next Present and lists the top five modules by
 sampled immediate return address (every 64 requests, up to 32 samples per frame). A module is not a full
 allocation stack. With `-dx12stats`, each periodic report also includes a `render alloc/frame` line.
-`profile_demo.py --alloc-count` aggregates the interior reports and uses their recording thread ID
-instead of the queue-toggle estimate for CPU timing.
+`profile_demo.py --alloc-count` aggregates the interior reports and uses their Present owner thread ID
+instead of the queue-toggle estimate for CPU timing. Use `--queue-mode 2` to force threaded queuing;
+the default is `-1`.
 
 ```bash
 export L4D2_JOB_ROOT=C:/l4d2_scratch/Rewrite/AllocCounter
