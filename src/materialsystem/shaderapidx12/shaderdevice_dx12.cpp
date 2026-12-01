@@ -654,7 +654,6 @@ bool CShaderDeviceDX12::BeginRecording()
 			if ( resource )
 				resource->Release();
 		frame.retained.RemoveAll();
-		frame.modelRows.clear();
 		frame.fence = 0;
 		for ( WorkerSegment *segment : frame.workerOrder )
 			segment->pipelines.reset();
@@ -1823,16 +1822,10 @@ void CCommandRecorderDX12::Replay( ID3D12GraphicsCommandList *list, ID3D12Device
 			break;
 		case Op::UploadConstant:
 		{
-			DrawModelRowsDX12 *rows; UINT rowOffset, mask, slot, bytes, reserve;
-			get( rows ); get( rowOffset ); get( mask ); get( slot ); get( bytes ); get( reserve );
+			UINT slot, bytes, reserve;
+			get( slot ); get( bytes ); get( reserve );
 			const UINT padded = ( reserve + 255 ) & ~255u;
 			memcpy( constants.mapped, p, bytes );
-			if ( rows )
-			{
-				float resolved[7][4]; rows->Read( resolved[0] );
-				for ( UINT i=0; i<7; ++i ) if ( mask & (1u << i) )
-					memcpy( constants.mapped + rowOffset + i*16, resolved[i], 16 );
-			}
 			if ( bytes == reserve && padded != bytes ) memset( constants.mapped + bytes, 0, padded - bytes );
 			constants.addresses[slot] = constants.cursor;
 			constants.sizes[slot] = padded;
@@ -2525,7 +2518,6 @@ void CShaderDeviceDX12::ShutdownDevice()
 				resource->Release();
 		frame.retained.RemoveAll();
 		frame.allocator.Reset();
-		frame.modelRows.clear();
 		frame.fence = 0;
 	}
 	ReportDebugMessages();

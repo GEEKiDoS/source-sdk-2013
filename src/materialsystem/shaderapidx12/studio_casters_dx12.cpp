@@ -395,9 +395,6 @@ void CShaderAPIDX12::FlushShadowCasterBatch( bool close )
 		swap( a.version, b.version );
 		swap( a.byteSize, b.byteSize );
 		swap( a.mirrorVersions, b.mirrorVersions );
-		swap( a.rows, b.rows );
-		swap( a.rowsOffset, b.rowsOffset );
-		swap( a.rowsMask, b.rowsMask );
 		swap( a.written, b.written );
 	};
 	batch.active = false;

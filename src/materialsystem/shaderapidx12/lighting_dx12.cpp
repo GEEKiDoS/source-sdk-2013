@@ -6,7 +6,6 @@
 #include "hardwareconfig_dx12.h"
 #include "shader_vcs_dx12.h"
 #include "staticprop_visibility_dx12.h"
-#include "model_light_work_dx12.h"
 #include "model_light_cell_dx12.h"
 #include "hlight_engine_bridge.h"
 #include "shadowmap_bsp.h"
@@ -33,7 +32,8 @@
 #include <unordered_map>
 #include <vector>
 
-static ConVar r_dx12_model_light_workers( "r_dx12_model_light_workers", "1", FCVAR_NONE, "Prepare model light visibility on CPU workers." );
+static ConVar r_dx12_model_light_workers( "r_dx12_model_light_workers", "1", FCVAR_NONE,
+	"Prepare model light visibility hints on CPU workers." );
 static ConVar r_shadowmap_prop_details( "r_shadowmap_prop_details", "0", FCVAR_NONE, "Record every static-prop receiver draw in the r_shadowmap_stats detail rows (takes the slow lookup path on each prop draw)." );
 static ConVar r_dx12_prop_lighting_origin( "r_dx12_prop_lighting_origin", "1", FCVAR_NONE, "Static props with baked vertex lighting take their local lights and cubemaps at their own lighting origin. 0: at the origin the previously drawn model left (the engine sets none for these props)." );
 
@@ -1298,13 +1298,59 @@ struct LightingPacketDX12 final : IRefCounted
 	void Replay() { owner->Execute( this ); }
 };
 
+namespace
+{
+constexpr int kMaxModelLights = 8192; // The admitted view-packet limit.
+struct ModelLightRayDX12
+{
+	int node;
+	Vector a, b;
+};
+
+struct ModelLightMapDX12
+{
+	uint64 serial = 0;
+	CUtlVector<DX12LightingSelectedLight> selected;
+	CUtlVector<DX12ModelLightNode> nodes;
+	CUtlVector<ModelLightRayDX12> rayStack; // Only the ordered recording owner writes this scratch.
+	ModelLightCellsDX12 cells; // Joins only at map retirement, before the borrowed spans above are freed.
+};
+
+// Chart coordinates and descriptor ordinals are irrelevant to model rows. Compare only the inputs to the CPU
+// calculation, in GPU light-index order, so moving a shadow chart does not invalidate stationary model origins.
+struct ModelLightKeyDX12
+{
+	static constexpr size_t kRadiometryBytes =
+		offsetof( RuntimeShadowLightGpu, shadowSourceRadius ) - offsetof( RuntimeShadowLightGpu, origin );
+	uint32 id, type, unshadowed;
+	float realtimeWeight;
+	unsigned char radiometry[kRadiometryBytes];
+
+	bool Matches( const RuntimeShadowLightGpu &light ) const
+	{
+		return id == light.lightId && type == light.type && realtimeWeight == light.realtimeWeight &&
+			unshadowed == ( light.visibilityFlags & DX12_SHADOW_VISIBILITY_UNSHADOWED ) &&
+			!memcmp( radiometry, light.origin, kRadiometryBytes );
+	}
+
+	void Set( const RuntimeShadowLightGpu &light )
+	{
+		id = light.lightId;
+		type = light.type;
+		unshadowed = light.visibilityFlags & DX12_SHADOW_VISIBILITY_UNSHADOWED;
+		realtimeWeight = light.realtimeWeight;
+		memcpy( radiometry, light.origin, kRadiometryBytes );
+	}
+};
+} // namespace
+
 // One lighting view scope: its packet reference and the fence-scoped descriptor table built from it.
 struct LightingViewStateDX12
 {
 	LightingPacketDX12 *packet = nullptr;
 	uint64_t fence = 0, heap = 0;
 	uint64_t modelLightEpoch = 0;
-	std::shared_ptr<const CUtlVector<RuntimeShadowLightGpu>> modelLights;
+	std::shared_ptr<ModelLightMapDX12> modelMap;
 	DescriptorRangeDX12 table{};
 	D3D12_GPU_VIRTUAL_ADDRESS constants = 0;
 	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> nullTable;
@@ -1329,26 +1375,43 @@ struct CLightingDX12::Impl
 	uint32 nextTargetGeneration = 1;
 	CUtlVector<LightingPacketDX12 *> freePackets;
 	CUtlMap<uint64_t, LightingStatusDX12, uint32_t> statuses{ DefLessFunc( uint64_t ) };
-	CUtlVector<DX12LightingSelectedLight> selected;
-	using ModelNodes = CUtlVector<DX12ModelLightNode>;
-	std::shared_ptr<const ModelNodes> modelLightNodes;
-	struct ModelLightTest { uint32 generation = 0; Vector receiver, source; bool blocked = false; };
-	ModelLightCellsDX12 modelLightCells;
-	std::shared_ptr<const CUtlVector<RuntimeShadowLightGpu>> previousModelLights;
-	struct ModelLightSample { Vector rgb, direction; float energy; bool blocked; };
-	struct ModelJob final : DrawModelRowsDX12
+	// Map admission is protected by mutex; views pin the map once. Only the recording owner touches its caches.
+	std::shared_ptr<ModelLightMapDX12> modelMap;
+	uint64 modelMapSerial = 0;
+	void AdmitModelMap( const DX12LightingMapDesc &desc )
 	{
-		std::shared_ptr<const CUtlVector<RuntimeShadowLightGpu>> lightsRef;
-		std::shared_ptr<const ModelNodes> nodes;
-		Vector origin;
-		int limit = 0, proofCount = 0;
-		std::array<ModelCellResult, 256> proofs;
-		std::once_flag once;
-		float rows[7][4];
-		void Compute();
-		void Read( float *out ) override { std::call_once( once, [this] { Compute(); } ); memcpy( out, rows, sizeof( rows ) ); }
+		auto map = std::make_shared<ModelLightMapDX12>();
+		map->serial = ++modelMapSerial;
+		map->selected.CopyArray( desc.selectedLights, desc.selectedLightCount );
+		if ( desc.highresRoute )
+		{
+			map->nodes.CopyArray( desc.modelLightNodes, desc.modelLightNodeCount );
+			map->rayStack.SetCount( map->nodes.Count() );
+			map->cells.Initialize( map->nodes, map->selected );
+		}
+		modelMap = std::move( map );
+	}
+
+	// Recording owner: compare a bounded set of recent view tables, then key rows by that epoch and exact origin.
+	struct ModelViewKey
+	{
+		uint64 epoch = 0, map = 0;
+		int count = 0;
+		ModelLightKeyDX12 lights[kMaxModelLights];
 	};
-	std::array<std::shared_ptr<ModelJob>,4096> modelLightingResults{};
+	ModelViewKey modelViewKeys[4];
+	uint64 nextModelEpoch = 0;
+	struct ModelLightTest { uint64 map = 0; Vector receiver, source; bool blocked = false; };
+	std::array<ModelLightTest, 4096> modelLightTests;
+	std::array<ModelLightSnapshot, 4096> modelLightingResults;
+	struct ModelLightSample { Vector rgb, direction; bool blocked; };
+	ModelLightSample modelLightSamples[kMaxModelLights];
+	uint64 hintMap = 0;
+	int hintCount = 0;
+	Vector hintOrigins[32];
+
+	void BeginModelView( LightingViewStateDX12 &scope );
+	void ComputeModelRows( const LightingViewStateDX12 &scope, ModelLightSnapshot &snapshot );
 	std::atomic<uint32> activeMap{ 0 };
 	bool highresMap = false;
 	uint64 nativeMapGeneration = 0;
@@ -1587,6 +1650,7 @@ struct CLightingDX12::Impl
 			held->packet->Release();
 			held->packet = nullptr;
 			held->nullTable.Reset();
+			held->modelMap.reset();
 			freeViews.AddToTail( held );
 		}
 	}
@@ -1878,13 +1942,10 @@ void CLightingDX12::Shutdown()
 	for ( ShadowTargetDX12 *target : s.targets ) if ( target ) target->Release();
 	s.targets.RemoveAll();
 	s.statuses.RemoveAll();
-	s.modelLightCells.Clear();
-	s.selected.RemoveAll();
-	s.modelLightNodes.reset();
+	s.modelMap.reset();
 	s.mapNullTable.Reset();
 	s.currentReceiverPage.reset(); s.whiteReceiverPage.reset();
 	s.receiverMaps.clear(); s.receiverStats.clear(); s.carrierShaders.clear();
-	s.modelLightingResults.fill( nullptr ); s.previousModelLights.reset();
 	s.neutral = {};
 	s.projected = {};
 	s.activeMap = 0;
@@ -2211,11 +2272,7 @@ void CLightingDX12::PrepareMap( const DX12LightingMapDesc &map )
 	}
 	if ( map.highresRoute )
 	{
-		s.modelLightCells.Clear();
-		s.selected.CopyArray( map.selectedLights, map.selectedLightCount );
-		auto nodes = std::make_shared<Impl::ModelNodes>();
-		nodes->CopyArray( map.modelLightNodes, map.modelLightNodeCount );
-		s.modelLightNodes = std::move( nodes );
+		s.AdmitModelMap( map );
 		s.mapNullTable = nullTable;
 		s.activeMap.store( map.mapGeneration );
 		s.highresMap = true; s.nativeMapGeneration = map.nativeMapGeneration;
@@ -2268,9 +2325,7 @@ void CLightingDX12::PrepareMap( const DX12LightingMapDesc &map )
 	}
 	s.receiverMaps.emplace( map.mapGeneration, receiver );
 	s.receiverStats[map.mapGeneration] = receiver->stats;
-	s.modelLightCells.Clear();
-	s.selected.CopyArray( map.selectedLights, map.selectedLightCount );
-	s.modelLightNodes.reset();
+	s.AdmitModelMap( map );
 	s.mapNullTable = nullTable;
 	s.highresMap = false; s.nativeMapGeneration = 0;
 	s.activeMap.store( map.mapGeneration );
@@ -2337,15 +2392,14 @@ float CLightingDX12::GetLocalShadowNear()
 // Query immutable structural BSP leaves, not live engine collision from the
 // material thread. Shrinking the segment slightly at both ends keeps a light
 // or lighting origin exactly on a split from self-occluding.
-static bool ModelLightBlocked( const CUtlVector<DX12ModelLightNode> &nodes, const Vector &start, const Vector &end )
+static bool ModelLightBlocked( const CUtlVector<DX12ModelLightNode> &nodes, ModelLightRayDX12 *stack,
+	const Vector &start, const Vector &end )
 {
-	struct Segment { int node; Vector a, b; };
-	CUtlVectorFixedGrowable<Segment, 32> stack;
-	stack.AddToTail( Segment{ 0, start, end } );
-	while ( stack.Count() )
+	int count = 1;
+	stack[0] = { 0, start, end };
+	while ( count )
 	{
-		Segment ray = stack.Tail();
-		stack.RemoveMultipleFromTail( 1 );
+		ModelLightRayDX12 ray = stack[--count];
 		while ( ray.node >= 0 )
 		{
 			const DX12ModelLightNode &n = nodes[ray.node];
@@ -2359,7 +2413,7 @@ static bool ModelLightBlocked( const CUtlVector<DX12ModelLightNode> &nodes, cons
 				if ( nearNode == -2 || farNode == -2 ) return true;
 				const Vector split = ray.a + ( ray.b - ray.a ) * ( da / ( da - db ) );
 				if ( nearNode < 0 ) { ray.a = split; ray.node = farNode; continue; }
-				if ( farNode >= 0 ) stack.AddToTail( Segment{ farNode, split, ray.b } );
+				if ( farNode >= 0 ) stack[count++] = { farNode, split, ray.b };
 				ray.b = split;
 			}
 			ray.node = n.children[side];
@@ -2371,16 +2425,16 @@ static bool ModelLightBlocked( const CUtlVector<DX12ModelLightNode> &nodes, cons
 
 int CLightingDX12::ModelLocalLighting( int limit, float rows[7][4] )
 {
-	std::shared_ptr<DrawModelRowsDX12> request;
-	const int live = CaptureModelRows( limit, request );
-	request->Read( rows[0] );
+	ModelLightSnapshot snapshot;
+	const int live = PrepareModelRows( limit, snapshot );
+	memcpy( rows, snapshot.rows, sizeof( snapshot.rows ) );
 	return live;
 }
 
-int CLightingDX12::CaptureModelRows( int limit, std::shared_ptr<DrawModelRowsDX12> &out )
+int CLightingDX12::PrepareModelRows( int limit, ModelLightSnapshot &out )
 {
 	Impl &s = *m_Impl;
-	static const auto neutral = std::make_shared<Impl::ModelJob>();
+	static const ModelLightSnapshot neutral{};
 	if ( !s.Scope() ) { out = neutral; return 4; }
 	auto &scope = *s.Scope();
 	const LightingPacketDX12 &packet = *scope.packet;
@@ -2426,50 +2480,65 @@ int CLightingDX12::CaptureModelRows( int limit, std::shared_ptr<DrawModelRowsDX1
 	}
 	if ( limit <= 0 ) { out = neutral; return live; }
 	limit = MIN( limit, 4 );
-	if ( !scope.modelLights )
+	const Vector &origin = s.api->m_LightingOrigin;
+	const uint32 hash = ( ( FloatBits( origin.x ) * 31u + FloatBits( origin.y ) ) * 31u +
+		FloatBits( origin.z ) ) * 2654435761u;
+	auto &cached = s.modelLightingResults[( ( hash >> 16 ) ^ uint32( limit ) ) % s.modelLightingResults.size()];
+	if ( cached.epoch != scope.modelLightEpoch || cached.limit != limit || cached.origin != origin )
 	{
-		if ( !s.previousModelLights || s.previousModelLights->Count() != lights.Count() || ( lights.Count() &&
-			memcmp( s.previousModelLights->Base(), lights.Base(), lights.Count()*sizeof(lights[0]) ) ) )
-		{
-			auto copy = std::make_shared<CUtlVector<RuntimeShadowLightGpu>>();
-			copy->CopyArray( lights.Base(), lights.Count() ); s.previousModelLights = std::move(copy);
-		}
-		scope.modelLights = s.previousModelLights;
+		cached = neutral;
+		cached.epoch = scope.modelLightEpoch;
+		cached.origin = origin;
+		cached.limit = limit;
+		s.ComputeModelRows( scope, cached );
 	}
-	const Vector origin = s.api->m_LightingOrigin;
-	uint32 hash = ((FloatBits(origin.x)*31u + FloatBits(origin.y))*31u + FloatBits(origin.z))*2654435761u;
-	auto &cached = s.modelLightingResults[((hash>>16)^uint32(limit)) % s.modelLightingResults.size()];
-	AUTO_LOCK(s.mutex);
-	if ( !cached || cached->lightsRef != scope.modelLights || cached->nodes != s.modelLightNodes || cached->limit != limit || cached->origin != origin )
-	{
-		cached = std::make_shared<Impl::ModelJob>();
-		cached->origin = origin; cached->limit = limit; cached->lightsRef = scope.modelLights; cached->nodes = s.modelLightNodes;
-		const auto *cell = cached->nodes && r_dx12_model_light_workers.GetBool() ? s.modelLightCells.Request(origin,*cached->nodes,s.selected) : nullptr;
-		if ( cell )
-		{
-			cached->proofCount = MIN(lights.Count(), int(cached->proofs.size()));
-			for ( int i=0; i<cached->proofCount; ++i )
-			{
-				const auto id = lights[i].lightId;
-				cached->proofs[i] = id<cell->result.size() && !memcmp(lights[i].origin,s.selected[id].origin,sizeof(lights[i].origin)) ? cell->result[id] : ModelCellResult::Mixed;
-			}
-		}
-	}
-	out = cached; return live;
+	out = cached;
+	return live;
 }
 
-void CLightingDX12::Impl::ModelJob::Compute()
+void CLightingDX12::Impl::BeginModelView( LightingViewStateDX12 &scope )
 {
-	memset( rows, 0, sizeof( rows ) );
-	for ( auto &index : rows[0] ) index = -1.0f;
-	if ( !limit ) return;
-	const auto &lights = *lightsRef;
-	// Scratch and exact-ray hints belong to this executing lane; never share mutable results.
-	static thread_local CUtlVector<ModelLightSample> samples;
-	static thread_local std::array<ModelLightTest,4096> tests{};
-	static thread_local std::weak_ptr<const ModelNodes> lastNodes;
-	if ( lastNodes.lock() != nodes ) { for ( auto &t : tests ) t.generation = 0; lastNodes = nodes; }
-	const uint32 mapGeneration = 1; // zero denotes an empty hint; table reset on BSP identity change
+	auto &map = *scope.modelMap;
+	if ( hintCount && hintMap == map.serial && r_dx12_model_light_workers.GetBool() )
+		map.cells.Prefetch( hintOrigins, hintCount );
+	hintCount = 0;
+	hintMap = map.serial;
+	const auto &lights = scope.packet->lights;
+	for ( const auto &key : modelViewKeys )
+	{
+		if ( key.map != map.serial || key.count != lights.Count() )
+			continue;
+		int i = 0;
+		while ( i < key.count && key.lights[i].Matches( lights[i] ) )
+			++i;
+		if ( i == key.count )
+		{
+			scope.modelLightEpoch = key.epoch;
+			return;
+		}
+	}
+	auto &key = modelViewKeys[nextModelEpoch % ARRAYSIZE( modelViewKeys )];
+	key.epoch = scope.modelLightEpoch = ++nextModelEpoch;
+	key.map = map.serial;
+	key.count = lights.Count();
+	for ( int i = 0; i < key.count; ++i )
+		key.lights[i].Set( lights[i] );
+}
+
+void CLightingDX12::Impl::ComputeModelRows( const LightingViewStateDX12 &scope, ModelLightSnapshot &snapshot )
+{
+	auto &map = *scope.modelMap;
+	const auto &lights = scope.packet->lights;
+	const Vector &origin = snapshot.origin;
+	const int limit = snapshot.limit;
+	auto &rows = snapshot.rows;
+	const ModelLightCellsDX12::Cell *cell = nullptr;
+	if ( !map.nodes.IsEmpty() && r_dx12_model_light_workers.GetBool() )
+	{
+		cell = map.cells.Lookup( origin );
+		if ( !cell && hintMap == map.serial && hintCount < ARRAYSIZE( hintOrigins ) )
+			hintOrigins[hintCount++] = origin;
+	}
 	rows[1][3] = 1.0f;
 	float scores[4] = {};
 	auto sample = [&]( const RuntimeShadowLightGpu &light, Vector &direction ) -> Vector
@@ -2500,43 +2569,31 @@ void CLightingDX12::Impl::ModelJob::Compute()
 		}
 		return Vector( light.radiance[0], light.radiance[1], light.radiance[2] ) * falloff;
 	};
-	auto blocked = [&]( int i, const RuntimeShadowLightGpu &light, const Vector &direction, int lane )
+	auto blocked = [&]( const RuntimeShadowLightGpu &light, const Vector &direction )
 	{
-		if ( !nodes || !nodes->Count() ) return false;
+		if ( map.nodes.IsEmpty() ) return false;
 		const Vector end( light.origin[0], light.origin[1], light.origin[2] );
-		if ( i < proofCount && proofs[i] != ModelCellResult::Mixed )
-			return proofs[i] == ModelCellResult::Blocked && ( end - origin ).LengthSqr() > 1.0f / 256.0f;
+		const uint32 id = light.lightId;
+		if ( cell && id < uint32( cell->count ) &&
+			!memcmp( light.origin, map.selected[id].origin, sizeof( light.origin ) ) &&
+			cell->result[id] != ModelCellResult::Mixed )
+			return cell->result[id] == ModelCellResult::Blocked && ( end - origin ).LengthSqr() > 1.0f / 256.0f;
 		// Share exact segments across a model's materials and passes. Do not
 		// quantize positions: opposite sides of a wall must not alias.
 		const uint32 bucket = ( FloatBits( origin.x ) >> 6 ) ^ ( FloatBits( origin.y ) >> 9 ) ^
 			( FloatBits( origin.z ) >> 12 ) ^ ( light.lightId * 2654435761u );
-		auto &cache = tests;
-		auto &test = cache[bucket % cache.size()];
-		if ( test.generation != mapGeneration || test.receiver != origin || test.source != end )
+		auto &test = modelLightTests[bucket % modelLightTests.size()];
+		if ( test.map != map.serial || test.receiver != origin || test.source != end )
 		{
-			test.generation = mapGeneration;
+			test.map = map.serial;
 			test.receiver = origin;
 			test.source = end;
 			const Vector bias = direction * ( 1.0f / 32.0f );
 			test.blocked = ( end - origin ).LengthSqr() > 1.0f / 256.0f &&
-				ModelLightBlocked( *nodes, origin + bias, end - bias );
+				ModelLightBlocked( map.nodes, map.rayStack.Base(), origin + bias, end - bias );
 		}
 		return test.blocked;
 	};
-	// Resize before submitting the immutable view/BSP query. No vector, API state, or descriptor allocator is
-	// mutated by both threads. Ranking and the ambient sum below stay in original light order (including ties).
-	samples.SetCountNonDestructively( lights.Count() );
-	auto prepare = [&]( int begin, int end, int lane )
-	{
-		for ( int i = begin; i < end; ++i )
-		{
-			auto &contribution = samples[i];
-			contribution.rgb = sample( lights[i], contribution.direction );
-			contribution.energy = contribution.rgb.x * 0.2126f + contribution.rgb.y * 0.7152f + contribution.rgb.z * 0.0722f;
-			contribution.blocked = contribution.rgb.LengthSqr() != 0.0f && blocked( i, lights[i], contribution.direction, lane );
-		}
-	};
-	prepare( 0, lights.Count(), 0 );
 	// Charted: a positive realtime weight with a shadow map. An UNSHADOWED record (realtime shadows off, editor lights
 	// past their shadow budget) has no per-pixel visibility, so it takes the model-origin trace like a static-only one.
 	auto charted = []( const RuntimeShadowLightGpu &light ) {
@@ -2544,8 +2601,11 @@ void CLightingDX12::Impl::ModelJob::Compute()
 	};
 	for ( int i = 0; i < lights.Count(); ++i )
 	{
-		const auto &contribution = samples[i];
-		const float energy = contribution.energy;
+		auto &contribution = modelLightSamples[i];
+		contribution.rgb = sample( lights[i], contribution.direction );
+		contribution.blocked = contribution.rgb.LengthSqr() != 0.0f && blocked( lights[i], contribution.direction );
+		const Vector &rgb = contribution.rgb;
+		const float energy = rgb.x * 0.2126f + rgb.y * 0.7152f + rgb.z * 0.0722f;
 		if ( energy <= 0.0f ) continue;
 		// Charted lights precede the others, preserving moving shadow receivers.
 		const bool realtime = charted( lights[i] );
@@ -2572,7 +2632,7 @@ void CLightingDX12::Impl::ModelJob::Compute()
 	{
 		const auto &light = lights[int( rows[0][slot] )];
 		if ( light.realtimeWeight <= 0.0f || ( charted( light ) && light.realtimeWeight >= 1.0f ) ) continue;
-		if ( samples[int( rows[0][slot] )].blocked ) blockedSlots |= 1u << slot;
+		if ( modelLightSamples[int( rows[0][slot] )].blocked ) blockedSlots |= 1u << slot;
 	}
 	rows[2][3] = float( blockedSlots );
 	for ( int i = 0; i < lights.Count(); ++i )
@@ -2580,7 +2640,7 @@ void CLightingDX12::Impl::ModelJob::Compute()
 		bool inSlots = false;
 		for ( int slot = 0; slot < limit; ++slot ) inSlots |= rows[0][slot] == float( i );
 		if ( inSlots ) continue;
-		const auto &contribution = samples[i];
+		const auto &contribution = modelLightSamples[i];
 		const Vector &rgb = contribution.rgb, &direction = contribution.direction;
 		if ( rgb.LengthSqr() == 0.0f || contribution.blocked ) continue;
 		// Retail's six-axis cosine projection, evaluated once at the lighting origin.
@@ -2599,7 +2659,11 @@ void CLightingDX12::BeginView( const DX12LightingViewPacket &view )
 	m_Impl->Status( view.mapGeneration, view.viewGeneration, DX12_LIGHTING_STATUS_PENDING );
 	LightingPacketDX12 *packet = Packet( View );
 	packet->view = view;
-	packet->valid = view.localTargetCount <= DX12_SHADOW_MAX_LOCAL_PAGES && view.lightCount <= 8192 && view.tileCount <= INT_MAX / 2 && view.tileIndexCount <= INT_MAX && ( !view.localTargetCount || view.localTargets ) && ( !view.lightCount || view.lights ) && ( !view.tileCount || view.tileRanges ) && ( !view.tileIndexCount || view.tileIndices ) && (uint64) view.tileSpecularCount == (uint64) view.tileCount * 4u && ( !view.tileSpecularCount || view.tileSpecular );
+	packet->valid = view.localTargetCount <= DX12_SHADOW_MAX_LOCAL_PAGES && view.lightCount <= kMaxModelLights &&
+		view.tileCount <= INT_MAX / 2 && view.tileIndexCount <= INT_MAX && ( !view.localTargetCount || view.localTargets ) &&
+		( !view.lightCount || view.lights ) && ( !view.tileCount || view.tileRanges ) &&
+		( !view.tileIndexCount || view.tileIndices ) && uint64( view.tileSpecularCount ) == uint64( view.tileCount ) * 4u &&
+		( !view.tileSpecularCount || view.tileSpecular );
 	if ( packet->valid )
 	{
 		packet->ids.CopyArray( view.localTargets, view.localTargetCount );
@@ -2968,6 +3032,8 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 		{
 			AUTO_LOCK( s.mutex );
 			scope->nullTable = s.mapNullTable;
+			if ( packet->view.mapGeneration == s.activeMap )
+				scope->modelMap = s.modelMap;
 		}
 		s.views.AddToTail( scope );
 		const DX12LightingViewPacket &v = packet->view;
@@ -2975,7 +3041,7 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 		const bool deferred = ( v.constants.cShadowView1[3] & DX12_SHADOW_VIEW_DEFERRED ) != 0;
 		scope->highresScope = s.highresMap;
 		if ( scope->highresScope ) s.device->Highres().BeginView( v.nativeMapGeneration, v.styles );
-		const char *failure = nullptr;
+		const char *failure = scope->modelMap ? nullptr : kPacketError;
 		if ( !packet->valid || !v.viewGeneration || v.mapGeneration != s.activeMap || v.viewportWidth <= 0 || v.viewportHeight <= 0 || v.constants.cShadowView0[0] != v.mapGeneration || v.constants.cShadowView0[1] != v.viewGeneration || v.constants.cShadowView1[2] != v.lightCount || v.constants.cShadowView0[2] > DX12_SHADOW_FILTER_PCSS || v.constants.cShadowView0[3] > DX12_SHADOW_DEBUG_PCSS_RADIUS || uint64_t( v.constants.cShadowView1[0] ) * v.constants.cShadowView1[1] != v.tileCount || v.constants.cShadowView1[0] != ( uint32( v.viewportWidth ) + 15 ) / 16 || v.constants.cShadowView1[1] != ( uint32( v.viewportHeight ) + 15 ) / 16 ) failure = kPacketError;
 		if ( !failure && ( v.highresRoute != uint32( s.highresMap ) || v.nativeMapGeneration != s.nativeMapGeneration ) )
 			failure = kPacketError;
@@ -3076,16 +3142,15 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 			for ( size_t f = 0; f < ( offsetof( RuntimeShadowLightGpu, faces ) - offsetof( RuntimeShadowLightGpu, origin ) ) / sizeof( float ); ++f )
 				if ( !ShadowMap_IsFiniteFloat( lightFloats[f] ) ) failure = kPacketError;
 			if ( failure ) break;
-			bool owned = false;
+			if ( bakedAvailable )
 			{
-				AUTO_LOCK( s.mutex );
-				owned = !bakedAvailable || ( light.lightId < uint32( s.selected.Count() ) && s.selected[light.lightId].type == light.type &&
-					( !s.highresMap || bakedAvailable ) &&
-					( !bakedAvailable ||
-					( light.bakedLightIndex < uint32( s.selected.Count() ) && s.selected[light.bakedLightIndex].lightId == light.lightId &&
-					  s.selected[light.bakedLightIndex].type == light.type ) ) );
+				const auto &selected = scope->modelMap->selected;
+				if ( light.lightId >= uint32( selected.Count() ) || selected[light.lightId].type != light.type ||
+					light.bakedLightIndex >= uint32( selected.Count() ) ||
+					selected[light.bakedLightIndex].lightId != light.lightId ||
+					selected[light.bakedLightIndex].type != light.type )
+				{ failure = kPacketError; break; }
 			}
-			if ( !owned ) { failure = kPacketError; break; }
 			if ( residentTail && light.realtimeWeight > 0 )
 			{
 				if ( residentOrdinal >= residentCount || packet->indices[residentOffset+residentOrdinal] != uint32( i ) )
@@ -3156,6 +3221,7 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 		}
 		else
 		{
+			s.BeginModelView( *scope );
 			CPipelineCacheDX12::BindingInputDX12 input( s.api->m_Pipeline.NullShaderResourceView() );
 			input.retireFence = fence;
 			PrepareReceiverDraw( true, input, false );
@@ -3183,6 +3249,7 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 			scope->packet->Release();
 			scope->packet = nullptr;
 			scope->nullTable.Reset();
+			scope->modelMap.reset();
 			s.freeViews.AddToTail( scope );
 		}
 		s.api->m_Pipeline.InvalidateGraphicsBindings();
@@ -3219,9 +3286,7 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 				s.propScopes.RemoveAll();
 				s.activeMap = 0;
 				s.highresMap = false; s.nativeMapGeneration = 0;
-				s.modelLightCells.Clear();
-				s.selected.RemoveAll();
-				s.modelLightNodes.reset();
+				s.modelMap.reset();
 				s.mapNullTable.Reset();
 			}
 			// Unconsumed EndView results outlive map GPU storage; delayed callers consume them via GetStatus.

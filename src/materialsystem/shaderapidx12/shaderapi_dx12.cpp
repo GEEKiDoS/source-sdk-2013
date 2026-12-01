@@ -2736,7 +2736,6 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 				floatCount = MAX( floatCount, MAX( hullShader->floatRegisters, domainShader->floatRegisters ) );
 		}
 		const uint32_t counts[] = { floatCount, record->constantCounts[1], record->constantCounts[2] };
-		if ( pixel && m_LegacyRowMask && ( counts[0] > 40 || record->gameRegisters ) ) MaterializeLegacyRows();
 		const uint32_t inlineMask = record->inlineConstantMask;
 		ShaderRecordDX12::DerivedConstants &derived = record->derived;
 		for ( unsigned bank = 0; bank < 3; ++bank )
@@ -3627,7 +3626,6 @@ void CShaderAPIDX12::AssignNativeBlocks( ShaderRecordDX12 *vsRecord, ShaderRecor
 	const bool nativeVS = vsRecord && vsRecord->legacyBytecode.IsEmpty(), nativePS = psRecord && psRecord->legacyBytecode.IsEmpty();
 	bindingInput.nativeStage[0] = nativeVS;
 	bindingInput.nativeStage[1] = nativePS;
-	bindingInput.rows = nullptr; bindingInput.rowsMask = bindingInput.rowsOffset = 0;
 	// Keep the descriptor tables complete, but point unused slots to the
 	// persistent zero CBV instead of uploading the last material's stale data.
 	if ( !geometryStage )
@@ -3733,12 +3731,6 @@ void CShaderAPIDX12::AssignNativeBlocks( ShaderRecordDX12 *vsRecord, ShaderRecor
 				bindingInput.nativeData[9 + slot] = m_NativePSBlocks[slot].bytes.Base();
 				bindingInput.nativeSizes[9 + slot] = m_NativePSBlocks[slot].byteSize;
 				bindingInput.nativeVersions[9 + slot] = m_NativePSBlocks[slot].version;
-				if ( !slot && m_NativePSBlocks[0].rows && ( bindingInput.nativeCBufferMask[1] & 2 ) )
-				{
-					const auto &block = m_NativePSBlocks[0];
-					bindingInput.rows = block.rows.get(); bindingInput.rowsMask = block.rowsMask; bindingInput.rowsOffset = block.rowsOffset;
-					m_pDevice->RetainModelRows( block.rows );
-				}
 			}
 	}
 	if ( nativeVS && vsRecord->gameRegisters )
@@ -3836,8 +3828,6 @@ bool CShaderAPIDX12::ReplayRunDraw( const VertexBindingDX12 ( &bindings )[16], C
 		SetVertexShaderConstant( VERTEX_SHADER_FLEXSCALE, flexScale, 1 );
 	}
 	// Register banks: a native shader without inline constants reads them as they are, at their current versions.
-	if ( run.ps && m_LegacyRowMask && ( run.ps->constantCounts[0] > 40 || run.ps->gameRegisters ) )
-		MaterializeLegacyRows();
 	for ( unsigned bank = 0; bank < 3; ++bank )
 	{
 		input.constantVersions[bank] = m_ConstantVersions[bank];
@@ -4326,33 +4316,50 @@ void CShaderAPIDX12::ApplyNativeCBufferWrite( const dx12native::NativeCBufferWri
 {
 	NativeCBufferSlotDX12 &slot = bPixel ? m_NativePSBlocks[write.shaderRegister - 1] : m_NativeVSBlocks[write.shaderRegister - 2];
 	const unsigned nFirstBank = bPixel ? 3 : 0;
-	auto rows = bPixel && write.modelRowsOffsetPlusOne ? m_StagedRows : nullptr;
-	if ( bPixel && !rows && m_LegacyRowMask )
-		for ( uint32_t i=0; i<write.legacyMap->entryCount; ++i )
-		{
-			const auto &e = write.legacyMap->entries[i];
-			if ( e.bank == dx12native::kLegacyFloat && e.reg < 47 && e.reg + e.elementCount > 40 ) { MaterializeLegacyRows(); break; }
-		}
-	const bool unchanged = slot.rows == rows && slot.rowsMask == write.modelRowsMask && slot.written && slot.byteSize == write.byteSize && slot.legacyMap == write.legacyMap &&
-		slot.layoutHash == write.layoutHash && !memcmp( slot.bytes.Base(), write.data, write.byteSize );
-	if ( unchanged && !memcmp( slot.mirrorVersions, m_ConstantVersions + nFirstBank, sizeof( slot.mirrorVersions ) ) )
-		return;
-	if ( !unchanged )
-	{
+	const bool sameLayout = slot.written && slot.byteSize == write.byteSize && slot.legacyMap == write.legacyMap &&
+		slot.layoutHash == write.layoutHash;
+	if ( !sameLayout )
 		slot.bytes.SetCountNonDestructively( write.byteSize );
-		memcpy( slot.bytes.Base(), write.data, write.byteSize );
-		slot.version = bPixel ? ++m_nNativePSVersion : ++m_nNativeVSVersion;
+	bool changed = !sameLayout;
+	const auto *data = static_cast<const unsigned char *>( write.data );
+	unsigned char *stored = slot.bytes.Base();
+	auto store = [&]( size_t offset, const void *source, size_t bytes )
+	{
+		if ( bytes && ( !sameLayout || memcmp( stored + offset, source, bytes ) ) )
+		{
+			memcpy( stored + offset, source, bytes );
+			changed = true;
+		}
+	};
+	if ( bPixel && write.modelRowsOffsetPlusOne )
+	{
+		const size_t offset = write.modelRowsOffsetPlusOne - 1;
+		const size_t end = offset + sizeof( m_StagedRows.rows );
+		store( 0, data, offset );
+		if ( write.modelRowsMask == 0x7f )
+			store( offset, m_StagedRows.rows, sizeof( m_StagedRows.rows ) );
+		else
+			for ( unsigned i = 0; i < 7; ++i )
+			{
+				const size_t row = offset + i * sizeof( m_StagedRows.rows[i] );
+				const void *source = ( write.modelRowsMask & ( 1u << i ) ) ?
+					static_cast<const void *>( m_StagedRows.rows[i] ) : data + row;
+				store( row, source, sizeof( m_StagedRows.rows[i] ) );
+			}
+		store( end, data + end, write.byteSize - end );
 	}
-	if ( rows && ( m_LegacyRows != rows || m_LegacyRowMask != write.modelRowsMask ) ) ++m_ConstantVersions[3];
-	if ( rows ) { m_LegacyRows = rows; m_LegacyRowMask = write.modelRowsMask; }
-	slot.rows = std::move( rows ); slot.rowsOffset = write.modelRowsOffsetPlusOne ? write.modelRowsOffsetPlusOne-1 : 0;
-	slot.rowsMask = write.modelRowsMask;
+	else
+		store( 0, data, write.byteSize );
+	if ( !changed && !memcmp( slot.mirrorVersions, m_ConstantVersions + nFirstBank, sizeof( slot.mirrorVersions ) ) )
+		return;
+	if ( changed )
+		slot.version = bPixel ? ++m_nNativePSVersion : ++m_nNativeVSVersion;
 	slot.legacyMap = write.legacyMap;
 	slot.layoutHash = write.layoutHash;
 	slot.byteSize = write.byteSize;
 	slot.written = true;
 	bool bFloats = false, bInts = false, bBools = false;
-	const unsigned char *pBytes = static_cast<const unsigned char *>( write.data );
+	const unsigned char *pBytes = stored;
 	for ( uint32_t e = 0; e < write.legacyMap->entryCount; ++e )
 	{
 		const dx12native::NativeCBufferLegacyEntryDX12 &entry = write.legacyMap->entries[e];
@@ -4463,24 +4470,18 @@ void CShaderAPIDX12::SetVertexShaderConstant( int var, float const *values, int 
 //-----------------------------------------------------------------------------
 // Purpose: Writes float pixel registers, or applies a native cbuffer bridge write for the pointer register
 //-----------------------------------------------------------------------------
-void CShaderDynamicDX12::MaterializeLegacyRows()
-{
-	float rows[7][4]; m_LegacyRows->Read( rows[0] );
-	for ( unsigned i=0; i<7; ++i ) if ( m_LegacyRowMask & (1u<<i) ) memcpy( m_PsFloat[40+i],rows[i],16 );
-	m_LegacyRowMask = 0; m_LegacyRows.reset();
-}
-
 void CShaderAPIDX12::SetPixelShaderConstant( int var, float const *values, int count, bool )
 {
 	ZoneNamedN( constants, "DX12 SetPixelConstants sampled", DX12_DRAW_ZONES_ACTIVE && ( m_nFrameCounter & 63 ) == 0 );
 	if ( var == dx12native::kModelRowsVar )
 	{
 		const auto &call = *reinterpret_cast<const dx12native::ModelRowsCall *>( values );
-		if ( call.destination ) m_StagedRows->Read( call.destination );
+		if ( call.destination )
+			memcpy( call.destination, m_StagedRows.rows, sizeof( m_StagedRows.rows ) );
 		else
 		{
-			m_nStagedRowsLimit = call.limit;
-			*call.live = m_pDevice->Lighting().CaptureModelRows( call.limit, m_StagedRows );
+			*call.live = m_pDevice->Lighting().PrepareModelRows( call.limit, m_StagedRows );
+			m_bStagedRows = true;
 		}
 		return;
 	}
@@ -4488,7 +4489,9 @@ void CShaderAPIDX12::SetPixelShaderConstant( int var, float const *values, int c
 	{
 		const dx12native::NativeCBufferWriteDX12 *write = reinterpret_cast<const dx12native::NativeCBufferWriteDX12 *>( values );
 		if ( !write || write->magic != dx12native::kDX12NativeCBufferWriteMagic || write->version != dx12native::kDX12NativeCBufferVersion || write->stage != dx12native::kStagePixel || write->registerSpace != 1 || write->shaderRegister < 1 || write->shaderRegister > 7 || !write->data || !write->legacyMap || write->byteSize == 0 || ( write->byteSize & 15 ) || write->byteSize > 65536 || write->legacyMap->layoutHash != write->layoutHash ||
-			( write->modelRowsOffsetPlusOne && ( write->shaderRegister != 1 || !m_StagedRows || write->modelRowsMask > 127u || write->byteSize < 112 || write->modelRowsOffsetPlusOne-1 > write->byteSize-112 ) ) )
+			( write->modelRowsOffsetPlusOne && ( write->shaderRegister != 1 || !m_bStagedRows ||
+				write->modelRowsMask > 127u || write->byteSize < sizeof( m_StagedRows.rows ) ||
+				write->modelRowsOffsetPlusOne - 1 > write->byteSize - sizeof( m_StagedRows.rows ) ) ) )
 		{
 			Warning( "ShaderAPIDX12: rejected native PS cbuffer write (magic/version/stage/space/register/size/data/map validation failed)\n" );
 			return;
@@ -4499,10 +4502,7 @@ void CShaderAPIDX12::SetPixelShaderConstant( int var, float const *values, int c
 	if ( !values || var < 0 || count <= 0 )
 		return;
 	const int end = MIN( var + count, static_cast<int>( ARRAYSIZE( m_PsFloat ) ) );
-	const uint32_t oldMask = m_LegacyRowMask;
-	if ( oldMask ) for ( int r=MAX(var,40); r<MIN(end,47); ++r ) m_LegacyRowMask &= ~(1u<<(r-40));
-	if ( oldMask && !m_LegacyRowMask ) m_LegacyRows.reset();
-	bool changed = oldMask != m_LegacyRowMask;
+	bool changed = false;
 	for ( int r = var; r < end; ++r )
 	{
 		const __m128i incoming = _mm_loadu_si128( reinterpret_cast<const __m128i *>( values + ( r - var ) * 4 ) );

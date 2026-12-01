@@ -24,13 +24,6 @@ namespace shaderapidx12
 typedef void ( *ExternalFnDX12 )( ID3D12GraphicsCommandList *, ID3D12Device *, const void * ) noexcept;
 // Callbacks recorded with submitThread=false must be pure: list commands from the payload only.
 
-// Fence-retained by the pipeline cache; workers never dereference shader API state.
-struct DrawModelRowsDX12
-{
-	virtual void Read( float *out ) = 0;
-	virtual ~DrawModelRowsDX12() = default;
-};
-
 struct RecordedPipelineDX12
 {
 	virtual ID3D12PipelineState *Resolve() = 0;
@@ -491,10 +484,9 @@ public:
 	// The CPU source is draw-local; never give its pointer to the workers.
 	// The mapped destination is reserved exclusively through the list fence. `bytes` are copied into a slice of
 	// `reserve` bytes; a shorter copy leaves the tail unwritten for a draw that never reads it.
-	void UploadConstant( UINT slot, const void *source, UINT bytes, UINT reserve, DrawModelRowsDX12 *rows, UINT offset, UINT mask )
+	void UploadConstant( UINT slot, const void *source, UINT bytes, UINT reserve )
 	{
-		auto *p = Begin( Op::UploadConstant, 5 * sizeof( UINT ) + sizeof( rows ) + bytes );
-		Put( p, rows ); Put( p, offset ); Put( p, mask );
+		auto *p = Begin( Op::UploadConstant, 3 * sizeof( UINT ) + bytes );
 		Put( p, slot );
 		Put( p, bytes ); Put( p, reserve );
 		memcpy( p, source, bytes );

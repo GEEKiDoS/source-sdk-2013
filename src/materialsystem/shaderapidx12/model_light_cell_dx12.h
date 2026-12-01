@@ -4,7 +4,6 @@
 #include <array>
 #include <atomic>
 #include <cmath>
-#include <vector>
 #include <windows.h>
 #include "shaderapi/ishaderapidx12lighting.h"
 #include "tier1/utlvector.h"
@@ -31,12 +30,12 @@ struct ModelRayInterval
 inline ModelCellResult ClassifyModelLightCell( const CUtlVector<DX12ModelLightNode> &nodes, const Vector &center, const Vector &light )
 {
 	struct Part { int node; ModelRayInterval possible, certain; };
-	CUtlVectorFixedGrowable<Part, 64> stack;
-	stack.AddToTail( Part{0, {0,1}, {0,1}} );
+	Part stack[64] = { { 0, { 0, 1 }, { 0, 1 } } };
+	int count = 1;
 	bool mixed = false;
-	while ( stack.Count() )
+	while ( count )
 	{
-		const Part part = stack.Tail(); stack.RemoveMultipleFromTail(1);
+		const Part part = stack[--count];
 		if ( part.node < 0 )
 		{
 			if ( part.node == -2 )
@@ -62,7 +61,8 @@ inline ModelCellResult ClassifyModelLightCell( const CUtlVector<DX12ModelLightNo
 			child.possible.Clip(sa+r0,sb+r1);
 			if ( child.possible.lo > child.possible.hi ) continue;
 			child.certain.Clip(sa-r0,sb-r1);
-			stack.AddToTail(child);
+			if ( count == ARRAYSIZE( stack ) ) return ModelCellResult::Mixed;
+			stack[count++] = child;
 		}
 	}
 	return mixed ? ModelCellResult::Mixed : ModelCellResult::Clear;
@@ -78,47 +78,84 @@ public:
 		std::atomic<bool> ready{true};
 		bool valid = false;
 		Vector center;
-		std::vector<ModelCellResult> result;
+		int count = 0;
+		std::array<ModelCellResult, 256> result;
 	};
+
 	~ModelLightCellsDX12()
 	{
-		Clear();
-		for ( auto &lane : m_Lanes ) if ( lane.work ) CloseThreadpoolWork(lane.work);
-	}
-	// Call before replacing either borrowed map span, including same-generation readmission.
-	void Clear()
-	{
 		for ( auto &lane : m_Lanes )
-			if ( lane.work ) WaitForThreadpoolWorkCallbacks(lane.work,FALSE);
-		for ( auto &cell : m_Cells ) cell.valid = false;
+			if ( lane.work )
+			{
+				WaitForThreadpoolWorkCallbacks( lane.work, FALSE );
+				CloseThreadpoolWork( lane.work );
+			}
 	}
-	const Cell *Request( const Vector &origin, const CUtlVector<DX12ModelLightNode> &nodes,
-		const CUtlVector<DX12LightingSelectedLight> &lights )
+
+	// Map admission only. The map keeps both input spans alive until these workers have retired.
+	void Initialize( const CUtlVector<DX12ModelLightNode> &nodes, const CUtlVector<DX12LightingSelectedLight> &lights )
 	{
-		if ( !nodes.Count() || !lights.Count() || !(fabsf(origin.x)<32768 && fabsf(origin.y)<32768 && fabsf(origin.z)<32768) ) return nullptr;
-		const int x = int(floorf(origin.x/32)), y = int(floorf(origin.y/32)), z = int(floorf(origin.z/32));
-		const Vector center( x*32+16, y*32+16, z*32+16 );
-		const uint32 hash = uint32(x)*73856093u ^ uint32(y)*19349663u ^ uint32(z)*83492791u;
-		Cell &cell = m_Cells[hash % m_Cells.size()];
-		if ( !cell.ready.load(std::memory_order_acquire) ) return nullptr;
-		if ( cell.valid && center == cell.center ) return &cell;
+		if ( nodes.IsEmpty() || lights.IsEmpty() )
+			return;
+		m_Count = MIN( lights.Count(), 256 );
 		for ( auto &lane : m_Lanes )
 		{
-			if ( lane.busy.load(std::memory_order_acquire) ) continue;
-			if ( !lane.work ) lane.work = CreateThreadpoolWork(Build,&lane,nullptr);
-			if ( !lane.work ) return nullptr;
-			cell.center = center; cell.valid = true;
-			// Bound both storage and cold work, even on very large editor light tables.
-			cell.result.resize(std::min(lights.Count(),256));
-			cell.ready = false;
-			lane.cell = &cell; lane.nodes = &nodes; lane.lights = &lights;
-			lane.busy = true;
-			SubmitThreadpoolWork(lane.work);
-			break;
+			lane.nodes = &nodes;
+			lane.lights = &lights;
+			lane.work = CreateThreadpoolWork( Build, &lane, nullptr );
 		}
-		return nullptr;
+	}
+
+	const Cell *Lookup( const Vector &origin ) const
+	{
+		Vector center;
+		const int index = Locate( origin, center );
+		if ( index < 0 )
+			return nullptr;
+		const Cell &cell = m_Cells[index];
+		return cell.ready.load( std::memory_order_acquire ) && cell.valid && cell.center == center ? &cell : nullptr;
+	}
+
+	// Called at the next view boundary, never from model constant preparation.
+	void Prefetch( const Vector *origins, int count )
+	{
+		for ( auto &lane : m_Lanes )
+		{
+			if ( !lane.work || lane.busy.load( std::memory_order_acquire ) )
+				continue;
+			while ( count )
+			{
+				--count;
+				Vector center;
+				const int index = Locate( *origins++, center );
+				if ( index < 0 )
+					continue;
+				Cell &cell = m_Cells[index];
+				if ( !cell.ready.load( std::memory_order_acquire ) || ( cell.valid && cell.center == center ) )
+					continue;
+				cell.center = center;
+				cell.valid = true;
+				cell.count = m_Count;
+				cell.ready.store( false, std::memory_order_relaxed );
+				lane.cell = &cell;
+				lane.busy.store( true, std::memory_order_relaxed );
+				SubmitThreadpoolWork( lane.work );
+				break;
+			}
+		}
 	}
 private:
+	int Locate( const Vector &origin, Vector &center ) const
+	{
+		if ( !m_Count || !( fabsf( origin.x ) < 32768 && fabsf( origin.y ) < 32768 && fabsf( origin.z ) < 32768 ) )
+			return -1;
+		const int x = int( floorf( origin.x / 32 ) ), y = int( floorf( origin.y / 32 ) );
+		const int z = int( floorf( origin.z / 32 ) );
+		center.Init( x * 32 + 16, y * 32 + 16, z * 32 + 16 );
+		const uint32 hash = uint32( x ) * 73856093u ^ uint32( y ) * 19349663u ^ uint32( z ) * 83492791u;
+		return int( hash % m_Cells.size() );
+	}
+
 	struct Lane
 	{
 		std::atomic<bool> busy{false};
@@ -131,15 +168,16 @@ private:
 	{
 		Lane &lane = *static_cast<Lane *>(context);
 		Cell &cell = *lane.cell;
-		for ( size_t i=0; i<cell.result.size(); ++i )
+		for ( int i = 0; i < cell.count; ++i )
 		{
-			const auto &p = (*lane.lights)[int(i)].origin;
-			cell.result[i] = ClassifyModelLightCell(*lane.nodes,cell.center,Vector(p[0],p[1],p[2]));
+			const auto &p = ( *lane.lights )[i].origin;
+			cell.result[i] = ClassifyModelLightCell( *lane.nodes, cell.center, Vector( p[0], p[1], p[2] ) );
 		}
 		cell.ready.store(true,std::memory_order_release);
 		lane.busy.store(false,std::memory_order_release);
 	}
 	std::array<Cell,1024> m_Cells;
 	Lane m_Lanes[2];
+	int m_Count = 0;
 };
 }

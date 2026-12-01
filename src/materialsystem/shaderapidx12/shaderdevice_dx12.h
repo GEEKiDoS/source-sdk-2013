@@ -294,11 +294,6 @@ public:
 	// Split only between native query scopes. The packet owner must invalidate its ordinary graphics memo afterwards.
 	void QueueWorkerSegment( WorkerSegment &segment );
 
-	void RetainModelRows( const std::shared_ptr<DrawModelRowsDX12> &rows )
-	{
-		auto &held = m_Frames[m_nFrameIndex].modelRows;
-		if ( held.empty() || held.back() != rows ) held.push_back( rows );
-	}
 	bool ParallelRecording() const { return m_RecordLanes[0].thread != nullptr; }
 
 	// Waits until the worker has issued every queued operation (header-inline so callers outside the DLL can use it).
@@ -754,7 +749,6 @@ private:
 		CUtlVector<WorkerSegment *> workerSlots;
 		CUtlVector<WorkerSegment *> workerOrder;
 		int workerUsed = 0;
-		std::vector<std::shared_ptr<DrawModelRowsDX12>> modelRows;
 		uint64_t fence = 0;
 		CUtlVector<ID3D12Pageable *> retained;
 	};

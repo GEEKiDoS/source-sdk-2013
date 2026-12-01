@@ -20,6 +20,15 @@ bool ValidateShadowDepthRestoreShaderDX12( const D3D12_SHADER_BYTECODE &bytecode
 bool ValidateInstancedCasterShaderDX12( const D3D12_SHADER_BYTECODE &bytecode );
 bool RequiresStaticPropReceiverShaderDX12( const char *logical );
 
+// Published by the ordered material owner after the model's origin is known. Draw packets own their row bytes.
+struct ModelLightSnapshot
+{
+	uint64 epoch = 0;
+	Vector origin{ 0, 0, 0 };
+	int limit = 0;
+	float rows[7][4] = { { -1.f, -1.f, -1.f, -1.f } };
+};
+
 struct SunReceiverStreamDX12
 {
 	const CVertexBufferDX12 *buffer = nullptr;
@@ -100,7 +109,7 @@ public:
 	// capped for a tiny light); 0 without one.
 	float GetLocalShadowNear();
 	int ModelLocalLighting( int limit, float rows[7][4] ) override;
-	int CaptureModelRows( int limit, std::shared_ptr<DrawModelRowsDX12> &out );
+	int PrepareModelRows( int limit, ModelLightSnapshot &out );
 	bool ResolveSunReceiverDraw( const SunReceiverDrawDX12 &draw, SunReceiverCoordinatesDX12 &coordinates );
 	void ForgetSunReceiverTexture( ShaderAPITextureHandle_t texture );
 	bool PrepareStaticPropDraw( uint64 meshToken, const SunReceiverDrawDX12 &draw,
