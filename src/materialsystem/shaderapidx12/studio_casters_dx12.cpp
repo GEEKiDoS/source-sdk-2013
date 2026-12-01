@@ -433,8 +433,20 @@ void CShaderAPIDX12::FlushShadowCasterBatch( bool close )
 		    return CasterRunKeyLess( batch.groups[a], batch.groups[b] );
 	    } );
 	const CasterGroupDX12 *runFirst = nullptr;
+	// Partition after instancing and sorting: changing collection capacity would break grouping across jobs.
+	// The first job fills the fence-owned transform slice for all groups, including later segments.
+	const unsigned jobs = ( batch.groupCount + 127 ) / 128;
+	const unsigned groupsPerJob = m_PreparedRange ? ( batch.groupCount + jobs - 1 ) / jobs : batch.groupCount;
+	unsigned nextJob = groupsPerJob;
 	for ( uint32 i = 0; i < batch.groupCount; ++i )
 	{
+		if ( i == nextJob )
+		{
+			FinishPreparedModelRange();
+			BeginPreparedCasterRange( 0 );
+			runFirst = nullptr;
+			nextJob += groupsPerJob;
+		}
 		const CasterGroupDX12 &group = batch.groups[order[i]];
 		m_CasterEmit.instances = group.count;
 		m_CasterEmit.transforms = group.vsDynamicIndex & 2 ?
