@@ -89,8 +89,6 @@ Partial `genmat.py <slice>...` runs retain the first pair-table slice as the uni
   warning naming the material, shaders and combo indices. The pipeline cache remembers a refusal as a null entry until
   eviction, so the driver is not asked again on every draw. Only a receiver whose required highres or early-depth
   variant is missing still rejects the map, since its lighting would otherwise be wrong for the whole map.
-- `shader_precache <logical> [static] [dynamic] | all` (cheat) validates/reflects published VCS payloads on the render
-  thread; it never writes VCS files.
 - Map-load **Compiling Shaders** replays observed material-draw graphics pipelines, not the Cartesian product of
   VCS records. Two draws with identical VS/PS can require different PSOs (e.g. depth-only vs mixed-format MRT,
   vertex declaration, MSAA, independent blend or root ABI). A material snapshot cannot predict all of those.
@@ -1557,7 +1555,7 @@ receiver tile's list; diffuse (including every baked delta) is evaluated for all
 before, and skipped specular is dropped, not folded. Selection is per tile on the CPU, never
 per-pixel in the shader (a per-pixel candidate pool measured 3-5 ms *slower* from register
 spills). Interface `ShaderAPIDX12Lighting_013` added the packet field and table slot; both shader
-validators (`shader_precache_dx12`, ShaderCompiler3) know the t1035 binding.
+validators (runtime lighting ABI reflection and ShaderCompiler3) know the t1035 binding.
 The ranking is tiles x lights on the main thread for every world view (42% of the frame's CPU time in the
 c1m1 corridor, which capped it at ~50 fps), so it runs only while `r_world_baked_specular` is 1: at 0 the
 client publishes the neutral list, the material sends cap 0 (c40.x) and the shader loads no tile list (main

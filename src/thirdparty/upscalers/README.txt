@@ -76,8 +76,7 @@ r_framegen 1 (auto) and reported as status -1 when forced. Frame generation need
 DLSS-G
   NVIDIA Streamline SDK: https://github.com/NVIDIAGameWorks/Streamline/tree/main/bin/x64 (sl.*.dll) and
   nvngx_dlssg.dll from the same folder. Production sl.interposer.dll only: the renderer verifies its NVIDIA signature
-  before loading (bypass with -dx12slunsigned for development builds). Requires an RTX 40 series or newer and
-  hardware-accelerated GPU scheduling.
+  before loading. Requires an RTX 40 series or newer and hardware-accelerated GPU scheduling.
 
 FSR frame generation
   AMD FidelityFX SDK v2.3.0 signedbin (same link as above), file amd_fidelityfx_framegeneration_dx12.dll next to the

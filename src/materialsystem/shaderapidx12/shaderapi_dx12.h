@@ -172,7 +172,6 @@ public:
 		bool writable, ResolvedComputeViewDX12 &out ) override;
 	SceneComputeViewsDX12 ResolveSceneComputeViews() override;
 	bool ResolveComputeBuffer( const ComputeBufferView &view, bool writable, ResolvedComputeViewDX12 &out ) override;
-	bool PrepareComputeDispatches( uint32 dispatchCount, uint32 uploadBytes ) override;
 	void PrepareComputeRecorder( uint32 dispatchCount, uint32 barrierUpperBound ) override;
 	bool ExecuteDispatch( IComputeShader *shader, const ResolvedComputeBindingsDX12 &bindings,
 		ConstantBytes constants, GroupCount groups ) override;
@@ -481,21 +480,7 @@ public:
 		return m_Pipeline.ReserveTextureUpload( bytes, fence, resource, offset, mapped );
 	}
 	void ShutdownDeviceResources();
-	// Development-only shader_precache: any thread queues; the recording owner validates in BeginFrame.
-	void QueueShaderPrecacheRequest( const char *pszName, int nStaticIndex, int nDynamicIndex );
-	void ProcessShaderPrecacheRequests();
-	void SetShaderPrecacheAccepting( bool bAccepting );
 	void ApplyNativeCBufferWrite( const dx12native::NativeCBufferWriteDX12 &write, bool bPixel );
-
-	struct PrecacheRequestDX12
-	{
-		CUtlString name;
-		int staticIndex = -1, dynamicIndex = -1;
-	};
-
-	CThreadFastMutex m_PrecacheMutex;
-	CUtlVector<PrecacheRequestDX12> m_PrecacheRequests;
-	bool m_bPrecacheAccepting = false;
 	// IDebugTextureInfo
 	void EnableDebugTextureList( bool bEnable ) override;
 	void EnableGetAllTextures( bool bEnable ) override;
@@ -792,6 +777,8 @@ public:
 	bool m_bTranslationKeyMemoValid = false;
 
 private:
+	bool PrepareComputeDispatches( uint32 dispatchCount, uint32 uploadBytes );
+
 	struct VertexBindingDX12
 	{
 		CVertexBufferDX12 *buffer = nullptr;

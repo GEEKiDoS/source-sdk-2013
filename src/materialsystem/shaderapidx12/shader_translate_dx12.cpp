@@ -545,47 +545,4 @@ bool CShaderTranslatorDX12::TranslateLegacy( const ShaderTranslationRequestDX12 
 		return Fail( error, "shader reconstruction raised an exception" );
 	}
 }
-
-//-----------------------------------------------------------------------------
-// Purpose: Generates the SM5 point-expansion geometry shader for a VS output linkage
-//-----------------------------------------------------------------------------
-bool CShaderTranslatorDX12::GenerateGeometry( const ShaderLinkageDX12 *pInputs, size_t nInputCount,
-    const ShaderRasterStateDX12 &raster, SignDxbcFnDX12 pfnSigner,
-    ShaderTranslationResultDX12 &result, CUtlString &error ) const
-{
-	ZoneScopedN( "DX12 GenerateGeometry" );
-	result.Purge();
-	error.Clear();
-	try
-	{
-		ShaderTranslationResultDX12 converted;
-		ShaderConv::VSOutputDecls input, output;
-		if ( !ImportLinkage( pInputs, nInputCount, 0, input, error ) )
-			return false;
-		const ShaderConv::RasterStates rasterStates = Raster( raster );
-		ShaderConv::CreateGeometryShaderArgs args( 9, 0, input, &output, rasterStates );
-		ConvertedTokens cleanup{ args.m_GSByteCode };
-		ShaderConv::ShaderConverterAPI compiler;
-		if ( !CheckResult( compiler.CreateGeometryShader( args ), "generate geometry shader", error ) )
-			return false;
-		CUtlVector<uint8_t> inputSignature, outputSignature;
-		LinkageSignature( input, inputSignature );
-		LinkageSignature( output, outputSignature );
-		if ( !Assemble( args.m_GSByteCode, inputSignature, outputSignature, pfnSigner, converted.bytecode, error ) )
-			return false;
-		ExportLinkage( input, converted.inputLinkage );
-		ExportLinkage( output, converted.outputLinkage );
-		result.Swap( converted );
-		return true;
-	}
-	catch ( const std::exception &exception )
-	{
-		error.Format( "geometry reconstruction: %s", exception.what() );
-		return false;
-	}
-	catch ( ... )
-	{
-		return Fail( error, "geometry reconstruction raised an exception" );
-	}
-}
 } // namespace shaderapidx12

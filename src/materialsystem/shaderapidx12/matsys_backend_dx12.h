@@ -11,7 +11,7 @@ struct ContactMasksDX12;
 struct ContactViewDX12;
 struct DX12ProjectedLightDesc;
 
-#define MATSYS_BACKEND_DX12_INTERFACE_VERSION "MatSysBackendDX12_004"
+#define MATSYS_BACKEND_DX12_INTERFACE_VERSION "MatSysBackendDX12_005"
 
 namespace shaderapidx12
 {
@@ -87,10 +87,7 @@ public:
 	virtual SceneComputeViewsDX12 ResolveSceneComputeViews() = 0;
 	virtual bool ResolveComputeBuffer( const ComputeBufferView &view, bool writable, ResolvedComputeViewDX12 &out ) = 0;
 
-	// Reserve on the recording owner before a dispatch batch on the current submission. Upload bytes
-	// include each pass's 256-byte padding. Resolve and consume scene views within their ordered view scope.
 	// Reserve recorder bytes before each contiguous dispatch span; the barrier bound includes touched subresources.
-	virtual bool PrepareComputeDispatches( uint32 dispatchCount, uint32 uploadBytes ) = 0;
 	virtual void PrepareComputeRecorder( uint32 dispatchCount, uint32 barrierUpperBound ) = 0;
 	virtual bool ExecuteDispatch( IComputeShader *shader, const ResolvedComputeBindingsDX12 &bindings,
 		ConstantBytes constants, GroupCount groups ) = 0;

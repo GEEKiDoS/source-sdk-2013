@@ -63,7 +63,7 @@ const char *UpscalerKindNameDX12( UpscalerKindDX12 kind )
 namespace
 {
 // Failure codes in UpscalerReplayResultDX12::code/nrCode; provider results are folded into the low 16 bits.
-constexpr uint32_t kReplayForced = 0x10001u, kReplayNoContext = 0x10002u;
+constexpr uint32_t kReplayNoContext = 0x10002u;
 constexpr D3D12_RESOURCE_STATES kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 constexpr D3D12_RESOURCE_STATES kNpsr = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 constexpr D3D12_RESOURCE_STATES kUav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
@@ -1570,7 +1570,7 @@ void CUpscalerDX12::ReplayThunk( ID3D12GraphicsCommandList *pList, ID3D12Device 
 		Transition( pList, owner.m_pDepthClone.Get(), kUav, kNpsr );
 		if ( d.rr ) Transition( pList, owner.m_pRrMotion.Get(), kUav, kNpsr );
 	}
-	const uint32_t nCode = d.forceFailure ? kReplayForced : owner.Execute( pList, d );
+	const uint32_t nCode = owner.Execute( pList, d );
 	uint32_t nNrCode = 0;
 	ID3D12Resource *pResult = d.output;
 	if ( !nCode && d.nrLayers )
@@ -1951,9 +1951,6 @@ void CUpscalerDX12::Shutdown()
 // ---------------------------------------------------------------------------------------------------------------
 // CShaderAPIDX12 integration: mode selection, jitter, dispatch and lifetime. All of it runs on the recording owner.
 // ---------------------------------------------------------------------------------------------------------------
-static ConVar upscaler_fault_replays( "upscaler_fault_replays", "0", FCVAR_CHEAT,
-    "Test hook: the next N recorded upscaler dispatches skip the provider and report a replay failure" );
-
 namespace
 {
 //-----------------------------------------------------------------------------
@@ -2392,12 +2389,11 @@ void CShaderAPIDX12::DispatchUpscaler( int nFlags )
 	if ( m_Upscaler.Feature().kind != UpscalerKindDX12::None && m_Upscaler.Feature() != desc )
 		ReleaseUpscalerFeature();
 	// Reuse post's sampleable scene instead of allocating another full-size scratch.
-	// Other providers, NR, fault replays and incompatible render targets keep the
-	// private provider output; the ordinary scene copy-back is unchanged in both cases.
+	// Other providers, NR and incompatible render targets keep the private provider output;
+	// the ordinary scene copy-back is unchanged in both cases.
 	TextureRecord *post = nullptr;
 	if ( ( nFlags & DX12_UPSCALE_DISPATCH_POST_SCENE ) && m_UpscalerKind == UpscalerKindDX12::Taau &&
-		!Field( m_RenderingInts[INT_RENDERPARM_DX12_NR_CONFIG], DX12_NR_CONFIG_LAYERS_SHIFT, 4 ) &&
-		!upscaler_fault_replays.GetInt() )
+		!Field( m_RenderingInts[INT_RENDERPARM_DX12_NR_CONFIG], DX12_NR_CONFIG_LAYERS_SHIFT, 4 ) )
 	{
 		post = FindTexture( m_hPostSceneOutput );
 		if ( post && ( post->width != static_cast<int>( nWidth ) || post->height != static_cast<int>( nHeight ) ||
@@ -2466,11 +2462,6 @@ void CShaderAPIDX12::DispatchUpscaler( int nFlags )
 		d.heap = m_Pipeline.ResourceDescriptorHeap();
 		d.cpu = range.cpu;
 		d.gpu = range.gpu;
-	}
-	if ( upscaler_fault_replays.GetInt() > 0 )
-	{
-		d.forceFailure = true;
-		upscaler_fault_replays.SetValue( upscaler_fault_replays.GetInt() - 1 );
 	}
 	const uint64_t nSerial = m_nUpscalerPendingSerial + 1;
 	d.frame = m_nFrameCounter;

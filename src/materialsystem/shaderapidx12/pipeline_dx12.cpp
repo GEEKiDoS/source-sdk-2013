@@ -15,7 +15,6 @@
 #include <utility>
 #include <thread>
 #include <atomic>
-#include "hitch_stats_dx12.h"
 
 namespace shaderapidx12
 {
@@ -1714,8 +1713,8 @@ Microsoft::WRL::ComPtr<ID3D12PipelineState> CPipelineCacheDX12::ResolvePipeline(
 		diskKey = m_Library.Key( desc, root );
 		pso = m_Recipes.Find( diskKey );
 		const bool resident = pso != nullptr;
-		if ( !pso && m_Library.Load( diskKey, desc, pso.GetAddressOf() ) )
-			++g_FirstUse.libraryHits;
+		if ( !pso )
+			m_Library.Load( diskKey, desc, pso.GetAddressOf() );
 		if ( pso )
 		{
 			if ( !resident )
@@ -1738,7 +1737,6 @@ Microsoft::WRL::ComPtr<ID3D12PipelineState> CPipelineCacheDX12::ResolvePipeline(
 			begin.QuadPart * 1000.0 / frequency.QuadPart, ( end.QuadPart - begin.QuadPart ) * 1000.0 / frequency.QuadPart, unsigned( hr ) );
 	}
 	m_ReplayCreates.fetch_add( 1, std::memory_order_relaxed );
-	++g_FirstUse.creates;
 	if ( FAILED( hr ) )
 	{
 		Warning( "ShaderAPIDX12: graphics pipeline creation failed 0x%08x\n", static_cast<unsigned>( hr ) );
