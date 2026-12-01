@@ -127,10 +127,8 @@ ResolvedComputeViewDX12 CShaderAPIDX12::ResolveGBufferComputeView( UINT target, 
 	return view;
 }
 
-void CShaderAPIDX12::GetSceneTargetShape( int &width, int &height, uint32 &samples, uint32 &quality ) const
+void CShaderAPIDX12::GetSceneSampling( uint32 &samples, uint32 &quality ) const
 {
-	width = m_pDevice->SceneWidth();
-	height = m_pDevice->SceneHeight();
 	samples = m_pDevice->SceneSampleCount();
 	quality = m_pDevice->SceneSampleQuality();
 }
@@ -138,7 +136,9 @@ void CShaderAPIDX12::GetSceneTargetShape( int &width, int &height, uint32 &sampl
 SceneComputeViewsDX12 CShaderAPIDX12::ResolveSceneComputeViews()
 {
 	SceneComputeViewsDX12 views{};
-	GetSceneTargetShape( views.width, views.height, views.sampleCount, views.sampleQuality );
+	views.width = m_pDevice->SceneWidth();
+	views.height = m_pDevice->SceneHeight();
+	GetSceneSampling( views.sampleCount, views.sampleQuality );
 	if ( ID3D12Resource *resource = m_pDevice->SceneColor() )
 		views.color = SceneComputeView( resource, m_pDevice->SceneColorBackingState(),
 			m_pDevice->SceneColorFormat(), views.sampleCount );

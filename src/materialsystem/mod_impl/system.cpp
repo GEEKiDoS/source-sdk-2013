@@ -51,6 +51,7 @@ HMODULE s_BackendModule;
 IShaderDynamicAPI *s_DynamicAPI;
 shaderapidx12::IMatSysBackendDX12 *s_TextureBackend;
 bool s_NativeComputeEnabled;
+CInterlockedInt s_FramebufferResized; // Present signals; the producer restores targets at quiescence.
 IMaterialSystemHardwareConfig *s_HardwareCaps;
 IMaterialProxyFactory *s_ProxyFactory;
 CUtlVector<MaterialBufferReleaseFunc_t> s_ReleaseCallbacks;
@@ -1068,7 +1069,18 @@ void ReplayEndFrame()
 void ReplayPresent()
 {
 	g_pShaderAPI->FlushBufferedPrimitives();
+	if ( !NativeComputeEnabled() )
+	{
+		g_pShaderDevice->Present();
+		return;
+	}
+
+	int width, height, nextWidth, nextHeight;
+	g_pShaderDevice->GetBackBufferDimensions( width, height );
 	g_pShaderDevice->Present();
+	g_pShaderDevice->GetBackBufferDimensions( nextWidth, nextHeight );
+	if ( width != nextWidth || height != nextHeight )
+		s_FramebufferResized = 1;
 }
 
 void CMaterialSystem::BeginFrame( float frameTime )
@@ -1076,6 +1088,14 @@ void CMaterialSystem::BeginFrame( float frameTime )
 	if ( !ThreadInMainThread() || s_InFrame )
 		return;
 	ConsumeDeviceEvents();
+	if ( s_FramebufferResized && !s_Released )
+	{
+		CMaterialTransaction transaction;
+		s_FramebufferResized = 0;
+		RestoreRenderTargets();
+		for ( auto restore : s_RestoreCallbacks )
+			restore( 0 );
+	}
 	if ( s_TexturesReady )
 		UpdateTextureStreaming();
 	const int requested = mat_queue_mode.GetInt();
@@ -1191,6 +1211,7 @@ void RestoreShaderObjects( CreateInterfaceFn factory, int changeFlags )
 	g_pShaderAPI->SetAnisotropicLevel( g_config.m_nForceAnisotropicLevel );
 	if ( s_TexturesReady )
 	{
+		s_FramebufferResized = 0;
 		RestoreRenderTargets();
 		RestoreStandardTextures();
 		g_pColorCorrectionSystem->RestoreTextures();

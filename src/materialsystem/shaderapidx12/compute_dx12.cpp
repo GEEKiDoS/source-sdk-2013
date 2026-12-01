@@ -575,7 +575,9 @@ void CShaderAPIDX12::PrepareComputeRecorder( uint32 dispatchCount, uint32 barrie
 	const size_t bytes = NativeComputePacketBytes( barrierUpperBound ) + ( dispatchCount - 1 ) *
 		( NativeComputePacketBytes( 0 ) + CCommandRecorderDX12::BarrierPacketBytes( 1 ) );
 	Assert( dispatchCount && bytes <= CCommandRecorderDX12::kChunkBytes );
+	const int chunks = m_pDevice->RecordingChunkCount();
 	m_pDevice->CommandList()->PrepareBytes( bytes );
+	m_nNativeComputeGrowth += m_pDevice->RecordingChunkCount() - chunks;
 }
 
 bool CShaderAPIDX12::ExecuteDispatch( IComputeShader *shader, const ResolvedComputeBindingsDX12 &bindings,
@@ -651,7 +653,7 @@ bool CShaderAPIDX12::ExecuteDispatch( IComputeShader *shader, const ResolvedComp
 		return false;
 	}
 
-	const auto *chunkBefore = list->CurrentChunk();
+	const int chunksBefore = m_pDevice->RecordingChunkCount();
 	const uint64 uploadPagesBefore = m_Pipeline.Stats().uploadPagesCreated;
 	const auto *heapBefore = m_Pipeline.ResourceDescriptorHeap();
 	const int retainsBefore = m_pDevice->RetainedResourceCapacity();
@@ -760,7 +762,7 @@ bool CShaderAPIDX12::ExecuteDispatch( IComputeShader *shader, const ResolvedComp
 	++m_nNativeComputeDispatches;
 	if ( combo->effectIndex >= 0 )
 		++m_NativeEffectDispatches[combo->effectIndex];
-	m_nNativeComputeGrowth += ( list->CurrentChunk() != chunkBefore ) +
+	m_nNativeComputeGrowth += ( m_pDevice->RecordingChunkCount() - chunksBefore ) +
 		( m_Pipeline.Stats().uploadPagesCreated - uploadPagesBefore ) +
 		( m_Pipeline.ResourceDescriptorHeap() != heapBefore ) +
 		( m_pDevice->RetainedResourceCapacity() != retainsBefore );

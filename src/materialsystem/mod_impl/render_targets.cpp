@@ -232,7 +232,7 @@ bool AllocateTargetStorage( CTexture &texture, bool allocate )
 	const auto size = state.m_Actual;
 	const char *name = state.m_Name.Get(), *group = state.m_Group.Get();
 	ShaderAPITextureHandle_t handle;
-	if ( state.m_DepthOnly || request.gpuFlags )
+	if ( state.m_DepthOnly || request.explicitRT || request.gpuFlags )
 		handle = TextureBackend().CreateMaterialRenderTarget( size.width, size.height, format, state.m_Mips, flags,
 		    ( request.gpuFlags & RenderTargetDescDX12::AllowUAV ) != 0, name, group );
 	else
@@ -426,7 +426,7 @@ ITexture *CMaterialSystem::CreateRenderTarget( const RenderTargetDescDX12 &desc 
 	Assert( s_Allocating );
 	MaterialTransaction transaction;
 	return CreateTarget( desc.name, { desc.width, desc.height, desc.sizeMode, desc.format, desc.depthMode,
-		desc.textureFlags, desc.renderTargetFlags, desc.flags }, false );
+		desc.textureFlags, desc.renderTargetFlags, desc.flags, true }, false );
 }
 
 void CMaterialSystem::SetRenderTargetFrameBufferSizeOverrides( int w, int h )

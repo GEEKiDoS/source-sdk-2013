@@ -286,15 +286,15 @@ struct CMatRenderContext::State
 	SceneTargets m_SceneTargets{};
 };
 
-void ContextAccess::PublishSceneView( CMatRenderContext &context )
+void ContextAccess::PublishSceneView( CMatRenderContext &context, int width, int height )
 {
 	auto &state = *context.m_State;
 	auto &alias = state.m_SceneAliases;
 	auto &scene = state.m_SceneTargets;
 	scene = { &alias[SceneColor], &alias[SceneDepth], &alias[SceneStencil], &alias[SceneContactDepth],
 		&alias[SceneNormal], &alias[SceneSpecular], &alias[SceneAlbedo], &alias[SceneEnvironment],
-		&alias[SceneResponse], &alias[SceneDirectSpecular], &alias[SceneSpecularDistance], 0, 0, 0, 0 };
-	TextureBackend().GetSceneTargetShape( scene.width, scene.height, scene.sampleCount, scene.sampleQuality );
+		&alias[SceneResponse], &alias[SceneDirectSpecular], &alias[SceneSpecularDistance], 0, 0, width, height };
+	TextureBackend().GetSceneSampling( scene.sampleCount, scene.sampleQuality );
 	for ( auto &texture : alias )
 	{
 		auto &data = TextureAccess::Data( texture );
@@ -319,10 +319,12 @@ const SceneTargets &CMatRenderContext::GetSceneTargets() const
 
 void CMatRenderContext::BeginSceneView()
 {
-	ContextAccess::PublishSceneView( *this );
-	TextureBackend().ReserveMaterialComputeDispatch( 0 );
+	int width, height;
+	g_pShaderDevice->GetBackBufferDimensions( width, height );
+	ContextAccess::PublishSceneView( *this, width, height );
 	SetForwardInputs( {} );
 	SetPostSceneOutput( nullptr );
+	TextureBackend().ReserveMaterialComputeDispatch( 0 );
 }
 
 void CMatRenderContext::EndSceneView()
@@ -333,8 +335,8 @@ void CMatRenderContext::EndSceneView()
 void CMatRenderContext::SetForwardInputs( const ForwardInputsDX12 &inputs )
 {
 	g_pShaderAPI->FlushBufferedPrimitives();
-	TextureBackend().SetAmbientOcclusionTerm( TextureHandle( inputs.ambientOcclusion ), inputs.width,
-		inputs.height, inputs.packed, inputs.viewModel );
+	TextureBackend().SetAmbientOcclusionTerm( inputs.ambientOcclusion ? TextureHandle( inputs.ambientOcclusion ) : 0,
+		inputs.width, inputs.height, inputs.packed, inputs.viewModel );
 }
 
 void CMatRenderContext::SetPostSceneOutput( ITexture *texture )

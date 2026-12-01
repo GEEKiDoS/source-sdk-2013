@@ -65,8 +65,8 @@ public:
 	virtual bool ExecuteDispatch( IComputeShader *shader, const ResolvedComputeBindingsDX12 &bindings,
 		ConstantBytes constants, GroupCount groups ) = 0;
 
-	// Mode-owned dimensions and samples are stable on the producer until the queue drains for a mode change.
-	virtual void GetSceneTargetShape( int &width, int &height, uint32 &samples, uint32 &quality ) const = 0;
+	// Sampling is mode-owned, stable on the producer until the queue drains for a mode change.
+	virtual void GetSceneSampling( uint32 &samples, uint32 &quality ) const = 0;
 	virtual bool ReserveMaterialComputeDispatch( uint32 uploadBytes ) = 0;
 	virtual void SetAmbientOcclusionTerm( ShaderAPITextureHandle_t term, int width, int height,
 		bool packed, bool viewModel ) = 0;

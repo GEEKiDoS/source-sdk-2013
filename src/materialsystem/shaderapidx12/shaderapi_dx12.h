@@ -176,7 +176,7 @@ public:
 	void PrepareComputeRecorder( uint32 dispatchCount, uint32 barrierUpperBound ) override;
 	bool ExecuteDispatch( IComputeShader *shader, const ResolvedComputeBindingsDX12 &bindings,
 		ConstantBytes constants, GroupCount groups ) override;
-	void GetSceneTargetShape( int &width, int &height, uint32 &samples, uint32 &quality ) const override;
+	void GetSceneSampling( uint32 &samples, uint32 &quality ) const override;
 	bool ReserveMaterialComputeDispatch( uint32 uploadBytes ) override;
 	void SetPostSceneOutput( ShaderAPITextureHandle_t output ) override { m_hPostSceneOutput = output; }
 

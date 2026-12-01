@@ -6,11 +6,6 @@
 #include "tier1/utlstring.h"
 #include "tier1/utlvector.h"
 
-namespace shaderapidx12
-{
-class IMatSysBackendDX12;
-}
-
 namespace materialsystem_mod
 {
 struct TextureAccess
@@ -46,6 +41,7 @@ struct TargetRequest
 	MaterialRenderTargetDepth_t depth = MATERIAL_RT_DEPTH_SHARED;
 	uint32 textureFlags = 0, targetFlags = 0;
 	uint32 gpuFlags = 0;
+	bool explicitRT = false;
 };
 
 enum SceneAttachment : uint8

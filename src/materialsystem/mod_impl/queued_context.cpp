@@ -153,7 +153,7 @@ public:
 	void BeginSceneView() override
 	{
 		Frame().ReserveComputePackets();
-		ContextAccess::PublishSceneView( *this );
+		ContextAccess::PublishSceneView( *this, m_BackWidth, m_BackHeight );
 		Queue( Tag::BeginSceneView );
 	}
 	void EndSceneView() override

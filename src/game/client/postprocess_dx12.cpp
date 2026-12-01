@@ -297,8 +297,11 @@ static IMatRenderContextDX12 *PostComputeContext( IMatRenderContext *context )
 	return native;
 }
 
-static Extent PostTextureExtent( ITexture *texture )
+static Extent PostTextureExtent( ITexture *texture, bool nominalMipChain )
 {
+	// The legacy pass indexes the original chain even when the owned material system reports the compact backing.
+	if ( nominalMipChain )
+		return { static_cast<uint32>( texture->GetMappingWidth() ), static_cast<uint32>( texture->GetMappingHeight() ) };
 	return { static_cast<uint32>( texture->GetActualWidth() ), static_cast<uint32>( texture->GetActualHeight() ) };
 }
 
@@ -311,8 +314,9 @@ static void RunPostPass( IMatRenderContext *ctx, IMatRenderContextDX12 *native, 
 	const int srcMip = NativePostMip( source.texture, source.mip );
 	const int dstMip = NativePostMip( destination.texture, destination.mip );
 	const int srcLevel = native ? srcMip : source.mip, dstLevel = native ? dstMip : destination.mip;
-	const Extent srcSize = PostTextureExtent( source.texture );
-	const Extent dstSize = source.texture == destination.texture ? srcSize : PostTextureExtent( destination.texture );
+	const Extent srcSize = PostTextureExtent( source.texture, !native && srcMip != source.mip );
+	const Extent dstSize = source.texture == destination.texture ? srcSize :
+		PostTextureExtent( destination.texture, !native && dstMip != destination.mip );
 	const int slot = destination.mip != 0 && !( type == PostDownsample && source.mip == 0 );
 	PostPassGeometry &layout = pass.m_Geometry[slot];
 	if ( !( layout.m_SourceSize == srcSize ) || !( layout.m_DestinationSize == dstSize ) ||
