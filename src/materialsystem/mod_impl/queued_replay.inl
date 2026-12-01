@@ -21,6 +21,9 @@ void ReplayPacket( const PacketHeader &header, void *immediate )
 	case Tag::BeginRender: context.BeginRender(); break;
 	case Tag::EndRender: context.EndRender(); break;
 	case Tag::Flush: context.Flush( Read<bool>( header ) ); break;
+	case Tag::PollQuery:
+		context.OcclusionQuery_GetNumPixelsRendered( Read<OcclusionQueryObjectHandle_t>( header ) );
+		break;
 	case Tag::Invoke:
 	{
 		CFunctor *functor = Read<packet::Invoke>( header ).functor;

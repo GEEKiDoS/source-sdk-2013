@@ -41,6 +41,7 @@ enum class PacketTag : uint16
 	DisableLocalLights, NonInteractiveMode, RefreshNonInteractive, SyncToken,
 	ClearSelectionNames, LoadSelectionName, PushSelectionName, PopSelectionName,
 	FlexWeights, PushDeformation, PopDeformation, MeshMarkDrawn, Print,
+	PollQuery,
 };
 
 struct alignas( kPacketAlignment ) PacketHeader

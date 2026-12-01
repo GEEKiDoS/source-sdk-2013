@@ -799,7 +799,10 @@ void CQueuedContext::DestroyOcclusionQueryObject( OcclusionQueryObjectHandle_t q
 
 int CQueuedContext::OcclusionQuery_GetNumPixelsRendered( OcclusionQueryObjectHandle_t query )
 {
-	return CImmediateAccess()->OcclusionQuery_GetNumPixelsRendered( query );
+	// The SDK getter observes the last published count; only the ordered poll needs the recording owner.
+	if ( query )
+		Queue( Tag::PollQuery, query );
+	return ContextAccess::CachedOcclusionQueryResult( query );
 }
 
 int CQueuedContext::SelectionMode( bool enabled ) { return CImmediateAccess()->SelectionMode( enabled ); }
