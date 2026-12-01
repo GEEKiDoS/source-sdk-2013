@@ -253,7 +253,9 @@ void TerrorGlow_DrawStencil( const CViewSetup &view, int slot )
 	C_TerrorPlayer *viewer = RenderPlayer( slot );
 	C_BasePlayer *stencilViewer = spec_keep_team_glows.GetBool() ? C_BasePlayer::GetLocalPlayer() : viewer;
 	if ( !viewer || !stencilViewer ) return;
-	CUtlVector< GlowStencilGroup_t > groups;
+	// Owned by the client view thread. Retain the child lists as well as the group slots.
+	static thread_local CUtlVector<GlowStencilGroup_t> groups;
+	int groupCount = 0;
 	for ( int i = 1; i <= gpGlobals->maxClients; ++i )
 	{
 		C_TerrorPlayer *player = ToTerrorPlayer( UTIL_PlayerByIndex( i ) );
@@ -278,7 +280,10 @@ void TerrorGlow_DrawStencil( const CViewSetup &view, int slot )
 		render->SetBlend( blend );
 		if ( survivor && player->FirstMoveChild() )
 		{
-			GlowStencilGroup_t &group = groups[groups.AddToTail()];
+			if ( groupCount == groups.Count() )
+				groups.AddToTail();
+			GlowStencilGroup_t &group = groups[groupCount++];
+			group.m_Children.RemoveAll();
 			group.m_pPlayer = player;
 			for ( C_BaseEntity *child = player->FirstMoveChild(); child; child = child->NextMovePeer() )
 			{
@@ -287,13 +292,13 @@ void TerrorGlow_DrawStencil( const CViewSetup &view, int slot )
 			}
 		}
 	}
-	if ( groups.Count() )
+	if ( groupCount )
 	{
 		Frustum frustum;
 		render->Push3DView( view, 0, NULL, frustum );
 		const float blend = render->GetBlend();
 		render->SetBlend( 0.0f );
-		FOR_EACH_VEC( groups, i )
+		for ( int i = 0; i < groupCount; ++i )
 		{
 			const GlowStencilGroup_t &group = groups[i];
 			C_TerrorPlayer *player = group.m_pPlayer;
