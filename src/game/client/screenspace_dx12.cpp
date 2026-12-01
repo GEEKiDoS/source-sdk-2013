@@ -14,6 +14,8 @@
 #include "materialsystem/imaterialsystemhardwareconfig.h"
 #include "shaderapi/ishaderapidx12screenspace.h"
 #include "tier1/interface.h"
+#include "tier0/icommandline.h"
+#include "../../materialsystem/mod_impl/imatgpu_dx12.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -62,16 +64,25 @@ static ConVar r_volumetric_sun_max_distance( "r_volumetric_sun_max_distance", "2
 namespace
 {
 IShaderAPIDX12ScreenSpace *s_pScreenSpace = nullptr;
+IMaterialSystemDX12 *s_pSceneSystem = nullptr;
+bool s_bLegacySceneEffects = false;
 bool s_bVolumetricScope = false;
 DX12VolumetricSettings s_VolumetricSettings = {};
 const uint32 kContactSteps[3] = { 16, 32, 60 };
 const uint32 kVolumetricSteps[3] = { 8, 16, 32 };
+
+bool SceneContactsAndBounceAvailable()
+{
+	return s_pSceneSystem || s_bLegacySceneEffects;
+}
 }
 
 void ScreenSpaceDX12_Init( IMaterialSystemHardwareConfig *pHardwareConfig )
 {
 	const char *shaderDLL = pHardwareConfig ? pHardwareConfig->GetShaderDLLName() : nullptr;
 	s_pScreenSpace = nullptr;
+	s_pSceneSystem = nullptr;
+	s_bLegacySceneEffects = false;
 	s_bVolumetricScope = false;
 	s_VolumetricSettings = DX12VolumetricSettings{};
 	if ( !shaderDLL || V_stricmp( shaderDLL, "stdshader_dx12" ) )
@@ -79,6 +90,10 @@ void ScreenSpaceDX12_Init( IMaterialSystemHardwareConfig *pHardwareConfig )
 
 	CreateInterfaceFn factory = Sys_GetFactory( "shaderapidx12" );
 	s_pScreenSpace = factory ? static_cast<IShaderAPIDX12ScreenSpace *>( factory( SHADERAPIDX12_SCREENSPACE_INTERFACE_VERSION, nullptr ) ) : nullptr;
+	s_pSceneSystem = static_cast<IMaterialSystemDX12 *>(
+	    materials->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) );
+	s_bLegacySceneEffects = !s_pSceneSystem && CommandLine()->CheckParm( "-legacydx12compute" ) &&
+	    !CommandLine()->CheckParm( "-stockmaterialsystem" );
 }
 
 void ScreenSpaceDX12_Shutdown()
@@ -88,6 +103,8 @@ void ScreenSpaceDX12_Shutdown()
 	s_bVolumetricScope = false;
 	s_VolumetricSettings = DX12VolumetricSettings{};
 	s_pScreenSpace = nullptr;
+	s_pSceneSystem = nullptr;
+	s_bLegacySceneEffects = false;
 }
 
 bool ScreenSpaceDX12_Available()
@@ -108,17 +125,21 @@ IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_DepthPrepass()
 IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_ViewModelContacts()
 {
 	static ConVarRef compact( "r_pbr_lean_lighting", true );
-	return r_contactshadows.GetBool() && !( compact.IsValid() && compact.GetBool() ) ? s_pScreenSpace : nullptr;
+	const bool enabled = SceneContactsAndBounceAvailable() && r_contactshadows.GetBool() &&
+	    !( compact.IsValid() && compact.GetBool() );
+	return enabled ? s_pScreenSpace : nullptr;
 }
 
 IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_ViewModelBounce()
 {
-	return r_flashlight_bounce.GetBool() && r_flashlight_bounce_scale.GetFloat() > 0.f ? s_pScreenSpace : nullptr;
+	const bool enabled = SceneContactsAndBounceAvailable() && r_flashlight_bounce.GetBool() &&
+	    r_flashlight_bounce_scale.GetFloat() > 0.f;
+	return enabled ? s_pScreenSpace : nullptr;
 }
 
 bool ScreenSpaceDX12_ContactDebug()
 {
-	return s_pScreenSpace && r_contactshadows_debug.GetBool();
+	return s_pScreenSpace && SceneContactsAndBounceAvailable() && r_contactshadows_debug.GetBool();
 }
 
 IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_BeginView( IMatRenderContext *pRenderContext, const Vector &eye, const Vector &forward, bool &contacts, bool &ssr )
@@ -134,10 +155,10 @@ IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_BeginView( IMatRenderContext *pRender
 			r_contactshadows_edge_threshold.SetValue( r_contactshadows_edge_threshold.GetDefault() );
 		r_contactshadows_edge_threshold_migrated.SetValue( 1 );
 	}
-	contacts = r_contactshadows.GetBool();
+	contacts = SceneContactsAndBounceAvailable() && r_contactshadows.GetBool();
 	const bool debugContacts = ScreenSpaceDX12_ContactDebug();
 	ssr = !debugContacts && r_ssr.GetBool();
-	const bool bounce = r_flashlight_bounce.GetBool() && !debugContacts;
+	const bool bounce = SceneContactsAndBounceAvailable() && r_flashlight_bounce.GetBool() && !debugContacts;
 	if ( !contacts && !debugContacts && !ssr && !s_bVolumetricScope && !bounce )
 		return nullptr;
 
