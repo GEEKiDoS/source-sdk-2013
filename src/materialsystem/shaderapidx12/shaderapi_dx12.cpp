@@ -47,9 +47,6 @@
 
 using namespace shaderapidx12;
 
-static ConVar r_dx12_worker_casters( "r_dx12_worker_casters", "0", FCVAR_NONE,
-    "Record prepared studio shadow-caster ranges on worker direct lists." );
-
 void CShaderAPIDX12::DrawOpaqueRange( IMesh *mesh, int firstIndex, int indexCount )
 {
 	const auto scope = BeginWorkerAllocScope( true );
@@ -100,7 +97,7 @@ void CShaderAPIDX12::BeginPreparedCasterRange( unsigned uploadBytes )
 {
 	FlushOpaqueRange( true );
 	Assert( !m_PreparedRange );
-	if ( r_dx12_worker_casters.GetBool() && m_CasterBatch.groupCount >= 32 )
+	if ( m_CasterBatch.groupCount >= 32 )
 		m_PreparedRange = BeginPreparedModelRange( uploadBytes );
 	if ( m_PreparedRange )
 		m_PreparedRange->pass = PreparedModelRangeDX12::Pass::Caster;
