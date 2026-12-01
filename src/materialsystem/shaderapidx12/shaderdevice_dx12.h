@@ -274,7 +274,6 @@ public:
 		friend class CShaderDeviceDX12;
 		Microsoft::WRL::ComPtr<ID3D12CommandAllocator> allocator, continuationAllocator;
 		Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> list, continuation;
-		CCommandRecorderDX12::ConstantState continuationConstants;
 		DescriptorSliceDX12 descriptors;
 		UploadSliceDX12 upload;
 		std::shared_ptr<const CWarmPipelinesDX12> pipelines;
@@ -619,6 +618,7 @@ private:
 		uint32_t overlayCount = 0;
 		uint8_t depth = 0;
 	};
+	bool m_bFrameTiming = false;
 	bool m_bGpuEventTiming = false, m_bGpuEventTimingCommandLine = false, m_bGpuEventTimingRuntime = false;
 	bool m_bGpuEventUnavailable = false, m_bGpuEventCoverOpen = false;
 	Microsoft::WRL::ComPtr<ID3D12QueryHeap> m_pGpuEventHeap;

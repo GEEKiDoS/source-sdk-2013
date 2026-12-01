@@ -590,9 +590,10 @@ void CShaderDeviceDX12::FlushRecorderChunk( void *pContext, unsigned char *pChun
 bool CShaderDeviceDX12::CreateFrameObjects()
 {
 	static const bool s_bShadowTiming = CommandLine() && CommandLine()->CheckParm( "-dx12stats" ) && CommandLine()->CheckParm( "-dx12shadowstats" );
-	static const bool s_bGpuEvents = CommandLine() && CommandLine()->CheckParm( "-dx12stats" );
+	m_bFrameTiming = CommandLine() && CommandLine()->CheckParm( "-dx12stats" );
 	m_bShadowTimingEnabled = s_bShadowTiming;
-	m_bGpuEventTimingCommandLine = s_bGpuEvents;
+	// Frame timestamps bracket the submitted list sequence. Named scopes, unlike this pair, prohibit splits.
+	m_bGpuEventTimingCommandLine = m_bFrameTiming && !CommandLine()->CheckParm( "-dx12frameonly" );
 	m_bGpuEventTiming = m_bGpuEventTimingCommandLine || m_bGpuEventTimingRuntime;
 	if ( m_bGpuEventTiming )
 		ResetGpuTimingOverlay();
@@ -630,7 +631,7 @@ bool CShaderDeviceDX12::CreateFrameObjects()
 		return false;
 	InitBreadcrumbs();
 	// The first list is created open; it does not pass through BeginRecording.
-	if ( ( m_bShadowTimingEnabled || m_bGpuEventTiming ) && EnsureGpuTiming() )
+	if ( EnsureGpuTiming() )
 		GpuTimingAfterSubmit();
 	return true;
 }
@@ -670,7 +671,7 @@ bool CShaderDeviceDX12::BeginRecording()
 			return false;
 	}
 	m_bRecording = true;
-	if ( ( m_bShadowTimingEnabled || m_bGpuEventTiming ) && !m_bGpuTimingStopping && EnsureGpuTiming() )
+	if ( !m_bGpuTimingStopping && EnsureGpuTiming() )
 		GpuTimingAfterSubmit();
 	return true;
 }
@@ -2132,7 +2133,9 @@ void CShaderDeviceDX12::FlushCommandChunk( unsigned char *pChunk, size_t nBytes 
 	op.list = m_pWorkerTail ? m_pWorkerTail->continuation.Get() : serial;
 	op.chunk = pChunk;
 	op.chunkBytes = nBytes;
-	op.constants = m_pWorkerTail ? &m_pWorkerTail->continuationConstants : &frame.constants[m_nSceneList];
+	// A worker placeholder waits for the prefix pass lane. Its serial continuations then replay in the same
+	// submission FIFO, preserving the CPU-side descriptor/constant stream even if a draw is mid-resolution.
+	op.constants = &frame.constants[m_nSceneList];
 	if ( ParallelRecording() && m_Recorder.ChunkHasExternal() )
 	{
 		// External callbacks have submit-thread affinity and may carry mutable
@@ -2676,7 +2679,7 @@ void CShaderDeviceDX12::SpewDriverInfo() const
 //-----------------------------------------------------------------------------
 bool CShaderDeviceDX12::EnsureGpuTiming()
 {
-	if ( ( !m_bShadowTimingEnabled && !m_bGpuEventTiming ) || m_bTimestampUnavailable )
+	if ( ( !m_bFrameTiming && !m_bGpuEventTiming ) || m_bTimestampUnavailable )
 		return false;
 	if ( m_pTimestampHeap )
 	{

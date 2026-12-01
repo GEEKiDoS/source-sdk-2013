@@ -811,7 +811,7 @@ private:
 	// ReplayRunDraw repeats only the steps that depend on per-instance constants and geometry.
 	struct ReplayRunDX12
 	{
-		bool recording = false, valid = false;
+		bool recording = false, valid = false, worker = false;
 		bool lightingAbi = false, propVisibility = false, probe = false, cubeBlend = false, cubeWeights = false, cubeSelect = false, prepassReadOnly = false, rasterFog = false;
 		// The slots the run's shaders sample, and what its first draw had bound.
 		uint32_t pixelSamplers = 0, vertexSamplers = 0;

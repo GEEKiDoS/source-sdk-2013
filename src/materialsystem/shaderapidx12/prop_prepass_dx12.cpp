@@ -154,7 +154,11 @@ bool CShaderAPIDX12::SubmitPropRange( const CStudioPropRange &range, const CStud
 		ctx->LoadMatrix( pInstances[i].m_ModelToWorld );
 		PropRangeDrawDX12 draw{ range, pInstances + i, pLod, levels, end - i };
 		m_pPropRangeDraw = &draw;
-		mesh.Draw( range.m_FirstIndex, range.m_IndexCount );
+		static ConVarRef workerModels( "r_dx12_worker_models" );
+		if ( workerModels.GetBool() )
+			DrawOpaqueRange( &mesh, range.m_FirstIndex, range.m_IndexCount );
+		else
+			mesh.Draw( range.m_FirstIndex, range.m_IndexCount );
 		m_pPropRangeDraw = nullptr;
 		if ( !draw.consumed )
 			break; // the material selected its non-PBR adapter; no geometry was submitted
