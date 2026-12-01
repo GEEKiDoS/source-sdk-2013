@@ -2034,7 +2034,7 @@ HRESULT CShaderDeviceDX12::RunSubmission( const SubmitOpDX12 &op )
 	{
 		ZoneNamedN( submitZone, "DX12 Submit Execute", DX12_ZONES_ACTIVE );
 		hr = op.list->Close();
-		// Stage-6 lists are opt-in. Keep the existing fixed-size submission for the serial path.
+		// No caster segments: the scene lists alone fit in the fixed submission array.
 		ID3D12CommandList *serialLists[3] = { op.list };
 		UINT count = 1;
 		for ( unsigned i = 0; i < ARRAYSIZE( op.extraLists ) && op.extraLists[i]; ++i )
@@ -2198,8 +2198,6 @@ bool CShaderDeviceDX12::BeginSceneDrawList()
 		if ( FAILED( m_pDevice->CreateCommandList( 0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS( &list ) ) ) ) return false;
 		if ( FAILED( list->Close() ) ) { list.Reset(); return false; }
 	}
-	if ( m_Recorder.m_FlushModelDraws )
-		m_Recorder.m_FlushModelDraws();
 	SuspendGpuPIXEvents();
 	m_Recorder.Flush();
 	m_pWorkerTail = nullptr;

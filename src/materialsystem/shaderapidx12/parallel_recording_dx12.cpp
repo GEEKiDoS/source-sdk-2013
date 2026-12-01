@@ -13,8 +13,6 @@ namespace
 {
 std::atomic<uint64_t> s_Segments{}, s_Draws{}, s_CountedDraws{}, s_Requests{};
 std::atomic<DWORD> s_Owner{};
-std::atomic<uint64_t> s_PassDraws[3]{};
-std::atomic<uint64_t> s_ResolvedRanges{}, s_ResolverRequests{};
 } // namespace
 
 void ObserveRecordingOwner()
@@ -24,22 +22,13 @@ void ObserveRecordingOwner()
 		s_Owner.store( id, std::memory_order_relaxed );
 }
 
-void CountModelResolverAllocations( unsigned requests )
+CON_COMMAND( dx12_worker_stats, "Report cumulative caster-worker draws and tier0 allocations in counted ranges." )
 {
-	s_ResolvedRanges.fetch_add( 1, std::memory_order_relaxed );
-	s_ResolverRequests.fetch_add( requests, std::memory_order_relaxed );
+	Msg( "Stage6 workers: owner %lu segments %llu draws %llu countedDraws %llu allocations %llu\n",
+	     s_Owner.load(), s_Segments.load(), s_Draws.load(), s_CountedDraws.load(), s_Requests.load() );
 }
 
-CON_COMMAND( dx12_worker_stats, "Report cumulative model-worker draws and tier0 allocations in counted ranges." )
-{
-	Msg( "Stage6 workers: owner %lu segments %llu draws %llu countedDraws %llu allocations %llu "
-	     "casters %llu opaque %llu depth %llu countedResolverRanges %llu resolverAllocations %llu\n",
-	     s_Owner.load(), s_Segments.load(), s_Draws.load(), s_CountedDraws.load(), s_Requests.load(),
-	     s_PassDraws[0].load(), s_PassDraws[1].load(), s_PassDraws[2].load(), s_ResolvedRanges.load(),
-	     s_ResolverRequests.load() );
-}
-
-void EmitPreparedModelRange( CCommandRecorderDX12 &commands, const PreparedModelViewDX12 &view,
+static void EmitCasterRange( CCommandRecorderDX12 &commands, const PreparedModelViewDX12 &view,
                              const PreparedModelDrawDX12 *draws, unsigned count )
 {
 	commands.OMSetRenderTargets( view.colorCount, view.rtvs, FALSE, view.dsv.ptr ? &view.dsv : nullptr );
@@ -65,14 +54,6 @@ void EmitPreparedModelRange( CCommandRecorderDX12 &commands, const PreparedModel
 	}
 }
 
-void RecordPreparedModelRange( CWorkerRecordingLaneDX12 &lane, const PreparedModelViewDX12 &view,
-                               const PreparedModelDrawDX12 *draws, unsigned count,
-                               const D3D12_RESOURCE_BARRIER *exitBarriers, unsigned exits )
-{
-	EmitPreparedModelRange( lane.Commands(), view, draws, count );
-	for ( unsigned i = 0; i < exits; ++i )
-		lane.Barrier( exitBarriers[i] );
-}
 
 class CWorkerSegmentRefDX12 final : public CJob
 {
@@ -127,8 +108,9 @@ private:
 				}
 			}
 			if ( m_Range.count )
-				RecordPreparedModelRange( *lane, m_Range.view, m_Range.draws.get(), m_Range.count, m_ExitBarriers,
-				                          m_Exits );
+				EmitCasterRange( lane->Commands(), m_Range.view, m_Range.draws, m_Range.count );
+			for ( unsigned i = 0; i < m_Exits; ++i )
+				lane->Barrier( m_ExitBarriers[i] );
 			m_Device->EndWorkerSegment( *m_Segment, *lane );
 			unsigned requests;
 			if ( EndWorkerAllocScope( scope, requests ) )
@@ -138,7 +120,6 @@ private:
 			}
 			s_Segments.fetch_add( 1, std::memory_order_relaxed );
 			s_Draws.fetch_add( m_Range.count, std::memory_order_relaxed );
-			s_PassDraws[static_cast<unsigned>( m_Range.pass )].fetch_add( m_Range.count, std::memory_order_relaxed );
 		}
 		return JOB_OK;
 	}

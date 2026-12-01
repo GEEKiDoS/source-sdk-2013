@@ -99,9 +99,6 @@ public:
 	AcquireChunkFnDX12 m_pfnAcquireChunk = nullptr;
 	FlushChunkFnDX12 m_pfnFlushChunk = nullptr;
 	void *m_pChunkContext = nullptr;
-	// Ordered recorder only: emit buffered opaque draws before the next GPU operation. CPU descriptor and
-	// constant writes target fence-private memory and can precede the draw that consumes them.
-	void ( *m_FlushModelDraws )() = nullptr;
 	// ResourceBarrier calls recorded (each is a potential GPU synchronization point); monotonic, for -dx12stats.
 	uint64_t m_nBarrierCalls = 0;
 	struct SrvSet
@@ -331,8 +328,6 @@ public:
 	// Reserve at a playback boundary so a following run of packets never acquires a chunk.
 	void PrepareBytes( size_t bytes )
 	{
-		if ( m_FlushModelDraws )
-			m_FlushModelDraws();
 		if ( HasBytes( bytes ) )
 			return;
 		Flush();
@@ -412,7 +407,7 @@ public:
 		// replaces m_pLastHeader, and Flush prevents elision across list boundaries.
 		const size_t payloadBytes = sizeof( dsv ) + 20 + stored * sizeof( D3D12_RECT );
 		const size_t commandBytes = ( sizeof( Header ) + payloadBytes + 7 ) & ~size_t( 7 );
-		if ( !m_FlushModelDraws && m_pLastHeader && m_pLastHeader->op == Op::ClearDepthStencilView &&
+		if ( m_pLastHeader && m_pLastHeader->op == Op::ClearDepthStencilView &&
 		     m_pLastHeader->size == commandBytes )
 		{
 			const unsigned char *previous = reinterpret_cast<const unsigned char *>( m_pLastHeader + 1 );
@@ -551,9 +546,6 @@ private:
 
 	unsigned char *Begin( Op op, size_t payload )
 	{
-		if ( m_FlushModelDraws &&
-		     ( op < Op::CopyDescriptorTable || op > Op::UploadConstant || op == Op::DrawBindings ) )
-			m_FlushModelDraws();
 		const size_t total = ( sizeof( Header ) + payload + 7 ) & ~size_t( 7 );
 		if ( !m_pChunk || m_nUsed + total > kChunkBytes )
 		{

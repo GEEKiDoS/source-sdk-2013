@@ -47,37 +47,6 @@
 
 using namespace shaderapidx12;
 
-void CShaderAPIDX12::DrawOpaqueRange( IMesh *mesh, int firstIndex, int indexCount )
-{
-	const auto scope = BeginWorkerAllocScope( true );
-	m_InOpaqueMesh = true;
-	mesh->Draw( firstIndex, indexCount );
-	m_InOpaqueMesh = false;
-	unsigned requests;
-	if ( EndWorkerAllocScope( scope, requests ) )
-		CountModelResolverAllocations( requests );
-}
-
-void CShaderAPIDX12::FlushOpaqueRange( bool dispatch )
-{
-	auto &range = m_OpaqueRange;
-	if ( !range.count )
-		return;
-	auto &commands = *m_pDevice->CommandList();
-	commands.m_FlushModelDraws = nullptr;
-	if ( auto *job = dispatch && range.count >= 24 ? BeginPreparedModelRange( 0 ) : nullptr )
-	{
-		job->view = range.view;
-		job->pass = range.pass;
-		job->count = range.count;
-		job->draws.swap( range.draws );
-		PublishPreparedModelRange( nullptr, 0 );
-	}
-	else
-		EmitPreparedModelRange( commands, range.view, range.draws.get(), range.count );
-	range.count = 0;
-}
-
 PreparedModelRangeDX12 *CShaderAPIDX12::BeginPreparedModelRange( unsigned uploadBytes )
 {
 	Assert( m_pDevice->IsRecordingOwner() && !m_PreparedRange );
@@ -95,17 +64,13 @@ void CShaderAPIDX12::PublishPreparedModelRange( const PreparedResourceDX12 *reso
 
 void CShaderAPIDX12::BeginPreparedCasterRange( unsigned uploadBytes )
 {
-	FlushOpaqueRange( true );
 	Assert( !m_PreparedRange );
 	if ( m_CasterBatch.groupCount >= 32 )
 		m_PreparedRange = BeginPreparedModelRange( uploadBytes );
-	if ( m_PreparedRange )
-		m_PreparedRange->pass = PreparedModelRangeDX12::Pass::Caster;
 }
 
 void CShaderAPIDX12::FinishPreparedModelRange()
 {
-	FlushOpaqueRange( true );
 	if ( !m_PreparedRange )
 		return;
 	const bool drew = m_PreparedRange->count != 0;
@@ -1564,12 +1529,6 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	if ( m_PreparedRange && ( !shadowPass || !m_CasterEmit.active || m_PreparedRange->count == PreparedModelRangeDX12::kCapacity ) )
 		FinishPreparedModelRange();
 	const bool depthPrepass = !shadowPass && m_bDepthPrepass;
-	bool captureModel = m_InOpaqueMesh && !shadowPass && !MotionPassActive() && !m_ScreenSpace.contactReplay &&
-	    !m_bSkyboxPass && !m_RenderingInts[INT_RENDERPARM_DX12_VIEW_FLAGS] && !m_ActiveSnapshot.translucent &&
-	    m_ActiveSnapshot.depthTest && ( !depthPrepass || m_ActiveSnapshot.depthWrite ) &&
-	    m_ActiveOcclusionQueries.IsEmpty() && m_pDevice->CanSplitGraphicsList() && !m_pDevice->GpuBreadcrumbsEnabled();
-	if ( !captureModel && m_OpaqueRange.count )
-		FlushOpaqueRange( true );
 	// Normal opaque submission also emits decals/overlays and ancillary model passes. They do not occlude the
 	// color pass; admit only its actual opaque depth writers and leave all original vertex/raster state intact.
 	if ( depthPrepass && ( m_ActiveSnapshot.translucent || !m_ActiveSnapshot.depthTest || !m_ActiveSnapshot.depthWrite ||
@@ -2207,11 +2166,6 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		}
 		// Main-view attachments can be named engine render targets, not only the logical back buffer.
 		// Match the physical scene depth; reflection, refraction and private passes were excluded above.
-		if ( captureModel && target.depth != m_pDevice->SceneDepth() )
-		{
-			captureModel = false;
-			FlushOpaqueRange( true );
-		}
 		if ( depthPrepass && ( target.depth != m_pDevice->SceneDepth() || m_RenderTargets[0] != SHADER_RENDERTARGET_BACKBUFFER ) )
 			return;
 		// Contact replay: the scene depth is replaced by the private copy (same shape); RTV0 stays bound only so the
@@ -2276,7 +2230,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 			m_Pipeline.BeginNativeCapture();
 			m_Pipeline.InvalidateGraphicsBindings();
 		}
-		if ( !m_PreparedRange && !captureModel )
+		if ( !m_PreparedRange )
 			m_Pipeline.BindRenderTargets( list, target.colorCount, target.rtvs, target.colors,
 			    target.depth ? &target.dsv : nullptr, target.depth, retireFence );
 	}
@@ -2304,9 +2258,9 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		viewport = m_PrivateShadowViewport;
 		scissor = m_PrivateShadowScissor;
 	}
-	if ( m_PreparedRange || captureModel )
+	if ( m_PreparedRange )
 	{
-		auto &view = captureModel ? m_OpaqueView : m_PreparedRange->view;
+		auto &view = m_PreparedRange->view;
 		view.viewport = viewport;
 		view.scissor = scissor;
 		view.colorCount = target.colorCount;
@@ -3147,7 +3101,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	bindingInput.instanceTransforms = m_CasterEmit.active ? m_CasterEmit.transforms : m_PropInstances.transforms;
 	{
 		ZoneNamedN( ___tracy_scoped_zone, "DX12 PrepareBindings", DX12_DRAW_ZONES_ACTIVE );
-		if ( !m_Pipeline.PrepareBindings( list, bindingInput, m_PreparedRange != nullptr || captureModel ) )
+		if ( !m_Pipeline.PrepareBindings( list, bindingInput, m_PreparedRange != nullptr ) )
 		{
 			if ( highresMap ) m_pDevice->Highres().DisableMap( "highres draw descriptor allocation failed" );
 			else if ( shadowPass || bindingInput.lightingAbi ) m_pDevice->Lighting().FailRecording( SHADOWMAP_ERR_RESIDENCY );
@@ -3550,7 +3504,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	const DrawEmitDX12 emit{ indices, indexOffset, indexBytes, sunCoordinateInput ? sunCoordinates.values : nullptr, sunCoordinateBytes, iaTopology, drawPipeline,
 		stencilReference, firstIndex, indexCount, m_PropInstances.instances ? m_PropInstances.instances : instanceCount, indexed, zeroInput, depthOnly, shadowPass, depthPrepass };
 	ReplayRunDX12 &run = m_ReplayRun;
-	const bool emitted = EmitDraw( bindings, emit, 0, captureModel ? &m_OpaqueView : nullptr );
+	const bool emitted = EmitDraw( bindings, emit );
 	if ( emitted && m_CasterEmit.active )
 	{
 		m_CasterEmit.run = emit;
@@ -3558,7 +3512,6 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	}
 	if ( !emitted || !run.recording )
 		return;
-	run.worker = captureModel;
 	// The next replayed prop of this pass and material may continue from this draw when every per-draw step between
 	// here and it is one ReplayRunDraw repeats: native shaders reading the register banks as they are, the mesh memo's
 	// pipeline, and the cubemaps as selected.
@@ -3608,7 +3561,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 //          with its resolved pipeline. False when a stream could not be uploaded: nothing was drawn.
 //-----------------------------------------------------------------------------
 bool CShaderAPIDX12::EmitDraw( const VertexBindingDX12 ( &bindings )[16], const DrawEmitDX12 &emit,
-                               D3D12_GPU_VIRTUAL_ADDRESS continuedTransforms, const PreparedModelViewDX12 *modelView )
+                               D3D12_GPU_VIRTUAL_ADDRESS continuedTransforms )
 {
 	CCommandRecorderDX12 *list = m_pDevice->CommandList();
 	const CPipelineCacheDX12::BindingInputDX12 &bindingInput = m_DrawBindingInput;
@@ -3619,22 +3572,6 @@ bool CShaderAPIDX12::EmitDraw( const VertexBindingDX12 ( &bindings )[16], const 
 	const D3D12_PRIMITIVE_TOPOLOGY iaTopology = emit.topology;
 	const auto command = emit.Resolve( m_CasterEmit.active ? m_CasterEmit.instances : 0 );
 	PreparedModelDrawDX12 *packet = m_PreparedRange ? &m_PreparedRange->draws[m_PreparedRange->count] : nullptr;
-	auto &range = m_OpaqueRange;
-	if ( modelView )
-	{
-		const auto &v = *modelView;
-		if ( range.count &&
-		     ( range.view.colorCount != v.colorCount || range.view.dsv.ptr != v.dsv.ptr ||
-		       memcmp( range.view.rtvs, v.rtvs, v.colorCount * sizeof( v.rtvs[0] ) ) ||
-		       memcmp( &range.view.viewport, &v.viewport, sizeof( v.viewport ) ) ||
-		       memcmp( &range.view.scissor, &v.scissor, sizeof( v.scissor ) ) ) )
-			FlushOpaqueRange( true );
-		// A cold geometry upload can interrupt this draw. Until its packet is complete the collecting array
-		// must not be swapped to a job; emit an interrupted prefix inline instead.
-		if ( range.count )
-			list->m_FlushModelDraws = [] { g_pShaderAPIDX12->FlushOpaqueRange( false ); };
-		packet = &range.draws[range.count];
-	}
 	{
 		ZoneNamedN( ___tracy_scoped_zone, "DX12 GeometryUploads", DX12_DRAW_ZONES_ACTIVE );
 		// Engine-prefix gaps are zeroed independently of the two reserved backend streams.
@@ -3750,25 +3687,7 @@ bool CShaderAPIDX12::EmitDraw( const VertexBindingDX12 ( &bindings )[16], const 
 			}
 			packet->command = command;
 			packet->topology = iaTopology;
-			if ( modelView )
-			{
-				// A cold geometry upload can have flushed earlier draws while this packet was being resolved.
-				if ( packet != &range.draws[range.count] )
-					range.draws[range.count] = *packet;
-				if ( !range.count )
-				{
-					range.pass =
-					    depthPrepass ? PreparedModelRangeDX12::Pass::Depth : PreparedModelRangeDX12::Pass::Opaque;
-					range.view = *modelView;
-					m_Pipeline.InvalidateGraphicsBindings();
-				}
-				if ( ++range.count == 32 )
-					FlushOpaqueRange( true );
-				else
-					list->m_FlushModelDraws = [] { g_pShaderAPIDX12->FlushOpaqueRange( true ); };
-			}
-			else
-				++m_PreparedRange->count;
+			++m_PreparedRange->count;
 		}
 		else
 		{
@@ -4030,7 +3949,7 @@ bool CShaderAPIDX12::ReplayRunDraw( const VertexBindingDX12 ( &bindings )[16], C
 		return false;
 	input.texturesUnchanged = true;
 	RecordedPipelineDX12 *pipeline = m_Pipeline.UseCachedPipeline( run.pipelineIndex, run.fence );
-	if ( !m_Pipeline.PrepareBindings( m_pDevice->CommandList(), input, run.worker ) )
+	if ( !m_Pipeline.PrepareBindings( m_pDevice->CommandList(), input ) )
 		return false;
 	DrawEmitDX12 draw = run.emit;
 	draw.indices = indices;
@@ -4039,7 +3958,7 @@ bool CShaderAPIDX12::ReplayRunDraw( const VertexBindingDX12 ( &bindings )[16], C
 	draw.pipeline = pipeline;
 	draw.firstIndex = firstIndex;
 	draw.indexCount = indexCount;
-	if ( !EmitDraw( bindings, draw, 0, run.worker ? &m_OpaqueView : nullptr ) )
+	if ( !EmitDraw( bindings, draw ) )
 		return true; // as in DrawBuffers the draw is lost: there is nothing to fall back to
 	++m_nFrameDrawCount;
 	++m_DrawStats.draws;

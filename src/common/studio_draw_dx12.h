@@ -8,7 +8,7 @@ class IMaterial;
 class IMesh;
 class ITexture;
 
-#define STUDIO_DRAW_DX12_INTERFACE_VERSION "StudioDrawDX12_003"
+#define STUDIO_DRAW_DX12_INTERFACE_VERSION "StudioDrawDX12_004"
 
 struct CStudioTreeSway
 {
@@ -106,6 +106,4 @@ public:
 	virtual void RegisterPropLod( IMesh *pMesh, int firstIndex, int indexCount, bool alphaTested ) = 0;
 	// Ordered retirement or quiescent discard, before the registered mesh is destroyed.
 	virtual void RetirePropLods( IMesh *pMesh ) = 0;
-	// The material is bound and all producer proxy changes precede this range. Only this mesh draw is eligible.
-	virtual void DrawOpaqueRange( IMesh *mesh, int firstIndex, int indexCount ) = 0;
 };

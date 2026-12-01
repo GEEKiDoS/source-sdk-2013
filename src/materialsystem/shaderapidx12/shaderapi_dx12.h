@@ -160,7 +160,6 @@ public:
 	void ClearStudioCasters() override;
 	void RegisterPropLod( IMesh *pMesh, int firstIndex, int indexCount, bool alphaTested ) override;
 	void RetirePropLods( IMesh *pMesh ) override;
-	void DrawOpaqueRange( IMesh *mesh, int firstIndex, int indexCount ) override;
 	void ProcessPendingTextureDeletes();
 	// Internal studio packet API. Fill the returned slot on the ordered owner, then publish it before any later
 	// ordered draw or Submit. A null slot means that the original range must stay on the ordered recorder.
@@ -804,14 +803,13 @@ private:
 	};
 
 	bool EmitDraw( const VertexBindingDX12 ( &bindings )[16], const DrawEmitDX12 &emit,
-	               D3D12_GPU_VIRTUAL_ADDRESS continuedTransforms = 0,
-	               const PreparedModelViewDX12 *modelView = nullptr );
+	               D3D12_GPU_VIRTUAL_ADDRESS continuedTransforms = 0 );
 	void AssignNativeBlocks( ShaderRecordDX12 *vsRecord, ShaderRecordDX12 *psRecord, bool geometryStage, bool motionActive, uint32_t drawClipMask, bool bRasterFog, bool depthPrepass );
 	// A compatible run continues the state resolved by the first draw of one native material pass.
 	// ReplayRunDraw repeats only the steps that depend on per-instance constants and geometry.
 	struct ReplayRunDX12
 	{
-		bool recording = false, valid = false, worker = false;
+		bool recording = false, valid = false;
 		bool lightingAbi = false, propVisibility = false, probe = false, cubeBlend = false, cubeWeights = false, cubeSelect = false, prepassReadOnly = false, rasterFog = false;
 		// The slots the run's shaders sample, and what its first draw had bound.
 		uint32_t pixelSamplers = 0, vertexSamplers = 0;
@@ -873,11 +871,6 @@ private:
 	// resolved roots, attachment views, GPU geometry and fence-pinned PSO requests.
 	CParallelRecordingDX12 m_ParallelRecording;
 	PreparedModelRangeDX12 *m_PreparedRange = nullptr;
-	// Recording owner only. Geometry and bindings are resolved here; a job takes the entire array by swap.
-	PreparedModelRangeDX12 m_OpaqueRange{};
-	PreparedModelViewDX12 m_OpaqueView{};
-	bool m_InOpaqueMesh = false;
-	void FlushOpaqueRange( bool dispatch );
 	void BeginPreparedCasterRange( unsigned uploadBytes );
 	struct
 	{
