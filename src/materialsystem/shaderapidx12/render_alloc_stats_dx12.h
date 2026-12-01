@@ -11,10 +11,10 @@ void PrintRenderAllocStats( unsigned nFrames );
 struct WorkerAllocScopeDX12
 {
 	unsigned start;
-	bool active, previous;
+	bool active, previous, previousResolver;
 };
 
-WorkerAllocScopeDX12 BeginWorkerAllocScope();
+WorkerAllocScopeDX12 BeginWorkerAllocScope( bool modelResolver = false );
 bool EndWorkerAllocScope( WorkerAllocScopeDX12 scope, unsigned &requests );
 void ShutdownRenderAllocStats();
 }

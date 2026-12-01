@@ -52,7 +52,7 @@ static ConVar r_dx12_worker_casters( "r_dx12_worker_casters", "0", FCVAR_NONE,
 
 void CShaderAPIDX12::DrawOpaqueRange( IMesh *mesh, int firstIndex, int indexCount )
 {
-	const auto scope = BeginWorkerAllocScope();
+	const auto scope = BeginWorkerAllocScope( true );
 	m_InOpaqueMesh = true;
 	mesh->Draw( firstIndex, indexCount );
 	m_InOpaqueMesh = false;

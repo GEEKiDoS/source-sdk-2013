@@ -45,6 +45,21 @@ unsigned s_nHead;
 unsigned s_nFrameCount;
 thread_local FrameAllocations_t s_Current;
 thread_local bool s_bCounting;
+thread_local bool s_bModelResolver;
+// Only the recording owner resolves models. Capture bounded stacks in the diagnostic arm, not in CPU timings.
+struct ResolverStack
+{
+	void *pcs[16];
+	unsigned depth, count;
+};
+ResolverStack s_ResolverSites[16];
+unsigned s_ResolverSiteCount;
+CInterlockedInt s_ReportResolverSites;
+
+CON_COMMAND( dx12_model_alloc_sites, "Report bounded stacks from counted studio model resolver allocations." )
+{
+	s_ReportResolverSites = 1;
+}
 
 void SetCountRequested( IConVar *pVar, const char *, float )
 {
@@ -58,6 +73,25 @@ void CountRequest( const void *pCaller )
 {
 	// Keep realloc(nullptr) or allocator-internal callbacks from counting their nested calls twice.
 	s_bCounting = false;
+	if ( s_bModelResolver )
+	{
+		void *pcs[16];
+		const unsigned depth = CaptureStackBackTrace( 1, ARRAYSIZE( pcs ), pcs, nullptr );
+		unsigned i = 0;
+		for ( ; i < s_ResolverSiteCount; ++i )
+			if ( s_ResolverSites[i].depth == depth && !memcmp( pcs, s_ResolverSites[i].pcs, depth * sizeof( pcs[0] ) ) )
+				break;
+		if ( i < ARRAYSIZE( s_ResolverSites ) )
+		{
+			if ( i == s_ResolverSiteCount )
+			{
+				++s_ResolverSiteCount;
+				memcpy( s_ResolverSites[i].pcs, pcs, depth * sizeof( pcs[0] ) );
+				s_ResolverSites[i].depth = depth;
+			}
+			++s_ResolverSites[i].count;
+		}
+	}
 	if ( s_Current.m_nCalls++ % kSampleStride == 0 && s_Current.m_nSamples < kSamplesPerFrame )
 		s_Current.m_Sites[s_Current.m_nSamples++] = pCaller;
 }
@@ -140,6 +174,26 @@ const RecordedFrame_t &GetFrame( unsigned nAge )
 	return s_History[( s_nHead + kHistoryFrames - 1 - nAge ) % kHistoryFrames];
 }
 
+void PrintResolverSites()
+{
+	for ( unsigned i = 0; i < s_ResolverSiteCount; ++i )
+	{
+		const auto &site = s_ResolverSites[i];
+		for ( unsigned n = 0; n < site.depth; ++n )
+		{
+			HMODULE module;
+			char path[MAX_PATH];
+			if ( GetModuleHandleExA( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+			         static_cast<const char *>( site.pcs[n] ), &module ) && GetModuleFileNameA( module, path, sizeof( path ) ) )
+				Msg( "DX12 model allocation: site %u hits %u frame %u %s+0x%llx\n", i, site.count, n, path,
+				    uintptr_t( site.pcs[n] ) - uintptr_t( module ) );
+		}
+	}
+	s_ResolverSiteCount = 0;
+	memset( s_ResolverSites, 0, sizeof( s_ResolverSites ) );
+	Msg( "DX12 model allocation report complete\n" );
+}
+
 void PrintModules( unsigned nFrames )
 {
 	struct ModuleCount_t
@@ -211,23 +265,30 @@ CON_COMMAND( mat_dx12_alloc_stats, "Report recent DX12 recording-owner allocatio
 }
 }
 
-WorkerAllocScopeDX12 BeginWorkerAllocScope()
+WorkerAllocScopeDX12 BeginWorkerAllocScope( bool modelResolver )
 {
-	const WorkerAllocScopeDX12 scope{ s_Current.m_nCalls, s_bInstalled != 0 && s_nEnabled != 0, s_bCounting };
+	const WorkerAllocScopeDX12 scope{ s_Current.m_nCalls, s_bInstalled != 0 && s_nEnabled != 0, s_bCounting,
+	    s_bModelResolver };
 	if ( scope.active )
+	{
 		s_bCounting = true;
+		s_bModelResolver = modelResolver;
+	}
 	return scope;
 }
 
 bool EndWorkerAllocScope( WorkerAllocScopeDX12 scope, unsigned &requests )
 {
 	s_bCounting = scope.previous;
+	s_bModelResolver = scope.previousResolver;
 	requests = s_Current.m_nCalls - scope.start;
 	return scope.active && s_bInstalled && s_nEnabled;
 }
 
 void BeginRenderAllocFrame()
 {
+	if ( s_ReportResolverSites.AssignIf( 1, 0 ) )
+		PrintResolverSites();
 	if ( !s_nEnabled )
 	{
 		RestoreAllocator();
