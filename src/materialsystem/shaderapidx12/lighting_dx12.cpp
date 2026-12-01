@@ -1262,7 +1262,7 @@ bool ValidateShadowSkyClipShaderDX12( const D3D12_SHADER_BYTECODE &bytecode, boo
 }
 
 // Reusable reference-counted queue packet. Arrays keep capacity when recycled, including per-light pass packets.
-struct LightingPacketDX12 final : IRefCounted
+struct LightingPacketDX12 final : CFunctor
 {
 	CLightingDX12 *owner = nullptr;
 	std::atomic<int> references{ 1 };
@@ -1287,7 +1287,7 @@ struct LightingPacketDX12 final : IRefCounted
 		if ( !count ) owner->Recycle( this );
 		return count;
 	}
-	void Replay() { owner->Execute( this ); }
+	void operator()() override { owner->Execute( this ); }
 };
 
 namespace
@@ -1679,7 +1679,8 @@ struct CLightingDX12::Impl
 	// Exact renderable and frame, published by the recording owner under this mutex.
 	// A previous frame or another instance of the same model cannot authorize replay.
 	CThreadFastMutex casterReplayMutex;
-	CUtlHashtable<uint64, uint8> casterReplayStates;
+	// Keep the startup reservation above peak insert count even after each frame's RemoveAll.
+	CUtlHashtable<uint64, uint8> casterReplayStates{ kCasterReplayKeys };
 	int casterReplayFrame = INT_MIN;
 	CUtlVector<PassState> passes;
 	// PBR projected lights (recording owner only): the current packet, the texture handles its slots name, and the
@@ -2215,20 +2216,13 @@ void CLightingDX12::Enqueue( LightingPacketDX12 *packet )
 		// thread temporarily owns the device. Drain buffered draws before the
 		// marker; this is not a GPU wait or lifecycle quiescence operation.
 		context->Flush( false );
-		ICallQueue *queue = context->GetCallQueue();
-		if ( queue )
-		{
-			// tier1's CreateRefCountingFunctor passes the memory policy in the FUNCTOR_BASE template slot (SDK bug:
-			// never instantiated upstream), so build the ref-counting member functor explicitly. The functor
-			// AddRefs the packet for the queue's lifetime and releases it after replay.
-			typedef CMemberFunctor0<LightingPacketDX12 *, void ( LightingPacketDX12::* )(), CFunctorBase, CFuncMemPolicyRefCount<LightingPacketDX12 *> > ReplayFunctor_t;
-			CFunctor *functor = new ReplayFunctor_t( packet, &LightingPacketDX12::Replay );
-			queue->QueueFunctor( functor );
-			functor->Release();
-		}
-		else packet->Replay();
+		if ( ICallQueue *queue = context->GetCallQueue() )
+			queue->QueueFunctor( packet ); // The recycled packet itself supplies the queue's owning reference.
+		else
+			( *packet )();
 	}
-	else packet->Replay();
+	else
+		( *packet )();
 	packet->Release();
 }
 void CLightingDX12::PrepareMap( const DX12LightingMapDesc &map )

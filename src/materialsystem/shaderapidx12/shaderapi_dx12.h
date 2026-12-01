@@ -886,6 +886,7 @@ private:
 	// Shadow caster reuse within a frame (IShaderAPIDX12Lighting::BeginShadowCasterCapture): the batched draws of the
 	// caster between Begin and End are recorded under its key; Replay adds them to the open batch of another chart.
 	// Keys of an earlier frame are dropped when the first capture of a new frame begins.
+	static constexpr int kTaggedCasters = 4096;
 	struct TaggedCasterDrawDX12 : CasterDrawDX12
 	{
 		uint32 rowFirst, rowFloats;
@@ -897,7 +898,8 @@ private:
 		int frame = INT_MIN;
 		uint64 key = 0;
 		TaggedCasterDX12 current;
-		CUtlHashtable<uint64, TaggedCasterDX12> casters;
+		// The minimum keeps the startup reservation from shrinking on the first insertion of a new frame.
+		CUtlHashtable<uint64, TaggedCasterDX12> casters{ kTaggedCasters };
 		CUtlVector<TaggedCasterDrawDX12> draws;
 		CUtlVector<float> rows;
 	} m_TaggedCasters;

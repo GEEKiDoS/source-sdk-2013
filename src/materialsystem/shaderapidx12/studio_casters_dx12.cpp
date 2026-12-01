@@ -11,7 +11,6 @@ namespace shaderapidx12
 {
 namespace
 {
-constexpr int kTaggedCasters = 4096;
 constexpr int kTaggedDraws = 16384;
 constexpr int kTaggedFloats = 4 * 1024 * 1024;
 
