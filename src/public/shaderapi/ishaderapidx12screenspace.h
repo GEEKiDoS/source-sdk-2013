@@ -10,10 +10,8 @@
 //          (replayed directly when there is none), so it executes in draw-stream order on the recording owner.
 //          Arguments are copied; no caller pointer is retained.
 //
-//          Bracket order inside one opaque main-view pass:
-//            BeginView -> [BeginContactDepth -> replayed depth geometry -> EndContactDepth] -> G-buffer pass ->
-//            motion vectors -> [BeginSkybox -> ordinary sky draw -> EndSkybox] -> GTAO compute -> DispatchSSR -> EndView
-//          Once per main camera view, around all of its opaque brackets: BeginVolumetrics ... DrawVolumetrics.
+//          Only view, depth-prepass and sky brackets cross this interface. The owned render context
+//          records the effects themselves in the same ordered draw stream.
 //
 //===========================================================================//
 #ifndef ISHADERAPIDX12SCREENSPACE_H

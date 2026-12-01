@@ -576,7 +576,7 @@ commons). Two measures apply to every model, not just infected:
   (the pixel stage rebuilds it as `g_PbrModelEyePos` (c56, `StoreEyePosInPixelShaderConstant`) − `toEye`) and a vertex
   color only under `VERTEXCOLOR` (`$vertexcolor`; now a pixel static too). The dynamic combo `LOCAL_LIGHTS` (both
   stages) compiles the four engine-light attenuations, their interpolant and the pixel loop out when the draw has no
-  engine model light or `IShaderAPIDX12Lighting::ModelLocalLighting` reports every slot a blacked-out duplicate of a
+  engine model light or the prepared model-light rows identify every slot as a blacked-out duplicate of a
   runtime light. pbr_model_ps51 has 24 dynamic combos and static strides 24·TANGENT + 48·ENHANCED + 96·ALPHATEST +
   192·INFECTED + 384·VERTEXCOLOR + 768·LIGHTPASS. Measured on the infected-only first version: 6.2 instead of 8.7–10.2 ns per vertex,
   main pass 19.2 → 18.3 ms at 200 commons (c1m2, GTX 1050).
@@ -1484,7 +1484,7 @@ over its 985 MiB budget before the grid, so uploading it whole made WDDM page th
 (`0x887a0006`).
 
 Enhanced PBR models without a validated static-prop receiver use the archived `r_model_local_lights` budget
-(default 4, range 1–4; 0 selects the full per-pixel list). `IShaderAPIDX12Lighting::ModelLocalLighting` consumes an exact
+(default 4, range 1–4; 0 selects the full per-pixel list). The model-light snapshot uses an exact
 lighting origin, a retained view light table and the validated map BSP. On a result-cache miss it prepares independent
 light ranges (attenuation, cone, irradiance, visibility). At most two pool workers classify 32-unit receiver cells
 against fixed map emitters. The BSP test clips possible and certain parameter intervals for the whole family of
@@ -1519,7 +1519,7 @@ in pass order. Splitting the existing replay stream alone would parallelize driv
 Static and dynamic props are therefore lit by the same carriers: probes (or the ambient cube) plus the
 runtime light table, which holds every map light and the sun. The engine's per-model light list
 (`cLightInfo`, dynamic models only) repeats the static worldlights and the sun as a directional light,
-unshadowed, so `ModelLocalLighting` blacks out each slot whose light matches a runtime-table origin, and
+unshadowed, so model-light preparation blacks out each slot whose light matches a runtime-table origin, and
 the directional slot while the view has a runtime sun. Slots keep their order because the vertex
 shader's attenuation follows it. Engine dynamic lights (muzzle flashes, fire) match nothing and remain.
 

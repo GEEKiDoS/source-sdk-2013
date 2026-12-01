@@ -49,8 +49,6 @@ enum LightingOp
 	Restore,
 	EndScope,
 	Unload,
-	BeginProp,
-	EndProp,
 	BatchBegin, BatchEnd
 };
 constexpr int kCasterReplayKeys = 4096;
@@ -1277,9 +1275,6 @@ struct LightingPacketDX12 final : CFunctor
 	bool flag = false, valid = true;
 	DX12LightingMapDesc map{};
 	DX12LightingViewPacket view{};
-	DX12StaticPropReceiver prop{};
-	CUtlVector<DX12StaticPropMeshIdentity> propMeshes;
-	std::string propModelName;
 	CUtlVector<DX12ShadowTarget_t> ids;
 	CUtlVector<RuntimeShadowLightGpu> lights;
 	CUtlVector<uint32> ranges, indices, tileSpecular;
@@ -1418,7 +1413,6 @@ struct CLightingDX12::Impl
 	std::map<uint32, DX12LightingSunVisibilityStats> receiverStats;
 	std::map<uint64_t, bool> carrierShaders;
 	std::shared_ptr<ReceiverPageDX12> currentReceiverPage, whiteReceiverPage;
-	CUtlVector<LightingPacketDX12 *> propScopes;
 	struct RegisteredProp
 	{
 		DX12StaticPropReceiver receiver{};
@@ -1931,8 +1925,8 @@ void CLightingDX12::Initialize( CShaderDeviceDX12 *device, CShaderAPIDX12 *api )
 void CLightingDX12::Shutdown()
 {
 	Impl &s = *m_Impl;
-	for ( auto *scope : s.propScopes ) scope->Release();
-	s.propScopes.RemoveAll(); s.propDraws.RemoveAll(); s.pendingPropDraws.RemoveAll();
+	s.propDraws.RemoveAll();
+	s.pendingPropDraws.RemoveAll();
 	++s.propDrawsEpoch; s.neutralPropTriangles.Reset();
 	s.propTrianglePage = {};
 	s.neutralPropFence = 0; s.neutralPropConstants = 0;
@@ -2215,7 +2209,6 @@ LightingPacketDX12 *CLightingDX12::Packet( int operation )
 	packet->flag = false;
 	packet->map = {};
 	packet->view = {};
-	packet->prop = {};
 	memset( packet->values, 0, sizeof( packet->values ) );
 	return packet;
 }
@@ -2227,9 +2220,7 @@ void CLightingDX12::Recycle( LightingPacketDX12 *packet )
 	packet->lights.RemoveAll();
 	packet->ranges.RemoveAll();
 	packet->indices.RemoveAll();
-	packet->propMeshes.RemoveAll();
 	packet->skyClipPositions.RemoveAll();
-	packet->propModelName.clear();
 	AUTO_LOCK( m_Impl->mutex );
 	m_Impl->freePackets.AddToTail( packet );
 }
@@ -2446,14 +2437,6 @@ static bool ModelLightBlocked( const CUtlVector<DX12ModelLightNode> &nodes, Mode
 		if ( ray.node == -2 ) return true;
 	}
 	return false;
-}
-
-int CLightingDX12::ModelLocalLighting( int limit, float rows[7][4] )
-{
-	ModelLightSnapshot snapshot;
-	const int live = PrepareModelRows( limit, snapshot );
-	memcpy( rows, snapshot.rows, sizeof( snapshot.rows ) );
-	return live;
 }
 
 int CLightingDX12::PrepareModelRows( int limit, ModelLightSnapshot &out )
@@ -2841,18 +2824,6 @@ void CLightingDX12::CopyShadowDepthRect( DX12ShadowTarget_t dst, DX12ShadowTarge
 	Enqueue( packet );
 }
 void CLightingDX12::EndView() { Enqueue( Packet( EndScope ) ); }
-void CLightingDX12::BeginStaticPropReceiver( const DX12StaticPropReceiver &receiver )
-{
-	LightingPacketDX12 *packet = Packet( BeginProp );
-	packet->prop = receiver;
-	packet->propModelName = receiver.modelName ? receiver.modelName : "";
-	packet->prop.modelName = packet->propModelName.c_str();
-	packet->valid = receiver.meshCount <= 1024u*1024u && ( !receiver.meshCount || receiver.meshes );
-	if ( packet->valid ) packet->propMeshes.CopyArray( receiver.meshes, receiver.meshCount );
-	packet->prop.meshes = packet->propMeshes.Base();
-	Enqueue( packet );
-}
-void CLightingDX12::EndStaticPropReceiver() { Enqueue( Packet( EndProp ) ); }
 void CLightingDX12::RegisterStaticPropReceiver( uint64 renderableToken, const DX12StaticPropReceiver &receiver )
 {
 	if ( !renderableToken ) return;
@@ -3012,17 +2983,6 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 	CCommandRecorderDX12 *list = s.device->CommandList();
 	ID3D12Device *device = s.device->NativeDevice();
 	const uint64_t fence = s.device->NextFenceValue();
-	if ( packet->operation == BeginProp )
-	{
-		packet->AddRef(); s.propScopes.AddToTail( packet );
-		return;
-	}
-	if ( packet->operation == EndProp )
-	{
-		if ( !s.propScopes.Count() ) { s.Fail( kPacketError ); return; }
-		s.propScopes.Tail()->Release(); s.propScopes.RemoveMultipleFromTail( 1 );
-		return;
-	}
 	if ( packet->operation == BatchBegin )
 	{
 		if ( !s.passes.Count() ) { s.Fail( kPacketError ); return; }
@@ -3299,8 +3259,6 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 				s.propTrianglePage = {};
 				s.registeredProps.clear(); s.propInstances.clear(); s.propPlaces.clear(); s.propMeshRegistrationCounts.clear();
 				s.ClearPropDiagnostics();
-				for ( auto *scope : s.propScopes ) scope->Release();
-				s.propScopes.RemoveAll();
 				s.activeMap = 0;
 				s.highresMap = false; s.nativeMapGeneration = 0;
 				s.modelMap.reset();
@@ -3981,7 +3939,8 @@ bool CLightingDX12::PrepareStaticPropDraw( uint64 meshToken, const SunReceiverDr
 	Impl &s = *m_Impl;
 	if ( !input.lightingAbi || !s.Scope() || !s.Scope()->receiverVisibility )
 		return true; // PrepareReceiverDraw installed disabled constants and a legal SRV.
-	const bool memoize = !s.propScopes.Count() && meshToken && !input.geometryStage && draw.layout && draw.indices && !r_shadowmap_prop_details.GetBool();
+	const bool memoize = meshToken && !input.geometryStage && draw.layout && draw.indices &&
+	                     !r_shadowmap_prop_details.GetBool();
 	Impl::PropDrawMemo *memo = memoize ? &Impl::PropDrawMemoSlot( s.propDrawMemos, meshToken, draw.firstIndex, modelToWorld ) : nullptr;
 	Impl::PropMeshMemo *meshMemo = memoize ? &s.propMeshMemos[Mix64HashFunctor()( meshToken ) % s.propMeshMemos.size()] : nullptr;
 	if ( meshMemo && meshMemo->reason && meshMemo->meshToken == meshToken && meshMemo->lookupRevision == s.propLookupRevision.load( std::memory_order_relaxed ) &&
@@ -4035,16 +3994,15 @@ bool CLightingDX12::PrepareStaticPropDraw( uint64 meshToken, const SunReceiverDr
 	}
 	std::shared_ptr<Impl::ModelMetadata> metadata;
 	std::shared_ptr<Impl::RegisteredProp> record;
-	const DX12StaticPropReceiver *receiver = s.propScopes.Count() ? &s.propScopes.Tail()->prop : nullptr;
 	StaticPropInstanceKeyDX12 instanceKey;
 	const bool validKey = StaticPropInstanceKeyForDrawDX12(meshToken,modelToWorld,instanceKey);
 	bool meshRegistered = false, ambiguous = false;
 	{
 		AUTO_LOCK(s.mutex);
 		// Handles alone do not identify an instance: only a fully matching
-		// canonical pose may reuse a registry lookup. Scoped draws need no lookup.
+		// canonical pose may reuse a registry lookup.
 		Impl::PropLookup *hit = nullptr;
-		if ( !receiver && validKey )
+		if ( validKey )
 		{
 			const uint64 mix = (meshToken >> 3) ^ (instanceKey[2] * 31u) ^ (instanceKey[4] * 131u) ^ instanceKey[6];
 			hit = &s.propLookups[Mix32HashFunctor()( uint32(mix) ^ uint32(mix >> 32) ) % s.propLookups.size()];
@@ -4058,8 +4016,7 @@ bool CLightingDX12::PrepareStaticPropDraw( uint64 meshToken, const SunReceiverDr
 		{
 			const auto model = s.modelMeshes.find(meshToken);
 			if ( model != s.modelMeshes.end() ) metadata = model->second;
-			if ( !receiver )
-				meshRegistered = s.propMeshRegistrationCounts.find(meshToken) != s.propMeshRegistrationCounts.end();
+			meshRegistered = s.propMeshRegistrationCounts.find( meshToken ) != s.propMeshRegistrationCounts.end();
 			if ( hit )
 			{
 				if ( meshRegistered )
@@ -4075,7 +4032,7 @@ bool CLightingDX12::PrepareStaticPropDraw( uint64 meshToken, const SunReceiverDr
 			}
 		}
 	}
-	if ( record ) receiver = &record->receiver;
+	const DX12StaticPropReceiver *receiver = record ? &record->receiver : nullptr;
 	const auto finish = [&](DX12StaticPropVisibilityReason reason, bool accepted = true)
 	{
 		s.RecordPropDraw(meshToken,draw,metadata,receiver,position,flags,reason);
@@ -4098,15 +4055,6 @@ bool CLightingDX12::PrepareStaticPropDraw( uint64 meshToken, const SunReceiverDr
 	if ( !meshToken ) return finish(DX12_PROP_VISIBILITY_MISSING_MESH_TOKEN);
 	if ( input.geometryStage ) return finish(DX12_PROP_VISIBILITY_GEOMETRY_STAGE);
 	uint32 directory[4]{}, meshIndex = 0;
-	if ( s.propScopes.Count() )
-	{
-		const auto *scope = s.propScopes.Tail();
-		if ( !StaticPropPoseMatchesDX12(scope->prop,modelToWorld) )
-		{ ++s.propMoved; return finish(DX12_PROP_VISIBILITY_POSE_MISMATCH); }
-		if ( !scope->valid || !s.device->Highres().ResolveStaticPropMesh(scope->prop,meshToken,directory,meshIndex) )
-		{ ++s.propUnmatched; return finish(DX12_PROP_VISIBILITY_IDENTITY_PROOF,!s.device->Highres().Rejected()); }
-	}
-	else
 	{
 		if ( ambiguous ) { ++s.propAmbiguous; return finish(DX12_PROP_VISIBILITY_AMBIGUOUS); }
 		if ( !record )

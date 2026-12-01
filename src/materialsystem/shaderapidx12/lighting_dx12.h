@@ -84,8 +84,6 @@ public:
 	void CopyShadowDepthRect( DX12ShadowTarget_t dst, DX12ShadowTarget_t src, int dstX, int dstY, int srcX, int srcY, int width, int height ) override;
 	void EndView() override;
 	void UnloadMap( uint32 mapGeneration ) override;
-	void BeginStaticPropReceiver( const DX12StaticPropReceiver &receiver ) override;
-	void EndStaticPropReceiver() override;
 	void RegisterStaticPropReceiver( uint64 renderableToken, const DX12StaticPropReceiver &receiver ) override;
 	void GetStaticPropVisibilityStats( uint32 mapGeneration, DX12StaticPropVisibilityStats &stats ) override;
 	void RegisterModelMeshMetadata( const DX12ModelMeshMetadata &metadata ) override;
@@ -108,7 +106,6 @@ public:
 	// Largest shadow-camera near distance of the current view's realtime local lights (r_shadowmap_local_near unless
 	// capped for a tiny light); 0 without one.
 	float GetLocalShadowNear();
-	int ModelLocalLighting( int limit, float rows[7][4] ) override;
 	int PrepareModelRows( int limit, ModelLightSnapshot &out );
 	bool ResolveSunReceiverDraw( const SunReceiverDrawDX12 &draw, SunReceiverCoordinatesDX12 &coordinates );
 	void ForgetSunReceiverTexture( ShaderAPITextureHandle_t texture );

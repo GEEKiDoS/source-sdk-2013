@@ -45,7 +45,7 @@
 // Same typedef as shaderapi/ishaderapi.h (kept here so tools that include this header need no renderer headers).
 typedef intp ShaderAPITextureHandle_t;
 
-#define SHADERAPIDX12_LIGHTING_INTERFACE_VERSION "ShaderAPIDX12Lighting_019"
+#define SHADERAPIDX12_LIGHTING_INTERFACE_VERSION "ShaderAPIDX12Lighting_020"
 
 //-----------------------------------------------------------------------------
 // Fixed contract literals (HLSL twins are emitted by gencommon / declared in shadowmap_lighting.hlsli)
@@ -423,10 +423,6 @@ public:
 	virtual void RejectUnsupportedLitShader( const char *shaderName ) = 0;
 	// Synchronous snapshot of actual per-generation receiver mapping; zero for an unknown generation.
 	virtual void GetSunVisibilityStats( uint32 mapGeneration, DX12LightingSunVisibilityStats &stats ) = 0;
-	// Queued exact static-prop scope. Copies the entire mesh array before returning.
-	// No name, position, vertex-color or pooled-color-offset identity inference.
-	virtual void BeginStaticPropReceiver( const DX12StaticPropReceiver &receiver ) = 0;
-	virtual void EndStaticPropReceiver() = 0;
 	// Synchronous copied registration; 0 meshes unregisters the renderable token.
 	// Draw selection uses exact hardware mesh and exact authored rigid matrix,
 	// never material/color streams. Ambiguous coincident instances have no domain.
@@ -448,9 +444,6 @@ public:
 	// Material-thread quiescence for refreshing loaded materials on any map (no native domain needed).
 	virtual bool BeginMaterialTransaction() = 0;				// main thread; nests
 	virtual void EndMaterialTransaction() = 0;
-	// Recording owner. Four packet indices followed by six ambient-cube rows; no allocation. Returns how many of the
-	// draw's engine model lights (cLightInfo slots) still contribute after the duplicates of runtime lights are blacked out.
-	virtual int ModelLocalLighting( int limit, float rows[7][4] ) = 0;
 	// Queued, only inside Begin/EndShadowPass. Static/detail/model caster draws that belong to the
 	// receiver's playable sealed sky region set this around their draw; the backend keeps the draw
 	// in the sun chart but uploads cShadowSkyClip.w = 0. Instanced batches split on this state.
