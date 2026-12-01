@@ -116,19 +116,21 @@ struct StaticPropTopologyDX12
 };
 // Keep every assembled primitive, including degenerate strip connectors: the
 // rasterizer's SV_PrimitiveID counts them, and alternating winding is not reset.
-inline bool BuildStaticPropTrianglesDX12(const StaticPropTopologyDX12 &draw, uint32 bakedVertexCount,
-    uint32 meshIndex, std::vector<DX12StaticPropTriangleGpu> &triangles)
+inline uint32 StaticPropTriangleCountDX12(const StaticPropTopologyDX12 &draw)
 {
     if (!draw.vertices || !draw.indices || (draw.indexSize!=2 && draw.indexSize!=4) ||
         draw.indexCount<3 || (!draw.strip && draw.indexCount%3) || !draw.stride ||
         draw.positionOffset>draw.stride || 12>draw.stride-draw.positionOffset ||
         draw.indexOffset>draw.indexBytes || uint64(draw.firstIndex)+draw.indexCount>(draw.indexBytes-draw.indexOffset)/draw.indexSize)
-        return false;
-    const uint32 count=draw.strip?draw.indexCount-2:draw.indexCount/3;
-    triangles.resize(count);
+        return 0;
+    return draw.strip?draw.indexCount-2:draw.indexCount/3;
+}
+inline bool BuildStaticPropTrianglesDX12(const StaticPropTopologyDX12 &draw, uint32 bakedVertexCount,
+    uint32 meshIndex, DX12StaticPropTriangleGpu *triangles, uint32 count)
+{
     for (uint32 primitive=0;primitive<count;++primitive)
     {
-        auto &triangle=triangles[primitive]; triangle={}; triangle.vertexIndices[3]=meshIndex;
+        DX12StaticPropTriangleGpu triangle{}; triangle.vertexIndices[3]=meshIndex;
         for (uint32 corner=0;corner<3;++corner)
         {
             uint32 element=draw.strip?primitive+corner:primitive*3+corner;
@@ -143,6 +145,7 @@ inline bool BuildStaticPropTrianglesDX12(const StaticPropTopologyDX12 &draw, uin
             for (uint32 axis=0;axis<3;++axis) if (!std::isfinite(triangle.positions[corner][axis])) return false;
             triangle.positions[corner][3]=1.f;
         }
+        triangles[primitive]=triangle; // The destination is write-combined; never read it back.
     }
     return true;
 }

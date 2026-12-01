@@ -287,7 +287,7 @@ bool EndWorkerAllocScope( WorkerAllocScopeDX12 scope, unsigned &requests )
 
 void BeginRenderAllocFrame()
 {
-	if ( s_ReportResolverSites.AssignIf( 1, 0 ) )
+	if ( s_ReportResolverSites && s_ReportResolverSites.AssignIf( 1, 0 ) )
 		PrintResolverSites();
 	if ( !s_nEnabled )
 	{

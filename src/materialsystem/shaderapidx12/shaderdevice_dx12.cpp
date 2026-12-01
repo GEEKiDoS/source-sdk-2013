@@ -739,6 +739,7 @@ uint64_t CShaderDeviceDX12::Submit( bool bWait )
 	}
 	if ( g_pShaderAPIDX12 )
 		g_pShaderAPIDX12->FinishPreparedModelRange();
+	m_Lighting.FinishPropAdmissions();
 	const bool bTiming = GpuTimingBeforeSubmit();
 	// A logical occlusion interval can cross any Submit (including descriptor-pressure waits),
 	// but D3D12 requires each native Begin/End pair to stay on this list before it is closed.
@@ -2506,7 +2507,7 @@ void CShaderDeviceDX12::ShutdownDevice()
 	m_pGpuEventReadback.Reset();
 	m_pGpuEventHeap.Reset();
 	m_pGpuEventData = nullptr;
-	m_bGpuEventTiming = m_bGpuEventUnavailable = m_bGpuEventCoverOpen = false;
+	m_bFrameTiming = m_bGpuEventTiming = m_bGpuEventUnavailable = m_bGpuEventCoverOpen = false;
 	m_nGpuEventSlot = m_nGpuEventCoverSlot = 0;
 	m_nGpuEventResolveStartSlot = m_nGpuEventResolveCount = 0;
 	m_nGpuPixDepth = m_nGpuPixOverflow = m_nGpuPixOverflowClosed = 0;
