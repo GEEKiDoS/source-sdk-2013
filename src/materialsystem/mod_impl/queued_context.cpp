@@ -216,7 +216,6 @@ public:
 	void PrintfVA( char *format, va_list args ) override;
 	float Knob( char *name, float *value ) override;
 
-	IMesh *CreateStaticMesh( VertexFormat_t format, const char *group, IMaterial *material ) override;
 	void DestroyStaticMesh( IMesh *mesh ) override;
 	IVertexBuffer *CreateStaticVertexBuffer( VertexFormat_t format, int count, const char *group ) override;
 	IIndexBuffer *CreateStaticIndexBuffer( MaterialIndexFormat_t format, int count, const char *group ) override;
