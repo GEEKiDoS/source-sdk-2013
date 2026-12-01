@@ -1231,13 +1231,13 @@ gtao_main_cs51.fxc cs gtao_main_cs51 native -
 
 ShaderCompiler3 compiles this with the `cs_6_0` profile, emits the VCS v6 combo table and a normal
 `<logical>_Static_Index` / `<logical>_Dynamic_Index` include, and passes both artifacts to its validation stage. It validates a compute program, requires `b0 space1` for
-the constants cbuffer (at most 512 bytes, `SHADERAPIDX12_COMPUTE_MAX_CONSTANTS`) and `t*`, `u*`, `s*` resources in space 0, then publishes
+the constants cbuffer (at most 512 bytes) and `t*`, `u*`, `s*` resources in space 0, then publishes
 `<game>/shaders/csh/<logical>.vcs`.
 
-Compute includes intentionally contain no graphics native-cbuffer block writer. Material C++ passes the reflected
-`b0` bytes directly through `IShaderAPIDX12Compute::Dispatch`, binds SRV/UAV resources to the generic root signature,
-and calls `Draw( false )` for material bookkeeping. The runtime loader opens `VcsStage::Compute`, which reads from
-`shaders/csh/` and rejects non-compute programs.
+The owned material system loads compute combos and submits texture and buffer views through its ordered render context.
+Compute shaders do not have a material or a graphics native-cbuffer writer. A DX12 session using the stock material
+system does not run these effects.
+The runtime loader opens `VcsStage::Compute`, which reads from `shaders/csh/` and rejects non-compute programs.
 
 ## NekoToon studio materials
 
@@ -1798,9 +1798,8 @@ capture and colour mip chain remain full resolution so the reflected radiance co
 History is dropped after a skipped/failed frame, a viewport change or a recreated target. The noise sequence advances
 with the frame counter so the temporal upscaler integrates what the SSR history leaves.
 
-GTAO is split around SSR: its term is computed after the motion vectors and before `DispatchSSR` (the main and final
-denoise passes publish it through `IShaderAPIDX12Compute::SetAmbientOcclusionTerm`), and applied after SSR's
-correction, so receivers and reflected hits both carry AO.
+GTAO is split around SSR: its term is computed after the motion vectors and published as a forward input before
+SSR traces. GTAO darkens the opaque scene after SSR's correction, so receivers and reflected hits both carry AO.
 
 ### Forward screen-space effects
 
@@ -2061,12 +2060,12 @@ DLSS reconstructing 1280x720 to 1920x1080.
 
 ## Exact glare reach bound
 
-`DX12_PostFX` pass 8 (`postfx_glare_cs51` `REDUCE 1`) reduces the glare input to
+`postfx_glare_cs51` (`REDUCE 1`) reduces the glare input to
 componentwise RGB maxima in a fixed 16x16 FP16 target, then to its 1x1 mip 4.
 Each group covers a disjoint integer source rectangle, so odd dimensions and
 all edge texels are included. Maxima of FP16 source channels remain exactly
 representable; storing a summed luminance in FP16 instead could round the bound
-down. Glare pass 6 binds that 1x1 maximum at SRV 1. Its RGB sum conservatively
+down. The glare gather binds that 1x1 maximum at SRV 1. Its RGB sum conservatively
 bounds any bilinear-clamped source sample, and the source screen mask is at most
 one. With a small FP32 rounding guard on the bound only, the gather stops when
 the remaining distances exceed every possible source half-length (or emits zero

@@ -118,6 +118,8 @@ struct ContextAccess
 {
 	static ContextState &Logical( CMatRenderContext &context );
 	static void BindResolved( CMatRenderContext &context, IMaterial *material, void *proxyData );
+	static void PublishSceneView( CMatRenderContext &context, int width, int height );
+	static bool ValidDispatch( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants );
 	static int CachedOcclusionQueryResult( OcclusionQueryObjectHandle_t query );
 };
 

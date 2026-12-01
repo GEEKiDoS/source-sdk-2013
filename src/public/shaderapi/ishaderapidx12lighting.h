@@ -45,7 +45,7 @@
 // Same typedef as shaderapi/ishaderapi.h (kept here so tools that include this header need no renderer headers).
 typedef intp ShaderAPITextureHandle_t;
 
-#define SHADERAPIDX12_LIGHTING_INTERFACE_VERSION "ShaderAPIDX12Lighting_018"
+#define SHADERAPIDX12_LIGHTING_INTERFACE_VERSION "ShaderAPIDX12Lighting_019"
 
 //-----------------------------------------------------------------------------
 // Fixed contract literals (HLSL twins are emitted by gencommon / declared in shadowmap_lighting.hlsli)
@@ -228,12 +228,6 @@ struct DX12ProjectedLightDesc			// 128 bytes, byte-identical to HLSL PBRSpotGpu
 	int32	cookieSlot, depthSlot;		// 0..DX12_PBR_MAX_PROJECTED_LIGHTS-1; depthSlot -1 = unshadowed
 	uint32	flags;						// DX12_PBR_LIGHT_*
 	uint32	reserved;					// DX12_VOLUMETRIC_LIGHT_ENABLED or zero (HLSL PBRSpotGpu::slotsFlags.w); no unknown bits
-};
-
-struct DX12ProjectedLightPacket
-{
-	uint32	count;						// 0..DX12_PBR_MAX_PROJECTED_LIGHTS
-	const DX12ProjectedLightDesc *lights;
 };
 
 struct alignas( 16 ) DX12ProbeConstantsV1	// 64 bytes, cbuffer b0 space4, pixel stage (HLSL twin: pbr_probe.hlsli)
@@ -454,13 +448,6 @@ public:
 	// Material-thread quiescence for refreshing loaded materials on any map (no native domain needed).
 	virtual bool BeginMaterialTransaction() = 0;				// main thread; nests
 	virtual void EndMaterialTransaction() = 0;
-	// Projected (flashlight / env_projectedtexture) lights for PBR shaders.
-	// Called by the DX12_PBRLights material on the recording owner immediately before BeginProjectedLights.
-	// Slots >= count (and any invalid handle) bind a null view.
-	virtual void SetProjectedLightTextures( const ShaderAPITextureHandle_t *cookies, const ShaderAPITextureHandle_t *depths, int count ) = 0;
-	// Queued like BeginView: copies the records now; the descriptor table is built lazily by the first PBR draw of each
-	// recording batch. The packet stays current until the next one. count 0 is valid.
-	virtual void BeginProjectedLights( const DX12ProjectedLightPacket &packet ) = 0;
 	// Recording owner. Four packet indices followed by six ambient-cube rows; no allocation. Returns how many of the
 	// draw's engine model lights (cLightInfo slots) still contribute after the duplicates of runtime lights are blacked out.
 	virtual int ModelLocalLighting( int limit, float rows[7][4] ) = 0;

@@ -5649,10 +5649,6 @@ void CShaderAPIDX12::ShutdownDeviceResources()
 	m_nOcclusionReadbackSlots = 0;
 	ReleaseNativeCompute();
 	m_pComputeRoot.Reset();
-	m_ComputePipelines.RemoveAll();
-	for ( ShaderRecordDX12 *pRecord : m_ComputeShaderRecords )
-		delete pRecord;
-	m_ComputeShaderRecords.RemoveAll();
 	m_Pipeline.Shutdown();
 	for ( CMeshDX12 *mesh : m_DynamicMeshes )
 	{
@@ -5699,7 +5695,6 @@ bool CShaderAPIDX12::InitializeDeviceResources( CShaderDeviceDX12 *pDevice )
 		m_Pipeline.SetFallbackPixelShader( fallback->Bytecode() );
 	else
 		DevWarning( "ShaderAPIDX12: pso_fallback_ps51 missing; draws whose pipeline is compiling are skipped\n" );
-	InitializeNativeCompute();
 	pDevice->Lighting().Initialize( pDevice, this );
 	SetShaderPrecacheAccepting( true );
 	return true;
@@ -6437,9 +6432,18 @@ void CShaderAPIDX12::EndFrame()
 			const double n = static_cast<double>( m_nDrawStatsFrames );
 			if ( m_nNativeComputeDispatches )
 			{
-				Msg( "ShaderAPIDX12 native compute: %llu dispatches, %llu recording arena growths\n",
-					static_cast<unsigned long long>( m_nNativeComputeDispatches ),
-					static_cast<unsigned long long>( m_nNativeComputeGrowth ) );
+				Msg( "ShaderAPIDX12 compute: %llu native dispatches, %llu arena growths\n",
+				    static_cast<unsigned long long>( m_nNativeComputeDispatches ),
+				    static_cast<unsigned long long>( m_nNativeComputeGrowth ) );
+				Msg( "ShaderAPIDX12 native effects: GTAO=%llu PostFX=%llu motion tiles=%llu\n",
+					static_cast<unsigned long long>( m_NativeEffectDispatches[0] ),
+					static_cast<unsigned long long>( m_NativeEffectDispatches[1] ),
+					static_cast<unsigned long long>( m_NativeEffectDispatches[2] ) );
+				Msg( "ShaderAPIDX12 scene effects: native contacts=%llu bounce=%llu\n",
+				    static_cast<unsigned long long>( m_NativeEffectDispatches[3] ),
+				    static_cast<unsigned long long>( m_NativeEffectDispatches[4] ) );
+				for ( auto &count : m_NativeEffectDispatches )
+					count = 0;
 				m_nNativeComputeDispatches = m_nNativeComputeGrowth = 0;
 			}
 			Msg( "ShaderAPIDX12 stats/frame: draws %.1f memoHits %.1f srvTableHits %.1f srvTableCopies %.1f constHits %.1f constUploads %.1f transientConst %.1f rootCbvSets %.1f rootTableSets %.1f rootSrvSets %.1f shadowDraws %.1f casterInstances %.1f casterInstancedDraws %.1f (continued %.1f)\n",
@@ -7610,10 +7614,5 @@ float CShaderAPIDX12::PresentOutputScale() const
 	float flUiNits = 1.f;
 	memcpy( &flUiNits, &nBits, sizeof( flUiNits ) );
 	return m_nHdrOutputEnabled && m_pDevice && m_pDevice->PresentFormatIsFp16() ? MAX( flUiNits, 1.f ) / 80.f : 1.f;
-}
-
-int CShaderAPIDX12::SceneSampleCount()
-{
-	return m_pDevice ? m_pDevice->SceneSampleCount() : 1;
 }
 } // namespace shaderapidx12

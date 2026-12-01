@@ -41,7 +41,14 @@ enum class PacketTag : uint16
 	DisableLocalLights, NonInteractiveMode, RefreshNonInteractive, SyncToken,
 	ClearSelectionNames, LoadSelectionName, PushSelectionName, PopSelectionName,
 	FlexWeights, PushDeformation, PopDeformation, MeshMarkDrawn, Print,
+	DispatchCompute, BeginSceneView, EndSceneView, ForwardInputs, PostSceneOutput,
 	PollQuery,
+	ProjectedLights,
+	BeginSceneContacts,
+	EndSceneContacts,
+	EndSceneViewModelContacts,
+	DrawSceneBounce,
+	SceneSSR, BeginSceneVolumetrics, DrawSceneVolumetrics,
 };
 
 struct alignas( kPacketAlignment ) PacketHeader
@@ -64,7 +71,13 @@ struct IndexedInt { int index, value; };
 struct IndexedFloat { int index; float value; };
 struct IndexedVector { int index; float value[3]; };
 struct IndexedMatrix { int index; Matrix matrix; };
-struct Range { float min, max; };
+struct Range { float min, max;
+};
+
+struct SceneContacts
+{
+	bool viewModel, reuseDepth;
+};
 struct Override { bool enabled, value; };
 struct Query { OcclusionQueryObjectHandle_t handle; };
 // SDK enqueues an already-owned reference. Invoke and Release exactly once at its ordered position;
@@ -131,6 +144,14 @@ struct BatchBind { MeshRef mesh; IMaterial *material; };
 struct LookupWeight { ColorCorrectionHandle_t handle; float weight; };
 struct LookupResettable { ColorCorrectionHandle_t handle; bool resettable; };
 struct LookupUpload { ColorCorrectionHandle_t handle; FrameSpan colors; };
+struct DispatchCompute
+{
+	IComputeShader *shader;
+	GroupCount groups;
+	uint32 srvCount, uavCount, constantBytes;
+	// ComputeView[srvCount], ComputeView[uavCount], then constantBytes bytes.
+};
+static_assert( sizeof( DispatchCompute ) % alignof( ComputeView ) == 0 );
 } // namespace packet
 
 // Producer owns the logical context mirror, append cursor and retained references. The consumer owns

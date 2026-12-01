@@ -433,6 +433,7 @@ public:
 	int ReserveRetainedResources( int count );
 	void RetainReservedResource( int index, ID3D12Pageable *resource );
 	int RetainedResourceCapacity() const { return m_Frames[m_nFrameIndex].retained.NumAllocated(); }
+	int RecordingChunkCount() const { return m_AllChunks.Count(); }
 	// Workers enqueue handles only; the recording owner drains at public API boundaries.
 	void QueueTextureDeletion( uintptr_t hTexture );
 	void TakeTextureDeletionRequests( CUtlVector<uintptr_t> &handles );

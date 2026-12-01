@@ -13,6 +13,7 @@
 #include "postprocess_dx12.h"
 #include "framegen_dx12.h"
 #include "l4d2/effects/terror_glow_render.h"
+#include "../../../../materialsystem/mod_impl/imatgpu_dx12.h"
 #include "tier0/memdbgon.h"
 
 // C286160/C286180, base C011B70/C011B10. Engine ABI remains IClientRenderTargets.
@@ -20,6 +21,22 @@ class CTerrorRenderTargets : public CBaseClientRenderTargets
 {
 	DECLARE_CLASS_GAMEROOT( CTerrorRenderTargets, CBaseClientRenderTargets );
 public:
+	static void RestoreComputeTargets( int )
+	{
+		// The material system has drained the queue and restored the physical framebuffer.
+		// The literal motion tiles and compact bloom chains must be sized from that new extent.
+		materials->BeginRenderTargetAllocation();
+		MotionVectorsDX12_ShutdownRenderTarget();
+		MotionVectorsDX12_CreateRenderTarget( materials, g_pMaterialSystemHardwareConfig );
+		GTAODX12_Shutdown();
+		GTAODX12_Init( g_pMaterialSystemHardwareConfig );
+		GTAODX12_CreateRenderTargets( materials, g_pMaterialSystemHardwareConfig );
+		PostProcessDX12_Shutdown();
+		PostProcessDX12_Init( g_pMaterialSystemHardwareConfig );
+		PostProcessDX12_CreateRenderTargets( materials, g_pMaterialSystemHardwareConfig );
+		materials->EndRenderTargetAllocation();
+	}
+
 	virtual void InitClientRenderTargets( IMaterialSystem *pMaterialSystem,
 		IMaterialSystemHardwareConfig *pHardwareConfig ) OVERRIDE
 	{
@@ -62,13 +79,24 @@ public:
 		GTAODX12_CreateRenderTargets( pMaterialSystem, pHardwareConfig );
 		PBRDebugDX12_Init( pHardwareConfig );
 		PBRDebugDX12_CreateRenderTargets( pMaterialSystem, pHardwareConfig );
-		ScreenSpaceDX12_Init( pHardwareConfig );
+		ScreenSpaceDX12_Init( pMaterialSystem, pHardwareConfig );
 		PostProcessDX12_Init( pHardwareConfig );
 		PostProcessDX12_CreateRenderTargets( pMaterialSystem, pHardwareConfig );
 		TerrorGlow_CreateRenderTargets( pMaterialSystem, pHardwareConfig );
+		if ( pMaterialSystem->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) )
+		{
+			m_pRestoreMaterialSystem = pMaterialSystem;
+			m_pRestoreMaterialSystem->AddRestoreFunc( RestoreComputeTargets );
+		}
 	}
 	virtual void ShutdownClientRenderTargets() OVERRIDE
 	{
+		// The engine shuts down the client interfaces before it calls this render-target owner.
+		if ( m_pRestoreMaterialSystem )
+		{
+			m_pRestoreMaterialSystem->RemoveRestoreFunc( RestoreComputeTargets );
+			m_pRestoreMaterialSystem = nullptr;
+		}
 		TerrorGlow_ShutdownRenderTargets();
 		PostProcessDX12_Shutdown();
 		ScreenSpaceDX12_Shutdown();
@@ -81,6 +109,9 @@ public:
 		m_WaterRefractionTexture.Shutdown();
 		// Native shadow-manager ShutdownRenderTargets is not a target API.
 	}
+
+private:
+	IMaterialSystem *m_pRestoreMaterialSystem = nullptr;
 };
 
 static CTerrorRenderTargets g_TerrorRenderTargets;

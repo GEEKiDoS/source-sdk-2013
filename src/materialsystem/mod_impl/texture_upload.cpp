@@ -366,12 +366,6 @@ void ShutdownTextureUpload()
 	}
 }
 
-shaderapidx12::IMatSysBackendDX12 &TextureBackend()
-{
-	return *static_cast<shaderapidx12::IMatSysBackendDX12 *>(
-	    HostFactory( MATSYS_BACKEND_DX12_INTERFACE_VERSION, nullptr ) );
-}
-
 void ReadNativeTextureExtent( TextureState &state )
 {
 	shaderapidx12::ResolvedComputeViewDX12 view;

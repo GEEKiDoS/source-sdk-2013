@@ -6,11 +6,6 @@
 #include "tier1/utlstring.h"
 #include "tier1/utlvector.h"
 
-namespace shaderapidx12
-{
-class IMatSysBackendDX12;
-}
-
 namespace materialsystem_mod
 {
 struct TextureAccess
@@ -45,6 +40,14 @@ struct TargetRequest
 	ImageFormat format = IMAGE_FORMAT_UNKNOWN;
 	MaterialRenderTargetDepth_t depth = MATERIAL_RT_DEPTH_SHARED;
 	uint32 textureFlags = 0, targetFlags = 0;
+	uint32 gpuFlags = 0;
+	bool explicitRT = false;
+};
+
+enum SceneAttachment : uint8
+{
+	SceneColor, SceneDepth, SceneStencil, SceneContactDepth, SceneNormal, SceneSpecular, SceneAlbedo,
+	SceneEnvironment, SceneResponse, SceneDirectSpecular, SceneSpecularDistance, SceneAttachmentCount
 };
 
 struct CTexture::State
@@ -75,6 +78,7 @@ struct CTexture::State
 	CUtlVector<ShaderAPITextureHandle_t> m_Handles;
 	ShaderAPITextureHandle_t m_DepthHandle = SHADER_RENDERTARGET_NONE;
 	TargetRequest m_Target;
+	SceneAttachment m_SceneAttachment = SceneAttachmentCount;
 	ITextureRegenerator *m_Regenerator = nullptr;
 	CUtlVector<byte> m_SourceBits;
 	int m_LowWidth = 0, m_LowHeight = 0;

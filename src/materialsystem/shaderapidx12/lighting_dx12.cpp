@@ -43,7 +43,14 @@ namespace
 {
 enum LightingOp
 {
-	View, Pass, EndPass, Restore, EndScope, Unload, BeginProp, EndProp, Projected,
+	View,
+	Pass,
+	EndPass,
+	Restore,
+	EndScope,
+	Unload,
+	BeginProp,
+	EndProp,
 	BatchBegin, BatchEnd
 };
 constexpr int kCasterReplayKeys = 4096;
@@ -1276,7 +1283,6 @@ struct LightingPacketDX12 final : CFunctor
 	CUtlVector<DX12ShadowTarget_t> ids;
 	CUtlVector<RuntimeShadowLightGpu> lights;
 	CUtlVector<uint32> ranges, indices, tileSpecular;
-	CUtlVector<DX12ProjectedLightDesc> projected;
 	CUtlVector<float> skyClipPositions; // Pass: float4 clip positions of the sky entry triangles (leases[1] = sky map)
 	float skyClipBias = 0.f;
 	CUtlVector<ShadowTargetDX12 *> leases;
@@ -2222,7 +2228,6 @@ void CLightingDX12::Recycle( LightingPacketDX12 *packet )
 	packet->ranges.RemoveAll();
 	packet->indices.RemoveAll();
 	packet->propMeshes.RemoveAll();
-	packet->projected.RemoveAll();
 	packet->skyClipPositions.RemoveAll();
 	packet->propModelName.clear();
 	AUTO_LOCK( m_Impl->mutex );
@@ -2357,10 +2362,16 @@ int CLightingDX12::GetContactLights( const float eye[3], int limit, float origin
 	if ( limit <= 0 || !scope ) return 0;
 	const LightingPacketDX12 &packet = *scope->packet;
 	if ( s.Failed( packet.view.mapGeneration, packet.view.viewGeneration ) ) return 0;
-	if ( packet.view.constants.cShadowView1[3] & DX12_SHADOW_VIEW_UNSHADOWED ) return 0;
-	// The shader applies a mask only to a charted light, so only those are candidates.
-	struct Candidate { float score; int light; };
-	CUtlVectorFixedGrowable<Candidate, 16> candidates;
+	if ( packet.view.constants.cShadowView1[3] & DX12_SHADOW_VIEW_UNSHADOWED )
+		return 0;
+
+	// Keep only the nearest eligible lights; the receiver has four slots regardless of view light count.
+	struct Candidate { float score; int light;
+	};
+
+	Candidate candidates[4];
+	Assert( limit <= ARRAYSIZE( candidates ) );
+	int count = 0;
 	for ( int i = 0; i < packet.lights.Count(); ++i )
 	{
 		const RuntimeShadowLightGpu &light = packet.lights[i];
@@ -2371,10 +2382,17 @@ int CLightingDX12::GetContactLights( const float eye[3], int limit, float origin
 		// Unbounded lights rank by distance alone, as if 4096 units wide.
 		const float radius = light.attenuationRadius > 0.f ? light.attenuationRadius : 4096.f;
 		if ( distance > radius + 2048.f ) continue; // its light cannot reach anything near the camera
-		candidates.AddToTail( Candidate{ distance / radius, i } );
+		const Candidate candidate{ distance / radius, i };
+		int position = count;
+		while ( position > 0 && candidate.score < candidates[position - 1].score )
+			--position;
+		if ( position == limit )
+			continue;
+		count = MIN( count + 1, limit );
+		for ( int slot = count - 1; slot > position; --slot )
+			candidates[slot] = candidates[slot - 1];
+		candidates[position] = candidate;
 	}
-	candidates.Sort( []( const Candidate *a, const Candidate *b ) { return a->score < b->score ? -1 : a->score > b->score ? 1 : 0; } );
-	const int count = MIN( limit, candidates.Count() );
 	for ( int k = 0; k < count; ++k )
 	{
 		const RuntimeShadowLightGpu &light = packet.lights[candidates[k].light];
@@ -2966,42 +2984,26 @@ void CLightingDX12::UnloadMap( uint32 generation )
 	packet->map.mapGeneration = generation;
 	Enqueue( packet );
 }
-void CLightingDX12::SetProjectedLightTextures( const ShaderAPITextureHandle_t *cookies, const ShaderAPITextureHandle_t *depths, int count )
+
+void CLightingDX12::ApplyProjectedLights( const DX12ProjectedLightDesc *lights, uint32 count,
+    const ShaderAPITextureHandle_t *cookies, const ShaderAPITextureHandle_t *depths )
 {
+	// A new packet only invalidates the draw table and record upload.
 	Impl::ProjectedLights &p = m_Impl->projected;
-	const int used = MAX( 0, MIN( count, int( DX12_PBR_MAX_PROJECTED_LIGHTS ) ) );
-	for ( int i = 0; i < DX12_PBR_MAX_PROJECTED_LIGHTS; ++i )
+	for ( uint32 i = 0; i < DX12_PBR_MAX_PROJECTED_LIGHTS; ++i )
 	{
-		p.cookies[i] = i < used && cookies ? cookies[i] : INVALID_SHADERAPI_TEXTURE_HANDLE;
-		p.depths[i] = i < used && depths ? depths[i] : INVALID_SHADERAPI_TEXTURE_HANDLE;
+		p.cookies[i] = i < count ? cookies[i] : INVALID_SHADERAPI_TEXTURE_HANDLE;
+		p.depths[i] = i < count ? depths[i] : INVALID_SHADERAPI_TEXTURE_HANDLE;
 	}
-	p.fence = 0;
-}
-void CLightingDX12::BeginProjectedLights( const DX12ProjectedLightPacket &packet )
-{
-	LightingPacketDX12 *queued = Packet( Projected );
-	bool valid = packet.count <= DX12_PBR_MAX_PROJECTED_LIGHTS && ( !packet.count || packet.lights );
-	for ( uint32 i = 0; valid && i < packet.count; ++i )
-		valid = packet.lights[i].cookieSlot >= 0 && packet.lights[i].cookieSlot < DX12_PBR_MAX_PROJECTED_LIGHTS &&
-			packet.lights[i].depthSlot >= -1 && packet.lights[i].depthSlot < DX12_PBR_MAX_PROJECTED_LIGHTS &&
-			!( packet.lights[i].reserved & ~DX12_VOLUMETRIC_LIGHT_ENABLED );
-	if ( valid ) queued->projected.CopyArray( packet.lights, int( packet.count ) );
-	else Warning( "ShaderAPIDX12: invalid projected-light packet ignored\n" );
-	Enqueue( queued );
+	p.count = count;
+	if ( count )
+		memcpy( p.lights, lights, count * sizeof( *lights ) );
+	p.bufferFence = p.fence = 0;
 }
 
 void CLightingDX12::Execute( LightingPacketDX12 *packet )
 {
 	Impl &s = *m_Impl;
-	if ( packet->operation == Projected )
-	{
-		// No GPU work: a new packet only invalidates the draw table and record upload.
-		Impl::ProjectedLights &p = s.projected;
-		p.count = uint32( packet->projected.Count() );
-		if ( p.count ) memcpy( p.lights, packet->projected.Base(), p.count * sizeof( DX12ProjectedLightDesc ) );
-		p.bufferFence = p.fence = 0;
-		return;
-	}
 	if ( !s.device || !s.api || !s.device->CommandList() )
 	{
 		s.Fail( kPacketError, packet->operation == View ? packet->view.mapGeneration : packet->map.mapGeneration, packet->view.viewGeneration );
@@ -4439,20 +4441,6 @@ bool CLightingDX12::PrepareReceiverDraw( bool lightingAbi, CPipelineCacheDX12::B
 	input.lightingVisibilityTable = carrier.table;
 	return true;
 }
-int CLightingDX12::GetBounceSpots( DX12ProjectedLightDesc *lights, ShaderAPITextureHandle_t *cookies ) const
-{
-	const Impl::ProjectedLights &p = m_Impl->projected;
-	int count = 0;
-	for ( uint32 i = 0; i < p.count && count < DX12_PBR_RESERVED_FLASHLIGHTS; ++i )
-	{
-		if ( !( p.lights[i].flags >> 8 ) )
-			continue;
-		lights[count] = p.lights[i];
-		cookies[count++] = p.cookies[i];
-	}
-	return count;
-}
-
 bool CLightingDX12::PreparePbrSpots( CPipelineCacheDX12::BindingInputDX12 &input )
 {
 	Impl &s = *m_Impl;

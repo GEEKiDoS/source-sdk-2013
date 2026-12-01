@@ -14,6 +14,7 @@ public:
 	CFrameArena &operator=( const CFrameArena & ) = delete;
 
 	void *Allocate( size_t bytes, size_t alignment );
+	void Reserve( size_t bytes, size_t alignment );
 	void Reset();
 	bool Contains( const void *address, size_t bytes ) const;
 
@@ -55,6 +56,7 @@ struct CFrameSlot
 	bool HasPending() const;
 	void Recycle();
 	void Retain( void *value, void ( *release )( void * ) );
+	void ReserveComputePackets();
 
 	CFrameArena m_Packets{ 16 * 1024 * 1024 };
 	CFrameArena m_Geometry{ 64 * 1024 * 1024 };

@@ -1,7 +1,7 @@
 //========= Copyright Valve Corporation, All rights reserved. ============//
 //
 // Purpose: Extension interface of shaderapidx12.dll for features the stock IShaderAPI has no words for: frame
-//          generation (DLSS-G / FSR FG / XeSS-FG), NVIDIA Reflex, HDR output and generic compute dispatch.
+//          generation (DLSS-G / FSR FG / XeSS-FG), NVIDIA Reflex and HDR output.
 //
 //          Obtained from the renderer's factory: Sys_GetFactory( "shaderapidx12" )( SHADERAPIDX12_INTERFACE_VERSION, NULL ).
 //          A renderer without it returns NULL; callers must treat that as "features unavailable".
@@ -62,65 +62,6 @@ enum ShaderAPIDX12HdrDisplayType_t
 
 #define SHADERAPIDX12_HDR_DISPLAY_TYPE( status ) ( ( status ) & 0xff )
 #define SHADERAPIDX12_HDR_DISPLAY_MAX_NITS( status ) ( ( ( status ) >> 8 ) & 0xffff )
-
-enum ShaderAPIDX12ComputeResourceKind_t
-{
-	SHADERAPIDX12_COMPUTE_RESOURCE_NONE = 0,
-	SHADERAPIDX12_COMPUTE_RESOURCE_TEXTURE,
-	SHADERAPIDX12_COMPUTE_RESOURCE_STANDARD_TEXTURE,
-	SHADERAPIDX12_COMPUTE_RESOURCE_SCENE_DEPTH,
-	// The PBR G-buffer targets (R16G16_UNORM octahedral normal, R8G8B8A8_UNORM F0.rgb + roughness), scene-sized and
-	// scene-multisampled (Texture2DMS when SceneSampleCount() > 1). Before the first G-buffer pass the view is null.
-	SHADERAPIDX12_COMPUTE_RESOURCE_PBR_NORMALS,
-	SHADERAPIDX12_COMPUTE_RESOURCE_PBR_SPECULAR,
-	// Stencil plane of the scene depth (X24_TYPELESS_G8_UINT, plane 1). Texture2D<uint2> or Texture2DMS<uint2>, value in .y.
-	SHADERAPIDX12_COMPUTE_RESOURCE_SCENE_STENCIL,
-	// SSR payload G-buffer targets (scene-sized/multisampled like the PBR targets; R16G16B16A16_FLOAT, or
-	// R11G11B10_FLOAT at r_color_precision 1): environment contribution E (rgb), sampled-scene reflection response
-	// K (rgb; zero for a non-writer, alpha 1 for a fresh writer when the format has one) and direct GGX specular S (rgb).
-	SHADERAPIDX12_COMPUTE_RESOURCE_PBR_ENVIRONMENT,
-	SHADERAPIDX12_COMPUTE_RESOURCE_PBR_SSR_RESPONSE,
-	SHADERAPIDX12_COMPUTE_RESOURCE_PBR_SSR_SPECULAR,
-	// The direct-specular light distance D in .a: E's alpha at r_color_precision 0, else an R16_FLOAT target read
-	// through a red-to-alpha view.
-	SHADERAPIDX12_COMPUTE_RESOURCE_PBR_SSR_DISTANCE,
-	// Private contact replay depth; Texture2D or Texture2DMS matching the scene.
-	SHADERAPIDX12_COMPUTE_RESOURCE_SCREEN_CONTACT_DEPTH,
-	SHADERAPIDX12_COMPUTE_RESOURCE_SCENE_COLOR,
-	SHADERAPIDX12_COMPUTE_RESOURCE_TEXTURE_SRGB,
-	SHADERAPIDX12_COMPUTE_RESOURCE_PBR_ALBEDO,
-};
-
-struct ShaderAPIDX12ComputeResource_t
-{
-	int m_nKind;
-	ShaderAPITextureHandle_t m_hTexture;
-	int m_nStandardTexture;
-	int m_nMip;
-	int m_nMipCount;
-};
-
-#define SHADERAPIDX12_COMPUTE_MAX_SRVS      16
-#define SHADERAPIDX12_COMPUTE_MAX_UAVS      8
-// Must match the nativeshaderpack_dx12 compute cbuffer contract; raising it does not change the dispatch layout.
-#define SHADERAPIDX12_COMPUTE_MAX_CONSTANTS 512
-
-struct ShaderAPIDX12ComputeDispatch_t
-{
-	const char *m_pShaderName;
-	int m_nStaticIndex;
-	int m_nDynamicIndex;
-	ShaderAPIDX12ComputeResource_t m_Srv[SHADERAPIDX12_COMPUTE_MAX_SRVS];
-	ShaderAPIDX12ComputeResource_t m_Uav[SHADERAPIDX12_COMPUTE_MAX_UAVS];
-	const void *m_pConstants;
-	int m_nConstantBytes;
-	int m_nGroupsX, m_nGroupsY, m_nGroupsZ;
-};
-
-// _002: SHADERAPIDX12_COMPUTE_MAX_SRVS 8 -> 16 (ShaderAPIDX12ComputeDispatch_t layout), PBR_SSR_SPECULAR resource.
-// _003: SetAmbientOcclusionTerm.
-// _004: SetAmbientOcclusionTerm bViewModel.
-#define SHADERAPIDX12_COMPUTE_INTERFACE_VERSION "ShaderAPIDX12Compute_004"
 
 // SetFrameGeneration modes.
 enum ShaderAPIDX12FrameGenMode_t
@@ -217,17 +158,4 @@ public:
 	virtual void WarmPipelineBatch( unsigned budget, unsigned &done, unsigned &total ) = 0;
 
 };
-abstract_class IShaderAPIDX12Compute
-{
-public:
-	virtual bool Dispatch( const ShaderAPIDX12ComputeDispatch_t &dispatch ) = 0;
-	virtual int SceneSampleCount() = 0;
-	// The main view's ambient-occlusion term for this frame, in call order with Dispatch: viewport-local texels
-	// [0, nWidth) x [0, nHeight) of hTerm cover the scene viewport; bPacked when the stored value is ao / 1.5 (the
-	// GTAO main pass without a denoise pass); bViewModel when it was computed with the first-person viewmodels' depth
-	// (their pixels then carry their own term, which the viewmodel draws apply). SSR darkens reflected hits with it;
-	// the last call of a frame wins.
-	virtual void SetAmbientOcclusionTerm( ShaderAPITextureHandle_t hTerm, int nWidth, int nHeight, bool bPacked, bool bViewModel ) = 0;
-};
-
 #endif // ISHADERAPIDX12_H

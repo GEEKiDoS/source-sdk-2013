@@ -6,10 +6,6 @@
 #include "BaseVSShaderDX12.h"
 #include "motion_blur_vs51.inc"
 #include "motion_blur_mv_ps51.inc"
-#include "dx12_compute_material_common.h"
-#include "motion_blur_tile_cs51.inc"
-#include "motion_blur_tile_dilate_cs51.inc"
-#include "dx12_effect_passes.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -104,83 +100,5 @@ BEGIN_VS_SHADER_FLAGS( MotionBlurMV, "Motion-vector motion blur", SHADER_NOT_EDI
 		}
 
 		Draw();
-	}
-END_SHADER
-
-using namespace DX12EffectPasses;
-
-BEGIN_VS_SHADER( DX12_MotionBlurTile, "DX12 motion-blur tile classification" )
-	BEGIN_SHADER_PARAMS
-		SHADER_PARAM( PASS, SHADER_PARAM_TYPE_INTEGER, "0", "0 reduce 16x16, 1 dilate" )
-		SHADER_PARAM( VELOCITY, SHADER_PARAM_TYPE_TEXTURE, "", "Per-pixel motion vectors" )
-		SHADER_PARAM( TILEIN, SHADER_PARAM_TYPE_TEXTURE, "", "Raw tile maxima" )
-		SHADER_PARAM( TILEOUT, SHADER_PARAM_TYPE_TEXTURE, "", "Tile output" )
-		SHADER_PARAM( SIZES, SHADER_PARAM_TYPE_VEC4, "[1 1 1 1]", "Velocity width/height and tile count" )
-		SHADER_PARAM( RADIUS, SHADER_PARAM_TYPE_FLOAT, "0", "Gather search radius in UV" )
-	END_SHADER_PARAMS
-
-	SHADER_FALLBACK
-	{
-		return 0;
-	}
-
-	SHADER_INIT
-	{
-	}
-
-	SHADER_DRAW
-	{
-		DYNAMIC_STATE
-		{
-			const float *pSizes = params[SIZES]->GetVecValue();
-			const int nPass = params[PASS]->GetIntValue();
-			const int nTileX = MAX( static_cast<int>( pSizes[2] ), 1 );
-			const int nTileY = MAX( static_cast<int>( pSizes[3] ), 1 );
-			ShaderAPIDX12ComputeDispatch_t dispatch = {};
-			dispatch.m_nGroupsZ = 1;
-			if ( nPass == 0 )
-			{
-				MotionTileReduceConstantsDX12 constants = {};
-				constants.m_nVelocitySize[0] = static_cast<uint32>( pSizes[0] );
-				constants.m_nVelocitySize[1] = static_cast<uint32>( pSizes[1] );
-				constants.m_nTileCount[0] = static_cast<uint32>( nTileX );
-				constants.m_nTileCount[1] = static_cast<uint32>( nTileY );
-				motion_blur_tile_cs51_Static_Index staticIndex;
-				motion_blur_tile_cs51_Dynamic_Index dynamicIndex;
-				dispatch.m_pConstants = &constants;
-				dispatch.m_nConstantBytes = sizeof( constants );
-				dispatch.m_pShaderName = "motion_blur_tile_cs51";
-				dispatch.m_nStaticIndex = staticIndex.GetIndex();
-				dispatch.m_nDynamicIndex = dynamicIndex.GetIndex();
-				dispatch.m_Srv[0] = DX12MaterialTexture( GetShaderAPITextureBindHandle( VELOCITY, -1 ) );
-				dispatch.m_Uav[0] = DX12MaterialTexture( GetShaderAPITextureBindHandle( TILEOUT, -1 ) );
-				dispatch.m_nGroupsX = nTileX;
-				dispatch.m_nGroupsY = nTileY;
-				DX12ComputeAPI()->Dispatch( dispatch );
-			}
-			else
-			{
-				MotionTileDilateConstantsDX12 constants = {};
-				constants.m_nVelocitySize[0] = static_cast<uint32>( pSizes[0] );
-				constants.m_nVelocitySize[1] = static_cast<uint32>( pSizes[1] );
-				constants.m_nTileCount[0] = static_cast<uint32>( nTileX );
-				constants.m_nTileCount[1] = static_cast<uint32>( nTileY );
-				constants.m_flSearchRadius = params[RADIUS]->GetFloatValue();
-				motion_blur_tile_dilate_cs51_Static_Index staticIndex;
-				motion_blur_tile_dilate_cs51_Dynamic_Index dynamicIndex;
-				dispatch.m_pConstants = &constants;
-				dispatch.m_nConstantBytes = sizeof( constants );
-				dispatch.m_pShaderName = "motion_blur_tile_dilate_cs51";
-				dispatch.m_nStaticIndex = staticIndex.GetIndex();
-				dispatch.m_nDynamicIndex = dynamicIndex.GetIndex();
-				dispatch.m_Srv[0] = DX12MaterialTexture( GetShaderAPITextureBindHandle( TILEIN, -1 ) );
-				dispatch.m_Uav[0] = DX12MaterialTexture( GetShaderAPITextureBindHandle( TILEOUT, -1 ) );
-				const GroupCount groups = Groups( { constants.m_nTileCount[0], constants.m_nTileCount[1] }, 8, 8 );
-				dispatch.m_nGroupsX = groups.x;
-				dispatch.m_nGroupsY = groups.y;
-				DX12ComputeAPI()->Dispatch( dispatch );
-			}
-		}
-		Draw( false );
 	}
 END_SHADER

@@ -33,24 +33,14 @@ static IComputeShader *s_GtaoShaders[ARRAYSIZE( kGtaoShaders )] = {};
 static GtaoLayout s_GtaoLayout = {};
 static float s_flGtaoScale = 0.f;
 
-struct GtaoMaterial_t
-{
-	IMaterial *m_pMaterial = nullptr;
-};
-
 static bool s_bDX12 = false;
 static bool s_bRenderTargetsReady = false;
 static bool s_bMaterialsReady = false;
 static int s_nComputedFrame = -1;
 static int s_nAppliedFrame = -1;
 static int s_nApplyWidth = 0, s_nApplyHeight = 0;
-static GtaoMaterial_t s_Prefilter;
-static GtaoMaterial_t s_ViewDepth;
-static GtaoMaterial_t s_Main;
-static GtaoMaterial_t s_Denoise[3];
-static GtaoMaterial_t s_Temporal;
-static GtaoMaterial_t s_Apply;
-static GtaoMaterial_t s_ApplyDebug;
+static IMaterial *s_Apply = nullptr;
+static IMaterial *s_ApplyDebug = nullptr;
 static CTextureReference s_GtaoDepth;
 static CTextureReference s_GtaoViewDepth;
 static CTextureReference s_GtaoTerm0;
@@ -89,72 +79,31 @@ static void SetVector4( IMaterial *pMaterial, const char *pName, const float *va
 		pVar->SetVecValue( value, 4 );
 }
 
-static void SetVector4( IMaterial *pMaterial, const char *pName, float x, float y, float z = 0.f, float w = 0.f )
-{
-	const float values[] = { x, y, z, w };
-	SetVector4( pMaterial, pName, values );
-}
-
 static void SetTexture( IMaterial *pMaterial, const char *pName, ITexture *pTexture )
 {
 	if ( IMaterialVar *pVar = FindVar( pMaterial, pName ) )
 		pVar->SetTextureValue( pTexture );
 }
 
-// Pass selection lives in the VMT key values so it survives material reloads.
-static IMaterial *CreateMaterial( IMaterialSystem *pMaterialSystem, const char *pName, const char *pShader, const char *pKey, int nValue )
+static IMaterial *CreateApplyMaterial( IMaterialSystem *pMaterialSystem, const char *pName, bool debug )
 {
-	KeyValues *pKeyValues = new KeyValues( pShader );
-	pKeyValues->SetInt( pKey, nValue );
+	KeyValues *pKeyValues = new KeyValues( "DX12_GTAOApply" );
+	pKeyValues->SetInt( "$debugview", debug );
 	return pMaterialSystem->CreateMaterial( pName, pKeyValues );
 }
 
-static void ReleaseMaterial( GtaoMaterial_t &material )
+static void ReleaseMaterial( IMaterial *&material )
 {
-	if ( material.m_pMaterial )
+	if ( material )
 	{
-		material.m_pMaterial->DecrementReferenceCount();
-		material.m_pMaterial = nullptr;
+		material->DecrementReferenceCount();
+		material = nullptr;
 	}
 }
 
 static bool MaterialValid( IMaterial *pMaterial )
 {
 	return pMaterial && !pMaterial->IsErrorMaterial();
-}
-
-static void SetGtaoConstants( IMaterial *pMaterial, const GtaoConstantsDX12 &c )
-{
-	SetVector4( pMaterial, "$viewport", static_cast<float>( c.viewportSize[0] ), static_cast<float>( c.viewportSize[1] ),
-		c.viewportPixelSize[0], c.viewportPixelSize[1] );
-	SetVector4( pMaterial, "$depthunpack", c.depthUnpackConsts[0], c.depthUnpackConsts[1] );
-	SetVector4( pMaterial, "$cameratanhfov", c.cameraTanHalfFOV[0], c.cameraTanHalfFOV[1] );
-	SetVector4( pMaterial, "$ndctoviewmul", c.ndcToViewMul[0], c.ndcToViewMul[1] );
-	SetVector4( pMaterial, "$ndctoviewadd", c.ndcToViewAdd[0], c.ndcToViewAdd[1] );
-	SetVector4( pMaterial, "$ndctoviewmulxpixelsize", c.ndcToViewMulXPixelSize[0], c.ndcToViewMulXPixelSize[1] );
-	SetVector4( pMaterial, "$effect", c.effectRadius, c.effectFalloffRange, c.radiusMultiplier, c.finalValuePower );
-	SetVector4( pMaterial, "$denoise", c.denoiseBlurBeta, c.sampleDistributionPower, c.thinOccluderCompensation,
-		c.depthMIPSamplingOffset );
-	SetVector4( pMaterial, "$noise", static_cast<float>( c.noiseIndex ), static_cast<float>( c.sliceCount ),
-		static_cast<float>( c.stepsPerSlice ), static_cast<float>( c.denoiseFinal ) );
-	SetVector4( pMaterial, "$sceneorigin", static_cast<float>( c.sceneOrigin[0] ), static_cast<float>( c.sceneOrigin[1] ) );
-	SetVector4( pMaterial, "$depthscale", c.depthScale[0], c.depthScale[1] );
-	SetVector4( pMaterial, "$viewmodeldepth", c.viewModelDepth );
-}
-
-static void SetGtaoTemporalConstants( IMaterial *pMaterial, const GtaoTemporalConstantsDX12 &c )
-{
-	static const char *const kPreviousRows[4] = { "$temporal0", "$temporal1", "$temporal2", "$temporal3" };
-	static const char *const kInverseRows[4] = { "$temporal4", "$temporal5", "$temporal6", "$temporal7" };
-	for ( int i = 0; i < 4; ++i )
-	{
-		SetVector4( pMaterial, kPreviousRows[i], c.prevWorldToClip + 4 * i );
-		SetVector4( pMaterial, kInverseRows[i], c.clipToWorld + 4 * i );
-	}
-	SetVector4( pMaterial, "$temporalparams", c.temporalParams );
-	SetVector4( pMaterial, "$temporalviewport", c.temporalViewport );
-	SetVector4( pMaterial, "$temporaloriginscale", c.temporalOriginScale );
-	SetVector4( pMaterial, "$temporaldepth", c.temporalDepth );
 }
 
 static void SetGtaoApplyConstants( IMaterial *pMaterial, int aoWidth, int aoHeight, int fullWidth, int fullHeight, bool bRestoreScale, int originX, int originY,
@@ -193,12 +142,6 @@ static void SetGtaoApplyConstants( IMaterial *pMaterial, int aoWidth, int aoHeig
 		for ( int i = 0; i < 4; ++i )
 			SetVector4( pMaterial, kRows[i], toWorld[i] );
 	}
-}
-
-// Compute materials dispatch from their dynamic state and skip the raster draw; the rectangle only drives the pass.
-static void DrawCompute( IMatRenderContext *pRenderContext, IMaterial *pMaterial )
-{
-	pRenderContext->DrawScreenSpaceRectangle( pMaterial, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1 );
 }
 
 static void DispatchGtao( IMatRenderContextDX12 &context, const GtaoLayout &layout, GtaoConstantsDX12 &constants,
@@ -281,16 +224,13 @@ void GTAODX12_CreateRenderTargets( IMaterialSystem *pMaterialSystem, IMaterialSy
 		return;
 	s_pGtaoSystem = static_cast<IMaterialSystemDX12 *>(
 		pMaterialSystem->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) );
+	if ( !s_pGtaoSystem )
+		return;
 	const auto createTarget = [&]( const char *name, ImageFormat format, bool mips = false ) {
 		const uint32 textureFlags = TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT | TEXTUREFLAGS_POINTSAMPLE;
-		if ( s_pGtaoSystem )
-		{
-			const uint32 flags = RenderTargetDescDX12::AllowUAV | ( mips ? RenderTargetDescDX12::FullMipChain : 0u );
-			return s_pGtaoSystem->CreateRenderTarget( { name, 1, 1, RT_SIZE_FULL_FRAME_BUFFER, format,
-				MATERIAL_RT_DEPTH_NONE, textureFlags, 0, flags } );
-		}
-		return pMaterialSystem->CreateNamedRenderTargetTextureEx2( name, 1, 1, RT_SIZE_FULL_FRAME_BUFFER, format,
-			MATERIAL_RT_DEPTH_NONE, textureFlags, 0 );
+		const uint32 flags = RenderTargetDescDX12::AllowUAV | ( mips ? RenderTargetDescDX12::FullMipChain : 0u );
+		return s_pGtaoSystem->CreateRenderTarget( { name, 1, 1, RT_SIZE_FULL_FRAME_BUFFER, format,
+		    MATERIAL_RT_DEPTH_NONE, textureFlags, 0, flags } );
 	};
 	s_GtaoDepth.Init( createTarget( "_rt_GTAODepth", IMAGE_FORMAT_R32F, true ) );
 	s_GtaoViewDepth.Init( createTarget( "_rt_GTAOViewDepth", IMAGE_FORMAT_R32F ) );
@@ -308,28 +248,10 @@ void GTAODX12_CreateRenderTargets( IMaterialSystem *pMaterialSystem, IMaterialSy
 	if ( !s_bRenderTargetsReady )
 		return;
 
-	bool computeReady;
-	if ( s_pGtaoSystem )
-	{
-		computeReady = Load( *s_pGtaoSystem, s_GtaoShaders, kGtaoShaders );
-	}
-	else
-	{
-		s_Prefilter.m_pMaterial = CreateMaterial( pMaterialSystem, "dx12/gtao_prefilter", "DX12_GTAO", "$pass", 0 );
-		s_ViewDepth.m_pMaterial = CreateMaterial( pMaterialSystem, "dx12/gtao_viewdepth", "DX12_GTAO", "$pass", 1 );
-		s_Main.m_pMaterial = CreateMaterial( pMaterialSystem, "dx12/gtao_main", "DX12_GTAO", "$pass", 2 );
-		for ( int i = 0; i < ARRAYSIZE( s_Denoise ); ++i )
-			s_Denoise[i].m_pMaterial = CreateMaterial( pMaterialSystem, CFmtStr( "dx12/gtao_denoise_%d", i ),
-				"DX12_GTAO", "$pass", 3 );
-		s_Temporal.m_pMaterial = CreateMaterial( pMaterialSystem, "dx12/gtao_temporal", "DX12_GTAO", "$pass", 4 );
-		computeReady = MaterialValid( s_Prefilter.m_pMaterial ) && MaterialValid( s_ViewDepth.m_pMaterial ) &&
-			MaterialValid( s_Main.m_pMaterial ) && MaterialValid( s_Denoise[0].m_pMaterial ) &&
-			MaterialValid( s_Denoise[1].m_pMaterial ) && MaterialValid( s_Denoise[2].m_pMaterial ) &&
-			MaterialValid( s_Temporal.m_pMaterial );
-	}
-	s_Apply.m_pMaterial = CreateMaterial( pMaterialSystem, "dx12/gtao_apply", "DX12_GTAOApply", "$debugview", 0 );
-	s_ApplyDebug.m_pMaterial = CreateMaterial( pMaterialSystem, "dx12/gtao_apply_debug", "DX12_GTAOApply", "$debugview", 1 );
-	s_bMaterialsReady = computeReady && MaterialValid( s_Apply.m_pMaterial ) && MaterialValid( s_ApplyDebug.m_pMaterial );
+	s_Apply = CreateApplyMaterial( pMaterialSystem, "dx12/gtao_apply", false );
+	s_ApplyDebug = CreateApplyMaterial( pMaterialSystem, "dx12/gtao_apply_debug", true );
+	s_bMaterialsReady = Load( *s_pGtaoSystem, s_GtaoShaders, kGtaoShaders ) &&
+	    MaterialValid( s_Apply ) && MaterialValid( s_ApplyDebug );
 }
 
 void GTAODX12_Shutdown()
@@ -337,12 +259,6 @@ void GTAODX12_Shutdown()
 	Release( s_GtaoShaders );
 	s_pGtaoSystem = nullptr;
 	s_GtaoLayout = {};
-	ReleaseMaterial( s_Prefilter );
-	ReleaseMaterial( s_ViewDepth );
-	ReleaseMaterial( s_Main );
-	for ( int i = 0; i < ARRAYSIZE( s_Denoise ); ++i )
-		ReleaseMaterial( s_Denoise[i] );
-	ReleaseMaterial( s_Temporal );
 	ReleaseMaterial( s_Apply );
 	ReleaseMaterial( s_ApplyDebug );
 	s_GtaoDepth.Shutdown();
@@ -460,38 +376,14 @@ void GTAODX12_Compute( IMatRenderContext *pRenderContext, const CViewSetup *pVie
 	ITexture *motion = bMotion ? MotionVectorsDX12_RenderTarget() : static_cast<ITexture *>( s_GtaoDepth );
 	const VMatrix &previousWorldToClip = s_bTemporalValid ? s_TemporalPreviousWorldToClip : worldToClip;
 	const float historyWeight = Clamp( r_gtao_temporal_weight.GetFloat(), 0.5f, 0.98f );
-	IMatRenderContextDX12 *native = nullptr;
-	if ( s_pGtaoSystem )
-	{
-		native = s_pGtaoSystem->QueryRenderContext( pRenderContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION );
-		Assert( native );
-		if ( !native )
-			return;
-	}
-	else
-	{
-		SetTexture( s_Prefilter.m_pMaterial, "$depthmips", s_GtaoDepth );
-		SetTexture( s_ViewDepth.m_pMaterial, "$viewdepth", s_GtaoViewDepth );
-		SetTexture( s_Main.m_pMaterial, "$depthmips", s_GtaoDepth );
-		SetTexture( s_Main.m_pMaterial, "$aoout", s_GtaoTerm0 );
-		SetTexture( s_Main.m_pMaterial, "$edges", s_GtaoEdges );
-		for ( int i = 0; i < ARRAYSIZE( s_Denoise ); ++i )
-		{
-			SetTexture( s_Denoise[i].m_pMaterial, "$aoin", ( i & 1 ) ? s_GtaoTerm1 : s_GtaoTerm0 );
-			SetTexture( s_Denoise[i].m_pMaterial, "$edges", s_GtaoEdges );
-			SetTexture( s_Denoise[i].m_pMaterial, "$aoout", ( i & 1 ) ? s_GtaoTerm0 : s_GtaoTerm1 );
-		}
-		const int nHistoryIn = nHistoryOut ^ 1;
-		SetTexture( s_Temporal.m_pMaterial, "$aoin", denoisePasses & 1 ? s_GtaoTerm1 : s_GtaoTerm0 );
-		SetTexture( s_Temporal.m_pMaterial, "$viewdepth", scale < 1.f ? s_GtaoViewDepth : s_GtaoDepth );
-		SetTexture( s_Temporal.m_pMaterial, "$historyin", s_GtaoHistory[nHistoryIn] );
-		SetTexture( s_Temporal.m_pMaterial, "$historydepthin", s_GtaoHistoryDepth[nHistoryIn] );
-		SetTexture( s_Temporal.m_pMaterial, "$historyout", s_GtaoHistory[nHistoryOut] );
-		SetTexture( s_Temporal.m_pMaterial, "$historydepthout", s_GtaoHistoryDepth[nHistoryOut] );
-		SetTexture( s_Temporal.m_pMaterial, "$motion", motion );
-	}
-	IMaterial *pApply = r_gtao_debug.GetBool() ? s_ApplyDebug.m_pMaterial : s_Apply.m_pMaterial;
-	SetTexture( pApply, "$aoin", bTemporalAccumulation ? s_GtaoHistory[nHistoryOut] : ( denoisePasses & 1 ? s_GtaoTerm1 : s_GtaoTerm0 ) );
+	auto *native = s_pGtaoSystem->QueryRenderContext( pRenderContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION );
+	Assert( native );
+	if ( !native )
+		return;
+	ITexture *ao = bTemporalAccumulation ? s_GtaoHistory[nHistoryOut] :
+	                                       ( denoisePasses & 1 ? s_GtaoTerm1 : s_GtaoTerm0 );
+	IMaterial *pApply = r_gtao_debug.GetBool() ? s_ApplyDebug : s_Apply;
+	SetTexture( pApply, "$aoin", ao );
 	SetTexture( pApply, "$viewdepth", s_GtaoViewDepth );
 	SetTexture( pApply, "$depthmips", s_GtaoDepth );
 
@@ -504,41 +396,10 @@ void GTAODX12_Compute( IMatRenderContext *pRenderContext, const CViewSetup *pVie
 		temporal = MakeGtaoTemporalConstants( s_GtaoLayout, constants, previousWorldToClip[0], clipToWorld[0],
 			s_bTemporalValid, bMotion, historyWeight );
 
-	if ( native )
-	{
-		DispatchGtao( *native, s_GtaoLayout, constants, scale < 1.f, denoisePasses,
-			bTemporalAccumulation ? &temporal : nullptr, motion, nHistoryOut );
-	}
-	else
-	{
-		SetGtaoConstants( s_Prefilter.m_pMaterial, constants );
-		SetGtaoConstants( s_ViewDepth.m_pMaterial, MakeGtaoFullConstants( constants, full ) );
-		SetGtaoConstants( s_Main.m_pMaterial, constants );
-		for ( int i = 0; i < denoisePasses; ++i )
-		{
-			SetGtaoDenoiseFinal( constants, i + 1 == denoisePasses );
-			SetGtaoConstants( s_Denoise[i].m_pMaterial, constants );
-		}
-		if ( bTemporalAccumulation )
-		{
-			SetGtaoDenoiseFinal( constants, denoisePasses > 0 );
-			SetGtaoConstants( s_Temporal.m_pMaterial, constants );
-			SetGtaoTemporalConstants( s_Temporal.m_pMaterial, temporal );
-		}
-	}
+	DispatchGtao( *native, s_GtaoLayout, constants, scale < 1.f, denoisePasses,
+	    bTemporalAccumulation ? &temporal : nullptr, motion, nHistoryOut );
+	native->SetForwardInputs( { ao, aoWidth, aoHeight, denoisePasses == 0, constants.viewModelDepth[3] != 0.f } );
 	SetGtaoApplyConstants( pApply, aoWidth, aoHeight, fullWidth, fullHeight, denoisePasses == 0, viewportX, viewportY, view, projection );
-
-	if ( !native )
-	{
-		DrawCompute( pRenderContext, s_Prefilter.m_pMaterial );
-		if ( scale < 1.f )
-			DrawCompute( pRenderContext, s_ViewDepth.m_pMaterial );
-		DrawCompute( pRenderContext, s_Main.m_pMaterial );
-		for ( int i = 0; i < denoisePasses; ++i )
-			DrawCompute( pRenderContext, s_Denoise[i].m_pMaterial );
-		if ( bTemporalAccumulation )
-			DrawCompute( pRenderContext, s_Temporal.m_pMaterial );
-	}
 	if ( bTemporalAccumulation )
 	{
 		s_bTemporalValid = true;
@@ -561,7 +422,7 @@ void GTAODX12_Apply( IMatRenderContext *pRenderContext )
 {
 	if ( !GTAODX12_Enabled() || s_nComputedFrame != gpGlobals->framecount || s_nAppliedFrame == gpGlobals->framecount )
 		return;
-	IMaterial *pApply = r_gtao_debug.GetBool() ? s_ApplyDebug.m_pMaterial : s_Apply.m_pMaterial;
+	IMaterial *pApply = r_gtao_debug.GetBool() ? s_ApplyDebug : s_Apply;
 	pRenderContext->DrawScreenSpaceRectangle( pApply, 0, 0, s_nApplyWidth, s_nApplyHeight, 0, 0, s_nApplyWidth - 1, s_nApplyHeight - 1, s_nApplyWidth, s_nApplyHeight );
 	s_nAppliedFrame = gpGlobals->framecount;
 }
