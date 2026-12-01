@@ -1461,16 +1461,24 @@ struct CLightingDX12::Impl
 	{
 		DX12StaticPropVisibilityDetail value{};
 		std::shared_ptr<ModelMetadata> metadata;
-		std::string modelName, vertexShader, pixelShader, materialName;
+		std::string modelName, materialName;
 	};
-	std::map<PropDetailKey, PropDetail> propDetails;
+	CUtlMap<PropDetailKey, int, int> propDetailKeys{ DefLessFunc( PropDetailKey ) };
+	std::vector<PropDetail> propDetails; // Node index selects a reusable, pre-sized label record.
+	void ClearDetailRows()
+	{
+		FOR_EACH_MAP_FAST( propDetailKeys, i )
+			propDetails[i].metadata.reset();
+		propDetailKeys.RemoveAll();
+	}
 	uint64 propModelDraws = 0, propAuthoredModelDraws = 0, propRegisteredDraws = 0, propRegisteredFallbackDraws = 0;
 	uint64 propDetailOverflow = 0;
 	std::array<uint64, DX12_PROP_VISIBILITY_REASON_COUNT> propReasons{};
 	void ClearPropDiagnostics()
 	{
 		propLookups.fill( PropLookup{} ); ++propLookupRevision;
-		modelMeshes.clear(); propDetails.clear();
+		modelMeshes.clear();
+		ClearDetailRows();
 		propModelDraws = propAuthoredModelDraws = propRegisteredDraws = propRegisteredFallbackDraws = propDetailOverflow = 0;
 		propMemoAuthoredDraws.store( 0, std::memory_order_relaxed ); propMemoRegisteredDraws.store( 0, std::memory_order_relaxed );
 		propMemoFallbackDraws.store( 0, std::memory_order_relaxed );
@@ -1503,17 +1511,20 @@ struct CLightingDX12::Impl
 			++propRegisteredDraws;
 			if ( reason != DX12_PROP_VISIBILITY_MAPPED ) ++propRegisteredFallbackDraws;
 		}
-		auto row = propDetails.find(key);
-		if ( row == propDetails.end() )
+		int row = propDetailKeys.Find( key );
+		if ( row == propDetailKeys.InvalidIndex() )
 		{
-			if ( propDetails.size() == DX12_STATIC_PROP_VISIBILITY_MAX_DETAILS ) { ++propDetailOverflow; return; }
-			PropDetail detail;
+			if ( propDetailKeys.Count() == DX12_STATIC_PROP_VISIBILITY_MAX_DETAILS ) { ++propDetailOverflow; return; }
+			row = propDetailKeys.Insert( key, 0 );
+			auto &detail = propDetails[row];
 			detail.metadata = metadata;
-			if ( !metadata && receiver && receiver->modelName ) detail.modelName = receiver->modelName;
-			detail.vertexShader = draw.vertexLogical ? draw.vertexLogical : "";
-			detail.pixelShader = draw.pixelLogical ? draw.pixelLogical : "";
+			detail.modelName = !metadata && receiver && receiver->modelName ? receiver->modelName : "";
 			detail.materialName = draw.materialName ? draw.materialName : "";
 			auto &v = detail.value;
+			v = {};
+			// Shader snapshot names are process-lifetime interned strings.
+			v.vertexShader = draw.vertexLogical ? draw.vertexLogical : "";
+			v.pixelShader = draw.pixelLogical ? draw.pixelLogical : "";
 			v.meshToken = meshToken; v.materialToken = draw.materialToken;
 			v.modelChecksum = metadata ? metadata->value.modelChecksum : receiver ? receiver->modelChecksum : 0u;
 			v.bodyPart = metadata ? metadata->value.bodyPart : ~0u;
@@ -1523,9 +1534,8 @@ struct CLightingDX12::Impl
 			v.stripGroup = metadata ? metadata->value.stripGroup : ~0u;
 			v.skin = skin; v.pass = draw.pass; v.flags = flags; v.reason = reason;
 			v.primitive = uint32(draw.primitive); v.positionSlot = slot; v.positionFormat = format; v.positionRepetitions = repetitions;
-			row = propDetails.emplace(key,std::move(detail)).first;
 		}
-		++row->second.value.draws;
+		++propDetails[row].value.draws;
 	}
 	using PropDrawKey = std::array<uint64, 20>;
 	struct PropDraw
@@ -1538,7 +1548,9 @@ struct CLightingDX12::Impl
 		DX12StaticPropDrawConstants constants{};
 		D3D12_GPU_VIRTUAL_ADDRESS constantsAddress = 0;
 	};
-	std::map<PropDrawKey, PropDraw> propDraws;
+	CUtlMap<PropDrawKey, PropDraw, int> propDraws{ DefLessFunc( PropDrawKey ) };
+	CUtlMap<PropDrawKey, PropDraw, int> pendingPropDraws{ DefLessFunc( PropDrawKey ) };
+	unsigned pendingCapacity = 256, pendingOverflow = 0;
 	// Recording-owner memo of mapped registered-prop draws: a draw seen before with the same geometry and pose skips the
 	// registry lookups and the topology map. Entries point into propDraws, which only this thread mutates; every
 	// erase bumps propDrawsEpoch. Hits are counted here and added to the shared totals when stats are read.
@@ -1898,6 +1910,14 @@ void CLightingDX12::Initialize( CShaderDeviceDX12 *device, CShaderAPIDX12 *api )
 	m_Impl->device = device;
 	m_Impl->api = api;
 	m_Impl->casterReplayStates.Reserve( kCasterReplayKeys );
+	m_Impl->pendingPropDraws.EnsureCapacity( m_Impl->pendingCapacity );
+	m_Impl->propDetailKeys.EnsureCapacity( DX12_STATIC_PROP_VISIBILITY_MAX_DETAILS );
+	m_Impl->propDetails.resize( DX12_STATIC_PROP_VISIBILITY_MAX_DETAILS );
+	for ( auto &detail : m_Impl->propDetails )
+	{
+		detail.modelName.reserve( MAX_PATH );
+		detail.materialName.reserve( MAX_PATH );
+	}
 	m_Impl->neutralPacket.view.constants.cShadowViewport[2] = 1.f;
 	m_Impl->neutralPacket.view.constants.cShadowViewport[3] = 1.f;
 	m_Impl->neutral.packet = &m_Impl->neutralPacket;
@@ -1906,7 +1926,8 @@ void CLightingDX12::Shutdown()
 {
 	Impl &s = *m_Impl;
 	for ( auto *scope : s.propScopes ) scope->Release();
-	s.propScopes.RemoveAll(); s.propDraws.clear(); ++s.propDrawsEpoch; s.neutralPropTriangles.Reset();
+	s.propScopes.RemoveAll(); s.propDraws.RemoveAll(); s.pendingPropDraws.RemoveAll();
+	++s.propDrawsEpoch; s.neutralPropTriangles.Reset();
 	s.propTrianglePage = {};
 	s.neutralPropFence = 0; s.neutralPropConstants = 0;
 	s.ReleaseVolumetricView();
@@ -2890,7 +2911,7 @@ void CLightingDX12::RegisterModelMeshMetadata( const DX12ModelMeshMetadata &meta
 	AUTO_LOCK(s.mutex);
 	if ( !metadata.meshToken )
 	{
-		if ( !metadata.modelName ) { ++s.propLookupRevision; s.modelMeshes.clear(); s.propDetails.clear(); }
+		if ( !metadata.modelName ) { ++s.propLookupRevision; s.modelMeshes.clear(); s.ClearDetailRows(); }
 		return;
 	}
 	auto old = s.modelMeshes.find(metadata.meshToken);
@@ -2903,8 +2924,16 @@ void CLightingDX12::RegisterModelMeshMetadata( const DX12ModelMeshMetadata &meta
 			old->second->modelName == metadata.modelName ) return;
 	}
 	++s.propLookupRevision;
-	for ( auto row = s.propDetails.begin(); row != s.propDetails.end(); )
-		if ( row->first[0] == metadata.meshToken ) row = s.propDetails.erase(row); else ++row;
+	for ( int row = s.propDetailKeys.FirstInorder(); row != s.propDetailKeys.InvalidIndex(); )
+	{
+		const int next = s.propDetailKeys.NextInorder( row );
+		if ( s.propDetailKeys.Key( row )[0] == metadata.meshToken )
+		{
+			s.propDetails[row].metadata.reset();
+			s.propDetailKeys.RemoveAt( row );
+		}
+		row = next;
+	}
 	if ( !metadata.modelName ) { if ( old != s.modelMeshes.end() ) s.modelMeshes.erase(old); return; }
 	auto record = std::make_shared<Impl::ModelMetadata>();
 	record->modelName = metadata.modelName; record->value = metadata;
@@ -2918,15 +2947,15 @@ void CLightingDX12::GetStaticPropVisibilityDetails( uint32 generation, IDX12Stat
 	{
 		AUTO_LOCK(s.mutex);
 		if ( generation != s.activeMap.load() ) return;
-		snapshot.reserve(s.propDetails.size());
-		for ( const auto &row : s.propDetails ) snapshot.push_back(row.second);
+		snapshot.reserve( s.propDetailKeys.Count() );
+		FOR_EACH_MAP( s.propDetailKeys, i )
+			snapshot.push_back( s.propDetails[i] );
 	}
 	// No backend lock crosses an arbitrary caller callback.
 	for ( const auto &row : snapshot )
 	{
 		auto detail = row.value;
 		detail.modelName = row.metadata ? row.metadata->modelName.c_str() : row.modelName.c_str();
-		detail.vertexShader = row.vertexShader.c_str(); detail.pixelShader = row.pixelShader.c_str();
 		detail.materialName = row.materialName.c_str();
 		sink.OnStaticPropVisibilityDetail(detail);
 	}
@@ -3264,7 +3293,7 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 			}
 			if ( s.activeMap == map )
 			{
-				s.propDraws.clear(); ++s.propDrawsEpoch;
+				s.propDraws.RemoveAll(); s.pendingPropDraws.RemoveAll(); ++s.propDrawsEpoch;
 				s.propTrianglePage = {};
 				s.registeredProps.clear(); s.propInstances.clear(); s.propPlaces.clear(); s.propMeshRegistrationCounts.clear();
 				s.ClearPropDiagnostics();
@@ -4119,15 +4148,14 @@ bool CLightingDX12::PrepareStaticPropDraw( uint64 meshToken, const SunReceiverDr
 		indices.Identity(), indices.ContentVersion(), stream.byteOffset, stream.firstVertex, stream.vertexCount,
 		vertices.Stride(), position->byteOffset, uint64(position->format), draw.indexOffset, uint64(draw.firstIndex),
 		uint64(draw.indexCount), uint64(draw.primitive), indices.IndexSize(), position->inputSlot, directory[2] }};
-	auto cached = s.propDraws.find( key );
-	if ( cached == s.propDraws.end() )
+	Impl::PropDraw firstUse;
+	const int cached = s.propDraws.Find( key );
+	const int pending = cached == s.propDraws.InvalidIndex() ? s.pendingPropDraws.Find( key ) :
+	                                                          s.pendingPropDraws.InvalidIndex();
+	auto *proof = cached != s.propDraws.InvalidIndex() ? &s.propDraws[cached] :
+	              pending != s.pendingPropDraws.InvalidIndex() ? &s.pendingPropDraws[pending] : &firstUse;
+	if ( proof == &firstUse )
 	{
-		// Discard obsolete CPU-content proofs. GPU references outlive erasure through
-		// the pipeline's fence-retained external-resource ownership.
-		for ( auto entry = s.propDraws.begin(); entry != s.propDraws.end(); )
-			if ( ( entry->first[3] == key[3] && entry->first[4] != key[4] ) ||
-				( entry->first[5] == key[5] && entry->first[6] != key[6] ) ) { entry = s.propDraws.erase( entry ); ++s.propDrawsEpoch; }
-			else ++entry;
 		const auto vb = vertices.Data(), ib = indices.Data();
 		StaticPropTopologyDX12 topology;
 		topology.vertices = vb.data(); topology.vertexBytes = size_t(vertices.WrittenCount()) * vertices.Stride();
@@ -4137,22 +4165,33 @@ bool CLightingDX12::PrepareStaticPropDraw( uint64 meshToken, const SunReceiverDr
 		topology.indexOffset = draw.indexOffset; topology.indexSize = indices.IndexSize();
 		topology.firstIndex = uint32(draw.firstIndex); topology.indexCount = uint32(draw.indexCount);
 		topology.strip = draw.primitive == MATERIAL_TRIANGLE_STRIP;
-		std::vector<DX12StaticPropTriangleGpu> triangles;
-		if ( !BuildStaticPropTrianglesDX12(topology,directory[2],meshIndex,triangles) )
+		// First use reads the same immutable triangles from the fence-owned upload. Promote the batch once
+		// before submission; there is no temporary CPU vector or default-heap resource creation on a draw.
+		proof->count = StaticPropTriangleCountDX12( topology );
+		if ( !proof->count )
 		{ ++s.propUnmatched; return finish(DX12_PROP_VISIBILITY_TOPOLOGY_PROOF); }
-		Impl::PropDraw proof;
-		if ( !s.device->Highres().GetStaticPropDirect(meshIndex,proof.direct) )
-			return finish(DX12_PROP_VISIBILITY_DIRECT_METADATA,false);
-		if ( !StaticPropTriangleBuffer( s.device, s.api->m_Pipeline, triangles.data(), triangles.size()*sizeof(triangles[0]),
-			&s.propTrianglePage, proof.triangles, proof.triangleAddress ) )
+		DescriptorSliceDX12 descriptors;
+		UploadSliceDX12 upload;
+		const auto fence = s.device->NextFenceValue();
+		if ( !s.api->m_Pipeline.ReserveWorkerSlices( 0, size_t( proof->count ) * sizeof( DX12StaticPropTriangleGpu ),
+		         fence, descriptors, upload ) )
 		{ s.Fail(SHADOWMAP_ERR_RESIDENCY); return finish(DX12_PROP_VISIBILITY_RESIDENCY_FAILURE,false); }
-		proof.count = uint32(triangles.size());
-		cached = s.propDraws.emplace( key, std::move(proof) ).first;
+		if ( !BuildStaticPropTrianglesDX12( topology, directory[2], meshIndex,
+		         reinterpret_cast<DX12StaticPropTriangleGpu *>( upload.mapped ), proof->count ) )
+		{ ++s.propUnmatched; return finish(DX12_PROP_VISIBILITY_TOPOLOGY_PROOF); }
+		if ( !s.device->Highres().GetStaticPropDirect( meshIndex, proof->direct ) )
+			return finish(DX12_PROP_VISIBILITY_DIRECT_METADATA,false);
+		proof->triangles = upload.resource;
+		proof->triangleAddress = upload.gpu;
+		proof->retainedFence = fence;
+		if ( s.pendingPropDraws.Count() < s.pendingCapacity )
+			proof = &s.pendingPropDraws[s.pendingPropDraws.Insert( key, firstUse )];
+		else
+			++s.pendingOverflow;
 		++s.propCacheBuilds;
 	}
-	auto &proof = cached->second;
-	if ( !s.EmitPropDraw( proof, directory, modelToWorld, input ) ) return finish(DX12_PROP_VISIBILITY_RESIDENCY_FAILURE,false);
-	if ( memo && record )
+	if ( !s.EmitPropDraw( *proof, directory, modelToWorld, input ) ) return finish(DX12_PROP_VISIBILITY_RESIDENCY_FAILURE,false);
+	if ( memo && record && proof != &firstUse )
 	{
 		*memo = {};
 		memo->meshToken = meshToken; memo->lookupRevision = s.propLookupRevision.load( std::memory_order_relaxed ); memo->drawsEpoch = s.propDrawsEpoch;
@@ -4163,11 +4202,80 @@ bool CLightingDX12::PrepareStaticPropDraw( uint64 meshToken, const SunReceiverDr
 		memo->positionInput = uint32( position - draw.layout->inputs ); memo->positionSlot = position->inputSlot;
 		memo->positionOffset = position->byteOffset; memo->positionFormat = uint32(position->format); memo->positionSemantic = position->semantic;
 		memcpy( memo->pose, modelToWorld, sizeof(memo->pose) );
-		memo->proof = &proof; memo->directory[0] = directory[0]; memo->directory[1] = directory[1];
+		memo->proof = proof; memo->directory[0] = directory[0]; memo->directory[1] = directory[1];
 		memo->authored = metadata && metadata->value.staticPropModel;
 	}
 	return finish(DX12_PROP_VISIBILITY_MAPPED);
 }
+
+// Promote exactly the newly encountered proofs, sharing one append-only GPU page and one transition pair.
+// All draws before this point still read their fence-owned upload slices.
+void CLightingDX12::FinishPropAdmissions()
+{
+	auto &s = *m_Impl;
+	auto &pending = s.pendingPropDraws;
+	if ( !pending.Count() )
+		return;
+	++s.propDrawsEpoch;
+	size_t bytes = 0;
+	FOR_EACH_MAP_FAST( pending, i )
+		bytes += size_t( pending[i].count ) * sizeof( DX12StaticPropTriangleGpu );
+	auto &page = s.propTrianglePage;
+	auto *list = s.device->CommandList();
+	auto state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+	if ( !page.resource || bytes > page.resource->GetDesc().Width - page.used )
+	{
+		D3D12_HEAP_PROPERTIES heap{};
+		heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+		D3D12_RESOURCE_DESC desc{};
+		desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+		desc.Width = MAX( size_t( 1024 * 1024 ), bytes );
+		desc.Height = desc.SampleDesc.Count = 1;
+		desc.DepthOrArraySize = desc.MipLevels = 1;
+		desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+		page = {};
+		state = D3D12_RESOURCE_STATE_COPY_DEST;
+		if ( FAILED( CreateCommittedResourceDX12( s.device->NativeDevice(), &heap, D3D12_HEAP_FLAG_NONE,
+		         &desc, state, nullptr, IID_PPV_ARGS( &page.resource ), "other", "static prop triangles" ) ) )
+		{
+			pending.RemoveAll();
+			s.Fail( SHADOWMAP_ERR_RESIDENCY );
+			return;
+		}
+	}
+	Transition( list, page.resource.Get(), state, D3D12_RESOURCE_STATE_COPY_DEST );
+	s.propDraws.EnsureCapacity( SmallestPowerOfTwoGreaterOrEqual( s.propDraws.Count() + pending.Count() ) );
+	FOR_EACH_MAP_FAST( pending, i )
+	{
+		const auto &key = pending.Key( i );
+		for ( int old = s.propDraws.FirstInorder(); old != s.propDraws.InvalidIndex(); )
+		{
+			const int next = s.propDraws.NextInorder( old );
+			const auto &prior = s.propDraws.Key( old );
+			if ( ( prior[3] == key[3] && prior[4] != key[4] ) || ( prior[5] == key[5] && prior[6] != key[6] ) )
+				s.propDraws.RemoveAt( old );
+			old = next;
+		}
+		auto &proof = pending[i];
+		const size_t size = size_t( proof.count ) * sizeof( DX12StaticPropTriangleGpu );
+		list->CopyBufferRegion( page.resource.Get(), page.used, proof.triangles.Get(),
+		    proof.triangleAddress - proof.triangles->GetGPUVirtualAddress(), size );
+		proof.triangles = page.resource;
+		proof.triangleAddress = page.resource->GetGPUVirtualAddress() + page.used;
+		page.used += size;
+		s.propDraws.Insert( key, proof );
+	}
+	Transition( list, page.resource.Get(), state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
+	s.api->m_Pipeline.RetainExternalResource( page.resource.Get(), s.device->NextFenceValue() );
+	pending.RemoveAll();
+	if ( s.pendingOverflow )
+	{
+		s.pendingCapacity += s.pendingOverflow;
+		s.pendingOverflow = 0;
+		pending.EnsureCapacity( s.pendingCapacity );
+	}
+}
+
 // The engine sets a lighting origin only for the models it lights itself. A static prop with baked vertex lighting is
 // drawn with whatever origin the previous model left, which the model light rows and the cubemap selection would
 // then be taken at. The client registered the origin the engine computed for each prop.

@@ -65,6 +65,14 @@ bool CPipelineCacheDX12::Initialize( ID3D12Device *pDevice, bool lowTier, IFileS
 		else
 			m_UploadHeap.Type = D3D12_HEAP_TYPE_UPLOAD;
 	}
+	// A device reset destroys GPU storage, not our knowledge of the warmed graphics working set.
+	while ( m_nDrawUploadPages < m_nDrawUploadHighWater )
+	{
+		auto *page = CreateUploadPage( StandardUploadPageBytes() );
+		if ( !page )
+			break;
+		MarkDrawUploadPage( *page );
+	}
 	m_NullSrvDesc = {};
 	m_NullSrvDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
 	m_NullSrvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
@@ -446,6 +454,7 @@ void CPipelineCacheDX12::Shutdown()
 		if ( m_UploadPages[i].mapped )
 			m_UploadPages[i].resource->Unmap( 0, nullptr );
 	m_UploadPages.Purge();
+	m_nDrawUploadPages = 0;
 	m_nUploadPageHint = 0;
 	m_nUploadFrame = 0;
 	m_nLastUploadTrimFrame = ~0ull;
@@ -515,6 +524,44 @@ void CPipelineCacheDX12::ReleaseResourceDescriptor( D3D12_CPU_DESCRIPTOR_HANDLE 
 	}
 }
 
+void CPipelineCacheDX12::MarkDrawUploadPage( UploadPage &page )
+{
+	if ( !page.drawPage && page.capacity == StandardUploadPageBytes() )
+	{
+		page.drawPage = true;
+		++m_nDrawUploadPages;
+		m_nDrawUploadHighWater = MAX( m_nDrawUploadHighWater, m_nDrawUploadPages );
+	}
+}
+
+CPipelineCacheDX12::UploadPage *CPipelineCacheDX12::CreateUploadPage( size_t bytes )
+{
+	D3D12_RESOURCE_DESC desc{};
+	desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+	desc.Width = MAX( StandardUploadPageBytes(), ( bytes + 65535u ) & ~size_t( 65535u ) ) + kConstantBufferMaxBytes;
+	desc.Height = desc.SampleDesc.Count = 1;
+	desc.DepthOrArraySize = desc.MipLevels = 1;
+	desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+	UploadPage page{};
+	if ( FAILED( CreateCommittedResourceDX12( m_pDevice, &m_UploadHeap, D3D12_HEAP_FLAG_NONE, &desc,
+	         D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS( &page.resource ), "upload pages", "DX12 upload page" ) ) )
+		return nullptr;
+	void *mapped = nullptr;
+	D3D12_RANGE read{};
+	if ( FAILED( page.resource->Map( 0, &read, &mapped ) ) )
+		return nullptr;
+	page.mapped = static_cast<unsigned char *>( mapped );
+	page.gpu = page.resource->GetGPUVirtualAddress();
+	page.capacity = static_cast<size_t>( desc.Width ) - kConstantBufferMaxBytes;
+	m_nUploadPageHint = m_UploadPages.AddToTail( page );
+	++m_Stats.uploadPagesCreated;
+	++m_Stats.uploadFramePagesCreated;
+	++m_Stats.uploadPoolPages;
+	m_Stats.uploadPoolCapacityBytes += page.capacity;
+	m_Stats.uploadPoolBufferBytes += desc.Width;
+	return &m_UploadPages[m_nUploadPageHint];
+}
+
 //-----------------------------------------------------------------------------
 // Purpose: Sub-allocates from fence-retired upload pages, optionally
 //          swapping red/blue of vertex colors while copying
@@ -565,35 +612,12 @@ bool CPipelineCacheDX12::AllocateUploadLocked( const void *pData, size_t nBytes,
 			}
 	if ( !chosen )
 	{
-		const D3D12_HEAP_PROPERTIES &heap = m_UploadHeap;
-		D3D12_RESOURCE_DESC desc{};
-		desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-		const size_t nDefaultPageBytes = m_bVramFit ? 2u * 1024u * 1024u : 4u * 1024u * 1024u;
-		desc.Width = MAX( nDefaultPageBytes, ( nAllocationBytes + 65535u ) & ~size_t( 65535u ) ) + kConstantBufferMaxBytes;
-		desc.Height = 1;
-		desc.DepthOrArraySize = 1;
-		desc.MipLevels = 1;
-		desc.SampleDesc.Count = 1;
-		desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-		UploadPage page{};
-		if ( FAILED( CreateCommittedResourceDX12( m_pDevice, &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS( &page.resource ), "upload pages", "DX12 upload page" ) ) )
+		chosen = CreateUploadPage( nAllocationBytes );
+		if ( !chosen )
 			return false;
-		void *pMapped = nullptr;
-		D3D12_RANGE read{};
-		if ( FAILED( page.resource->Map( 0, &read, &pMapped ) ) )
-			return false;
-		page.mapped = static_cast<unsigned char *>( pMapped );
-		page.gpu = page.resource->GetGPUVirtualAddress();
-		page.capacity = static_cast<size_t>( desc.Width ) - kConstantBufferMaxBytes;
-		*m_UploadPages.AddToTailGetPtr() = page;
-		chosen = &m_UploadPages.Tail();
-		m_nUploadPageHint = m_UploadPages.Count() - 1;
-		++m_Stats.uploadPagesCreated;
-		++m_Stats.uploadFramePagesCreated;
-		++m_Stats.uploadPoolPages;
-		m_Stats.uploadPoolCapacityBytes += page.capacity;
-		m_Stats.uploadPoolBufferBytes += desc.Width;
 	}
+	if ( !ppSource )
+		MarkDrawUploadPage( *chosen );
 	if ( ppMapped )
 		*ppMapped = chosen->mapped + offset;
 	else
@@ -648,6 +672,7 @@ bool CPipelineCacheDX12::ReserveWorkerSlices( uint32_t descriptors, size_t bytes
 		if ( !AllocateUploadLocked( nullptr, bytes, bytes, alignment, nRetireFence, uploadSlice.gpu,
 		                            &uploadSlice.resource, &uploadSlice.offset, nullptr, 0, 0, &uploadSlice.mapped ) )
 			return false;
+		MarkDrawUploadPage( m_UploadPages[m_nUploadPageHint] );
 	}
 	uploadSlice.bytes = bytes;
 	descriptorSlice =
@@ -1221,7 +1246,7 @@ void CPipelineCacheDX12::Reclaim( uint64_t nCompletedFence )
 			page.idleSinceFrame = m_nUploadFrame;
 		}
 		const int nMinPages = m_bVramFit ? 2 : kUploadMinPages;
-		if ( bTrimUploads && m_UploadPages.Count() > nMinPages && !page.used &&
+		if ( bTrimUploads && !page.drawPage && m_UploadPages.Count() > nMinPages && !page.used &&
 		     page.fence <= nCompletedFence && page.idleSinceFrame != ~0ull && m_nUploadFrame >= page.idleSinceFrame &&
 		     m_nUploadFrame - page.idleSinceFrame >= kUploadIdleFrames )
 		{

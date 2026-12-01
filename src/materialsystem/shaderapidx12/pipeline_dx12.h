@@ -554,7 +554,11 @@ private:
 		D3D12_GPU_VIRTUAL_ADDRESS gpu = 0;
 		size_t capacity = 0, used = 0;
 		uint64_t fence = 0, idleSinceFrame = ~0ull;
+		bool drawPage = false; // Standard-sized direct-read pages form the reusable graphics working set.
 	};
+	size_t StandardUploadPageBytes() const { return ( m_bVramFit ? 2u : 4u ) * 1024u * 1024u; }
+	UploadPage *CreateUploadPage( size_t bytes );
+	void MarkDrawUploadPage( UploadPage &page );
 
 	struct RetiredResource
 	{
@@ -590,6 +594,7 @@ private:
 	CBindingCacheDX12 m_Bindings;
 	CUtlVector<UploadPage> m_UploadPages;
 	int m_nUploadPageHint = 0;
+	int m_nDrawUploadPages = 0, m_nDrawUploadHighWater = 0;
 	uint64_t m_nUploadFrame = 0, m_nLastUploadTrimFrame = ~0ull;
 	// Heap properties for upload pages; chosen per adapter architecture in Initialize.
 	D3D12_HEAP_PROPERTIES m_UploadHeap{};
