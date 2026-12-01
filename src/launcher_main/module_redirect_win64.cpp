@@ -319,6 +319,23 @@ bool InstallModuleRedirects( wchar_t *pError, size_t errorChars )
 }
 
 #if defined( L4D2 )
+// A loader interposer can be the immediate caller even when gameui_mod requested its original.
+// Mark this specific SDK load explicitly instead of inferring its owner from the return address.
+extern "C" __declspec( dllexport ) HMODULE LoadSDKGameUI()
+{
+	wchar_t path[MAX_PATH];
+	const DWORD length = GetEnvironmentVariableW( L"SDK_EXEC_DIR", path, _countof( path ) );
+	constexpr wchar_t suffix[] = L"\\bin\\x64\\GameUI.dll";
+	if ( !length || length > _countof( path ) - _countof( suffix ) )
+		return NULL;
+	wcscat_s( path, suffix );
+	const bool previous = s_bReplacementLoad;
+	s_bReplacementLoad = true;
+	HMODULE module = LoadLibraryExW( path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH );
+	s_bReplacementLoad = previous;
+	return module;
+}
+
 // SearchPathCache takes separate names for the repository and the content
 // mount. Change only the former, before IsUpToDate/Init can delete or open it.
 typedef void *(*AudioCacheCtor_t)( void *, const char *, const char *, int );

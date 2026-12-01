@@ -1,7 +1,7 @@
 //========= Copyright Valve Corporation, All rights reserved. ============//
 //
 // Purpose: gameui_mod.dll, served by the L4D2 launcher in place of GameUI.dll. Implements the
-//          complete IGameUI interface over the original SDK GameUI, which it loads itself, and
+//          complete IGameUI interface over the original SDK GameUI, loaded through the launcher, and
 //          hands level-loading progress to the game-owned loading screen (IGameUIMod).
 //
 //=============================================================================//
@@ -18,12 +18,9 @@ static bool LoadRealGameUI()
 {
 	if ( s_pRealGameUI )
 		return true;
-	char path[MAX_PATH];
-	const DWORD length = GetEnvironmentVariableA( "SDK_EXEC_DIR", path, sizeof( path ) );
-	if ( !length || length + sizeof( "\\bin\\x64\\GameUI.dll" ) > sizeof( path ) )
-		return false;
-	lstrcatA( path, "\\bin\\x64\\GameUI.dll" );
-	s_hRealModule = LoadLibraryExA( path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH );
+	using LoadSDKGameUIFn = HMODULE ( * )();
+	auto load = reinterpret_cast<LoadSDKGameUIFn>( GetProcAddress( GetModuleHandleW( NULL ), "LoadSDKGameUI" ) );
+	s_hRealModule = load ? load() : NULL;
 	if ( !s_hRealModule )
 		return false;
 	s_pfnRealFactory = reinterpret_cast< CreateInterfaceFn >( GetProcAddress( s_hRealModule, "CreateInterface" ) );
