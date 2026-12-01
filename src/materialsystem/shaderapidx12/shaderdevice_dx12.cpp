@@ -3876,7 +3876,10 @@ bool CShaderDeviceDX12::AcquireRecordingOwnership()
 	const unsigned nThread = GetCurrentThreadId();
 	// A failed claim can only observe our own id if this thread already owns recording.
 	if ( m_nOwnerThread.AssignIf( 0, nThread ) || m_nOwnerThread == nThread )
+	{
+		SetRenderAllocOwner( true );
 		return true;
+	}
 	Warning( "ShaderAPIDX12: recording owner still active on another thread\n" );
 	return false;
 }
@@ -3888,7 +3891,7 @@ void CShaderDeviceDX12::ReleaseRecordingOwnership()
 		Warning( "ShaderAPIDX12: release recording owner from wrong thread\n" );
 		return;
 	}
-	CancelRenderAllocFrame();
+	SetRenderAllocOwner( false );
 	// The owned FIFO joins its CPU consumer before handing off. An open command list and its
 	// fence-retired resources can continue on the next owner without submitting or waiting.
 	if ( !g_pShaderDeviceMgrDX12 || !g_pShaderDeviceMgrDX12->OwnedMaterialHost() )

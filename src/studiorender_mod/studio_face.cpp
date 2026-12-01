@@ -7,6 +7,9 @@
 #include "texture_group_names.h"
 #include "tier1/KeyValues.h"
 
+#include <cfloat>
+#include <immintrin.h>
+
 namespace studio
 {
 namespace
@@ -14,6 +17,8 @@ namespace
 constexpr float kByteWeight = 1.0f / 255.0f;
 constexpr int kGlintSize = 32;
 constexpr unsigned kMeshDeformed = 1u << 31;
+constexpr unsigned kMeshCpuResolved = 1u << 30;
+constexpr unsigned kMeshFlexFlags = kMeshDeformed | kMeshCpuResolved;
 
 // Resources live from studio init to shutdown. The recording owner generates the current glint target.
 IMaterial *s_pGlintMaterial;
@@ -35,6 +40,23 @@ float Ramp( const float ( &target )[4], float weight )
 float Weight( const float *pWeights, int count, int index )
 {
 	return pWeights && index >= 0 && index < count ? pWeights[index] : 0.0f;
+}
+
+__m128 LoadFlexVector( const Vector &v )
+{
+	return _mm_setr_ps( v.x, v.y, v.z, 0.0f );
+}
+
+void NormalizeFlexFrame( CStudioFlexResult &v )
+{
+	const __m128 normal = _mm_loadu_ps( v.m_Normal.Base() );
+	const __m128 tangent = _mm_loadu_ps( v.m_Tangent.Base() );
+	const __m256 frame = _mm256_set_m128( tangent, normal );
+	const __m256 length = _mm256_sqrt_ps( _mm256_dp_ps( frame, frame, 0x7f ) );
+	const __m256 denom = _mm256_add_ps( length, _mm256_set1_ps( FLT_EPSILON ) );
+	const __m256 unit = _mm256_div_ps( frame, denom );
+	_mm_storeu_ps( v.m_Normal.Base(), _mm256_castps256_ps128( unit ) );
+	_mm_storeu_ps( v.m_Tangent.Base(), _mm_blend_ps( _mm256_extractf128_ps( unit, 1 ), tangent, 8 ) );
 }
 
 void Projection( const Vector &axis, float scale, const Vector &origin, Vector4D &row )
@@ -266,7 +288,7 @@ void ShutdownFaceResources()
 
 void BeginFaceDraw( const CStudioPacket &draw, CStudioScratch &scratch )
 {
-	if ( ++scratch.m_FaceEpoch == kMeshDeformed )
+	if ( ++scratch.m_FaceEpoch == kMeshCpuResolved )
 	{
 		scratch.m_FaceEpoch = 1;
 		scratch.m_FlexVertexEpoch.FillWithValue( 0 );
@@ -274,8 +296,11 @@ void BeginFaceDraw( const CStudioPacket &draw, CStudioScratch &scratch )
 		scratch.m_EyeEpoch.FillWithValue( 0 );
 	}
 	scratch.m_FlexedMesh = -1;
+	scratch.m_LoadedBoneWeights = -1;
+	scratch.m_LoadedPaletteFirst = scratch.m_LoadedPaletteCount = -1;
+	scratch.m_LoadedRigidBone = -1;
+	scratch.m_LoadedSoftwarePose = false;
 	s_pRenderedEye = nullptr;
-
 	const auto &model = *draw.m_List.m_pModel;
 	const auto &mouth = model.m_Mouth;
 	scratch.m_MouthIllumination = 0.0f;
@@ -334,7 +359,27 @@ void EvaluateFace( const CStudioPacket &draw, int submodel, CStudioScratch &scra
 	}
 }
 
-void FlexMesh( const CStudioPacket &draw, int meshIndex, CStudioScratch &scratch )
+static void ResolveFlexMesh( const CPreparedModel &model, const CPreparedMesh &mesh, CStudioScratch &scratch,
+    int touched )
+{
+	const int first = mesh.m_Vertices.m_First;
+	for ( int i = first; i < first + touched; ++i )
+	{
+		const int index = first + scratch.m_FlexTouched[i];
+		const auto &base = model.m_Vertices[index];
+		const auto &offset = scratch.m_FlexOffsets[index];
+		auto &out = scratch.m_FlexVertices[index];
+		const auto normalDelta = _mm_loadu_ps( offset.m_Data + 4 );
+		const auto tangent = _mm_loadu_ps( base.m_Tangent.Base() );
+		_mm_storeu_ps( out.m_Position.Base(),
+		    _mm_add_ps( LoadFlexVector( base.m_Position ), _mm_loadu_ps( offset.m_Data ) ) );
+		_mm_storeu_ps( out.m_Normal.Base(), _mm_add_ps( LoadFlexVector( base.m_Normal ), normalDelta ) );
+		_mm_storeu_ps( out.m_Tangent.Base(), _mm_blend_ps( _mm_add_ps( tangent, normalDelta ), tangent, 8 ) );
+		NormalizeFlexFrame( out );
+	}
+}
+
+void FlexMesh( const CStudioPacket &draw, int meshIndex, CStudioScratch &scratch, bool resolveCpu )
 {
 	scratch.m_FlexedMesh = -1;
 	if ( !draw.m_State.m_Config.bFlex || ( draw.m_Flags & STUDIORENDER_DRAW_NO_FLEXES ) )
@@ -345,10 +390,17 @@ void FlexMesh( const CStudioPacket &draw, int meshIndex, CStudioScratch &scratch
 		return;
 	unsigned &meshEpoch = scratch.m_FlexMeshEpoch[meshIndex];
 	const unsigned epoch = scratch.m_FaceEpoch;
-	if ( ( meshEpoch & ~kMeshDeformed ) == epoch )
+	if ( ( meshEpoch & ~kMeshFlexFlags ) == epoch )
 	{
 		if ( meshEpoch & kMeshDeformed )
+		{
 			scratch.m_FlexedMesh = meshIndex;
+			if ( resolveCpu && !( meshEpoch & kMeshCpuResolved ) )
+			{
+				ResolveFlexMesh( model, mesh, scratch, scratch.m_FlexTouchedCount[meshIndex] );
+				meshEpoch |= kMeshCpuResolved;
+			}
+		}
 		return;
 	}
 	meshEpoch = epoch;
@@ -356,65 +408,81 @@ void FlexMesh( const CStudioPacket &draw, int meshIndex, CStudioScratch &scratch
 	int touched = 0;
 	const int vertexLimit = mesh.m_LodVertexCount[draw.m_List.m_Lod];
 	const bool adjusted = !model.m_Eyes.IsEmpty();
-	const int weightCount = adjusted ? model.m_FlexCount : draw.m_FlexCount;
 	const float *pCurrent = adjusted ? scratch.m_FlexWeights.Base() : draw.m_pFlexWeights;
 	const float *pDelayed = adjusted ? scratch.m_FlexDelayedWeights.Base() : draw.m_pFlexDelayedWeights;
 	if ( !pDelayed )
 		pDelayed = pCurrent;
+	const bool sameWeights = pCurrent == pDelayed;
+	const __m256 scale = _mm256_set1_ps( model.m_FlexScale );
 	for ( int i = mesh.m_Flexes.m_First; i < mesh.m_Flexes.m_First + mesh.m_Flexes.m_Count; ++i )
 	{
 		const auto &flex = model.m_Flexes[i];
-		const float current = Ramp( flex.m_Target, Weight( pCurrent, weightCount, flex.m_Weight ) );
-		const float delayed = Ramp( flex.m_Target, Weight( pDelayed, weightCount, flex.m_Weight ) );
-		const float rightCurrent = flex.m_PairWeight >= 0 ?
-		    Ramp( flex.m_Target, Weight( pCurrent, weightCount, flex.m_PairWeight ) ) :
-		    current;
-		const float rightDelayed = flex.m_PairWeight >= 0 ?
-		    Ramp( flex.m_Target, Weight( pDelayed, weightCount, flex.m_PairWeight ) ) :
-		    delayed;
+		// The packet carries full model-sized weight spans; admission validates every authored index.
+		const int left = flex.m_Weight;
+		const int right = flex.m_PairWeight;
+		const float currentWeight = pCurrent ? pCurrent[left] : 0.0f;
+		const float delayedWeight = pDelayed ? pDelayed[left] : 0.0f;
+		const float rightCurrentWeight = right >= 0 && pCurrent ? pCurrent[right] : currentWeight;
+		const float rightDelayedWeight = right >= 0 && pDelayed ? pDelayed[right] : delayedWeight;
+		const auto &target = flex.m_Target;
+		if ( currentWeight == 0.0f && delayedWeight == 0.0f && rightCurrentWeight == 0.0f &&
+		    rightDelayedWeight == 0.0f && ( target[0] >= 0.0f || target[3] <= 0.0f ) )
+			continue;
+		const float current = Ramp( target, currentWeight );
+		const float delayed = sameWeights ? current : Ramp( target, delayedWeight );
+		const float rightCurrent = right >= 0 ? Ramp( target, rightCurrentWeight ) : current;
+		const float rightDelayed = right < 0 ? delayed : sameWeights ? rightCurrent :
+		                                                               Ramp( target, rightDelayedWeight );
 		if ( Max( Max( current, delayed ), Max( rightCurrent, rightDelayed ) ) < 0.001f )
 			continue;
+		const bool uniform = current == delayed && current == rightCurrent && current == rightDelayed;
+		const __m256 uniformFactor = _mm256_mul_ps( scale, _mm256_set1_ps( current ) );
 
 		for ( int j = flex.m_Deltas.m_First; j < flex.m_Deltas.m_First + flex.m_Deltas.m_Count; ++j )
 		{
 			const auto &delta = model.m_FlexDeltas[j];
 			if ( delta.m_Vertex >= vertexLimit )
 				continue;
-			const float speed = static_cast<float>( delta.m_Speed ) * kByteWeight;
-			const float side = static_cast<float>( delta.m_Side ) * kByteWeight;
-			const float weight =
-			    Lerp( side, Lerp( speed, delayed, current ), Lerp( speed, rightDelayed, rightCurrent ) );
-			if ( weight == 0.0f )
-				continue;
+			__m256 factor = uniformFactor;
+			if ( !uniform )
+			{
+				const float speed = static_cast<float>( delta.m_Speed ) * kByteWeight;
+				const float a = Lerp( speed, delayed, current );
+				const float b = Lerp( speed, rightDelayed, rightCurrent );
+				const float weight = Lerp( static_cast<float>( delta.m_Side ) * kByteWeight, a, b );
+				if ( weight == 0.0f )
+					continue;
+				factor = _mm256_mul_ps( scale, _mm256_set1_ps( weight ) );
+			}
 
 			const int vertexIndex = mesh.m_Vertices.m_First + delta.m_Vertex;
-			auto &out = scratch.m_FlexVertices[vertexIndex];
+			auto &out = scratch.m_FlexOffsets[vertexIndex];
+			__m256 sum = _mm256_setzero_ps();
 			if ( scratch.m_FlexVertexEpoch[vertexIndex] != epoch )
 			{
-				const auto &base = model.m_Vertices[vertexIndex];
-				out = { base.m_Position, base.m_Normal, base.m_Tangent };
 				scratch.m_FlexVertexEpoch[vertexIndex] = epoch;
-				scratch.m_FlexTouched[touched++] = delta.m_Vertex;
+				scratch.m_FlexTouched[mesh.m_Vertices.m_First + touched++] = delta.m_Vertex;
 			}
-			out.m_Position += weight * delta.m_Position;
-			const Vector normal = weight * delta.m_Normal;
-			out.m_Normal += normal;
-			out.m_Tangent.AsVector3D() += normal;
+			else
+				sum = _mm256_loadu_ps( out.m_Data );
+			const auto packed = _mm_loadu_si128( reinterpret_cast<const __m128i *>( &delta ) );
+			const auto fixed = _mm256_cvtepi32_ps( _mm256_cvtepi16_epi32( packed ) );
+			_mm256_storeu_ps( out.m_Data, _mm256_fmadd_ps( fixed, factor, sum ) );
 		}
 	}
 	if ( !touched )
 		return;
 	meshEpoch |= kMeshDeformed;
 	scratch.m_FlexedMesh = meshIndex;
-	for ( int i = 0; i < touched; ++i )
+	scratch.m_FlexTouchedCount[meshIndex] = touched;
+	if ( resolveCpu )
 	{
-		auto &out = scratch.m_FlexVertices[mesh.m_Vertices.m_First + scratch.m_FlexTouched[i]];
-		VectorNormalize( out.m_Normal );
-		VectorNormalize( out.m_Tangent.AsVector3D() );
+		ResolveFlexMesh( model, mesh, scratch, touched );
+		meshEpoch |= kMeshCpuResolved;
 	}
 }
 
-const CStudioFlexVertex *FindFlexVertex( const CStudioScratch &scratch, const CPreparedMesh &mesh, int sourceVertex )
+const CStudioFlexResult *FindFlexVertex( const CStudioScratch &scratch, const CPreparedMesh &mesh, int sourceVertex )
 {
 	const int index = mesh.m_Vertices.m_First + sourceVertex;
 	return scratch.m_FlexVertexEpoch[index] == scratch.m_FaceEpoch ? &scratch.m_FlexVertices[index] : nullptr;

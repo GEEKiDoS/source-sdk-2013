@@ -43,8 +43,13 @@ void *s_Vtable[kSdkSlots + 1];
 RecordedFrame_t s_History[kHistoryFrames];
 unsigned s_nHead;
 unsigned s_nFrameCount;
-thread_local FrameAllocations_t s_Current;
+// A frame can span an exclusive material transaction. The recording-owner handoff serializes this state.
+FrameAllocations_t s_Current;
+bool s_bFrameOpen;
 thread_local bool s_bCounting;
+thread_local bool s_bOwnerCounting;
+thread_local bool s_bWorkerCounting;
+thread_local unsigned s_nWorkerCalls;
 thread_local bool s_bModelResolver;
 // Only the recording owner resolves models. Capture bounded stacks in the diagnostic arm, not in CPU timings.
 struct ResolverStack
@@ -92,7 +97,9 @@ void CountRequest( const void *pCaller )
 			++s_ResolverSites[i].count;
 		}
 	}
-	if ( s_Current.m_nCalls++ % kSampleStride == 0 && s_Current.m_nSamples < kSamplesPerFrame )
+	if ( s_bWorkerCounting )
+		++s_nWorkerCalls;
+	if ( s_bOwnerCounting && s_Current.m_nCalls++ % kSampleStride == 0 && s_Current.m_nSamples < kSamplesPerFrame )
 		s_Current.m_Sites[s_Current.m_nSamples++] = pCaller;
 }
 
@@ -162,7 +169,7 @@ void RestoreAllocator()
 {
 	if ( !s_bInstalled )
 		return;
-	s_bCounting = false;
+	s_bCounting = s_bOwnerCounting = s_bFrameOpen = false;
 	ThreadInterlockedCompareExchangePointer( reinterpret_cast<void *volatile *>( s_ppAllocatorVtable ),
 		s_pOriginalVtable, s_Vtable + 1 );
 	s_bInstalled = false;
@@ -267,11 +274,11 @@ CON_COMMAND( mat_dx12_alloc_stats, "Report recent DX12 recording-owner allocatio
 
 WorkerAllocScopeDX12 BeginWorkerAllocScope( bool modelResolver )
 {
-	const WorkerAllocScopeDX12 scope{ s_Current.m_nCalls, s_bInstalled != 0 && s_nEnabled != 0, s_bCounting,
-	    s_bModelResolver };
+	const WorkerAllocScopeDX12 scope{ s_nWorkerCalls, s_bInstalled != 0 && s_nEnabled != 0, s_bCounting,
+		s_bModelResolver, s_bWorkerCounting };
 	if ( scope.active )
 	{
-		s_bCounting = true;
+		s_bCounting = s_bWorkerCounting = true;
 		s_bModelResolver = modelResolver;
 	}
 	return scope;
@@ -281,13 +288,14 @@ bool EndWorkerAllocScope( WorkerAllocScopeDX12 scope, unsigned &requests )
 {
 	s_bCounting = scope.previous;
 	s_bModelResolver = scope.previousResolver;
-	requests = s_Current.m_nCalls - scope.start;
+	s_bWorkerCounting = scope.previousWorker;
+	requests = s_nWorkerCalls - scope.start;
 	return scope.active && s_bInstalled && s_nEnabled;
 }
 
 void BeginRenderAllocFrame()
 {
-	if ( s_ReportResolverSites.AssignIf( 1, 0 ) )
+	if ( s_ReportResolverSites && s_ReportResolverSites.AssignIf( 1, 0 ) )
 		PrintResolverSites();
 	if ( !s_nEnabled )
 	{
@@ -312,14 +320,14 @@ void BeginRenderAllocFrame()
 		s_nHead = s_nFrameCount = 0;
 	}
 	s_Current.m_nCalls = s_Current.m_nSamples = 0;
-	s_bCounting = true;
+	s_bOwnerCounting = s_bFrameOpen = s_bCounting = true;
 }
 
 void FinishRenderAllocFrame()
 {
-	if ( !s_bInstalled || !s_bCounting )
+	if ( !s_bFrameOpen )
 		return;
-	s_bCounting = false;
+	s_bOwnerCounting = s_bFrameOpen = s_bCounting = false;
 	RecordedFrame_t &frame = s_History[s_nHead];
 	frame.m_nCalls = s_Current.m_nCalls;
 	frame.m_nSamples = s_Current.m_nSamples;
@@ -337,10 +345,10 @@ void FinishRenderAllocFrame()
 	}
 }
 
-void CancelRenderAllocFrame()
+void SetRenderAllocOwner( bool active )
 {
-	if ( s_bInstalled )
-		s_bCounting = false;
+	s_bOwnerCounting = active && s_bFrameOpen;
+	s_bCounting = s_bOwnerCounting || s_bWorkerCounting;
 }
 
 void PrintRenderAllocStats( unsigned nFrames )

@@ -21,6 +21,9 @@ void ReplayPacket( const PacketHeader &header, void *immediate )
 	case Tag::BeginRender: context.BeginRender(); break;
 	case Tag::EndRender: context.EndRender(); break;
 	case Tag::Flush: context.Flush( Read<bool>( header ) ); break;
+	case Tag::PollQuery:
+		context.OcclusionQuery_GetNumPixelsRendered( Read<OcclusionQueryObjectHandle_t>( header ) );
+		break;
 	case Tag::Invoke:
 	{
 		CFunctor *functor = Read<packet::Invoke>( header ).functor;
@@ -259,6 +262,7 @@ void ReplayPacket( const PacketHeader &header, void *immediate )
 	case Tag::UpdateLightmap:
 	case Tag::BeginLightmapUpdates:
 	case Tag::EndLightmapUpdates: ReplayLightmapPacket( header ); break;
+	case Tag::TextureUpload: ReplayTextureUpload( Read<packet::TextureUpload>( header ) ); break;
 	case Tag::MeshUnlock:
 	case Tag::DrawMesh:
 	case Tag::DrawMeshList:

@@ -552,6 +552,8 @@ void CTexture::SetTextureRegenerator( ITextureRegenerator *regenerator )
 
 void CTexture::Download( Rect_t *rect, int flags )
 {
+	if ( rect && QueueProceduralSubrect( *this, *rect ) )
+		return;
 	BDownload( rect, flags );
 }
 

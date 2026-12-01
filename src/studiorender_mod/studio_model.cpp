@@ -1,6 +1,7 @@
 // Load and retire immutable studio model generations and SDK hardware data.
 #include "studio_loader.h"
 
+#include "tier0/icommandline.h"
 #include "datacache/imdlcache.h"
 #include "filesystem.h"
 #include "materialsystem/imaterialsystemhardwareconfig.h"
@@ -168,7 +169,6 @@ bool CopyBones( const studiohdr_t &hdr, CPreparedModel &model )
 bool CopyFlexes( const studiohdr_t &hdr, const mstudiomesh_t &mesh, CPreparedModel &model )
 {
 	const CStudioBytes bytes( &hdr, hdr.length );
-	const float scale = hdr.VertAnimFixedPointScale();
 	for ( int i = 0; i < mesh.numflexes; ++i )
 	{
 		const auto &flex = *mesh.pFlex( i );
@@ -180,11 +180,22 @@ bool CopyFlexes( const studiohdr_t &hdr, const mstudiomesh_t &mesh, CPreparedMod
 		const int first = model.m_FlexDeltas.Count();
 		for ( int j = 0; j < flex.numverts; ++j )
 		{
-			auto &delta = *reinterpret_cast<mstudiovertanim_t *>( flex.pBaseVertanim() + j * flex.VertAnimSizeBytes() );
-			if ( delta.index < mesh.numvertices )
-				model.m_FlexDeltas.AddToTail( { delta.GetDeltaFixed( scale ), delta.GetNDeltaFixed( scale ),
-				                                delta.index, delta.speed, delta.side } );
+			auto &delta = *reinterpret_cast<mstudiovertanim_t *>(
+			    flex.pBaseVertanim() + j * flex.VertAnimSizeBytes() );
+			if ( delta.index >= mesh.numvertices )
+				continue;
+			// The datacache has already converted these records to the header's fixed-point scale.
+			const Vector pos = delta.GetDeltaFixed( 1.0f ), norm = delta.GetNDeltaFixed( 1.0f );
+			const short wrinkle = flex.vertanimtype == STUDIO_VERT_ANIM_WRINKLE ?
+			    static_cast<const mstudiovertanim_wrinkle_t &>( delta ).wrinkledelta :
+			    0;
+			model.m_FlexDeltas.AddToTail(
+			    { { short( pos.x ), short( pos.y ), short( pos.z ), wrinkle,
+			          short( norm.x ), short( norm.y ), short( norm.z ) },
+			        delta.index, delta.speed, delta.side } );
 		}
+		if ( model.m_FlexDeltas.Count() == first )
+			continue;
 		model.m_Flexes.AddToTail( { TailRange( model.m_FlexDeltas, first ),
 		                            flex.flexdesc,
 		                            flex.flexpair > 0 ? flex.flexpair : -1,
@@ -240,7 +251,6 @@ bool CopyVertices( const studiohdr_t &hdr, const vertexFileHeader_t *pVvd, int r
 	const int vvdVertices = hasVvd ? pVvd->numLODVertexes[root] : 0;
 	const mstudiovertex_t *pVertices = hasVvd ? pVvd->GetVertexData() : nullptr;
 	const Vector4D *pTangents = hasVvd ? pVvd->GetTangentData() : nullptr;
-	int maxMesh = 0;
 	for ( int b = 0; b < hdr.numbodyparts; ++b )
 	{
 		auto &body = *hdr.pBodypart( b );
@@ -300,19 +310,23 @@ bool CopyVertices( const studiohdr_t &hdr, const vertexFileHeader_t *pVvd, int r
 				for ( int l = 0; l < MAX_NUM_LODS; ++l )
 					prepared.m_LodVertexCount[l] = MIN( mesh.numvertices, mesh.vertexdata.numLODVertexes[l] );
 				model.m_Meshes.AddToTail( prepared );
-				maxMesh = MAX( maxMesh, mesh.numvertices );
 			}
 			model.m_Submodels.AddToTail(
 			    { TailRange( model.m_Meshes, firstMesh ), TailRange( model.m_Eyes, firstEye ) } );
 		}
 		model.m_BodyParts.AddToTail( { TailRange( model.m_Submodels, firstSub ), body.base } );
 	}
-	model.m_Scratch.m_FlexVertices.SetCount( model.m_Vertices.Count() );
-	model.m_Scratch.m_FlexVertexEpoch.SetCount( model.m_Vertices.Count() );
-	model.m_Scratch.m_FlexVertexEpoch.FillWithValue( 0 );
 	model.m_Scratch.m_FlexMeshEpoch.SetCount( model.m_Meshes.Count() );
 	model.m_Scratch.m_FlexMeshEpoch.FillWithValue( 0 );
-	model.m_Scratch.m_FlexTouched.SetCount( maxMesh );
+	if ( !model.m_FlexDeltas.IsEmpty() )
+	{
+		model.m_Scratch.m_FlexVertexEpoch.SetCount( model.m_Vertices.Count() );
+		model.m_Scratch.m_FlexVertexEpoch.FillWithValue( 0 );
+		model.m_Scratch.m_FlexVertices.SetCount( model.m_Vertices.Count() );
+		model.m_Scratch.m_FlexOffsets.SetCount( model.m_Vertices.Count() );
+		model.m_Scratch.m_FlexTouched.SetCount( model.m_Vertices.Count() );
+		model.m_Scratch.m_FlexTouchedCount.SetCount( model.m_Meshes.Count() );
+	}
 	model.m_Scratch.m_EyeEpoch.SetCount( model.m_Submodels.Count() );
 	model.m_Scratch.m_EyeEpoch.FillWithValue( 0 );
 	model.m_Scratch.m_Pose.SetCount( hdr.numbones );
@@ -671,6 +685,9 @@ bool CGroupBuilder::Build( const StripGroupHeader_t &group, studiomeshgroup_t &h
 	const auto &mdlMesh = m_Model.m_Meshes[mesh];
 	const auto *pSource = m_Model.m_Vertices.Base() + mdlMesh.m_Vertices.m_First;
 	const bool skinned = ( group.flags & STRIPGROUP_IS_HWSKINNED ) && m_Model.m_InverseBinds.Count() > 1;
+	const bool streamFlex = mdlMesh.m_Flexes.m_Count && ( group.flags & STRIPGROUP_IS_HWSKINNED ) &&
+	    ( group.flags & STRIPGROUP_IS_DELTA_FLEXED ) && HardwareConfig().SupportsStreamOffset() &&
+	    !CommandLine()->FindParm( "-studioflexcopy" );
 	const auto format = VertexFormatFor( m_Model, lod, mdlMesh.m_MaterialSlot, skinned, compress );
 	if ( m_Model.m_ColorMeshCount > SHRT_MAX )
 		return false;
@@ -757,20 +774,21 @@ bool CGroupBuilder::Build( const StripGroupHeader_t &group, studiomeshgroup_t &h
 			}
 		}
 		CPreparedStrip strip{ hw.m_pMesh,
-		                      format,
-		                      src.flags == STRIP_IS_TRISTRIP ? MATERIAL_TRIANGLE_STRIP : MATERIAL_TRIANGLES,
-		                      src.indexOffset,
-		                      src.numIndices,
-		                      mesh,
-		                      groupID,
-		                      hw.m_ColorMeshID,
-		                      mdlMesh.m_MaterialSlot,
-		                      hw.m_Flags,
-		                      weights,
-		                      {},
-		                      vertices,
-		                      TailRange( m_Model.m_SourceIndices, cpuFirst ),
-		                      !wide };
+		    format,
+		    src.flags == STRIP_IS_TRISTRIP ? MATERIAL_TRIANGLE_STRIP : MATERIAL_TRIANGLES,
+		    src.indexOffset,
+		    src.numIndices,
+		    mesh,
+		    groupID,
+		    hw.m_ColorMeshID,
+		    mdlMesh.m_MaterialSlot,
+		    hw.m_Flags,
+		    weights,
+		    {},
+		    vertices,
+		    TailRange( m_Model.m_SourceIndices, cpuFirst ),
+		    !wide,
+		    streamFlex };
 		if ( wide )
 		{
 			if ( !EmitCompact( strip, pSource, map ) )
@@ -903,6 +921,7 @@ bool BuildModel( studiohdr_t &hdr, const void *pVtx, studiohwdata_t &hw, CPrepar
 	out.m_pMeshOwner = &Materials();
 	out.m_Flags = hdr.flags & ~kRuntimeMaterialFlags;
 	out.m_FlexCount = hdr.numflexdesc;
+	out.m_FlexScale = hdr.VertAnimFixedPointScale();
 	out.m_MaterialSlotCount = hdr.numskinref;
 	out.m_SkinCount = hdr.numskinfamilies;
 	if ( !CopyBones( hdr, out ) || !CopyVertices( hdr, pVvd, root, out ) )
@@ -910,12 +929,26 @@ bool BuildModel( studiohdr_t &hdr, const void *pVtx, studiohwdata_t &hw, CPrepar
 	out.m_Hardware = { root, pFile->numLODs, new studioloddata_t[pFile->numLODs]{}, out.m_Meshes.Count() };
 	out.m_Lods.SetCount( pFile->numLODs );
 	CMatRenderContextPtr ctx( out.m_pMeshOwner );
-	const bool compress = HardwareConfig().SupportsCompressedVertices() == VERTEX_COMPRESSION_ON;
-	for ( int l = root; l < pFile->numLODs; ++l )
+	// Material loading and all writable locks for this model share one ownership transfer.
+	const bool queued = ctx->GetCallQueue() != nullptr;
+	MaterialLock_t lock = 0;
+	if ( queued )
 	{
-		if ( !BuildLod( *ctx, hdr, *pFile, layout, l, out, compress ) )
-			return Reject( hdr, "invalid strip palette or mesh data" );
+		ctx.SafeRelease();
+		lock = out.m_pMeshOwner->Lock();
+		ctx = out.m_pMeshOwner->GetRenderContext();
 	}
+	const bool compress = HardwareConfig().SupportsCompressedVertices() == VERTEX_COMPRESSION_ON;
+	bool built = true;
+	for ( int l = root; built && l < pFile->numLODs; ++l )
+		built = BuildLod( *ctx, hdr, *pFile, layout, l, out, compress );
+	if ( queued )
+	{
+		ctx.SafeRelease();
+		out.m_pMeshOwner->Unlock( lock );
+	}
+	if ( !built )
+		return Reject( hdr, "invalid strip palette or mesh data" );
 	int maxDrawVertices = 0;
 	for ( const auto &strip : out.m_Strips )
 		maxDrawVertices = MAX( maxDrawVertices, strip.m_VertexRemap.m_Count );

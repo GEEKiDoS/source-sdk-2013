@@ -11,10 +11,6 @@
 
 namespace materialsystem_mod
 {
-// The stage-0 factory forwards by default. In DEV_BUILD, -ownedmaterialsystem selects this entire
-// graph. Device-only bring-up records its stop point in L4D2_ABI_SURFACE_DIR/owned_device_init.log.
-// Remove the switch and the shim at stage-4 cutover; -stockmaterialsystem remains a launcher choice.
-
 class CMaterialSystem final : public IMaterialSystem
 {
 public:
@@ -401,6 +397,7 @@ public:
 private:
 	struct State;
 	friend struct ContextAccess;
+	friend void BeginImmediateFrame( float frameTime );
 	State *m_State;
 };
 

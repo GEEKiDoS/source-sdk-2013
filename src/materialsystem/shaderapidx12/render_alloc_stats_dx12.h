@@ -5,13 +5,13 @@ namespace shaderapidx12
 {
 void BeginRenderAllocFrame();
 void FinishRenderAllocFrame();
-void CancelRenderAllocFrame();
+void SetRenderAllocOwner( bool active );
 void PrintRenderAllocStats( unsigned nFrames );
 
 struct WorkerAllocScopeDX12
 {
 	unsigned start;
-	bool active, previous, previousResolver;
+	bool active, previous, previousResolver, previousWorker;
 };
 
 WorkerAllocScopeDX12 BeginWorkerAllocScope( bool modelResolver = false );

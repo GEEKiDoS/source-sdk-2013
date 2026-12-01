@@ -346,8 +346,8 @@ public:
 		const int sourceIndex = m_Model.m_VertexRemap[remap];
 		const auto &source = m_Model.m_Vertices[m_pMesh->m_Vertices.m_First + sourceIndex];
 		const auto *pFlex = m_Flex ? FindFlexVertex( m_Scratch, *m_pMesh, sourceIndex ) : nullptr;
-		out.m_Position = pFlex ? pFlex->m_Position : source.m_Position;
-		out.m_Normal = pFlex ? pFlex->m_Normal : source.m_Normal;
+		out.m_Position = pFlex ? pFlex->m_Position.AsVector3D() : source.m_Position;
+		out.m_Normal = pFlex ? pFlex->m_Normal.AsVector3D() : source.m_Normal;
 		if ( m_Tangent )
 			out.m_Tangent = pFlex ? pFlex->m_Tangent : source.m_Tangent;
 		const matrix3x4_t *pPose = m_Scratch.m_Pose.Base();
@@ -411,7 +411,7 @@ void ProjectLod( const CStudioPacket &draw, CStudioScratch &scratch, const CDeca
 			const bool flex = FlexedStrip( strip );
 			if ( flex )
 				FlexMesh( draw, strip.m_Mesh, scratch );
-			samples.SetStrip( strip, UsesPalette( draw, strip, material ), flex );
+			samples.SetStrip( strip, UsesPalette( draw, strip, material ), flex && scratch.m_FlexedMesh == strip.m_Mesh );
 			const auto &tris = strip.m_SourceIndices;
 			const auto *pIndices = model.m_SourceIndices.Base() + tris.m_First;
 			for ( int j = 0; j < tris.m_Count; j += 3 )
@@ -590,7 +590,7 @@ void DrawSpan( IMatRenderContext &ctx, const CStudioPacket &draw, CStudioScratch
 					EvaluateFace( draw, draw.m_List.Submodel( body ), scratch );
 					FlexMesh( draw, strip.m_Mesh, scratch );
 				}
-				cache.SetStrip( strip, UsesPalette( draw, strip, receiver ), flex );
+				cache.SetStrip( strip, UsesPalette( draw, strip, receiver ), flex && scratch.m_FlexedMesh == strip.m_Mesh );
 			}
 			if ( body >= 0 )
 				WritePolygon( builder, cache, polygon, first, format, offset, alpha );
@@ -726,6 +726,10 @@ void DrawDecals( IMatRenderContext &ctx, const CStudioPacket &draw, CStudioScrat
 		index = next;
 	}
 	ctx.PopMatrix();
+	scratch.m_LoadedSoftwarePose = false;
+	scratch.m_LoadedBoneWeights = -1;
+	scratch.m_LoadedPaletteFirst = scratch.m_LoadedPaletteCount = -1;
+	scratch.m_LoadedRigidBone = -1;
 	if ( draw.m_StaticLighting && draw.m_pDecalLighting )
 		ApplyStudioLighting( ctx, draw.m_State );
 }

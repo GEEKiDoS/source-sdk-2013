@@ -118,6 +118,7 @@ struct ContextAccess
 {
 	static ContextState &Logical( CMatRenderContext &context );
 	static void BindResolved( CMatRenderContext &context, IMaterial *material, void *proxyData );
+	static int CachedOcclusionQueryResult( OcclusionQueryObjectHandle_t query );
 };
 
 // Only read the backend's pure layout queries. These helpers never take recording ownership.

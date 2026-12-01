@@ -1,4 +1,4 @@
-// Own the DX12 host in this target; the stage-0 SDK forwarding path remains default until cutover.
+// Build the owned material-system app system and DX12 host.
 $Macro SRCDIR "..\.."
 $Macro OUTBINNAME "materialsystem_mod"
 $Macro OUTBINDIR "$SRCDIR\..\game\bin"
@@ -14,10 +14,6 @@ $Configuration
 		$PreprocessorDefinitions "$BASE;NOMINMAX"
 		$AdditionalIncludeDirectories "$BASE;$SRCDIR"
 	}
-	$Linker
-	{
-		$ModuleDefinitionFile "materialsystem_mod.def"
-	}
 }
 
 $Project "materialsystem_mod"
@@ -25,7 +21,6 @@ $Project "materialsystem_mod"
 	$Folder "Source Files"
 	{
 		$File "materialsystem_mod.cpp"
-		$File "abi_surface.cpp"
 		$File "system.cpp"
 		$File "shader_util.cpp"
 		$File "material.cpp"
@@ -65,23 +60,9 @@ $Project "materialsystem_mod"
 				}
 			}
 		}
-		$File "abi_entry.asm"
-		{
-			$Configuration
-			{
-				$CustomBuildStep
-				{
-					$CommandLine "$QUOTE$(VCToolsInstallDir)bin\Hostx64\x64\ml64.exe$QUOTE /nologo /c /Cp /Zi /Fo$QUOTE$(IntDir)\$(InputName).obj$QUOTE $QUOTE$(InputPath)$QUOTE"
-					$Description "Assembling renderer ABI entries"
-					$Outputs "$(IntDir)\$(InputName).obj"
-				}
-			}
-		}
 	}
 	$Folder "Header Files"
 	{
-		$File "abi_surface.h"
-		$File "abi_methods.inc"
 		$File "context_internal.h"
 		$File "frame_pool.h"
 		$File "lightmaps_internal.h"

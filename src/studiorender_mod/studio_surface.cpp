@@ -169,24 +169,53 @@ CColorBinding BindableColors( IMatRenderContext &ctx, const CPreparedModel &mode
 }
 
 void LoadStripPose( IMatRenderContext &ctx, const CPreparedModel &model, const CPreparedStrip &strip,
-                    const CStudioScratch &scratch, bool software )
+                    CStudioScratch &scratch, bool software )
 {
 	if ( software )
 	{
-		ctx.SetNumBoneWeights( 0 );
-		ctx.LoadIdentity();
+		if ( !scratch.m_LoadedSoftwarePose || scratch.m_LoadedBoneWeights != 0 )
+		{
+			ctx.SetNumBoneWeights( 0 );
+			ctx.MatrixMode( MATERIAL_MODEL );
+			ctx.LoadIdentity();
+			scratch.m_LoadedSoftwarePose = true;
+			scratch.m_LoadedBoneWeights = 0;
+			scratch.m_LoadedPaletteFirst = scratch.m_LoadedPaletteCount = -1;
+			scratch.m_LoadedRigidBone = -1;
+		}
 	}
 	else if ( strip.m_BoneWeights == 0 )
 	{
 		const int bone = strip.m_Palette.m_Count ? model.m_Palettes[strip.m_Palette.m_First] : 0;
-		ctx.SetNumBoneWeights( 0 );
-		ctx.LoadMatrix( scratch.m_Pose[bone] );
+		if ( scratch.m_LoadedSoftwarePose || scratch.m_LoadedBoneWeights != 0 || scratch.m_LoadedRigidBone != bone )
+		{
+			ctx.SetNumBoneWeights( 0 );
+			ctx.MatrixMode( MATERIAL_MODEL );
+			ctx.LoadMatrix( scratch.m_Pose[bone] );
+			scratch.m_LoadedSoftwarePose = false;
+			scratch.m_LoadedBoneWeights = 0;
+			scratch.m_LoadedPaletteFirst = scratch.m_LoadedPaletteCount = -1;
+			scratch.m_LoadedRigidBone = bone;
+		}
 	}
-	else
+	else if ( scratch.m_LoadedSoftwarePose || scratch.m_LoadedBoneWeights != strip.m_BoneWeights ||
+	          scratch.m_LoadedPaletteFirst != strip.m_Palette.m_First ||
+	          scratch.m_LoadedPaletteCount != strip.m_Palette.m_Count )
 	{
-		ctx.SetNumBoneWeights( strip.m_BoneWeights );
+		if ( scratch.m_LoadedBoneWeights != strip.m_BoneWeights )
+			ctx.SetNumBoneWeights( strip.m_BoneWeights );
+		const auto *pPalette = model.m_Palettes.Base() + strip.m_Palette.m_First;
+		const auto *pPrior = scratch.m_LoadedPaletteCount > 0 ?
+		    model.m_Palettes.Base() + scratch.m_LoadedPaletteFirst :
+		    nullptr;
 		for ( int slot = 0; slot < strip.m_Palette.m_Count; ++slot )
-			ctx.LoadBoneMatrix( slot, scratch.m_Pose[model.m_Palettes[strip.m_Palette.m_First + slot]] );
+			if ( slot >= scratch.m_LoadedPaletteCount || pPalette[slot] != pPrior[slot] )
+				ctx.LoadBoneMatrix( slot, scratch.m_Pose[pPalette[slot]] );
+		scratch.m_LoadedSoftwarePose = false;
+		scratch.m_LoadedBoneWeights = strip.m_BoneWeights;
+		scratch.m_LoadedPaletteFirst = strip.m_Palette.m_First;
+		scratch.m_LoadedPaletteCount = strip.m_Palette.m_Count;
+		scratch.m_LoadedRigidBone = -1;
 	}
 }
 
@@ -277,14 +306,61 @@ enum class SurfaceLight
 	Mouth,
 };
 
+IMesh *BindFlexStream( IMatRenderContext &ctx, const CPreparedModel &model, const CPreparedStrip &strip,
+    const CStudioScratch &scratch )
+{
+	const int first = model.m_Meshes[strip.m_Mesh].m_Vertices.m_First;
+	const int count = strip.m_VertexRemap.m_Count;
+	const auto *pRemap = model.m_VertexRemap.Base() + strip.m_VertexRemap.m_First;
+	const auto *pEpoch = scratch.m_FlexVertexEpoch.Base() + first;
+	const auto *pOffsets = scratch.m_FlexOffsets.Base() + first;
+	IMesh *pFlex = ctx.GetFlexMesh();
+	CMeshBuilder builder;
+	int byteOffset;
+	builder.Begin( pFlex, MATERIAL_HETEROGENOUS, count, 0, &byteOffset );
+	// The index buffer addresses base vertex IDs, including vertices untouched by the active flexes.
+	for ( int i = 0; i < count; ++i )
+	{
+		const int source = pRemap[i];
+		if ( pEpoch[source] == scratch.m_FaceEpoch )
+		{
+			const auto &offset = pOffsets[source];
+			builder.Position3fv( offset.m_Data );
+			builder.Wrinkle1f( offset.m_Data[3] );
+			builder.NormalDelta3fv( offset.m_Data + 4 );
+		}
+		else
+		{
+			builder.Position3f( 0, 0, 0 );
+			builder.Wrinkle1f( 0 );
+			builder.NormalDelta3f( 0, 0, 0 );
+		}
+		builder.AdvanceVertex();
+	}
+	builder.End();
+	strip.m_pMesh->SetFlexMesh( pFlex, byteOffset );
+	return pFlex;
+}
+
 void DrawGeometry( IMatRenderContext &ctx, const CStudioPacket &draw, const CPreparedStrip &strip,
-                   CStudioScratch &scratch, const CStudioColorMesh *pColor, bool software, bool flex,
-                   SurfaceLight lighting, bool axes, bool opaqueSurface )
+    CStudioScratch &scratch, const CStudioColorMesh *pColor, bool software, bool flex,
+    SurfaceLight lighting, bool axes, bool opaqueSurface, bool streamFlex = false )
 {
 	const auto &model = *draw.m_List.m_pModel;
 	const CColorBinding colors = BindableColors( ctx, model, strip, pColor );
+	if ( colors.m_Dynamic )
+	{
+		scratch.m_LoadedSoftwarePose = false;
+		scratch.m_LoadedBoneWeights = -1;
+		scratch.m_LoadedPaletteFirst = scratch.m_LoadedPaletteCount = -1;
+		scratch.m_LoadedRigidBone = -1;
+	}
+	LoadStripPose( ctx, model, strip, scratch, software );
 	IMesh *pMesh = strip.m_pMesh;
-	if ( software || flex )
+	IMesh *pFlexMesh = nullptr;
+	if ( streamFlex )
+		pFlexMesh = BindFlexStream( ctx, model, strip, scratch );
+	else if ( software || flex )
 	{
 		// Copy just the vertex stream; the authored/chunk index buffer is also valid after deformation.
 		VertexFormat_t format = strip.m_VertexFormat & ~VERTEX_FORMAT_COMPRESSED;
@@ -292,7 +368,6 @@ void DrawGeometry( IMatRenderContext &ctx, const CStudioPacket &draw, const CPre
 			format &= ~( VERTEX_BONE_INDEX | VERTEX_BONE_WEIGHT_MASK );
 		if ( lighting != SurfaceLight::Shader )
 			format |= VERTEX_COLOR;
-		ctx.SetNumBoneWeights( software ? 0 : strip.m_BoneWeights );
 		pMesh = ctx.GetDynamicMeshEx( format, false, nullptr, strip.m_pMesh );
 		const bool userData = UserDataSize( format ) == 4;
 		const bool tangents = userData || ( format & VERTEX_TANGENT_SPACE ) || axes;
@@ -323,9 +398,9 @@ void DrawGeometry( IMatRenderContext &ctx, const CStudioPacket &draw, const CPre
 		{
 			const int sourceID = model.m_VertexRemap[first + i];
 			const CPreparedVertex &source = pVertices[sourceID];
-			const CStudioFlexVertex *pFlex = flex ? FindFlexVertex( scratch, mesh, sourceID ) : nullptr;
-			Vector position = pFlex ? pFlex->m_Position : source.m_Position;
-			Vector normal = pFlex ? pFlex->m_Normal : source.m_Normal;
+			const auto *pFlex = flex ? FindFlexVertex( scratch, mesh, sourceID ) : nullptr;
+			Vector position = pFlex ? pFlex->m_Position.AsVector3D() : source.m_Position;
+			Vector normal = pFlex ? pFlex->m_Normal.AsVector3D() : source.m_Normal;
 			Vector4D tangent = pFlex ? pFlex->m_Tangent : source.m_Tangent;
 			if ( software )
 				SkinVertex( source, scratch.m_Pose.Base(), position, normal,
@@ -390,22 +465,31 @@ void DrawGeometry( IMatRenderContext &ctx, const CStudioPacket &draw, const CPre
 		builder.End();
 	}
 
-	ctx.MatrixMode( MATERIAL_MODEL );
-	LoadStripPose( ctx, model, strip, scratch, software );
 	pMesh->SetPrimitiveType( strip.m_Primitive );
-	pMesh->SetColorMesh( colors.m_pMesh, colors.m_Offset );
+	if ( colors.m_pMesh )
+		pMesh->SetColorMesh( colors.m_pMesh, colors.m_Offset );
 	if ( opaqueSurface && r_dx12_worker_models.GetBool() && draw.m_Op == StudioOp::DrawModel && !software && !flex &&
 	     !draw.m_State.m_pForcedMaterial && !( draw.m_Flags & STUDIORENDER_DRAW_ACCURATETIME ) && StudioDrawDX12() )
 		StudioDrawDX12()->DrawOpaqueRange( pMesh, strip.m_FirstIndex, strip.m_IndexCount );
 	else
 		pMesh->Draw( strip.m_FirstIndex, strip.m_IndexCount );
+	if ( pFlexMesh )
+	{
+		pMesh->DisableFlexMesh();
+		pFlexMesh->MarkAsDrawn();
+	}
 	if ( colors.m_pMesh )
 		pMesh->SetColorMesh( nullptr, 0 );
 	if ( colors.m_Dynamic )
 		colors.m_pMesh->MarkAsDrawn();
-	ctx.SetNumBoneWeights( 0 );
 	if ( axes )
+	{
 		DrawVertexAxes( ctx, scratch, strip.m_VertexRemap.m_Count, draw.m_State.m_Config.bDrawTangentFrame );
+		scratch.m_LoadedSoftwarePose = false;
+		scratch.m_LoadedBoneWeights = -1;
+		scratch.m_LoadedPaletteFirst = scratch.m_LoadedPaletteCount = -1;
+		scratch.m_LoadedRigidBone = -1;
+	}
 }
 
 bool IsDepthOverride( const CStudioPacket &draw )
@@ -441,7 +525,7 @@ IMaterial *SurfaceMaterial( IMatRenderContext &ctx, const CStudioPacket &draw, I
 }
 
 bool DrawSurfaceGroup( IMatRenderContext &ctx, const CStudioPacket &draw, const CPreparedStrip &strip,
-                       CStudioScratch &scratch, int group )
+    CStudioScratch &scratch, int group, int stripCount = 1 )
 {
 	const bool depth = IsDepthOverride( draw );
 	if ( depth && group == STUDIORENDER_DRAW_TRANSLUCENT_ONLY )
@@ -454,7 +538,7 @@ bool DrawSurfaceGroup( IMatRenderContext &ctx, const CStudioPacket &draw, const 
 	if ( depth )
 	{
 		if ( FlexEnabled( draw, strip ) )
-			FlexMesh( draw, strip.m_Mesh, scratch );
+			FlexMesh( draw, strip.m_Mesh, scratch, false );
 		DrawDepthGeometry( ctx, draw, strip, scratch, *pMaterial );
 		return false;
 	}
@@ -488,11 +572,15 @@ bool DrawSurfaceGroup( IMatRenderContext &ctx, const CStudioPacket &draw, const 
 	const SurfaceLight lighting =
 	    !softwareLight ? SurfaceLight::Shader : ( mouth ? SurfaceLight::Mouth : SurfaceLight::Software );
 	const bool software = axes || softwareLight || SoftwareSkin( draw, strip, *pMaterial );
-	if ( FlexEnabled( draw, strip ) )
-		FlexMesh( draw, strip.m_Mesh, scratch );
-	const bool flex = FlexEnabled( draw, strip ) && scratch.m_FlexedMesh == strip.m_Mesh;
-	if ( software || flex ? !config.bNoSoftware : !config.bNoHardware )
-		DrawGeometry( ctx, draw, strip, scratch, pColor, software, flex, lighting, axes, !translucent && !debug );
+	const bool flexEnabled = FlexEnabled( draw, strip );
+	const bool flexStream = flexEnabled && strip.m_StreamFlex && !software && !debug && !draw.m_State.m_pForcedMaterial;
+	if ( flexEnabled )
+		FlexMesh( draw, strip.m_Mesh, scratch, !flexStream );
+	const bool flex = flexEnabled && scratch.m_FlexedMesh == strip.m_Mesh;
+	if ( software || ( flex && !flexStream ) ? !config.bNoSoftware : !config.bNoHardware )
+		for ( int i = 0; i < stripCount; ++i )
+			DrawGeometry( ctx, draw, ( &strip )[i], scratch, pColor, software, flex, lighting, axes,
+				!translucent && !debug, flex && flexStream );
 	return translucent;
 }
 
@@ -500,6 +588,11 @@ void DrawModelSurfaces( IMatRenderContext &ctx, const CStudioPacket &draw, CStud
 {
 	const int group = draw.m_Flags & STUDIORENDER_DRAW_GROUP_MASK;
 	const auto &model = *draw.m_List.m_pModel;
+	const CStudioRange *pRanges = model.m_SubmodelStrips.Base() + model.m_Lods[draw.m_List.m_Lod].m_SubmodelStrips.m_First;
+	const auto *pStrips = model.m_Strips.Base();
+	const auto &config = draw.m_State.m_Config;
+	const bool coalesce = !IsDepthOverride( draw ) && !config.bDrawNormals && !config.bDrawTangentFrame &&
+	    !draw.m_State.m_pForcedMaterial;
 	bool translucent = group == STUDIORENDER_DRAW_TRANSLUCENT_ONLY;
 	for ( const int pass : { STUDIORENDER_DRAW_OPAQUE_ONLY, STUDIORENDER_DRAW_TRANSLUCENT_ONLY } )
 	{
@@ -508,12 +601,30 @@ void DrawModelSurfaces( IMatRenderContext &ctx, const CStudioPacket &draw, CStud
 			continue;
 		for ( int i = 0; i < model.m_BodyParts.Count(); ++i )
 		{
-			const CStudioRange range = draw.m_List.Strips( i );
+			const int submodel = draw.m_List.Submodel( i );
+			const CStudioRange range = pRanges[submodel];
 			if ( !range.m_Count )
 				continue;
-			EvaluateFace( draw, draw.m_List.Submodel( i ), scratch );
-			for ( int s = range.m_First; s < range.m_First + range.m_Count; ++s )
-				translucent |= DrawSurfaceGroup( ctx, draw, model.m_Strips[s], scratch, pass );
+			EvaluateFace( draw, submodel, scratch );
+			const auto *pEnd = pStrips + range.m_First + range.m_Count;
+			for ( const auto *pStrip = pStrips + range.m_First; pStrip < pEnd; )
+			{
+				const auto sameGroup = [pStrip]( const CPreparedStrip &other )
+				{
+					return other.m_Mesh == pStrip->m_Mesh && other.m_Group == pStrip->m_Group;
+				};
+				const auto *pNext = pStrip + 1;
+				if ( coalesce && pNext < pEnd && sameGroup( *pNext ) &&
+				    !draw.m_List.Material( pStrip->m_MaterialSlot )->HasProxy() )
+				{
+					do
+					{
+						++pNext;
+					} while ( pNext < pEnd && sameGroup( *pNext ) );
+				}
+				translucent |= DrawSurfaceGroup( ctx, draw, *pStrip, scratch, pass, static_cast<int>( pNext - pStrip ) );
+				pStrip = pNext;
+			}
 		}
 	}
 }
@@ -710,6 +821,9 @@ void DrawDepthGeometry( IMatRenderContext &ctx, const CStudioPacket &draw, const
 	const auto &config = draw.m_State.m_Config;
 	if ( software || flex ? config.bNoSoftware : config.bNoHardware )
 		return;
+	// Keep deformed positions in stream zero for shadow replay.
+	if ( flex )
+		FlexMesh( draw, strip.m_Mesh, scratch );
 	ctx.Bind( &depth );
 	DrawGeometry( ctx, draw, strip, scratch, nullptr, software, flex, SurfaceLight::Shader, false, false );
 }
