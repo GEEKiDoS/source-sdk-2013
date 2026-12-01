@@ -1570,8 +1570,8 @@ IMaterial *CMaterialSystem::CreateMaterial( const char *name, KeyValues *keys )
 	if ( !material )
 		material = s_Materials.m_Error;
 	material->IncrementReferenceCount();
-	// A queued caller may capture the material in an opaque draw before any producer Bind.
-	if ( !IsRenderOwner() )
+	// A procedural identity can outlive the immediate scope that creates it and enter an opaque draw.
+	if ( !CMaterialVarBank::InReplay() )
 		CMaterialRegistry::Precache( *material );
 	return material;
 }
@@ -1587,12 +1587,12 @@ IMaterial *CMaterialSystem::FindProceduralMaterial( const char *name, const char
 	if ( CMaterial *material = s_Materials.Find( normalized, true ) )
 	{
 		DeleteKeys( keys );
-		if ( !IsRenderOwner() )
+		if ( !CMaterialVarBank::InReplay() )
 			CMaterialRegistry::Precache( *material );
 		return material;
 	}
 	CMaterial *material = s_Materials.Add( normalized, group, true, keys, MATERIAL_FINDCONTEXT_NONE );
-	if ( material && !IsRenderOwner() )
+	if ( material && !CMaterialVarBank::InReplay() )
 		CMaterialRegistry::Precache( *material );
 	return material ? material : &ErrorMaterial();
 }
