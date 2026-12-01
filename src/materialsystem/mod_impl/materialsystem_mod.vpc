@@ -1,4 +1,4 @@
-// Win64 pass-through to the SDK material system, with ABI call counts.
+// Build the owned material-system app system and DX12 host.
 $Macro SRCDIR "..\.."
 $Macro OUTBINNAME "materialsystem_mod"
 $Macro OUTBINDIR "$SRCDIR\..\game\bin"
@@ -12,10 +12,7 @@ $Configuration
 		$ForceIncludes " "
 		$AdditionalOptions "$BASE /std:c++17"
 		$PreprocessorDefinitions "$BASE;NOMINMAX"
-	}
-	$Linker
-	{
-		$ModuleDefinitionFile "materialsystem_mod.def"
+		$AdditionalIncludeDirectories "$BASE;$SRCDIR"
 	}
 }
 
@@ -23,25 +20,69 @@ $Project "materialsystem_mod"
 {
 	$Folder "Source Files"
 	{
-		-$File "$SRCDIR\public\tier0\memoverride.cpp"
 		$File "materialsystem_mod.cpp"
-		$File "abi_surface.cpp"
-		$File "abi_entry.asm"
+		$File "system.cpp"
+		$File "shader_util.cpp"
+		$File "material.cpp"
+		$File "vmt.cpp"
+		$File "material_var.cpp"
+		$File "material_proxy.cpp"
+		$File "shader_system.cpp"
+		$File "texture.cpp"
+		$File "texture_upload.cpp"
+		$File "render_targets.cpp"
+		$File "color_correction.cpp"
+		$File "lightmaps.cpp"
+		$File "context.cpp"
+		$File "mesh.cpp"
+		$File "queued_context.cpp"
+		$File "frame_pool.cpp"
+		$File "vtf_reader.cpp"
+		$File "$SRCDIR\thirdparty\miniz\miniz_tinfl.c"
 		{
 			$Configuration
 			{
-				$CustomBuildStep
+				$Compiler
 				{
-					$CommandLine "$QUOTE$(VCToolsInstallDir)bin\Hostx64\x64\ml64.exe$QUOTE /nologo /c /Cp /Zi /Fo$QUOTE$(IntDir)\$(InputName).obj$QUOTE $QUOTE$(InputPath)$QUOTE"
-					$Description "Assembling renderer ABI entries"
-					$Outputs "$(IntDir)\$(InputName).obj"
+					$CompileAs "Compile as C Code (/TC)"
+					$AdditionalOptions "/std:c11"
+				}
+			}
+		}
+		$File "$SRCDIR\thirdparty\zstd\zstddeclib.c"
+		{
+			$Configuration
+			{
+				$Compiler
+				{
+					$CompileAs "Compile as C Code (/TC)"
+					$AdditionalOptions "/std:c11"
 				}
 			}
 		}
 	}
 	$Folder "Header Files"
 	{
-		$File "abi_surface.h"
-		$File "abi_methods.inc"
+		$File "context_internal.h"
+		$File "frame_pool.h"
+		$File "lightmaps_internal.h"
+		$File "queued_mesh.inl"
+		$File "queued_replay.inl"
+		$File "queued_setters.inl"
+		$File "material_internal.h"
+		$File "mod_abi.h"
+		$File "mod_core.h"
+		$File "mod_dx12_host.h"
+		$File "mod_queue.h"
+		$File "texture_internal.h"
+		$File "texture_layout.h"
+		$File "vtf_reader.h"
+	}
+	$Folder "Link Libraries"
+	{
+		$Lib bitmap
+		$Lib tier2
+		$Lib mathlib
+		$Lib vtf
 	}
 }

@@ -1074,7 +1074,7 @@ extern "C" __declspec(dllexport) bool L4D2_BSP21_RetirePreload()
 	return true;
 }
 
-bool L4D2_BSP21Install()
+bool L4D2_BSP21Install( CreateInterfaceFn appSystemFactory )
 {
 	if ( !ThreadInMainThread() || g_Active.load() ) return false;
 	// srcds_win64.exe loads dedicated.dll directly; it never runs our launcher.
@@ -1090,9 +1090,9 @@ bool L4D2_BSP21Install()
 	g_LifecycleMaterials=NULL;
 	if(!dedicated)
 	{
-		HMODULE module=GetModuleHandleW(L"materialsystem.dll");
-		CreateInterfaceFn factory=module?reinterpret_cast<CreateInterfaceFn>(GetProcAddress(module,"CreateInterface")):NULL;
-		if(factory) g_LifecycleMaterials=static_cast<IMaterialSystem *>(factory(MATERIAL_SYSTEM_INTERFACE_VERSION,NULL));
+		// Preloaded SDK DLLs are not necessarily the material system connected to the engine.
+		g_LifecycleMaterials = static_cast<IMaterialSystem *>(
+			appSystemFactory( MATERIAL_SYSTEM_INTERFACE_VERSION, nullptr ) );
 		if(!g_LifecycleMaterials) { BspLog("REJECT client material-system quiescence interface"); return false; }
 	}
 	g_OwnerThread = GetCurrentThreadId();

@@ -929,12 +929,26 @@ bool BuildModel( studiohdr_t &hdr, const void *pVtx, studiohwdata_t &hw, CPrepar
 	out.m_Hardware = { root, pFile->numLODs, new studioloddata_t[pFile->numLODs]{}, out.m_Meshes.Count() };
 	out.m_Lods.SetCount( pFile->numLODs );
 	CMatRenderContextPtr ctx( out.m_pMeshOwner );
-	const bool compress = HardwareConfig().SupportsCompressedVertices() == VERTEX_COMPRESSION_ON;
-	for ( int l = root; l < pFile->numLODs; ++l )
+	// Material loading and all writable locks for this model share one ownership transfer.
+	const bool queued = ctx->GetCallQueue() != nullptr;
+	MaterialLock_t lock = 0;
+	if ( queued )
 	{
-		if ( !BuildLod( *ctx, hdr, *pFile, layout, l, out, compress ) )
-			return Reject( hdr, "invalid strip palette or mesh data" );
+		ctx.SafeRelease();
+		lock = out.m_pMeshOwner->Lock();
+		ctx = out.m_pMeshOwner->GetRenderContext();
 	}
+	const bool compress = HardwareConfig().SupportsCompressedVertices() == VERTEX_COMPRESSION_ON;
+	bool built = true;
+	for ( int l = root; built && l < pFile->numLODs; ++l )
+		built = BuildLod( *ctx, hdr, *pFile, layout, l, out, compress );
+	if ( queued )
+	{
+		ctx.SafeRelease();
+		out.m_pMeshOwner->Unlock( lock );
+	}
+	if ( !built )
+		return Reject( hdr, "invalid strip palette or mesh data" );
 	int maxDrawVertices = 0;
 	for ( const auto &strip : out.m_Strips )
 		maxDrawVertices = MAX( maxDrawVertices, strip.m_VertexRemap.m_Count );

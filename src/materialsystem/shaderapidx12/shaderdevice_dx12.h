@@ -33,6 +33,11 @@
 class IShaderUtil;
 class IFileSystem;
 
+namespace materialsystem_mod
+{
+class IMaterialSystemDX12Host;
+}
+
 namespace shaderapidx12
 {
 class CPipelineCacheDX12;
@@ -843,6 +848,7 @@ public:
 	const CUtlVector<IDXGIAdapter1 *> &Adapters() const { return m_pAdapters; }
 
 	IShaderUtil *HostShaderUtil() const { return m_pShaderUtil; }
+	materialsystem_mod::IMaterialSystemDX12Host *OwnedMaterialHost() const { return m_pMaterialHost; }
 
 	IFileSystem *HostFileSystem() const { return m_pFilesystem; }
 
@@ -857,6 +863,7 @@ private:
 	CreateInterfaceFn m_pfnHostFactory = nullptr;
 	IFileSystem *m_pFilesystem = nullptr;
 	IShaderUtil *m_pShaderUtil = nullptr;
+	materialsystem_mod::IMaterialSystemDX12Host *m_pMaterialHost = nullptr;
 	int m_nCurrentAdapter = -1;
 };
 

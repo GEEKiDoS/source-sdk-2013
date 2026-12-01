@@ -2,6 +2,8 @@
 #define L4D2_BSP21_ADAPTER_H
 #pragma once
 
+#include "tier1/interface.h"
+
 // Client detours are installed dormant by the launcher before LauncherMain.
 // srcds_win64.exe bypasses the launcher and installs at DLLInit instead.
 // Activate on the engine main thread during server DLLInit,
@@ -11,7 +13,7 @@
 // admits mounted BSP21 without rewriting source bytes. Converted layouts and
 // their references are validated; unchanged geometry retains SDK v20 trust.
 // A later DLLInit failure must remove the hooks before returning false.
-bool L4D2_BSP21Install();
+bool L4D2_BSP21Install( CreateInterfaceFn appSystemFactory );
 // Call from that same thread after level/prop users stop, while filesystem,
 // material system, tier libraries and the caller's module reference are live.
 // Internally pauses/drains native producers, disables entries, drains every

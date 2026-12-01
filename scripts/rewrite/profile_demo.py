@@ -95,13 +95,14 @@ def render_thread(game, process, main_tid, busy):
 	return render_tid, {'queued_cpu_seconds': queued[render_tid], 'immediate_cpu_seconds': immediate.get(render_tid, 0)}
 
 
-def measure(label, config, extra, count_allocations, *, warmup=True):
+def measure(label, config, extra, count_allocations, queue_mode, *, warmup=True):
 	digest = sha256(DEMO_PATH)
 	if digest != DEMO:
 		raise RuntimeError(f'wrong fixture: {DEMO_PATH} SHA-256 {digest}, expected {DEMO}')
 	controls = {
 		**CONTROLS, 'r_shadowmap_enable': int(config != 'off'),
 		'r_shadowmap_max_realtime_lights': 4 if config == 'off' else int(config),
+		'mat_queue_mode': queue_mode,
 	}
 	game = prepare(label)
 	present = game.out / 'present-qpc.bin'
@@ -184,13 +185,15 @@ def measure(label, config, extra, count_allocations, *, warmup=True):
 def main():
 	parser = argparse.ArgumentParser(description=__doc__)
 	parser.add_argument('--alloc-count', action='store_true', help='count tier0 requests on the recording owner')
+	parser.add_argument('--queue-mode', choices=(-1, 2), type=int, default=-1,
+		help='material system queue mode for the measured window')
 	parser.add_argument('--no-warmup', action='store_true', help='measure the first replay for startup diagnostics')
 	parser.add_argument('label')
 	parser.add_argument('config', choices=('4', '16', 'off'))
 	parser.add_argument('launch_args', nargs=argparse.REMAINDER)
 	args = parser.parse_args()
 	extra = args.launch_args[1:] if args.launch_args[:1] == ['--'] else args.launch_args
-	measure(args.label, args.config, extra, args.alloc_count, warmup=not args.no_warmup)
+	measure(args.label, args.config, extra, args.alloc_count, args.queue_mode, warmup=not args.no_warmup)
 
 
 if __name__ == '__main__':

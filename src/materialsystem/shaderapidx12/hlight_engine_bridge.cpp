@@ -1,6 +1,7 @@
 //========= Copyright Valve Corporation, All rights reserved. ============//
 #include "hlight_engine_bridge.h"
 #include "shaderdevice_dx12.h"
+#include "../mod_impl/mod_dx12_host.h"
 #include "materialsystem/imaterialsystem.h"
 #include "tier0/threadtools.h"
 #include "tier1/checksum_crc.h"
@@ -25,27 +26,7 @@ constexpr uintptr_t kWorldBrush = 0x752638, kLoadingBrush = 0x69FDA0;
 constexpr uintptr_t kMapName = 0x69F310, kSortInfo = 0x69E530, kSortCount = 0x6984C8;
 constexpr uintptr_t kModelLoader = 0x470748, kOverlayManager = 0x470FC0;
 constexpr uintptr_t kNativeBspHeader = 0x69EDF0, kNativeLumpOverrides = 0x69F420;
-constexpr uintptr_t kNativeQueueReplay = 0x2AAE0;
-constexpr uintptr_t kQueuedCallArena = 0x2D0, kQueuedRenderDepth = 0x320;
 constexpr uintptr_t kMaterialSystem = 0xF1550, kMaterialSystemVtable = 0xB6470;
-constexpr uintptr_t kQueuedContexts[] = {0x27A0, 0x2B50};
-constexpr uintptr_t kQueuedContextVtable = 0xB5C28, kQueuedContextCallQueueVtable = 0xB6398;
-constexpr uintptr_t kPendingRenderJob = 0x3080, kNewContextInitReturn = 0xE097;
-constexpr uint32 kStockQueueReserve = 8u << 20, kExpandedQueueReserve = 32u << 20;
-constexpr uint32 kQueueCommitStep = 64u << 10, kQueueInitialCommit = 256u << 10, kQueueAlignment = 4;
-// LockRenderData uses two frame-lifetime pools, not the per-context call queue.
-// Feature shadow views can submit many scenes before either pool is recycled.
-constexpr uintptr_t kRenderDataPools = 0xFAA30, kRenderDataLocks = 0xFAA1C;
-constexpr uint32 kRenderDataRequest = 0x44C000, kDataCommitStep = 0x8000;
-constexpr uint32 kStockDataReserve = (kRenderDataRequest + kDataCommitStep - 1) & ~(kDataCommitStep - 1);
-constexpr uint32 kExpandedDataReserve = 256u << 20, kDataAlignment = 32;
-
-struct QueuedCallArena
-{
-    uintptr_t next, committedEnd, reservedEnd, base;
-    uint32 capacity, alignment, commitStep, initialCommit;
-};
-static_assert(sizeof(QueuedCallArena) == 0x30 && offsetof(QueuedCallArena, capacity) == 0x20);
 constexpr uintptr_t kScratch[4] = { 0x598280, 0x5D8280, 0x618280, 0x658280 };
 constexpr uint32 kMaxLuxels = 16384;
 constexpr uint32 kNativeBump = 8, kNativeDisplacement = 0x800;
@@ -56,7 +37,6 @@ struct Hook
     uintptr_t rva;
     const char *bytes;
     void *detour;
-    bool material = false;
     void *original = nullptr;
     bool created = false;
 };
@@ -69,7 +49,6 @@ bool PlanarHook(void *, void *, const float *, float, float);
 void BumpedHook(void *, void *, const float *, float, float, const float *, const float *);
 void DisplacementHook(void *, void *, uint32);
 void *LumpHook(void *, uint32);
-void QueuedMeshLockHook(void *, int, int, MeshDesc_t &);
 struct DecalSortKey { uintptr_t materialPage; int lightmapPage; };
 static_assert(offsetof(DecalSortKey,lightmapPage)==8);
 bool DecalSortLess(const DecalSortKey *a, const DecalSortKey *b)
@@ -78,8 +57,6 @@ bool DecalSortLess(const DecalSortKey *a, const DecalSortKey *b)
     // keys already all contain -1; no wildcard comparison is necessary.
     return a->materialPage != b->materialPage ? a->materialPage < b->materialPage : a->lightmapPage < b->lightmapPage;
 }
-bool QueuedCallArenaInitHook(QueuedCallArena *, uint32, uint32, uint32, uint32);
-enum { kDecalSortHook = 10, kQueuedCallArenaInitHook };
 Hook g_Hooks[] = {
     {0x101850, "405355565741544155415641574881ec98010000488b0de5626a00bb07000000", reinterpret_cast<void *>(&FaceLoadHook)},
     {0xD9030, "4883ec28488d0db5422b00ff15cff92700488d0dc8422b00ff1532f82700660f", reinterpret_cast<void *>(&LevelInitHook)},
@@ -90,11 +67,9 @@ Hook g_Hooks[] = {
     {0xCF130, "488bc4f30f11582053555657415441564881ecb80000004c8b0dea3468004c8d", reinterpret_cast<void *>(&BumpedHook)},
     {0xC30B0, "40555741574883ec204883b9f001000000418bf84c8bfa488be9747348897424", reinterpret_cast<void *>(&DisplacementHook)},
     {0xFC790, "405356415641574883ec384863f2488bd983fe3f761441b83f000000488d0d65", reinterpret_cast<void *>(&LumpHook)},
-    {0x2CC70, "48895c240848896c24104889742418574883ec2033ed8bc248396970498bd941", reinterpret_cast<void *>(&QueuedMeshLockHook), true},
     {0x1156D0, "448b41084183f8ff74178b420883f8ff740f4c8b094c3b0a750d443bc00f9cc0", reinterpret_cast<void *>(&DecalSortLess)},
-    {0x772D0, "48895c24084889742410574883ec508b842480000000418bf183c00389512083", reinterpret_cast<void *>(&QueuedCallArenaInitHook), true},
 };
-Hook &g_QueuedCallArenaInit = g_Hooks[kQueuedCallArenaInitHook];
+static_assert(ARRAYSIZE(g_Hooks) == 10);
 
 template<class T> T Load(uintptr_t address)
 {
@@ -198,8 +173,9 @@ struct ThreadState
 };
 struct State
 {
-    uintptr_t engine = 0, materialModule = 0;
+    uintptr_t engine = 0, stockModule = 0;
     IMaterialSystem *materials = nullptr;
+    materialsystem_mod::IMaterialSystemDX12Host *host = nullptr;
     IHlightNativeSink *sink = nullptr;
     std::atomic<bool> supported{false};
     bool installed = false, callbacks = false, ownsMinHook = false;
@@ -222,255 +198,11 @@ struct State
     ThreadState threading;
     std::atomic<bool> capture{false};
     std::atomic_flag buildBusy = ATOMIC_FLAG_INIT;
-    const char *builtinArenaFailure = nullptr;
-    bool builtinArenasExpanded = false, builtinArenaReported = false;
-    bool dataPoolsReported = false;
 } g;
 
 uintptr_t HookTarget(const Hook &hook)
 {
-    return (hook.material ? g.materialModule : g.engine) + hook.rva;
-}
-
-void QueueArenaWarningOnce(const char *reason)
-{
-    static std::atomic<bool> warned{false};
-    if (!warned.exchange(true, std::memory_order_relaxed))
-        Warning("ShaderAPIDX12: render-call arena enlargement: %s\n", reason);
-}
-
-bool CreateExpandedCallArena(QueuedCallArena &arena)
-{
-    void *base = VirtualAlloc(nullptr, kExpandedQueueReserve, MEM_RESERVE, PAGE_NOACCESS);
-    if (!base) return false;
-    if (VirtualAlloc(base, kQueueInitialCommit, MEM_COMMIT, PAGE_READWRITE) != base)
-    {
-        VirtualFree(base, 0, MEM_RELEASE);
-        return false;
-    }
-    const uintptr_t start = reinterpret_cast<uintptr_t>(base);
-    arena = {start, start + kQueueInitialCommit, start + kExpandedQueueReserve, start,
-        kExpandedQueueReserve, kQueueAlignment, kQueueCommitStep, kQueueInitialCommit};
-    return true;
-}
-
-bool QueuedCallArenaInitHook(QueuedCallArena *arena, uint32 capacity, uint32 commitStep, uint32 initialCommit, uint32 alignment)
-{
-    if (!g.supported.load(std::memory_order_acquire)) return reinterpret_cast<decltype(&QueuedCallArenaInitHook)>(g_QueuedCallArenaInit.original)(arena, capacity, commitStep, initialCommit, alignment);
-    using Init = bool (*)(QueuedCallArena *, uint32, uint32, uint32, uint32);
-    const Init init = reinterpret_cast<Init>(g_QueuedCallArenaInit.original);
-    const uintptr_t address = reinterpret_cast<uintptr_t>(arena);
-    const uintptr_t first = g.materialModule + kRenderDataPools;
-    if ((address == first || address == first + sizeof(*arena)) && capacity == kRenderDataRequest &&
-        commitStep == kDataCommitStep && !initialCommit && alignment == kDataAlignment)
-    {
-        if (init(arena, kExpandedDataReserve, commitStep, initialCommit, alignment))
-            return true;
-        // No initial commit: a failed reserve holds no pages to release.
-        return init(arena, capacity, commitStep, initialCommit, alignment);
-    }
-
-    if (reinterpret_cast<uintptr_t>(_ReturnAddress()) == g.materialModule + kNewContextInitReturn &&
-        capacity == kStockQueueReserve && commitStep == kQueueCommitStep &&
-        initialCommit == kQueueInitialCommit && alignment == kQueueAlignment)
-    {
-        QueuedCallArena replacement;
-        if (CreateExpandedCallArena(replacement))
-        {
-            std::memcpy(arena, &replacement, sizeof(replacement));
-            return true;
-        }
-        QueueArenaWarningOnce("new queued context could not reserve 32 MiB; using the SDK's 8 MiB");
-    }
-    return init(arena, capacity, commitStep, initialCommit, alignment);
-}
-
-const char *InspectEmptyCallArena(uintptr_t context, QueuedCallArena &arena)
-{
-    const uintptr_t address = context + kQueuedCallArena;
-    if (!Readable(context, kQueuedRenderDepth + sizeof(int)) ||
-        Load<uintptr_t>(context) != g.materialModule + kQueuedContextVtable ||
-        Load<uintptr_t>(context + 8) != g.materialModule + kQueuedContextCallQueueVtable ||
-        Load<uintptr_t>(context + 0x300) != address)
-        return "queued-context vtable or embedded call-arena link differs";
-    if (Load<uintptr_t>(context + 0x2C0) || Load<uintptr_t>(context + 0x2C8) ||
-        Load<int>(context + kQueuedRenderDepth))
-        return "a built-in queue still has pending calls or an open render scope";
-
-    // Native Init can attach a persistent queued mesh before SetMode. Only
-    // an in-progress mesh allocation, not the mesh object itself, blocks us.
-    const uintptr_t mesh = Load<uintptr_t>(context + 0x310);
-    if (mesh && (!Readable(mesh, 0x60) || Load<uintptr_t>(mesh + 0x28) != context ||
-        Load<uintptr_t>(mesh + 0x50) || Load<uintptr_t>(mesh + 0x58)))
-        return "a built-in queued mesh is busy or has an unexpected owner";
-
-    arena = Load<QueuedCallArena>(address);
-    MEMORY_BASIC_INFORMATION committed = {}, reserved = {};
-    if (!arena.base || arena.capacity != kStockQueueReserve || arena.alignment != kQueueAlignment ||
-        arena.commitStep != kQueueCommitStep || arena.initialCommit != kQueueInitialCommit ||
-        arena.reservedEnd - arena.base != kStockQueueReserve ||
-        arena.committedEnd <= arena.base || arena.committedEnd >= arena.reservedEnd)
-        return "built-in call-arena metadata differs from the pinned profile";
-    if (arena.next != arena.base)
-        return "a built-in call arena still contains allocations";
-    if (!(VirtualQuery(reinterpret_cast<void *>(arena.base), &committed, sizeof(committed)) &&
-        reinterpret_cast<uintptr_t>(committed.AllocationBase) == arena.base &&
-        reinterpret_cast<uintptr_t>(committed.BaseAddress) == arena.base &&
-        committed.State == MEM_COMMIT && committed.Protect == PAGE_READWRITE && committed.Type == MEM_PRIVATE &&
-        committed.RegionSize == arena.committedEnd - arena.base &&
-        VirtualQuery(reinterpret_cast<void *>(arena.committedEnd), &reserved, sizeof(reserved)) &&
-        reserved.AllocationBase == committed.AllocationBase && reserved.State == MEM_RESERVE &&
-        reinterpret_cast<uintptr_t>(reserved.BaseAddress) == arena.committedEnd &&
-        reserved.RegionSize == arena.reservedEnd - arena.committedEnd))
-        return "the live committed/reserved page layout differs from the arena metadata";
-    return nullptr;
-}
-
-const char *EnlargeBuiltinCallArenas()
-{
-    // Caller is the main thread, either before the first queued frame at
-    // SetMode or in the existing level-init material transaction.
-    const uintptr_t material = reinterpret_cast<uintptr_t>(g.materials);
-    if (!Readable(material, kPendingRenderJob + sizeof(uintptr_t)) ||
-        material != g.materialModule + kMaterialSystem ||
-        Load<uintptr_t>(material) != g.materialModule + kMaterialSystemVtable)
-        return "material-system singleton or vtable differs from the pinned profile";
-    if (g.materials->GetThreadMode() != MATERIAL_SINGLE_THREADED)
-        return "material system is not in single-threaded mode";
-    if (Load<uintptr_t>(material + kPendingRenderJob))
-        return "material system still holds a render job";
-    if (!EntryMatches(g.materialModule + 0xE4F5, "498dbfa0270000488bcfe88c0b0200488d051d770a00488d9fd0020000488907") ||
-        !EntryMatches(g.materialModule + 0xE5C1, "488d8fb003000066898745030000888747030000e8b60a0200488d0547760a00") ||
-        !EntryMatches(g.materialModule + 0xE5E8, "488d9f80060000488bcb4c89afb8030000e8f28a0600ba00008000c744242004"))
-        return "built-in queue constructor differs from the pinned profile";
-
-    QueuedCallArena old[ARRAYSIZE(kQueuedContexts)], replacement[ARRAYSIZE(kQueuedContexts)] = {};
-    for (size_t i = 0; i < ARRAYSIZE(kQueuedContexts); ++i)
-        if (const char *failure = InspectEmptyCallArena(material + kQueuedContexts[i], old[i]))
-            return failure;
-    for (auto &arena : replacement)
-    {
-        if (CreateExpandedCallArena(arena)) continue;
-        for (const auto &staged : replacement)
-            if (staged.base) VirtualFree(reinterpret_cast<void *>(staged.base), 0, MEM_RELEASE);
-        return "could not reserve and initially commit both replacements";
-    }
-    // No live functors or list nodes point inside the old reservations. Keep
-    // the embedded arena objects (and the SDK's pointers to them) in place.
-    for (size_t i = 0; i < ARRAYSIZE(kQueuedContexts); ++i)
-        std::memcpy(reinterpret_cast<void *>(material + kQueuedContexts[i] + kQueuedCallArena),
-            &replacement[i], sizeof(replacement[i]));
-    for (const auto &arena : old)
-        if (!VirtualFree(reinterpret_cast<void *>(arena.base), 0, MEM_RELEASE))
-            QueueArenaWarningOnce("could not release a detached 8 MiB reservation");
-    // The SDK owns the new reservations and releases them with the contexts,
-    // including after the DX12 bridge has been shut down.
-    g.builtinArenasExpanded = true;
-    return nullptr;
-}
-
-// Called before queued frames start or in the pre-draw level-init transaction.
-// An empty pool has no queued draw or render-data client pointing into it.
-const char *SizeRenderDataPools()
-{
-    const uintptr_t material = reinterpret_cast<uintptr_t>(g.materials);
-    if (material != g.materialModule + kMaterialSystem || Load<uintptr_t>(material + kPendingRenderJob) ||
-        g.materials->GetThreadMode() != MATERIAL_SINGLE_THREADED || Load<int>(g.materialModule + kRenderDataLocks))
-        return "material system not quiescent";
-    auto *pools = reinterpret_cast<QueuedCallArena *>(g.materialModule + kRenderDataPools);
-    if (pools[0].capacity == kExpandedDataReserve && pools[1].capacity == kExpandedDataReserve)
-        return nullptr;
-    for (int i = 0; i < 2; ++i)
-    {
-        const QueuedCallArena &pool = pools[i];
-        if (!pool.base || pool.next != pool.base || pool.capacity != kStockDataReserve ||
-            pool.reservedEnd - pool.base != pool.capacity || pool.alignment != kDataAlignment ||
-            pool.commitStep != kDataCommitStep || pool.initialCommit)
-            return "render-data pool not empty or layout differs";
-    }
-    void *bases[2] = {};
-    for (int i = 0; i < 2; ++i)
-    {
-        bases[i] = VirtualAlloc(nullptr, kExpandedDataReserve, MEM_RESERVE, PAGE_NOACCESS);
-        if (!bases[i])
-        {
-            if (bases[0]) VirtualFree(bases[0], 0, MEM_RELEASE);
-            return "could not reserve both frame pools";
-        }
-    }
-    for (int i = 0; i < 2; ++i)
-    {
-        const uintptr_t old = pools[i].base;
-        const uintptr_t base = reinterpret_cast<uintptr_t>(bases[i]);
-        pools[i] = {base, base, base + kExpandedDataReserve, base,
-            kExpandedDataReserve, kDataAlignment, kDataCommitStep, 0};
-        VirtualFree(reinterpret_cast<void *>(old), 0, MEM_RELEASE);
-    }
-    return nullptr;
-}
-
-uint64 QueuedAllocationSize(uintptr_t arena, uint64 bytes)
-{
-    const uint32 alignment = Load<uint32>(arena + 0x24);
-    return bytes ? (bytes + alignment - 1) & ~uint64(alignment - 1) : alignment;
-}
-
-uintptr_t QueuedCommitEnd(uintptr_t arena)
-{
-    // CommitTo rounds absolute addresses to 128-KiB steps, but VirtualAlloc
-    // reservations need only be 64-KiB aligned. The final half-step can therefore
-    // be reserved yet uncommittable; admitting it still triggers native failure.
-    const uint32 commitSize = Load<uint32>(arena + 0x28);
-    return Load<uintptr_t>(arena + 0x10) & ~uintptr_t(commitSize - 1);
-}
-
-void ReplayQueuedContext(IMatRenderContext *context)
-{
-    // Match native synchronous ReadPixels: close all producer render scopes,
-    // then wait for the previous CPU render job and select the hardware context.
-    const uintptr_t owner = reinterpret_cast<uintptr_t>(context);
-    const int renderDepth = Load<int>(owner + kQueuedRenderDepth);
-    for (int i = 0; i < renderDepth; ++i) context->EndRender();
-    const MaterialLock_t lock = g.materials->Lock();
-    // false retains context/render-data state and releases only consumed calls
-    // and geometry. Unlock restores this queue; there is no GPU wait or mode change.
-    reinterpret_cast<void (*)(void *, bool)>(g.materialModule + kNativeQueueReplay)(context, false);
-    g.materials->Unlock(lock);
-    for (int i = 0; i < renderDepth; ++i) context->BeginRender();
-}
-
-void QueuedMeshLockHook(void *mesh, int vertices, int indices, MeshDesc_t &desc)
-{
-    if (!g.supported.load(std::memory_order_acquire)) return reinterpret_cast<decltype(&QueuedMeshLockHook)>(g_Hooks[9].original)(mesh, vertices, indices, desc);
-    using Original = void (*)(void *, int, int, MeshDesc_t &);
-    auto original = reinterpret_cast<Original>(g_Hooks[9].original);
-    if (g.capture.load(std::memory_order_acquire))
-    {
-        const uintptr_t queuedMesh = reinterpret_cast<uintptr_t>(mesh);
-        const uintptr_t owner = Load<uintptr_t>(queuedMesh + 0x28);
-        const uintptr_t vertexArena = owner + 0x348, indexArena = owner + 0x378;
-        const uint64 vertexBytes = vertices > 0 ?
-            QueuedAllocationSize(vertexArena, uint64(vertices) * Load<uint16>(queuedMesh + 0x68)) : 0;
-        const uint64 indexBytes = indices > 0 && Load<int>(queuedMesh + 0x6C) != MATERIAL_POINTS ?
-            QueuedAllocationSize(indexArena, uint64(indices) * sizeof(uint16)) : 0;
-        const uintptr_t vertexEnd = QueuedCommitEnd(vertexArena);
-        const uintptr_t indexEnd = QueuedCommitEnd(indexArena);
-        const bool pressure = vertexBytes > vertexEnd - Load<uintptr_t>(vertexArena) ||
-            indexBytes > indexEnd - Load<uintptr_t>(indexArena);
-        // One queued mesh owns both arenas. A new lock is the boundary before
-        // either allocation: all earlier detached builds/draws can be consumed.
-        // Never recycle a partial mesh or hide an individually oversized request.
-        if (pressure && vertexBytes <= vertexEnd - Load<uintptr_t>(vertexArena + 0x18) &&
-            indexBytes <= indexEnd - Load<uintptr_t>(indexArena + 0x18) &&
-            !Load<uintptr_t>(queuedMesh + 0x50) && !Load<uintptr_t>(queuedMesh + 0x58) &&
-            ThreadInMainThread())
-        {
-            CMatRenderContextPtr context(g.materials);
-            if (context == reinterpret_cast<IMatRenderContext *>(owner) && context->GetCallQueue())
-                ReplayQueuedContext(context);
-        }
-    }
-    original(mesh, vertices, indices, desc);
+    return g.engine + hook.rva;
 }
 
 void Failure(const char *reason)
@@ -486,6 +218,12 @@ template<class F> bool OwnedWork(F &&work)
 bool BeginTransaction()
 {
     if (!ThreadInMainThread()) { Failure("High-resolution lightmaps: native lifecycle left the main thread"); return false; }
+    if (g.host)
+    {
+        if (!g.transactionDepth++) g.host->BeginMaterialTransaction();
+        return true;
+    }
+    if (!g.stockModule) return false;
     if (g.transactionDepth++) return true;
     const uintptr_t material = reinterpret_cast<uintptr_t>(g.materials);
     if (!Readable(material + 0x2F04, 0x16A))
@@ -515,6 +253,11 @@ bool BeginTransaction()
 void EndTransaction()
 {
     if (!g.transactionDepth || --g.transactionDepth) return;
+    if (g.host)
+    {
+        g.host->EndMaterialTransaction();
+        return;
+    }
     if (g.threading.changed)
     {
         g.materials->AllowThreading(g.threading.allowed, g.threading.service);
@@ -582,6 +325,14 @@ bool FindCallback(uintptr_t memory, int count, uintptr_t callback, int &index)
 bool RegisterCallbacks()
 {
     if (g.callbacks) return true;
+    if (g.host)
+    {
+        // Owned callbacks run in registration order after the engine has rebuilt the world.
+        g.materials->AddReleaseFunc(&ReleaseCallback);
+        g.materials->AddRestoreFunc(&RestoreCallback);
+        g.callbacks = true;
+        return true;
+    }
     const uintptr_t material = reinterpret_cast<uintptr_t>(g.materials);
     if (!Readable(material + 0x2F40, 0x34)) return false;
     int releaseIndex = -1, restoreIndex = -1;
@@ -653,6 +404,46 @@ bool PublishDomain(uintptr_t brush, bool cached)
     return true;
 }
 
+bool SnapshotStockPages(HlightNativeAtlas &atlas)
+{
+    Assert(g.stockModule && !g.host);
+    const uintptr_t lightmaps = reinterpret_cast<uintptr_t>(g.materials) + 0x3A0;
+    if (!Readable(lightmaps, 0x5C)) return false;
+    // Native binding checks material+0x3F8 (lightmaps+0x58). The handle
+    // vector retains old tail slots when a repack reduces the active pages.
+    const int count = Load<int>(lightmaps + 0x58), slots = Load<int>(lightmaps + 0x48), capacity = Load<int>(lightmaps + 0x40);
+    const uintptr_t pageInfo = Load<uintptr_t>(lightmaps + 0x30), handles = Load<uintptr_t>(lightmaps + 0x38);
+    if (count < 0 || count > 65536 || slots < count || capacity < slots || !Readable(pageInfo, size_t(count) * 8) || !Readable(handles, size_t(count) * 8)) return false;
+    atlas.pages.resize(count);
+    for (int p = 0; p < count; ++p)
+    {
+        auto &page = atlas.pages[p];
+        page.handle = Load<ShaderAPITextureHandle_t>(handles + size_t(p) * 8);
+        page.width = Load<uint16>(pageInfo + size_t(p) * 8);
+        page.height = Load<uint16>(pageInfo + size_t(p) * 8 + 2);
+        if (!page.width || !page.height || page.width > 16384 || page.height > 16384) return false;
+    }
+    return true;
+}
+
+bool SnapshotHostPages(HlightNativeAtlas &atlas)
+{
+    Assert(g.host && g.transactionDepth);
+    const auto view = g.host->BorrowLightmapAtlas();
+    if (!view.generation || view.pageCount <= 0) return false;
+    atlas.allocationGeneration = view.generation;
+    atlas.white[0] = view.white;
+    atlas.white[1] = view.whiteBumped;
+    atlas.pages.resize(view.pageCount);
+    for (int p = 0; p < view.pageCount; ++p)
+    {
+        const auto &page = view.pages[p];
+        if (page.width <= 0 || page.height <= 0 || page.width > 16384 || page.height > 16384) return false;
+        atlas.pages[p] = {page.handle, uint32(page.width), uint32(page.height)};
+    }
+    return true;
+}
+
 bool SnapshotAtlas(std::shared_ptr<HlightNativeAtlas> &out)
 {
     if (!g.domain) return false;
@@ -661,28 +452,15 @@ bool SnapshotAtlas(std::shared_ptr<HlightNativeAtlas> &out)
     const uintptr_t surfaces = Load<uintptr_t>(brush + 232), lighting = Load<uintptr_t>(brush + 240);
     const uintptr_t sort = Load<uintptr_t>(g.engine + kSortInfo);
     const int sorts = Load<int>(g.engine + kSortCount);
-    const uintptr_t lightmaps = reinterpret_cast<uintptr_t>(g.materials) + 0x3A0;
-    if (!Readable(lightmaps, 0x5C) || sorts < 0 || sorts > 65536 || !Readable(sort, size_t(sorts) * 16)) return false;
-    // Native binding checks material+0x3F8 (lightmaps+0x58). The handle
-    // vector retains old tail slots when a repack reduces the active pages.
-    const int count = Load<int>(lightmaps + 0x58), slots = Load<int>(lightmaps + 0x48), capacity = Load<int>(lightmaps + 0x40);
-    const uintptr_t pageInfo = Load<uintptr_t>(lightmaps + 0x30), handles = Load<uintptr_t>(lightmaps + 0x38);
-    if (count < 0 || count > 65536 || slots < count || capacity < slots || !Readable(pageInfo, size_t(count) * 8) || !Readable(handles, size_t(count) * 8)) return false;
     const size_t faces = g.domain->faces.size();
-    if (!Readable(surfaces, faces * 64) || !Readable(lighting, faces * 64)) return false;
+    if (sorts < 0 || sorts > 65536 || !Readable(sort, size_t(sorts) * 16) ||
+        !Readable(surfaces, faces * 64) || !Readable(lighting, faces * 64)) return false;
     auto atlas = std::make_shared<HlightNativeAtlas>();
     atlas->domain = g.domain;
+    if (!(g.host ? SnapshotHostPages(*atlas) : SnapshotStockPages(*atlas))) return false;
+    const int count = static_cast<int>(atlas->pages.size());
     if (!g.nextLayoutGeneration) return false;
     atlas->layoutGeneration = g.nextLayoutGeneration++;
-    atlas->pages.resize(count);
-    for (int p = 0; p < count; ++p)
-    {
-        auto &page = atlas->pages[p];
-        page.handle = Load<ShaderAPITextureHandle_t>(handles + size_t(p) * 8);
-        page.width = Load<uint16>(pageInfo + size_t(p) * 8);
-        page.height = Load<uint16>(pageInfo + size_t(p) * 8 + 2);
-        if (!page.width || !page.height || page.width > 16384 || page.height > 16384) return false;
-    }
     atlas->placements.resize(faces);
     for (size_t i = 0; i < faces; ++i)
     {
@@ -1158,30 +936,6 @@ void LevelInitHook()
 {
     if (!g.supported.load(std::memory_order_acquire)) return reinterpret_cast<decltype(&LevelInitHook)>(g_Hooks[1].original)();
     const bool transaction = BeginTransaction();
-    if (g.materialModule && transaction && !g.dataPoolsReported)
-    {
-        const char *failure = SizeRenderDataPools();
-        if (failure)
-            Warning("ShaderAPIDX12: frame render-data pools unchanged: %s\n", failure);
-        else
-            Msg("ShaderAPIDX12: frame render-data pools: 256 MiB x 2, committed on demand\n");
-        g.dataPoolsReported = true;
-    }
-    if (g.materialModule && !g.builtinArenaReported && ThreadInMainThread())
-    {
-        g.builtinArenaReported = true;
-        // Console logging is not yet active at the first startup SetMode.
-        // If it was not quiescent, this pre-draw transaction is our fallback.
-        const char *startupFailure = g.builtinArenaFailure;
-        if (!g.builtinArenasExpanded && transaction)
-            g.builtinArenaFailure = EnlargeBuiltinCallArenas();
-        if (g.builtinArenasExpanded)
-            Msg("ShaderAPIDX12: queued call arenas: 8 MiB -> 32 MiB (2/2); initial commit 256 KiB each\n");
-        else
-            Warning("ShaderAPIDX12: queued call arenas left at 8 MiB: %s\n", g.builtinArenaFailure);
-        if (startupFailure && transaction)
-            DevMsg("ShaderAPIDX12: startup arena enlargement deferred: %s\n", startupFailure);
-    }
     if (transaction && !g.domain && (g.pendingDomain || g.lastDomain) &&
         !OwnedWork([&] { return PublishDomain(Load<uintptr_t>(g.engine + kWorldBrush), !g.pendingDomain); }))
         Failure("High-resolution lightmaps: complete native domain publication failed");
@@ -1352,39 +1106,22 @@ bool RemoveHooks()
 
 namespace HlightEngineBridge
 {
-static bool InstallHooks(HMODULE stockMaterial)
+static bool InstallHooks()
 {
     const HMODULE engine = GetModuleHandleW(L"engine.dll");
     if (!engine || !ModuleHash(engine, "adba182f610ae3ccac3e42430e23c3eefc3f5f3b6b36d1b7b09225ec6016c5a6"))
     { V_strncpy(g.compatibility, "High-resolution lightmaps: unsupported engine build", sizeof(g.compatibility)); return false; }
     g.engine = reinterpret_cast<uintptr_t>(engine);
     for (const auto &hook : g_Hooks)
-        if (!hook.material && !EntryMatches(HookTarget(hook), hook.bytes))
+        if (!EntryMatches(HookTarget(hook), hook.bytes))
         { V_strncpy(g.compatibility, "High-resolution lightmaps: native entry signature differs from the supported profile", sizeof(g.compatibility)); return false; }
 
-    // The launcher supplies the selected material DLL's actual SDK image, including through the stage-0 shim.
-    // Engine hooks do not depend on the availability of the stock-only queue changes.
-    if (stockMaterial && stockMaterial == GetModuleHandleW(L"materialsystem.dll") &&
-        ModuleHash(stockMaterial, "dd8059fa55f22e8088a6b9ec33adc7425ea857f916b3264b8055159a4bc8d4f2"))
-    {
-        g.materialModule = reinterpret_cast<uintptr_t>(stockMaterial);
-        const bool canHookQueue =
-            EntryMatches(HookTarget(g_Hooks[9]), g_Hooks[9].bytes) &&
-            EntryMatches(HookTarget(g_QueuedCallArenaInit), g_QueuedCallArenaInit.bytes) &&
-            EntryMatches(g.materialModule + kNativeQueueReplay,
-                "405356415641574883ec38488b0586fe0c004c8db17803000033db48897c2468") &&
-            EntryMatches(g.materialModule + 0xE076, "ba00008000c74424200400000041b90000040041b800000100488bcbe8399206");
-        if (!canHookQueue)
-            g.materialModule = 0;
-    }
     const MH_STATUS init = MH_Initialize();
     if (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED)
     { V_strncpy(g.compatibility, "High-resolution lightmaps: entry-hook initialization failed", sizeof(g.compatibility)); return false; }
     g.ownsMinHook = init == MH_OK;
     for (auto &hook : g_Hooks)
     {
-        if (hook.material && !g.materialModule)
-            continue;
         const MH_STATUS status = MH_CreateHook(reinterpret_cast<void *>(HookTarget(hook)), hook.detour, &hook.original);
         if (status != MH_OK)
         {
@@ -1403,20 +1140,30 @@ static bool InstallHooks(HMODULE stockMaterial)
 }
 extern "C" __declspec(dllexport) bool HlightBridge_EarlyInstall_002(HMODULE stockMaterial)
 {
-    g.installed = InstallHooks(stockMaterial);
+    g.installed = InstallHooks();
+    if (g.installed && stockMaterial && stockMaterial == GetModuleHandleW(L"materialsystem.dll") &&
+        ModuleHash(stockMaterial, "dd8059fa55f22e8088a6b9ec33adc7425ea857f916b3264b8055159a4bc8d4f2"))
+        g.stockModule = reinterpret_cast<uintptr_t>(stockMaterial);
     return g.installed;
 }
 // LauncherMain can fail or return before a renderer is activated.
 extern "C" __declspec(dllexport) bool HlightBridge_RetirePreload()
 {
     if (g.supported.load()) return false;
-    return !g.ownsMinHook || RemoveHooks();
+    if (!g.installed && !g.ownsMinHook &&
+        std::none_of(std::begin(g_Hooks), std::end(g_Hooks), [](const Hook &hook) { return hook.created; }))
+        return true;
+    if (!RemoveHooks()) return false;
+    g.installed = false;
+    g.stockModule = 0;
+    return true;
 }
-bool Initialize(IMaterialSystem *materials, IHlightNativeSink *sink)
+bool Initialize(IMaterialSystem *pMaterials, materialsystem_mod::IMaterialSystemDX12Host *host, IHlightNativeSink *sink)
 {
-    if (g.supported) return materials == g.materials && sink == g.sink;
-    if (!materials || !sink || !ThreadInMainThread())
+    if (g.supported) return pMaterials == g.materials && host == g.host && sink == g.sink;
+    if (!pMaterials || !sink || !ThreadInMainThread())
     { V_strncpy(g.compatibility, "High-resolution lightmaps: bridge requires main-thread material-system initialization", sizeof(g.compatibility)); return false; }
+    g.host = host;
     if (!g.installed)
     {
         char loadError[160] = {};
@@ -1424,22 +1171,32 @@ bool Initialize(IMaterialSystem *materials, IHlightNativeSink *sink)
             V_snprintf(g.compatibility, sizeof(g.compatibility), "High-resolution lightmaps: %s", loadError);
         return false;
     }
-    g.materials = materials; g.sink = sink;
+    if (!host)
+    {
+        const uintptr_t material = reinterpret_cast<uintptr_t>(pMaterials);
+        if (!g.stockModule || material != g.stockModule + kMaterialSystem ||
+            !Readable(material, sizeof(uintptr_t)) || Load<uintptr_t>(material) != g.stockModule + kMaterialSystemVtable)
+        {
+            V_strncpy(g.compatibility, "High-resolution lightmaps: unsupported stock material system profile",
+                sizeof(g.compatibility));
+            return false;
+        }
+    }
+    g.materials = pMaterials;
+    g.sink = sink;
     const uintptr_t currentBrush = Load<uintptr_t>(g.engine + kWorldBrush);
     const bool lateAttach = Readable(currentBrush, 256) && Load<int>(currentBrush + 216) != 0;
-    if (g.materialModule)
-    {
-        g.builtinArenaFailure = lateAttach ? "world already loaded during device initialization" : EnlargeBuiltinCallArenas();
-        if (!lateAttach)
-            SizeRenderDataPools();
-    }
     g.supported = true; g.compatibility[0] = 0;
     if (lateAttach) V_strncpy(g.compatibility, "High-resolution lightmaps: existing world was not observed; clean map reload required", sizeof(g.compatibility));
     return true;
 }
 void Shutdown()
 {
-    if (!g.supported) return;
+    if (!g.supported)
+    {
+        g.host = nullptr;
+        return;
+    }
     const bool transaction = BeginTransaction();
     if (!transaction) Error("High-resolution lightmaps: cannot shut down native hooks without quiescing material jobs\n");
     Retire();
@@ -1453,7 +1210,7 @@ void Shutdown()
     if (!RemoveHooks()) Error("High-resolution lightmaps: cannot retire native entry hooks\n");
     g.installed = false;
     EndTransaction();
-    g.sink = nullptr; g.materials = nullptr;
+    g.sink = nullptr; g.materials = nullptr; g.host = nullptr; g.stockModule = 0;
     g.lastDomain.reset(); g.identityPresent = {}; g.observedMap[0] = 0;
     g.beforeRGB.clear(); g.finalRGB.clear(); g.scratchLuxels = 0;
     V_strncpy(g.compatibility, "High-resolution lightmaps: native bridge is shut down", sizeof(g.compatibility));
@@ -1478,26 +1235,11 @@ void EndClientResourceReadmission()
 }
 bool BeginMaterialTransaction()
 {
-    return g.supported && BeginTransaction();
+    return (g.host || g.supported) && BeginTransaction();
 }
 void EndMaterialTransaction()
 {
     EndTransaction();
-}
-void DrainShadowQueueIfNeeded(IMatRenderContext *context)
-{
-    if (!g.supported || !ThreadInMainThread() || !context->GetCallQueue()) return;
-
-    // Functors and their list nodes share the render-call arena. Leave half
-    // free for the next complete caster submission and the commands needed
-    // to suspend and reopen the producer render scope.
-    // This is independent of high-resolution lightmap capture.
-    const uintptr_t arena = reinterpret_cast<uintptr_t>(context) + kQueuedCallArena;
-    const uintptr_t first = Load<uintptr_t>(arena + 0x18);
-    const uintptr_t next = Load<uintptr_t>(arena);
-    const uintptr_t end = QueuedCommitEnd(arena);
-    if (first && first < end && next > first && next - first >= (end - first) / 2)
-        ReplayQueuedContext(context);
 }
 }
 }

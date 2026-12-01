@@ -5,7 +5,7 @@ namespace shaderapidx12
 {
 void BeginRenderAllocFrame();
 void FinishRenderAllocFrame();
-void CancelRenderAllocFrame();
+void SetRenderAllocOwner( bool active );
 void PrintRenderAllocStats( unsigned nFrames );
 void ShutdownRenderAllocStats();
 }

@@ -7,6 +7,7 @@
 #include "resources_dx12.h"
 #include "shaderdevice_dx12.h"
 #include "shaderapi_dx12.h"
+#include "materialsystem/mod_impl/mod_dx12_host.h"
 #include "tier1/convar.h"
 #include "shaderapi/ishaderutil.h"
 #include "tier0/dbg.h"
@@ -19,6 +20,59 @@
 namespace shaderapidx12
 {
 static std::atomic<uint64_t> s_NextGeometryIdentity{ 1 };
+
+void CGeometryTransactionDX12::Begin()
+{
+	Assert( !m_Host );
+	if ( auto *host = g_pShaderDeviceMgrDX12 ? g_pShaderDeviceMgrDX12->OwnedMaterialHost() : nullptr )
+	{
+		if ( !g_pShaderDeviceMgrDX12->HostShaderUtil()->IsRenderThreadSafe() )
+		{
+			host->BeginMaterialTransaction();
+			m_Host = host;
+		}
+	}
+}
+
+void CGeometryTransactionDX12::End()
+{
+	if ( auto *host = m_Host )
+	{
+		m_Host = nullptr;
+		host->EndMaterialTransaction();
+	}
+}
+
+void CVertexBufferDX12::SetBorrowed( VertexFormat_t format, const void *data, int count )
+{
+	Assert( m_bDynamic && !m_Bytes.Base() );
+	if ( data == m_Borrowed && format == m_Format && count == m_nWritten )
+		return;
+	if ( format != m_Format )
+	{
+		m_Format = format;
+		m_Layout = ComputeVertexLayoutDX12( format );
+		m_nStride = m_Layout.stride;
+		m_nSwapLayoutStride = 0;
+	}
+	m_Borrowed = static_cast<const unsigned char *>( data );
+	m_nVertexCount = m_nWritten = count;
+	m_nByteSize = static_cast<size_t>( count ) * m_nStride;
+	MarkModified();
+}
+
+void CIndexBufferDX12::SetBorrowed( MaterialIndexFormat_t format, const void *data, int count )
+{
+	Assert( m_bDynamic && !m_Bytes.Base() );
+	if ( data == m_Borrowed && format == m_Format && count == m_nWritten )
+		return;
+	m_Format = format;
+	m_nIndexSize = format == MATERIAL_INDEX_FORMAT_32BIT ? 4u : 2u;
+	m_Borrowed = static_cast<const unsigned char *>( data );
+	m_nIndexCount = m_nWritten = count;
+	m_nByteSize = static_cast<size_t>( count ) * m_nIndexSize;
+	MarkModified();
+}
 
 namespace
 {
@@ -566,10 +620,15 @@ bool CVertexBufferDX12::Lock( int nVertexCount, bool bAppend, VertexDesc_t &desc
 {
 	if ( nVertexCount < 0 || nVertexCount > ( bAppend ? GetRoomRemaining() : m_nVertexCount ) )
 		return false;
+	if ( !m_bDynamic )
+		m_Transaction.Begin();
 	const int nFirst = bAppend ? m_nWritten : 0;
 	if ( !bAppend )
 		m_nWritten = 0;
-	return LockRange( nFirst, nVertexCount, desc );
+	const bool locked = LockRange( nFirst, nVertexCount, desc );
+	if ( !locked )
+		m_Transaction.End();
+	return locked;
 }
 
 //-----------------------------------------------------------------------------
@@ -616,6 +675,7 @@ void CVertexBufferDX12::Unlock( int nVertexCount, VertexDesc_t &desc )
 		m_nWritten = MIN( m_nVertexCount, MAX( m_nWritten, static_cast<int>( desc.m_nFirstVertex ) ) + nVertexCount );
 		MarkModified();
 	}
+	m_Transaction.End();
 }
 
 //-----------------------------------------------------------------------------
@@ -714,8 +774,6 @@ bool CIndexBufferDX12::Lock( int nMaxIndexCount, bool bAppend, IndexDesc_t &desc
 	if ( nMaxIndexCount < 0 || nMaxIndexCount > ( bAppend ? GetRoomRemaining() : m_nIndexCount ) )
 		return false;
 	const int nFirst = bAppend ? m_nWritten : 0;
-	if ( !bAppend )
-		m_nWritten = 0;
 	const size_t nFirstSize = static_cast<size_t>( nFirst );
 	const size_t nCountSize = static_cast<size_t>( nMaxIndexCount );
 	if ( nFirstSize > static_cast<size_t>( -1 ) / m_nIndexSize || nCountSize > static_cast<size_t>( -1 ) / m_nIndexSize - nFirstSize )
@@ -724,6 +782,10 @@ bool CIndexBufferDX12::Lock( int nMaxIndexCount, bool bAppend, IndexDesc_t &desc
 	if ( ( m_bDynamic && m_nByteSize < nRequired && !ResizeBytes( m_Bytes, m_nByteSize, nRequired ) ) ||
 	    ( !m_bDynamic && m_nByteSize < nRequired ) )
 		return false;
+	if ( !m_bDynamic )
+		m_Transaction.Begin();
+	if ( !bAppend )
+		m_nWritten = 0;
 	desc.m_pIndices = m_nByteSize ? reinterpret_cast<unsigned short *>( m_Bytes.Base() + nFirstSize * m_nIndexSize ) : nullptr;
 	desc.m_nOffset = static_cast<unsigned int>( nFirstSize * m_nIndexSize );
 	desc.m_nFirstIndex = static_cast<unsigned int>( nFirst );
@@ -741,6 +803,7 @@ void CIndexBufferDX12::Unlock( int nWrittenIndexCount, IndexDesc_t &desc )
 		m_nWritten = MIN( m_nIndexCount, MAX( m_nWritten, static_cast<int>( desc.m_nFirstIndex ) ) + nWrittenIndexCount );
 		MarkModified();
 	}
+	m_Transaction.End();
 }
 
 //-----------------------------------------------------------------------------
@@ -770,6 +833,8 @@ void CIndexBufferDX12::ModifyBegin( bool bReadOnly, int nFirstIndex, int nIndexC
 			return;
 		}
 	}
+	if ( !m_bDynamic )
+		m_Transaction.Begin();
 	desc.m_pIndices = m_nByteSize ? reinterpret_cast<unsigned short *>( m_Bytes.Base() + nFirstSize * m_nIndexSize ) : nullptr;
 	desc.m_nOffset = static_cast<unsigned int>( nFirstSize * m_nIndexSize );
 	desc.m_nFirstIndex = static_cast<unsigned int>( nFirstIndex );
@@ -786,6 +851,7 @@ void CIndexBufferDX12::ModifyEnd( IndexDesc_t & )
 	if ( m_bModifyingWritable )
 		MarkModified();
 	m_bModifyingWritable = false;
+	m_Transaction.End();
 }
 
 //-----------------------------------------------------------------------------
@@ -875,15 +941,13 @@ void CMeshDX12::SetFlexMesh( IMesh *pMesh, int nOffset )
 void CMeshDX12::Draw( int nFirstIndex, int nIndexCount )
 {
 	if ( g_pShaderDeviceMgrDX12 && g_pShaderDeviceMgrDX12->HostShaderUtil() && !g_pShaderDeviceMgrDX12->HostShaderUtil()->OnDrawMesh( this, nFirstIndex, nIndexCount ) )
-	{
-		m_bDrawn = true;
 		return;
-	}
 	if ( nFirstIndex < 0 )
 		nFirstIndex = 0;
+	const int written = m_Primitive == MATERIAL_POINTS ? DrawVertices().WrittenCount() : DrawIndices().WrittenCount();
 	if ( nIndexCount <= 0 )
-		nIndexCount = DrawIndices().WrittenCount();
-	if ( nFirstIndex > DrawIndices().WrittenCount() || nIndexCount > DrawIndices().WrittenCount() - nFirstIndex )
+		nIndexCount = written - nFirstIndex;
+	if ( nFirstIndex >= written || nIndexCount > written - nFirstIndex )
 		return;
 	if ( m_pfnDraw )
 		m_pfnDraw( m_pDrawContext, this, nFirstIndex, nIndexCount, nullptr, 0 );
@@ -903,44 +967,49 @@ static ConVar r_dx12_merge_prim_lists( "r_dx12_merge_prim_lists", "1", FCVAR_NON
 void CMeshDX12::Draw( CPrimList *pLists, int nLists )
 {
 	if ( g_pShaderDeviceMgrDX12 && g_pShaderDeviceMgrDX12->HostShaderUtil() && !g_pShaderDeviceMgrDX12->HostShaderUtil()->OnDrawMesh( this, pLists, nLists ) )
-	{
-		m_bDrawn = true;
 		return;
-	}
 	if ( !pLists || nLists <= 0 || !m_pfnDraw )
 		return;
 	static thread_local std::vector<CPrimList> ranges;
-	ranges.clear();
+	ranges.assign( pLists, pLists + nLists );
+	DrawPreparedRanges( ranges.data(), nLists );
+}
+
+void CMeshDX12::DrawPreparedRanges( CPrimList *ranges, int nLists )
+{
+	const int written = DrawIndices().WrittenCount();
+	int count = 0;
 	for ( int i = 0; i < nLists; ++i )
 	{
-		const int nFirst = pLists[i].m_FirstIndex, nCount = pLists[i].m_NumIndices;
-		if ( nFirst >= 0 && nCount > 0 && nFirst <= DrawIndices().WrittenCount() && nCount <= DrawIndices().WrittenCount() - nFirst )
-			ranges.push_back( pLists[i] );
+		const int first = ranges[i].m_FirstIndex, length = ranges[i].m_NumIndices;
+		if ( first >= 0 && length > 0 && first <= written && length <= written - first )
+			ranges[count++] = ranges[i];
 	}
 	m_bDrawn = true;
-	if ( ranges.empty() )
+	if ( !count || !m_pfnDraw )
 		return;
 	if ( !r_dx12_merge_prim_lists.GetBool() )
 	{
-		for ( const CPrimList &range : ranges )
-			m_pfnDraw( m_pDrawContext, this, range.m_FirstIndex, range.m_NumIndices, nullptr, 0 );
+		for ( int i = 0; i < count; ++i )
+			m_pfnDraw( m_pDrawContext, this, ranges[i].m_FirstIndex, ranges[i].m_NumIndices, nullptr, 0 );
 		return;
 	}
 	if ( m_Primitive == MATERIAL_TRIANGLES )
 	{
 		if ( !( g_pShaderAPIDX12 && g_pShaderAPIDX12->DrawOrderMatters() ) )
-			std::sort( ranges.begin(), ranges.end(), []( const CPrimList &a, const CPrimList &b ) { return a.m_FirstIndex < b.m_FirstIndex; } );
-		size_t merged = 0;
-		for ( size_t i = 1; i < ranges.size(); ++i )
+			std::sort( ranges, ranges + count, []( const CPrimList &a, const CPrimList &b )
+			    { return a.m_FirstIndex < b.m_FirstIndex; } );
+		int merged = 0;
+		for ( int i = 1; i < count; ++i )
 		{
 			if ( ranges[i].m_FirstIndex == ranges[merged].m_FirstIndex + ranges[merged].m_NumIndices )
 				ranges[merged].m_NumIndices += ranges[i].m_NumIndices;
 			else
 				ranges[++merged] = ranges[i];
 		}
-		ranges.resize( merged + 1 );
+		count = merged + 1;
 	}
-	m_pfnDraw( m_pDrawContext, this, ranges[0].m_FirstIndex, ranges[0].m_NumIndices, ranges.data() + 1, int( ranges.size() ) - 1 );
+	m_pfnDraw( m_pDrawContext, this, ranges[0].m_FirstIndex, ranges[0].m_NumIndices, ranges + 1, count - 1 );
 }
 
 //-----------------------------------------------------------------------------
@@ -1021,17 +1090,23 @@ void CMeshDX12::LockMesh( int nVertexCount, int nIndexCount, MeshDesc_t &desc )
 		memset( &desc, 0, sizeof( desc ) );
 		return;
 	}
+	if ( !IsDynamic() )
+		m_Transaction.Begin();
 	const int nWritableVertices = m_pVertexOverride ? 0 : nVertexCount;
 	const int nWritableIndices = m_pIndexOverride && nIndexCount >= 0 ? 0 : nIndexCount;
 	if ( !m_Vertices.EnsureCapacity( nWritableVertices ) || ( nWritableIndices >= 0 && !m_Indices.EnsureCapacity( nWritableIndices ) ) )
 	{
 		memset( &desc, 0, sizeof( desc ) );
+		m_Transaction.End();
 		return;
 	}
 	const bool bVertices = m_Vertices.IsDynamic() ? m_Vertices.Lock( nWritableVertices, false, desc ) : m_Vertices.LockStatic( nWritableVertices, desc );
 	const bool bIndices = nWritableIndices < 0 || m_Indices.Lock( nWritableIndices, false, desc );
 	if ( !bVertices || !bIndices )
+	{
 		memset( &desc, 0, sizeof( desc ) );
+		m_Transaction.End();
+	}
 }
 
 //-----------------------------------------------------------------------------
@@ -1045,6 +1120,8 @@ void CMeshDX12::ModifyBegin( int nFirstVertex, int nVertexCount, int nFirstIndex
 		memset( &desc, 0, sizeof( desc ) );
 		return;
 	}
+	if ( !IsDynamic() )
+		m_Transaction.Begin();
 	if ( nVertexCount > 0 )
 		m_Vertices.MarkModified();
 	VertexLayoutDX12 layout = ComputeVertexLayoutDX12( m_Vertices.GetVertexFormat(),
@@ -1059,6 +1136,7 @@ void CMeshDX12::ModifyBegin( int nFirstVertex, int nVertexCount, int nFirstIndex
 void CMeshDX12::ModifyEnd( MeshDesc_t &desc )
 {
 	m_Indices.ModifyEnd( desc );
+	m_Transaction.End();
 }
 
 //-----------------------------------------------------------------------------
@@ -1072,6 +1150,7 @@ void CMeshDX12::UnlockMesh( int nVertexCount, int nIndexCount, MeshDesc_t &desc 
 		m_Vertices.UnlockStatic();
 	if ( nIndexCount >= 0 )
 		m_Indices.Unlock( m_pIndexOverride ? 0 : nIndexCount, desc );
+	m_Transaction.End();
 }
 
 //-----------------------------------------------------------------------------
@@ -1086,6 +1165,8 @@ void CMeshDX12::ModifyBeginEx( bool bReadOnly, int nFirstVertex, int nVertexCoun
 			memset( &desc, 0, sizeof( desc ) );
 			return;
 		}
+		if ( !IsDynamic() )
+			m_Transaction.Begin();
 		ComputeVertexLayoutDX12( m_Vertices.GetVertexFormat(), m_Vertices.Data().empty() ? nullptr : const_cast<unsigned char *>( m_Vertices.Data().data() ) + static_cast<size_t>( nFirstVertex ) * m_Vertices.Stride(), &desc );
 		desc.m_nFirstVertex = nFirstVertex;
 		desc.VertexDesc_t::m_nOffset = static_cast<unsigned int>( static_cast<size_t>( nFirstVertex ) * m_Vertices.Stride() );

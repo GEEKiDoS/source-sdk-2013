@@ -980,3 +980,54 @@ No matching loaded implementation was available in the scanned images; these are
 - **IShader:** `0 GetName`, `1 GetFallbackShader`, `2 GetNumParams`, `3 InitShaderParams`, `4 InitShaderInstance`, `5 DrawElements`, `6 GetParamName`, `7 GetParamHelp`, `8 GetParamType`, `9 GetParamDefault`, `10 ComputeModulationFlags`, `11 NeedsPowerOfTwoFrameBufferTexture`, `12 NeedsFullFrameBufferTexture`, `13 IsTranslucent`, `14 GetParamFlags`, `15 GetFlags`.
 
 The `GetShaders` and `ShaderDLL004::GetShader` handoff slots registered zero calls in this matrix.
+
+## Stage 4 ownership
+
+Ranges are inclusive and use the stage-0 MSVC slot numbers, including the secondary `IIndexBuffer`
+vptr. The first non-dash scenario above is each measured slot's first gate. The last column identifies
+additional exercises for SDK inlines, linked L4D2 source callers, and direct backend calls.
+
+| Surface and slots | Package/provider | Additional exercise or contract |
+|---|---|---|
+| `IMaterialSystem` 0–49, 55–58, 63–64 | 1 System | Both `Init` paths, config/resize, frame boundary and recovery. |
+| `IMaterialSystem` 97–99, 102–109, 111, 117–120, 124, 132 | 1 System | TLS selection, nested Lock, sv_pure. |
+| `IMaterialSystem` 59, 61–62, 65–67, 69–77, 110, 121 | 2 Materials | Client proxies and material reload. |
+| `IMaterialSystem` 50–54 | 3 Shaders | Shader enumeration and fallback. |
+| `IMaterialSystem` 60, 68, 78–87, 112–113, 115–116 | 4 Textures | Mode-dependent RT sizes, aliases, exclusion. |
+| `IMaterialSystem` 122–123, 125–131, 133–134 | 4 Textures | RT overrides, raw upload, streaming and async. |
+| `IMaterialSystem` 88–96, 100–101, 114 | 5 Lightmaps | c1m1 map load, changelevel, page order and style updates. |
+| `IMaterialSystemHardwareConfig` 0–73 | 1 forwards device object | Calls go to the backend; no local cap table. |
+| `IShaderUtil` 0–35 | 1 Shader util | 4/5/6 supply immediate state; 7 intercepts producer static mesh calls. |
+| `IShaderSystem` 0–6; `IShaderInit` 0–2 | 3 Shaders | Shaderlib texture/frame binding and opaque passes. |
+| `IShaderDLLInternal` 0–3; `IShader` 0–15 | 3 consumes DLLs | Startup DLL discovery, fallback, warmup and draw. |
+| `IMaterial` 0–56; `IMaterialVar` 0–30 | 2 Materials | Add-on VMT/subrect, server refs, shaderlib fast field access. |
+| `IMaterialProxy` 0–4 | 2 consumes game proxies | Factory-owned proxies run on the producer, before bind. |
+| `ITexture` 0–32; `IVTFTexture` 0–55 | 4 Textures | Menu/video regenerators, `BDownload`, new VTF formats. |
+| `IColorCorrectionSystem` 0–28 | 4 Color correction | c1m1 post; LUT load, weight and restore. |
+| `IMatRenderContext` 0–53, 66–142, 148–165, 167–184 | 6 Context | Immediate state; includes 4's LUTs and 5's pages. |
+| `IMatRenderContext` 54–65, 143–146, 166 | 6 Geometry | `CMeshBuilder`, studio streams/overrides, displacement batches. |
+| `IMatRenderContext` 190–198 | 6 Context | Includes radial fog; 4 supplies texture for async readback. |
+| `IMesh` 0–26; `IVertexBuffer` 0–10; `IIndexBuffer` 0–12 | 6 Geometry, 7 Queue | Real device meshes on immediate. |
+| `IMatRenderContext` 147, 185–189; `ICallQueue` 0 | 7 Queue | Inline functors and `CMatRenderData`; prefix drain and pinning. |
+| All stateful context commands | 7 Queue, over 6 | Producer mirror updates before append; ordered replay. |
+| `IMorph` 0–2; `ITextureCompositor` 0–7 | 6 and 4 respectively | Optional; no measured L4D2 use. |
+| `IMaterialSystemStub` 0–135, `VMaterialSystem080` | SDK only | Compatibility interface not exposed by owned 082. |
+| `IShaderDLLInternal` 4–5 | SDK only | SDK material factory tail; not used for shader DLL discovery. |
+| `ICvar` 0–34 | 1 forwards vstdlib | Shared app-system singleton, not reimplemented. |
+| `IStudioRender` 0–47 | Stage 3 | All studio slots out of stage 4; public material calls in this table. |
+
+Additional joins not represented as owned vtable slots:
+
+- **1:** `VMaterialSystemConfig002` is the definitive config data, not an interface object. The launcher keeps
+  dedicated servers and DX9 stock. Other backend versions, e.g. the dynamic API, resolve through the device factory.
+- **2:** `replace_proxy_IMaterialProxy003` is consumed from the game when available. SDK material-var inline reads
+  bypass vtables; cache data and bank selection must agree. No direct `IMaterialVar::Create` or `Destroy` source caller.
+- **3:** `MaterialSystemDX12Host001::DrawMaterial` replaces the backend's private material slot 71 only on the
+  owned path. Native shader stages and shader-side fog combos stay in the backend API.
+- **5:** The same host interface lends ordered pages and the two white handles inside a material transaction;
+  engine bridge publishes the final face-to-page generation, not the allocation call alone.
+- **6/7:** Shader API layout and `VertexFormatSize` are backend-owned; replay never reconstructs a queue mesh from
+  a private stock pointer. `GetFogRadial` is a real state query even without a counted caller.
+- No user of the optional morph/compositor interfaces was recorded. Source calls in other game targets do not
+  require the owned L4D2 host to provide those features. Draw quads, pixel reads, separate dynamic buffers, and
+  the queued inlines still need usable implementations when reached by L4D2.
