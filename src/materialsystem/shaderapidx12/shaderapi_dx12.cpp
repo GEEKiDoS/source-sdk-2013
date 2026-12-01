@@ -65,7 +65,7 @@ void CShaderAPIDX12::FlushOpaqueRange( bool dispatch )
 		return;
 	auto &commands = *m_pDevice->CommandList();
 	commands.m_FlushModelDraws = nullptr;
-	if ( auto *job = dispatch && range.count >= 8 ? BeginPreparedModelRange( 0 ) : nullptr )
+	if ( auto *job = dispatch && range.count >= 24 ? BeginPreparedModelRange( 0 ) : nullptr )
 	{
 		job->view = range.view;
 		job->pass = range.pass;
