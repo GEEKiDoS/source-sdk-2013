@@ -10,14 +10,17 @@
 #endif
 
 class Vector;
+class IMaterialSystem;
 class IMaterialSystemHardwareConfig;
 class IMatRenderContext;
+class IMatRenderContextDX12;
 class IShaderAPIDX12ScreenSpace;
 class CViewSetup;
 struct DX12VolumetricSettings;
 
-void ScreenSpaceDX12_Init( IMaterialSystemHardwareConfig *pHardwareConfig );
+void ScreenSpaceDX12_Init( IMaterialSystem *pMaterialSystem, IMaterialSystemHardwareConfig *pHardwareConfig );
 void ScreenSpaceDX12_Shutdown();
+IMatRenderContextDX12 *ScreenSpaceDX12_NativeContext( IMatRenderContext *pRenderContext );
 bool ScreenSpaceDX12_Available();
 IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_GetAPI();
 IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_DepthPrepass();

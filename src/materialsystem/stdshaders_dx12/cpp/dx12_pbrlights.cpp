@@ -1,9 +1,7 @@
 //========= Copyright Valve Corporation, All rights reserved. ============//
 //
-// Purpose: DX12_PBRLights hands the cookie and shadow-depth textures of the view's projected lights (flashlight,
-//          env_projectedtexture) to the backend; the packet carrying their matrices follows through
-//          IShaderAPIDX12Lighting::BeginProjectedLights. DX12_PBRGBufferDebug is the compute pass that renders the PBR
-//          G-buffer (normals / F0 / roughness) into $output.
+// Purpose: Temporary -legacydx12compute comparison shaders for old projected-light staging and G-buffer debug.
+//          The native path publishes projected inputs and dispatches debug through the ordered material context.
 //
 //===========================================================================//
 #include "BaseVSShaderDX12.h"

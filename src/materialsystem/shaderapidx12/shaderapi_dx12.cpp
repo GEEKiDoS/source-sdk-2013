@@ -6349,6 +6349,13 @@ void CShaderAPIDX12::EndFrame()
 					static_cast<unsigned long long>( m_NativeEffectDispatches[0] ),
 					static_cast<unsigned long long>( m_NativeEffectDispatches[1] ),
 					static_cast<unsigned long long>( m_NativeEffectDispatches[2] ) );
+				Msg( "ShaderAPIDX12 scene effects: native contacts=%llu bounce=%llu; legacy contacts=%llu bounce=%llu\n",
+				    static_cast<unsigned long long>( m_NativeEffectDispatches[3] ),
+				    static_cast<unsigned long long>( m_NativeEffectDispatches[4] ),
+				    static_cast<unsigned long long>( m_LegacySceneEffectDispatches[0] ),
+				    static_cast<unsigned long long>( m_LegacySceneEffectDispatches[1] ) );
+				for ( auto &count : m_LegacySceneEffectDispatches )
+					count = 0;
 				for ( auto &count : m_NativeEffectDispatches )
 					count = 0;
 				m_nNativeComputeDispatches = m_nNativeComputeGrowth = m_nLegacyEffectDispatches = 0;

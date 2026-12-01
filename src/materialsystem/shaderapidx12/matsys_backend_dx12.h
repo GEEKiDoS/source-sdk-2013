@@ -5,7 +5,12 @@
 #include "shaderapi/ishaderapi.h"
 #include <d3d12.h>
 
-#define MATSYS_BACKEND_DX12_INTERFACE_VERSION "MatSysBackendDX12_002"
+struct BounceViewDX12;
+struct ContactMasksDX12;
+struct ContactViewDX12;
+struct DX12ProjectedLightDesc;
+
+#define MATSYS_BACKEND_DX12_INTERFACE_VERSION "MatSysBackendDX12_003"
 
 namespace shaderapidx12
 {
@@ -71,5 +76,14 @@ public:
 	virtual void SetAmbientOcclusionTerm( ShaderAPITextureHandle_t term, int width, int height,
 		bool packed, bool viewModel ) = 0;
 	virtual void SetPostSceneOutput( ShaderAPITextureHandle_t output ) = 0;
+	virtual void SetSceneProjectedLights( const DX12ProjectedLightDesc *lights, const ShaderAPITextureHandle_t *cookies,
+	    const ShaderAPITextureHandle_t *depths, uint32 count ) = 0;
+	virtual void PrepareSceneContactDepth() = 0;
+	virtual void BeginSceneContacts( bool viewModel, bool reuseDepth ) = 0;
+	virtual bool FinishSceneContactDepth( ContactViewDX12 &view ) = 0;
+	virtual void PublishSceneContacts( const ContactMasksDX12 &masks ) = 0;
+	virtual void EndSceneViewModelContacts() = 0;
+	virtual bool BeginSceneBounce( BounceViewDX12 &view ) = 0;
+	virtual void ApplySceneBounce( bool viewModel, const ShaderAPITextureHandle_t *histories, uint32 count ) = 0;
 };
 } // namespace shaderapidx12

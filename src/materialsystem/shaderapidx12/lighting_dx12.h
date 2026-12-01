@@ -92,6 +92,10 @@ public:
 	void EndMaterialTransaction() override;
 	void SetProjectedLightTextures( const ShaderAPITextureHandle_t *cookies, const ShaderAPITextureHandle_t *depths, int count ) override;
 	void BeginProjectedLights( const DX12ProjectedLightPacket &packet ) override;
+	void ApplyProjectedLights( const DX12ProjectedLightDesc *lights, uint32 count,
+	    const ShaderAPITextureHandle_t *cookies = nullptr, const ShaderAPITextureHandle_t *depths = nullptr );
+	void ApplyProjectedTextures( const ShaderAPITextureHandle_t *cookies, const ShaderAPITextureHandle_t *depths,
+	    int count );
 	bool GetSunContactDirection( float out[4] );
 	// Up to `limit` realtime-shadowed local lights of the current view for Bend contact masks, nearest relative to their
 	// radius first: world origin (w 1) and lightId. Returns the count.

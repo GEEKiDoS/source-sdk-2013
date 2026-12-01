@@ -79,7 +79,7 @@ public:
 		GTAODX12_CreateRenderTargets( pMaterialSystem, pHardwareConfig );
 		PBRDebugDX12_Init( pHardwareConfig );
 		PBRDebugDX12_CreateRenderTargets( pMaterialSystem, pHardwareConfig );
-		ScreenSpaceDX12_Init( pHardwareConfig );
+		ScreenSpaceDX12_Init( pMaterialSystem, pHardwareConfig );
 		PostProcessDX12_Init( pHardwareConfig );
 		PostProcessDX12_CreateRenderTargets( pMaterialSystem, pHardwareConfig );
 		TerrorGlow_CreateRenderTargets( pMaterialSystem, pHardwareConfig );

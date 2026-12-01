@@ -1,6 +1,7 @@
 // Record and replay the ordered material queue across the frame boundary.
 #include "context_internal.h"
 #include "frame_pool.h"
+#include "scene_effects.h"
 #include "materialsystem/shaderapidx12/queue_geometry_dx12.h"
 #include "materialsystem/deformations.h"
 #include "materialsystem/imorph.h"
@@ -16,6 +17,11 @@ namespace materialsystem_mod
 namespace
 {
 using Tag = PacketTag;
+
+struct alignas( ProjectedLightDX12 ) ProjectedLightsHeader
+{
+	uint32 count;
+};
 
 template <typename T>
 const T &Read( const PacketHeader &header )
@@ -172,6 +178,19 @@ public:
 		Queue( Tag::PostSceneOutput, texture );
 	}
 
+	void SetProjectedLights( const ProjectedLightDX12 *lights, uint32 count ) override;
+
+	void BeginSceneContacts( bool viewModel, bool reuseDepth ) override
+	{
+		Queue( Tag::BeginSceneContacts, packet::SceneContacts{ viewModel, reuseDepth } );
+	}
+
+	void EndSceneContacts() override { Queue( Tag::EndSceneContacts ); }
+
+	void EndSceneViewModelContacts() override { Queue( Tag::EndSceneViewModelContacts ); }
+
+	void DrawSceneBounce( bool viewModel ) override { Queue( Tag::DrawSceneBounce, viewModel ); }
+
 	void BeginRender() override;
 	void EndRender() override;
 	void Flush( bool hardware ) override { Queue( Tag::Flush, hardware ); }
@@ -303,6 +322,22 @@ private:
 	int m_Deformations = 0;
 	bool m_ComputingTone = false;
 };
+
+void CQueuedContext::SetProjectedLights( const ProjectedLightDX12 *lights, uint32 count )
+{
+	Assert( count <= DX12_PBR_MAX_PROJECTED_LIGHTS );
+	auto &slot = Frame();
+	for ( uint32 i = 0; i < count; ++i )
+	{
+		RetainPacketTexture( slot, lights[i].cookie );
+		RetainPacketTexture( slot, lights[i].depth );
+	}
+	const size_t bytes = count * sizeof( *lights );
+	auto *packet = new ( AppendPacket( slot, Tag::ProjectedLights, sizeof( ProjectedLightsHeader ) + bytes ) )
+	    ProjectedLightsHeader{ count };
+	if ( count )
+		memcpy( packet + 1, lights, bytes );
+}
 
 void CQueuedContext::Dispatch( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants,
 	GroupCount groups )

@@ -375,6 +375,11 @@ void CMaterialSystem::EndRenderTargetAllocation()
 	MaterialTransaction transaction;
 	if ( g_pShaderAPI )
 		g_pShaderAPI->FlushBufferedPrimitives();
+	if ( s_Allocating && NativeComputeEnabled() )
+	{
+		InitContactTargets();
+		InitBounceTargets();
+	}
 	s_Allocating = false;
 	if ( g_pShaderAPI )
 		CacheStandardRenderTargets();

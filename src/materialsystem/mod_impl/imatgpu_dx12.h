@@ -4,7 +4,9 @@
 #include "materialsystem/imaterialsystem.h"
 
 #define MATERIALSYSTEM_DX12_INTERFACE_VERSION "MaterialSystemDX12_001"
-#define MATRENDERCONTEXT_DX12_INTERFACE_VERSION "MatRenderContextDX12_002"
+#define MATRENDERCONTEXT_DX12_INTERFACE_VERSION "MatRenderContextDX12_003"
+
+struct ProjectedLightDX12;
 
 class IComputeShader : public IRefCounted
 {
@@ -20,6 +22,7 @@ struct ComputeTextureView
 	uint32 firstMip;
 	uint32 mipCount; // SRV: zero means all remaining mips. UAV: exactly one.
 	bool srgb;
+	int frame;
 };
 
 struct ComputeBufferView
@@ -101,6 +104,11 @@ public:
 	virtual void EndSceneView() = 0;
 	virtual void SetForwardInputs( const ForwardInputsDX12 &inputs ) = 0;
 	virtual void SetPostSceneOutput( ITexture *texture ) = 0;
+	virtual void SetProjectedLights( const ProjectedLightDX12 *lights, uint32 count ) = 0;
+	virtual void BeginSceneContacts( bool viewModel, bool reuseDepth ) = 0;
+	virtual void EndSceneContacts() = 0;
+	virtual void EndSceneViewModelContacts() = 0;
+	virtual void DrawSceneBounce( bool viewModel ) = 0;
 };
 
 class IMaterialSystemDX12

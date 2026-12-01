@@ -22,7 +22,7 @@
 #include "tier0/dbg.h"
 #include <atomic>
 #include <cstring>
-#include "../stdshaders_dx12/native_src/bend_sss_cpu.h"
+#include "materialsystem/mod_impl/scene_contact_dispatch.h"
 
 namespace shaderapidx12
 {
@@ -53,16 +53,6 @@ bool ContactDepthProjection( const VMatrix &projection, float range, float minim
 	out[3] = maximum;
 	return true;
 }
-struct alignas( 16 ) BendShadowConstantsDX12
-{
-	float lightCoordinate[4];
-	int waveOffset[2];
-	int viewportOrigin[2];
-	float visual[4];
-	float depth[4];
-	int dimensions[4];
-};
-static_assert( sizeof( BendShadowConstantsDX12 ) == 80, "Bend screen-shadow constants layout" );
 } // namespace
 
 //-----------------------------------------------------------------------------
@@ -159,14 +149,15 @@ void CShaderAPIDX12::ExecuteScreenSpacePacket( ScreenSpacePacketDX12 *pPacket )
 	case ScreenSpaceEndContactDepth: ReplayEndContactDepth(); break;
 	case ScreenSpaceDispatchSSR: ReplayDispatchSSR(); break;
 	case ScreenSpaceBounce:
-		if ( m_ScreenSpace.active && m_flBounceScale > 0.f && m_nBounceFrame != m_nFrameCounter )
+	{
+		BounceViewDX12 view;
+		if ( BeginSceneBounce( view ) )
 		{
-			FlushBufferedPrimitives();
-			m_nBounceFrame = m_nFrameCounter;
-			MeasureBounce();
+			MeasureBounce( view );
 			ApplyBounce( false );
 		}
 		break;
+	}
 	case ScreenSpaceViewModelBounce: ApplyBounce( true ); break;
 	case ScreenSpaceEndView: ReplayScreenSpaceEndView(); break;
 	case ScreenSpaceBeginVolumetrics: ReplayBeginVolumetrics( pPacket->settings ); break;
@@ -482,121 +473,67 @@ bool CShaderAPIDX12::EnsureContactTexture( ShaderAPITextureHandle_t &handle, int
 	return record && DiscardResizeComputeTarget( *record, nWidth, nHeight );
 }
 
-// One Bend wavefront pass into `target` toward lightPosition, homogeneous world space: w 0 the direction toward a
-// directional light, w 1 a local light's position.
-bool CShaderAPIDX12::DispatchContactShadow( ShaderAPITextureHandle_t target, const VMatrix &worldToClip, const float lightPosition[4], int width, int height )
+bool CShaderAPIDX12::DispatchContactShadow( ShaderAPITextureHandle_t target, const ContactViewDX12 &view,
+    const float light[4] )
 {
-	Vector4D lightProjection;
-	Vector4DMultiply( worldToClip, Vector4D( lightPosition[0], lightPosition[1], lightPosition[2], lightPosition[3] ), lightProjection );
-	// Use the same limiting homogeneous coordinate for XY and Z at the horizon (or a light in the camera plane).
-	const float minimumW = 0.000002f * 64.f;
-	if ( fabsf( lightProjection.w ) < minimumW )
-		lightProjection.w = lightProjection.w < 0.f ? -minimumW : minimumW;
-	const int viewport[2] = { width, height };
-	const int minBounds[2] = { 0, 0 };
-	const int maxBounds[2] = { width, height };
-	const Bend::DispatchList list = Bend::BuildDispatchList( lightProjection.Base(), viewport, minBounds, maxBounds, false, 64 );
-	if ( list.DispatchCount <= 0 )
-		return false;
-	BendShadowConstantsDX12 constants{};
-	memcpy( constants.lightCoordinate, list.LightCoordinate_Shader, sizeof( constants.lightCoordinate ) );
-	constants.viewportOrigin[0] = static_cast<int>( m_ScreenSpace.constants.viewport[0] );
-	constants.viewportOrigin[1] = static_cast<int>( m_ScreenSpace.constants.viewport[1] );
-	memcpy( constants.visual, m_ScreenSpace.constants.contactParams, 3 * sizeof( float ) );
-	constants.visual[3] = static_cast<float>( m_ScreenSpace.constants.contactControl[2] );
-	const float *depth = m_ScreenSpace.viewModelContacts ? m_ScreenSpace.viewModelContactDepth : m_ScreenSpace.constants.contactDepth;
-	constants.depth[0] = depth[2];
-	constants.depth[1] = depth[3];
-	constants.depth[2] = 1.0f;
-	constants.depth[3] = 0.0f;
-	constants.dimensions[0] = width;
-	constants.dimensions[1] = height;
-	constants.dimensions[2] = static_cast<int>( m_ContactDepth.samples );
-
 	ShaderAPIDX12ComputeDispatch_t dispatch{};
 	dispatch.m_pShaderName = "bend_screen_space_shadow_cs51";
-	dispatch.m_nDynamicIndex = m_ContactDepth.samples > 1 ? 1 : 0;
-	dispatch.m_pConstants = &constants;
-	dispatch.m_nConstantBytes = sizeof( constants );
+	dispatch.m_nDynamicIndex = view.samples > 1;
 	dispatch.m_Srv[0].m_nKind = SHADERAPIDX12_COMPUTE_RESOURCE_SCREEN_CONTACT_DEPTH;
-	dispatch.m_Uav[0].m_nKind = SHADERAPIDX12_COMPUTE_RESOURCE_TEXTURE;
-	dispatch.m_Uav[0].m_hTexture = target;
+	dispatch.m_Uav[0] = { SHADERAPIDX12_COMPUTE_RESOURCE_TEXTURE, target };
 	dispatch.m_Uav[0].m_nMipCount = 1;
-	for ( int i = 0; i < list.DispatchCount; ++i )
-	{
-		memcpy( constants.waveOffset, list.Dispatch[i].WaveOffset_Shader, sizeof( constants.waveOffset ) );
-		dispatch.m_nGroupsX = list.Dispatch[i].WaveCount[0];
-		dispatch.m_nGroupsY = list.Dispatch[i].WaveCount[1];
-		dispatch.m_nGroupsZ = list.Dispatch[i].WaveCount[2];
-		if ( !Dispatch( dispatch ) )
-			return false;
-	}
-	return true;
-}
-
-// The current receiver scope's masks: the sun's when it is shadowmapped, then up to the bracket's contactLocalMax
-// realtime-shadowed local lights (CLightingDX12::GetContactLights). Each is independent: a light that fails keeps no mask.
-bool CShaderAPIDX12::RunContactShadowPasses()
-{
-	ContactShadowsDX12 &masks = m_Contacts;
-	masks.sunReady = false;
-	memset( masks.contactLights, 0, sizeof( masks.contactLights ) );
-	if ( !m_pDevice || !m_pDevice->CommandList() || !m_ContactDepth.resource ||
-		!( m_ScreenSpace.active || m_ScreenSpace.viewModelContacts ) )
-		return false;
-	const int width = static_cast<int>( m_ScreenSpace.constants.viewport[2] );
-	const int height = static_cast<int>( m_ScreenSpace.constants.viewport[3] );
-	if ( width <= 0 || height <= 0 )
-		return false;
-	VMatrix worldToClip;
-	MatrixMultiply( m_Matrices[MATERIAL_PROJECTION], m_Matrices[MATERIAL_VIEW], worldToClip );
-	const bool jitter = UpscalerJitterActive( false );
-	const float jitterX = ( 1.f + 2.f * ( jitter ? m_UpscalerJitter[0] : 0.f ) ) / width;
-	const float jitterY = ( 1.f + 2.f * ( jitter ? m_UpscalerJitter[1] : 0.f ) ) / height;
-	for ( int column = 0; column < 4; ++column )
-	{
-		worldToClip[0][column] += jitterX * worldToClip[3][column];
-		worldToClip[1][column] -= jitterY * worldToClip[3][column];
-	}
-	bool any = false;
-	float sunTravel[4];
-	if ( m_pDevice->Lighting().GetSunContactDirection( sunTravel ) && EnsureContactTexture( masks.sun, width, height, "DX12_SunContactShadow" ) )
-	{
-		// cSunTravel points from the sun; Bend marches toward the light.
-		const float towardSun[4] = { -sunTravel[0], -sunTravel[1], -sunTravel[2], 0.f };
-		any = masks.sunReady = DispatchContactShadow( masks.sun, worldToClip, towardSun, width, height );
-	}
-	float origins[DX12_SCREENSPACE_LOCAL_CONTACTS][4];
-	uint32 lightIds[DX12_SCREENSPACE_LOCAL_CONTACTS];
-	const int count = m_pDevice->Lighting().GetContactLights( m_ScreenSpace.constants.eyeLength,
-		MIN( static_cast<int>( m_ScreenSpace.contactLocalMax ), static_cast<int>( DX12_SCREENSPACE_LOCAL_CONTACTS ) ), origins, lightIds );
-	static const char *const kNames[DX12_SCREENSPACE_LOCAL_CONTACTS] = { "DX12_LocalContactShadow0", "DX12_LocalContactShadow1", "DX12_LocalContactShadow2", "DX12_LocalContactShadow3" };
-	for ( int k = 0; k < count; ++k )
-	{
-		if ( EnsureContactTexture( masks.local[k], width, height, kNames[k] ) && DispatchContactShadow( masks.local[k], worldToClip, origins[k], width, height ) )
-		{
-			masks.contactLights[k] = lightIds[k] + 1u;
-			any = true;
-		}
-	}
-	return any;
+	return DispatchContactWaves( view, light, [&]( ConstantBytes cb, GroupCount groups )
+	    {
+		    dispatch.m_pConstants = cb.data;
+		    dispatch.m_nConstantBytes = cb.size;
+		    dispatch.m_nGroupsX = groups.x;
+		    dispatch.m_nGroupsY = groups.y;
+		    dispatch.m_nGroupsZ = groups.z;
+		    return Dispatch( dispatch );
+	    } );
 }
 
 // Which masks a receiver scope's constants may read: the sun's (contactParams.w) and the local slots' light ids.
 void CShaderAPIDX12::PublishContactMasks( DX12ScreenSpaceViewConstants &constants ) const
 {
-	constants.contactParams[3] = m_Contacts.sunReady ? 1.f : 0.f;
-	memcpy( constants.contactLights, m_Contacts.contactLights, sizeof( constants.contactLights ) );
+	constants.contactParams[3] = m_ContactSun ? 1.f : 0.f;
+	memcpy( constants.contactLights, m_ContactLightIds, sizeof( constants.contactLights ) );
 }
 
 void CShaderAPIDX12::ReleaseContactShadowResources()
 {
-	if ( m_Contacts.sun )
-		DeleteTexture( m_Contacts.sun );
-	for ( ShaderAPITextureHandle_t handle : m_Contacts.local )
+	m_ContactSun = 0;
+	for ( auto &handle : m_LegacyContactMasks )
+	{
 		if ( handle )
 			DeleteTexture( handle );
-	m_Contacts = {};
+		handle = 0;
+	}
+	memset( m_ContactLocal, 0, sizeof( m_ContactLocal ) );
+	memset( m_ContactLightIds, 0, sizeof( m_ContactLightIds ) );
+}
+
+void CShaderAPIDX12::PrepareSceneContactDepth()
+{
+	const auto &contact = m_ContactDepth;
+	if ( !contact.resource || contact.width != static_cast<UINT>( m_pDevice->SceneWidth() ) ||
+	    contact.height != static_cast<UINT>( m_pDevice->SceneHeight() ) ||
+	    contact.samples != static_cast<UINT>( m_pDevice->SceneSampleCount() ) ||
+	    contact.quality != static_cast<UINT>( m_pDevice->SceneSampleQuality() ) )
+		EnsureContactDepthResources();
+}
+
+void CShaderAPIDX12::BeginSceneContacts( bool viewModel, bool reuseDepth )
+{
+	if ( viewModel )
+		ReplayBeginViewModelContacts( reuseDepth, true );
+	else
+		ReplayBeginContactDepth( reuseDepth, true );
+}
+
+void CShaderAPIDX12::EndSceneViewModelContacts()
+{
+	ReplayEndViewModelContacts();
 }
 
 //-----------------------------------------------------------------------------
@@ -604,7 +541,7 @@ void CShaderAPIDX12::ReleaseContactShadowResources()
 //			dropped rather than duplicated into the scene. Eligible: the current scene depth/stencil (earlier water
 //			subviews included) is copied into the private target, which then receives the replayed geometry.
 //-----------------------------------------------------------------------------
-void CShaderAPIDX12::ReplayBeginContactDepth( bool hasViewModelDepth )
+void CShaderAPIDX12::ReplayBeginContactDepth( bool hasViewModelDepth, bool native )
 {
 	// Buffered draws belong to the pass before the marker.
 	FlushBufferedPrimitives();
@@ -622,7 +559,7 @@ void CShaderAPIDX12::ReplayBeginContactDepth( bool hasViewModelDepth )
 		return;
 	m_pDevice->BeginGpuPIXEvent( "Contact depth" );
 	contact.eventOpen = true;
-	if ( !EnsureContactDepthResources() )
+	if ( native ? !contact.resource : !EnsureContactDepthResources() )
 		return;
 	CCommandRecorderDX12 *pList = m_pDevice->CommandList();
 	const D3D12_RESOURCE_STATES sceneDepthState = m_pDevice->SceneDepthState();
@@ -637,7 +574,7 @@ void CShaderAPIDX12::ReplayBeginContactDepth( bool hasViewModelDepth )
 		TransitionContactDepth( D3D12_RESOURCE_STATE_DEPTH_WRITE );
 }
 
-void CShaderAPIDX12::ReplayBeginViewModelContacts( bool reuseMainDepth )
+void CShaderAPIDX12::ReplayBeginViewModelContacts( bool reuseMainDepth, bool native )
 {
 	FlushBufferedPrimitives();
 	ScreenSpaceViewStateDX12 &state = m_ScreenSpace;
@@ -660,7 +597,7 @@ void CShaderAPIDX12::ReplayBeginViewModelContacts( bool reuseMainDepth )
 	}
 	else
 	{
-		if ( !EnsureContactDepthResources() )
+		if ( native ? !contact.resource : !EnsureContactDepthResources() )
 			return;
 		m_pDevice->BeginGpuPIXEvent( "Viewmodel contact depth" );
 		contact.eventOpen = true;
@@ -684,6 +621,32 @@ void CShaderAPIDX12::ReplayEndViewModelContacts()
 //-----------------------------------------------------------------------------
 void CShaderAPIDX12::ReplayEndContactDepth()
 {
+	ContactViewDX12 view;
+	if ( !FinishSceneContactDepth( view ) )
+		return;
+
+	TransitionContactDepth( D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE );
+	static const char *const names[] = { "DX12_SunContactShadow", "DX12_LocalContactShadow0", "DX12_LocalContactShadow1",
+	    "DX12_LocalContactShadow2", "DX12_LocalContactShadow3" };
+	const auto dispatchMask = [&]( int i, const float light[4] ) -> ShaderAPITextureHandle_t
+	{
+		auto &mask = m_LegacyContactMasks[i];
+		return EnsureContactTexture( mask, view.width, view.height, names[i] ) && DispatchContactShadow( mask, view, light ) ? mask : 0;
+	};
+	ContactMasksDX12 masks{};
+	if ( view.sun )
+		masks.sun = dispatchMask( 0, view.towardSun );
+	for ( int i = 0; i < view.count; ++i )
+	{
+		masks.local[i] = dispatchMask( i + 1, view.origins[i] );
+		if ( masks.local[i] )
+			masks.lightIds[i] = view.lightIds[i] + 1;
+	}
+	PublishSceneContacts( masks );
+}
+
+bool CShaderAPIDX12::FinishSceneContactDepth( ContactViewDX12 &view )
+{
 	// Still inside the replay: buffered replay draws must reach the private depth.
 	FlushBufferedPrimitives();
 	ScreenSpaceViewStateDX12 &state = m_ScreenSpace;
@@ -696,10 +659,54 @@ void CShaderAPIDX12::ReplayEndContactDepth()
 		m_pDevice->EndGpuPIXEvent();
 		contact.eventOpen = false;
 	}
-	if ( !bPrepared )
-		return;
-	TransitionContactDepth( D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE );
-	const bool ready = RunContactShadowPasses();
+	if ( !bPrepared || !( state.active || state.viewModelContacts ) )
+		return false;
+	view.x = static_cast<int>( state.constants.viewport[0] );
+	view.y = static_cast<int>( state.constants.viewport[1] );
+	view.width = static_cast<int>( state.constants.viewport[2] );
+	view.height = static_cast<int>( state.constants.viewport[3] );
+	if ( view.width <= 0 || view.height <= 0 )
+		return false;
+	MatrixMultiply( m_Matrices[MATERIAL_PROJECTION], m_Matrices[MATERIAL_VIEW], view.worldToClip );
+	const bool jitter = UpscalerJitterActive( false );
+	const float jitterX = ( 1.f + 2.f * ( jitter ? m_UpscalerJitter[0] : 0.f ) ) / view.width;
+	const float jitterY = ( 1.f + 2.f * ( jitter ? m_UpscalerJitter[1] : 0.f ) ) / view.height;
+	for ( int column = 0; column < 4; ++column )
+	{
+		view.worldToClip[0][column] += jitterX * view.worldToClip[3][column];
+		view.worldToClip[1][column] -= jitterY * view.worldToClip[3][column];
+	}
+	memcpy( view.visual, state.constants.contactParams, 3 * sizeof( float ) );
+	view.visual[3] = static_cast<float>( state.constants.contactControl[2] );
+	const float *depth = state.viewModelContacts ? state.viewModelContactDepth : state.constants.contactDepth;
+	view.depthRange[0] = depth[2];
+	view.depthRange[1] = depth[3];
+	view.samples = static_cast<int>( contact.samples );
+	auto &lighting = m_pDevice->Lighting();
+	view.sun = lighting.GetSunContactDirection( view.towardSun );
+	if ( view.sun )
+	{
+		// Lighting returns the direction the sun travels; Bend marches toward the light.
+		for ( int i = 0; i < 3; ++i )
+			view.towardSun[i] = -view.towardSun[i];
+		view.towardSun[3] = 0.f;
+	}
+	static_assert( kSceneLocalContacts == DX12_SCREENSPACE_LOCAL_CONTACTS );
+	view.count = lighting.GetContactLights( state.constants.eyeLength,
+	    MIN( static_cast<int>( state.contactLocalMax ), kSceneLocalContacts ), view.origins, view.lightIds );
+	return true;
+}
+
+void CShaderAPIDX12::PublishSceneContacts( const ContactMasksDX12 &masks )
+{
+	m_ContactSun = masks.sun;
+	memcpy( m_ContactLocal, masks.local, sizeof( m_ContactLocal ) );
+	memcpy( m_ContactLightIds, masks.lightIds, sizeof( m_ContactLightIds ) );
+	bool ready = masks.sun != 0;
+	for ( auto mask : masks.local )
+		ready |= mask != 0;
+	auto &state = m_ScreenSpace;
+	auto &contact = m_ContactDepth;
 	contact.tableFence = 0;
 	state.forwardTableFence = 0;
 	state.contactsEnabled = ready;
@@ -720,9 +727,9 @@ bool CShaderAPIDX12::PrepareContactMaskSrv( UINT slot, ID3D12Resource *&pResourc
 {
 	ShaderAPITextureHandle_t handle = 0;
 	if ( slot == 0 )
-		handle = m_Contacts.sun;
+		handle = m_ContactSun;
 	else if ( slot >= DX12_SCREENSPACE_T_LOCAL_CONTACT && slot < DX12_SCREENSPACE_T_LOCAL_CONTACT + DX12_SCREENSPACE_LOCAL_CONTACTS )
-		handle = m_Contacts.local[slot - DX12_SCREENSPACE_T_LOCAL_CONTACT];
+		handle = m_ContactLocal[slot - DX12_SCREENSPACE_T_LOCAL_CONTACT];
 	D3D12_SAMPLER_DESC unusedSampler{};
 	return !handle || PrepareSampledTexture( handle, false, &pResource, srv, unusedSampler, nullptr, false, 0, 1 );
 }

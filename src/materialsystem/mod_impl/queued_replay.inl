@@ -25,6 +25,27 @@ void ReplayPacket( const PacketHeader &header, void *immediate )
 	case Tag::EndSceneView: context.EndSceneView(); break;
 	case Tag::ForwardInputs: context.SetForwardInputs( Read<ForwardInputsDX12>( header ) ); break;
 	case Tag::PostSceneOutput: context.SetPostSceneOutput( Read<ITexture *>( header ) ); break;
+	case Tag::ProjectedLights:
+	{
+		const auto &packet = Read<ProjectedLightsHeader>( header );
+		context.SetProjectedLights( reinterpret_cast<const ProjectedLightDX12 *>( &packet + 1 ), packet.count );
+		break;
+	}
+	case Tag::BeginSceneContacts:
+	{
+		const auto &contacts = Read<packet::SceneContacts>( header );
+		context.BeginSceneContacts( contacts.viewModel, contacts.reuseDepth );
+		break;
+	}
+	case Tag::EndSceneContacts:
+		context.EndSceneContacts();
+		break;
+	case Tag::EndSceneViewModelContacts:
+		context.EndSceneViewModelContacts();
+		break;
+	case Tag::DrawSceneBounce:
+		context.DrawSceneBounce( Read<bool>( header ) );
+		break;
 	case Tag::DispatchCompute:
 	{
 		const auto &packet = Read<packet::DispatchCompute>( header );
