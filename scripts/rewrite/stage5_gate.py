@@ -19,7 +19,7 @@ EFFECTS = {
 	'mat_postfx_lensflare': 0.04, 'mat_postfx_awb': 0, 'mat_postfx_bodycam': 0,
 	'r_motionvectors': 1, 'mat_motion_blur_quality': 2, 'mat_motion_blur_shutter_time': 0.016667,
 }
-SCRIPT_CVARS = {'mat_dof_enabled': 1, 'mat_dof_override': 1, 'mat_motion_blur_enabled': 1}
+DOF_CVARS = {'mat_dof_enabled': 1, 'mat_dof_override': 1}
 COUNTERS = re.compile(r'ShaderAPIDX12 compute: (\d+) native dispatches, (\d+) arena growths, (\d+) legacy effect dispatches')
 NATIVE_EFFECTS = re.compile(r'ShaderAPIDX12 native effects: GTAO=(\d+) PostFX=(\d+) motion tiles=(\d+)')
 
@@ -55,6 +55,8 @@ def check_dispatches(text, arm):
 
 
 def moving_capture(game):
+	controls = dict(EFFECTS, mat_motion_blur_enabled=1)
+
 	def playback(command):
 		# The pinned demo moves the camera on both sides of the end marker, unlike injected listen-server input.
 		data = profile_demo.DEMO_PATH.read_bytes()
@@ -67,16 +69,19 @@ def moving_capture(game):
 		ask(game, 'playdemo rewrite_motion', 'DX12 level loading finished:', 60)
 		ask(game, 'demo_gototick 14980', rf'\b{profile_demo.MARKERS[0]}\b', 60)
 		game.send('sv_cheats 1')
-		set_cvars(game, EFFECTS)
-		check_cvars(game, EFFECTS)
+		set_cvars(game, controls)
+		check_cvars(game, controls)
 		# Leaving the listen server restores its VScript DOF override. The replay isolates motion blur.
 		ask(game, 'mat_postfx_report_grade', r'(?m)^PostFX grade:[^\r\n]+ dof 0 transition ')
-		text = ask(game, 'demo_resume', rf'\b{profile_demo.MARKERS[1]}\b')
-		if not re.search(r'GPU event Motion blur tile reduce: [\d.]+ ms/frame \([0-9.]+/frame\)', text):
-			raise RuntimeError('missing motion tile GPU events in the moving replay')
+		ask(game, 'demo_resume', rf'\b{profile_demo.MARKERS[1]}\b')
 
+	mark = game.r.mark('game')
 	snap(game, 'moving', submit=playback)
-	return dict(demo_sha256=profile_demo.DEMO, tick=profile_demo.TICKS[1], cvars=EFFECTS, dof=0)
+	text = game.text()[mark:].split(profile_demo.MARKERS[0], 1)[1]
+	tile_counts = re.findall(r'GPU event Motion blur tile reduce: [\d.]+ ms/frame \(([\d.]+)/frame\)', text)
+	if not any(float(count) > 0 for count in tile_counts):
+		raise RuntimeError('missing motion tile GPU events in the moving replay')
+	return dict(demo_sha256=profile_demo.DEMO, tick=profile_demo.TICKS[1], cvars=controls, dof=0)
 
 
 def capture(label, arm, mode, debug):
@@ -86,6 +91,7 @@ def capture(label, arm, mode, debug):
 	if mode == 0:
 		# Static poses match Stage 2's motion setting. The moving replay enables velocity tiles separately.
 		controls['mat_motion_blur_quality'] = VISUAL['mat_motion_blur_quality']
+	script_cvars = dict(DOF_CVARS, mat_motion_blur_enabled=int(mode != 0))
 	extra = ['-random_invariant', '-dx12stats', '-dx12statsframes', '30', '+mat_queue_mode', str(mode),
 		'+sv_lan', '1', *switches(arm), *(['-dx12debug'] if debug else [])]
 	game = prepare(label)
@@ -107,7 +113,7 @@ def capture(label, arm, mode, debug):
 		ask(game, 'noclip', r'(?i)noclip\s+ON')
 		flashlight_off(game)
 		check_cvars(game, controls)
-		for name, value in SCRIPT_CVARS.items():
+		for name, value in script_cvars.items():
 			# These dev-only cvars are writable through the listen server's shared registry.
 			game.send(f'script Convars.SetValue("{name}", {value})')
 			ask(game, f'script printl("BIND_CVAR {name} " + Convars.GetStr("{name}"))',
@@ -132,7 +138,7 @@ def capture(label, arm, mode, debug):
 		text = game.text()[mark:]
 		counts = check_dispatches(text, arm)
 		save(game.out / 'stage5.json', dict(arm=arm, mode=mode, debug=debug, poses=poses,
-			cvars={**controls, **SCRIPT_CVARS}, binaries=binaries, dispatches=counts))
+			cvars={**controls, **script_cvars}, binaries=binaries, dispatches=counts))
 	finally:
 		try:
 			if (process := game.r.procs.get('game')) and process.poll() is None:
