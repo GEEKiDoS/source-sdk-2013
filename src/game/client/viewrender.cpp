@@ -103,6 +103,18 @@
 #endif // L4D2
 #include "tier0/memdbgon.h"
 
+static bool LegacySceneContactsAndBounce()
+{
+	static const bool enabled = CommandLine()->CheckParm( "-legacydx12compute" ) &&
+	    !CommandLine()->CheckParm( "-stockmaterialsystem" );
+	return enabled;
+}
+
+static IMatRenderContextDX12 *SceneContactsAndBounceContext( IMatRenderContext *context )
+{
+	auto *system = static_cast<IMaterialSystemDX12 *>( materials->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) );
+	return system ? system->QueryRenderContext( context, MATRENDERCONTEXT_DX12_INTERFACE_VERSION ) : nullptr;
+}
 
 static void testfreezeframe_f( void )
 {
@@ -1727,19 +1739,23 @@ void CViewRender::DrawViewModels( const CViewSetup &viewRender, bool drawViewmod
 
 			// Contacts need the viewmodel projection and compressed depth, not the world bracket's depth.
 			// Refraction captures the scene first; the optional replay uses the exact colour-pass list.
-			IShaderAPIDX12ScreenSpace *pViewModelContacts = nullptr;
-			IShaderAPIDX12ScreenSpace *pViewModelBounce = nullptr;
+			IMatRenderContextDX12 *pNativeScene = nullptr;
+			IShaderAPIDX12ScreenSpace *pViewModelContacts = nullptr, *pViewModelBounce = nullptr;
 			if ( bShouldDrawPlayerViewModel && hasOpaqueReceiver && bUseDepthHack && !bShouldDrawToolViewModels &&
 				CurrentViewID() == VIEW_MAIN && viewRender.m_eStereoEye == STEREO_EYE_MONO && !viewRender.m_bOrtho &&
 				!building_cubemaps.GetBool() && !g_pIntroData && pRenderContext->GetRenderTarget() == nullptr )
 			{
+				pNativeScene = SceneContactsAndBounceContext( pRenderContext );
 				pViewModelContacts = ScreenSpaceDX12_ViewModelContacts();
 				pViewModelBounce = ScreenSpaceDX12_ViewModelBounce();
-				if ( pViewModelContacts )
+				if ( pViewModelContacts && ( pNativeScene || LegacySceneContactsAndBounce() ) )
 				{
 					PIXEVENT( pRenderContext, "Viewmodel contact depth" );
 					const bool reuseMainDepth = m_bViewModelDepthInScene;
-					pViewModelContacts->BeginViewModelContacts( reuseMainDepth );
+					if ( pNativeScene )
+						pNativeScene->BeginSceneContacts( true, reuseMainDepth );
+					else
+						pViewModelContacts->BeginViewModelContacts( reuseMainDepth );
 					if ( !reuseMainDepth )
 					{
 						DrawRenderablesInList( opaqueViewModelList );
@@ -1747,8 +1763,15 @@ void CViewRender::DrawViewModels( const CViewSetup &viewRender, bool drawViewmod
 						render->SetColorModulation( one );
 						render->SetBlend( 1.0f );
 					}
-					pViewModelContacts->EndContactDepth();
+					if ( pNativeScene )
+						pNativeScene->EndSceneContacts();
+					else
+						pViewModelContacts->EndContactDepth();
 				}
+				else
+					pViewModelContacts = nullptr;
+				if ( !pNativeScene && !LegacySceneContactsAndBounce() )
+					pViewModelBounce = nullptr;
 			}
 
 			const bool captureViewModel = pViewModelBounce || UpscalerDX12_RayReconstructionView();
@@ -1762,7 +1785,13 @@ void CViewRender::DrawViewModels( const CViewSetup &viewRender, bool drawViewmod
 			{
 				PIXEVENT( pRenderContext, "Viewmodel material guides" );
 				pRenderContext->SetIntRenderingParameter( INT_RENDERPARM_DX12_PBR_GBUFFER_PASS, DX12_GBUFFER_PASS_END );
-				if ( pViewModelBounce ) pViewModelBounce->DrawViewModelBounce();
+				if ( pViewModelBounce )
+				{
+					if ( pNativeScene )
+						pNativeScene->DrawSceneBounce( true );
+					else
+						pViewModelBounce->DrawViewModelBounce();
+				}
 			}
 			if ( MotionVectorsDX12_Enabled() && viewRender.m_eStereoEye == STEREO_EYE_MONO && !building_cubemaps.GetBool() )
 			{
@@ -1774,7 +1803,12 @@ void CViewRender::DrawViewModels( const CViewSetup &viewRender, bool drawViewmod
 				DrawRenderablesInList( translucentViewModelList, STUDIO_TRANSPARENCY );
 			}
 			if ( pViewModelContacts )
-				pViewModelContacts->EndViewModelContacts();
+			{
+				if ( pNativeScene )
+					pNativeScene->EndSceneViewModelContacts();
+				else
+					pViewModelContacts->EndViewModelContacts();
+			}
 		}
 	}
 
@@ -7461,35 +7495,48 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 	}
 
 	IShaderAPIDX12ScreenSpace *pScreenSpace = nullptr;
+	CMatRenderContextPtr pEffectContext;
+	IMatRenderContextDX12 *pNativeScene = nullptr;
 	bool bContacts = false, bSSR = false;
 	if ( bDrawEntities && bMainSceneView )
 	{
-		CMatRenderContextPtr pEffectContext( materials );
+		pEffectContext.GetFrom( materials );
 		// Native color is represented by NULL; BeginView replay verifies the actual scene color/depth pair.
 		if ( pEffectContext->GetRenderTarget() == nullptr )
 		{
 			Vector forward;
 			AngleVectors( angles, &forward );
 			pScreenSpace = ScreenSpaceDX12_BeginView( pEffectContext, origin, forward, bContacts, bSSR );
+			if ( pScreenSpace )
+				pNativeScene = SceneContactsAndBounceContext( pEffectContext );
 		}
 	}
-	if ( pScreenSpace && bContacts )
+	const bool bSceneEffects = pNativeScene || LegacySceneContactsAndBounce();
+	if ( pScreenSpace && bContacts && bSceneEffects )
 	{
-		pScreenSpace->BeginContactDepth( m_pMainView->ViewModelDepthInScene() );
+		if ( pNativeScene )
+			pNativeScene->BeginSceneContacts( false, m_pMainView->ViewModelDepthInScene() );
+		else
+			pScreenSpace->BeginContactDepth( m_pMainView->ViewModelDepthInScene() );
 		if ( !pPrepassScope )
 		{
 			DrawWorld( waterZAdjust );
 			DrawOpaqueRenderables( DEPTH_MODE_NORMAL, true );
 		}
-		pScreenSpace->EndContactDepth();
+		if ( pNativeScene )
+			pNativeScene->EndSceneContacts();
+		else
+			pScreenSpace->EndContactDepth();
 	}
+	const bool bBounce = bSceneEffects && ScreenSpaceDX12_ViewModelBounce();
 
 	// PBR shaders write their G-buffer (world normal, F0/roughness) beside the scene color in the opaque scene pass of the main view only.
 	const bool bGBuffer = bDrawEntities && ( viewID == VIEW_MAIN ) && ( m_eStereoEye == STEREO_EYE_MONO ) && !building_cubemaps.GetBool() && PBRDebugDX12_GBufferEnabled();
 	if ( bGBuffer )
 	{
 		CMatRenderContextPtr pGBufferContext( materials );
-		pGBufferContext->SetIntRenderingParameter( INT_RENDERPARM_DX12_PBR_GBUFFER_PASS, ScreenSpaceDX12_ViewModelBounce() ? DX12_GBUFFER_PASS_BOUNCE : DX12_GBUFFER_PASS_BEGIN );
+		pGBufferContext->SetIntRenderingParameter( INT_RENDERPARM_DX12_PBR_GBUFFER_PASS,
+			bBounce ? DX12_GBUFFER_PASS_BOUNCE : DX12_GBUFFER_PASS_BEGIN );
 	}
 	if ( viewID == VIEW_MAIN )
 	{
@@ -7559,8 +7606,13 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 		}
 		if ( pScreenSpace )
 		{
-			if ( ScreenSpaceDX12_ViewModelBounce() )
-				pScreenSpace->DrawBounce();
+			if ( bBounce )
+			{
+				if ( pNativeScene )
+					pNativeScene->DrawSceneBounce( false );
+				else
+					pScreenSpace->DrawBounce();
+			}
 			if ( bSSR )
 				pScreenSpace->DispatchSSR();
 			pScreenSpace->EndView();

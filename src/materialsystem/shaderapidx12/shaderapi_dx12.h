@@ -180,6 +180,16 @@ public:
 	bool ReserveMaterialComputeDispatch( uint32 uploadBytes ) override;
 	void SetPostSceneOutput( ShaderAPITextureHandle_t output ) override { m_hPostSceneOutput = output; }
 
+	void SetSceneProjectedLights( const DX12ProjectedLightDesc *lights, const ShaderAPITextureHandle_t *cookies,
+	    const ShaderAPITextureHandle_t *depths, uint32 count ) override;
+	void PrepareSceneContactDepth() override;
+	void BeginSceneContacts( bool viewModel, bool reuseDepth ) override;
+	bool FinishSceneContactDepth( ContactViewDX12 &view ) override;
+	void PublishSceneContacts( const ContactMasksDX12 &masks ) override;
+	void EndSceneViewModelContacts() override;
+	bool BeginSceneBounce( BounceViewDX12 &view ) override;
+	void ApplySceneBounce( bool viewModel, const ShaderAPITextureHandle_t *histories, uint32 count ) override;
+
 	void SetViewports( int nCount, const ShaderViewport_t *pViewports ) override;
 	int GetViewports( ShaderViewport_t *pViewports, int nMax ) const override;
 	double CurrentTime() const override;
@@ -1022,8 +1032,8 @@ private:
 
 	// ---- Screen-space view + contact depth (screenspace_dx12.cpp), recording owner ----
 	void ReplayScreenSpaceBeginView( const DX12ScreenSpaceViewDesc &view );
-	void ReplayBeginContactDepth( bool hasViewModelDepth );
-	void ReplayBeginViewModelContacts( bool reuseMainDepth );
+	void ReplayBeginContactDepth( bool hasViewModelDepth, bool native = false );
+	void ReplayBeginViewModelContacts( bool reuseMainDepth, bool native = false );
 	void ReplayEndViewModelContacts();
 	void ReplayEndContactDepth();
 	void ReplayScreenSpaceEndView();
@@ -1118,19 +1128,14 @@ private:
 		D3D12_GPU_VIRTUAL_ADDRESS constants = 0;
 		uint64_t constantsFence = 0, constantsVersion = 0, uploadedVersion = 0;
 	} m_ContactDepth;
-	// Bend contact masks: the sun's (t0) and up to DX12_SCREENSPACE_LOCAL_CONTACTS local lights' (t8 + i), R32F at the
-	// receiver scope's viewport size. contactLights / sunReady describe what the last RunContactShadowPasses wrote.
-	struct ContactShadowsDX12
-	{
-		ShaderAPITextureHandle_t sun = 0;
-		ShaderAPITextureHandle_t local[DX12_SCREENSPACE_LOCAL_CONTACTS] = {};
-		uint32 contactLights[DX12_SCREENSPACE_LOCAL_CONTACTS] = {}; // 1 + lightId; 0 slot unused
-		bool sunReady = false;
-	} m_Contacts;
-	bool EnsureContactTexture( ShaderAPITextureHandle_t &handle, int nWidth, int nHeight, const char *pName );
-	bool DispatchContactShadow( ShaderAPITextureHandle_t target, const VMatrix &worldToClip, const float lightPosition[4], int width, int height );
-	// Writes the masks of the current receiver scope; true when any mask is ready.
-	bool RunContactShadowPasses();
+
+	// Non-owning receiver bindings; legacy textures have a separate owner during the comparison window.
+	ShaderAPITextureHandle_t m_ContactSun = 0;
+	ShaderAPITextureHandle_t m_ContactLocal[DX12_SCREENSPACE_LOCAL_CONTACTS]{};
+	uint32 m_ContactLightIds[DX12_SCREENSPACE_LOCAL_CONTACTS]{};
+	ShaderAPITextureHandle_t m_LegacyContactMasks[1 + DX12_SCREENSPACE_LOCAL_CONTACTS]{};
+	bool EnsureContactTexture( ShaderAPITextureHandle_t &handle, int width, int height, const char *name );
+	bool DispatchContactShadow( ShaderAPITextureHandle_t target, const ContactViewDX12 &view, const float light[4] );
 	void PublishContactMasks( DX12ScreenSpaceViewConstants &constants ) const;
 	bool PrepareContactMaskSrv( UINT slot, ID3D12Resource *&pResource, D3D12_SHADER_RESOURCE_VIEW_DESC &srv );
 	void ReleaseContactShadowResources();
@@ -1162,7 +1167,7 @@ private:
 	uint64_t m_nBounceFrame = ~0ull;
 	float m_flBounceScale = 0;
 	bool m_bBounceDebug = false;
-	void MeasureBounce();
+	void MeasureBounce( const BounceViewDX12 &view );
 	void ApplyBounce( bool viewModel );
 	void ReleaseBounce();
 	struct SSRResourcesDX12
@@ -1746,7 +1751,8 @@ private:
 	} m_ComputeRecording; // recording owner
 	uint64 m_nNativeComputeDispatches = 0, m_nNativeComputeGrowth = 0;
 	uint64 m_nLegacyEffectDispatches = 0;
-	uint64 m_NativeEffectDispatches[3]{};
+	uint64 m_NativeEffectDispatches[5]{};
+	uint64 m_LegacySceneEffectDispatches[2]{};
 	void InitializeNativeCompute();
 	void ReleaseNativeCompute();
 	bool DispatchGBufferDebug( const ShaderAPIDX12ComputeDispatch_t &dispatch );

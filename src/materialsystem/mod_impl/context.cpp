@@ -325,6 +325,7 @@ void CMatRenderContext::BeginSceneView()
 	SetForwardInputs( {} );
 	SetPostSceneOutput( nullptr );
 	TextureBackend().ReserveMaterialComputeDispatch( 0 );
+	TextureBackend().PrepareSceneContactDepth();
 }
 
 void CMatRenderContext::EndSceneView()
@@ -347,9 +348,15 @@ void CMatRenderContext::SetPostSceneOutput( ITexture *texture )
 void CMatRenderContext::Dispatch( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants,
 	GroupCount groups )
 {
-	if ( !ContextAccess::ValidDispatch( shader, bindings, constants ) )
-		return;
 	g_pShaderAPI->FlushBufferedPrimitives();
+	DispatchSceneCompute( shader, bindings, constants, groups );
+}
+
+bool CMatRenderContext::DispatchSceneCompute( IComputeShader *shader, const ComputeBindings &bindings,
+    ConstantBytes constants, GroupCount groups )
+{
+	if ( !ContextAccess::ValidDispatch( shader, bindings, constants ) )
+		return false;
 	using shaderapidx12::ResolvedComputeViewDX12;
 	using Views = shaderapidx12::SceneComputeViewsDX12;
 	auto &backend = TextureBackend();
@@ -381,11 +388,12 @@ void CMatRenderContext::Dispatch( IComputeShader *shader, const ComputeBindings 
 				const auto attachment = TextureAccess::Data( *desc.texture ).m_SceneAttachment;
 				if ( attachment == SceneAttachmentCount )
 				{
-					valid = backend.ResolveComputeTexture( TextureHandle( desc.texture ), desc.firstMip,
-						desc.mipCount, desc.srgb, writable, out );
+					valid = backend.ResolveComputeTexture( TextureHandle( desc.texture, desc.frame ), desc.firstMip,
+					    desc.mipCount, desc.srgb, writable, out );
 					break;
 				}
-				valid = m_State->m_SceneTargets.color && !writable && !desc.firstMip && desc.mipCount <= 1 && !desc.srgb;
+				valid = m_State->m_SceneTargets.color && !writable && !desc.firstMip && desc.mipCount <= 1 &&
+				    !desc.srgb && !desc.frame;
 				if ( !valid )
 					break;
 				if ( !hasScene )
@@ -408,9 +416,9 @@ void CMatRenderContext::Dispatch( IComputeShader *shader, const ComputeBindings 
 	if ( !lower( bindings.srvs, bindings.srvCount, srvs, false ) ||
 		!lower( bindings.uavs, bindings.uavCount, uavs, true ) ||
 		!backend.ReserveMaterialComputeDispatch( constants.size ) )
-		return;
+		return false;
 	backend.PrepareComputeRecorder( 1, barriers );
-	backend.ExecuteDispatch( shader, { srvs, uavs, bindings.srvCount, bindings.uavCount }, constants, groups );
+	return backend.ExecuteDispatch( shader, { srvs, uavs, bindings.srvCount, bindings.uavCount }, constants, groups );
 }
 
 ContextState &ContextAccess::Logical( CMatRenderContext &context )

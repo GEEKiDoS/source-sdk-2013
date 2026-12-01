@@ -35,6 +35,10 @@ int ComputeEffectIndex( const char *name )
 		return 1;
 	if ( !V_strnicmp( name, "motion_blur_tile", 16 ) )
 		return 2;
+	if ( !V_stricmp( name, "bend_screen_space_shadow_cs51" ) )
+		return 3;
+	if ( !V_stricmp( name, "flashlight_bounce_cs51" ) )
+		return 4;
 	return -1;
 }
 
@@ -967,8 +971,11 @@ bool CShaderAPIDX12::Dispatch( const ShaderAPIDX12ComputeDispatch_t &dispatch )
 	}
 	if ( !V_stricmp( name, "pbr_gbuffer_debug_cs51" ) )
 		return DispatchGBufferDebug( dispatch );
-	if ( ComputeEffectIndex( name ) >= 0 )
+	const int effect = ComputeEffectIndex( name );
+	if ( effect >= 0 )
 		++m_nLegacyEffectDispatches;
+	if ( effect >= 3 )
+		++m_LegacySceneEffectDispatches[effect - 3];
 	if ( !EnsureComputeRootSignature() )
 	{
 		WarnComputeOnce( name, "root signature unavailable" );

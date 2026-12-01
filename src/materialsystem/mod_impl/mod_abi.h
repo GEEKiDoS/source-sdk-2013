@@ -200,6 +200,15 @@ public:
 	void EndSceneView() override;
 	void SetForwardInputs( const ForwardInputsDX12 &inputs ) override;
 	void SetPostSceneOutput( ITexture *texture ) override;
+	void SetProjectedLights( const ProjectedLightDX12 *lights, uint32 count ) override;
+	void BeginSceneContacts( bool viewModel, bool reuseDepth ) override;
+	void EndSceneContacts() override;
+	void EndSceneViewModelContacts() override;
+	void DrawSceneBounce( bool viewModel ) override;
+
+	// Ordered scene executors publish a mask/history only when its dispatch was recorded.
+	bool DispatchSceneCompute( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants,
+	    GroupCount groups );
 
 	int AddRef() override;
 	int Release() override;

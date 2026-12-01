@@ -42,6 +42,11 @@ enum class PacketTag : uint16
 	ClearSelectionNames, LoadSelectionName, PushSelectionName, PopSelectionName,
 	FlexWeights, PushDeformation, PopDeformation, MeshMarkDrawn, Print,
 	DispatchCompute, BeginSceneView, EndSceneView, ForwardInputs, PostSceneOutput,
+	ProjectedLights,
+	BeginSceneContacts,
+	EndSceneContacts,
+	EndSceneViewModelContacts,
+	DrawSceneBounce,
 };
 
 struct alignas( kPacketAlignment ) PacketHeader
@@ -64,7 +69,13 @@ struct IndexedInt { int index, value; };
 struct IndexedFloat { int index; float value; };
 struct IndexedVector { int index; float value[3]; };
 struct IndexedMatrix { int index; Matrix matrix; };
-struct Range { float min, max; };
+struct Range { float min, max;
+};
+
+struct SceneContacts
+{
+	bool viewModel, reuseDepth;
+};
 struct Override { bool enabled, value; };
 struct Query { OcclusionQueryObjectHandle_t handle; };
 // SDK enqueues an already-owned reference. Invoke and Release exactly once at its ordered position;
