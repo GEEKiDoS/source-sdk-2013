@@ -284,6 +284,7 @@ public:
 		CWorkerSegmentRefDX12 *job = nullptr;
 	};
 
+	static constexpr unsigned kMaxWorkerSegments = 32;
 	bool PrepareWorkerRecording( unsigned lanes, unsigned segmentsPerSubmission );
 
 	bool HasWorkerRecording() const { return !m_WorkerLanes.IsEmpty(); }
@@ -686,7 +687,6 @@ private:
 	void ReleaseCommandChunks();
 	void ReleaseWorkerRecording();
 	static constexpr int kMaxCommandChunks = 32;
-	static constexpr unsigned kMaxWorkerSegments = 32;
 	CCommandRecorderDX12 m_Recorder; // Lane 0: the ordered owner records bytes for the submission worker.
 	CThreadFastMutex m_ChunkMutex;
 	CUtlVector<unsigned char *> m_FreeChunks, m_AllChunks;

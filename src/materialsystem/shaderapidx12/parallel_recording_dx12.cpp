@@ -6,6 +6,7 @@
 #include "shaderdevice_dx12.h"
 #undef Yield // winbase.h's obsolete Yield() macro collides with IThreadPool::Yield.
 #include "vstdlib/jobthread.h"
+#include <algorithm>
 
 namespace shaderapidx12
 {
@@ -13,6 +14,39 @@ namespace
 {
 std::atomic<uint64_t> s_Segments{}, s_Draws{}, s_CountedDraws{}, s_Requests{};
 std::atomic<DWORD> s_Owner{};
+std::atomic<unsigned> s_ActiveLanes{};
+
+struct ProcessorTopology
+{
+	DWORD physical, logical;
+};
+
+ProcessorTopology ReadProcessorTopology()
+{
+	const DWORD logical = GetActiveProcessorCount( ALL_PROCESSOR_GROUPS );
+	DWORD bytes = 0;
+	GetLogicalProcessorInformationEx( RelationProcessorCore, nullptr, &bytes );
+	CUtlVector<unsigned char> topology;
+	topology.SetCountNonDestructively( static_cast<int>( bytes ) );
+	DWORD physical = 0;
+	auto *data = topology.Base();
+	if ( bytes && GetLogicalProcessorInformationEx( RelationProcessorCore,
+	         reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *>( data ), &bytes ) )
+	{
+		for ( DWORD offset = 0; offset < bytes; ++physical )
+		{
+			const auto *core = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *>( data + offset );
+			offset += core->Size;
+		}
+	}
+	return { physical ? physical : logical, logical };
+}
+
+const ProcessorTopology &CasterProcessorTopology()
+{
+	static const ProcessorTopology topology = ReadProcessorTopology();
+	return topology;
+}
 } // namespace
 
 void ObserveRecordingOwner()
@@ -22,10 +56,13 @@ void ObserveRecordingOwner()
 		s_Owner.store( id, std::memory_order_relaxed );
 }
 
-CON_COMMAND( dx12_worker_stats, "Report cumulative caster-worker draws and tier0 allocations in counted ranges." )
+CON_COMMAND( dx12_worker_stats, "Report active caster-worker lanes, cumulative draws and counted allocations." )
 {
-	Msg( "Stage6 workers: owner %lu segments %llu draws %llu countedDraws %llu allocations %llu\n",
-	     s_Owner.load(), s_Segments.load(), s_Draws.load(), s_CountedDraws.load(), s_Requests.load() );
+	const auto &topology = CasterProcessorTopology();
+	Msg( "Stage6 workers: owner %lu segments %llu draws %llu countedDraws %llu allocations %llu"
+	     " lanes %u physical %lu logical %lu\n",
+	     s_Owner.load(), s_Segments.load(), s_Draws.load(), s_CountedDraws.load(), s_Requests.load(),
+	     s_ActiveLanes.load(), topology.physical, topology.logical );
 }
 
 static void EmitCasterRange( CCommandRecorderDX12 &commands, const PreparedModelViewDX12 &view,
@@ -132,9 +169,16 @@ void StartPreparedModelJob( CWorkerSegmentRefDX12 *job )
 
 bool CParallelRecordingDX12::Initialize( CShaderDeviceDX12 &device )
 {
-	if ( !device.HasWorkerRecording() && !device.PrepareWorkerRecording( ARRAYSIZE( m_Jobs ), 32 ) )
+	// Prefer physical cores. Reserve one each for the main, material replay and DX12 submission threads,
+	// and one for the driver. An immediate frame never uses these lanes.
+	constexpr int reserved = 4;
+	const int cores = static_cast<int>( CasterProcessorTopology().physical );
+	constexpr int maxSegments = CShaderDeviceDX12::kMaxWorkerSegments;
+	const int laneBudget = std::clamp( cores - reserved, 1, maxSegments );
+	if ( !device.HasWorkerRecording() && !device.PrepareWorkerRecording( laneBudget, maxSegments ) )
 		return false;
-	for ( unsigned i = 0; i < ARRAYSIZE( m_Jobs ); ++i )
+	m_Jobs.SetCountNonDestructively( laneBudget );
+	for ( int i = 0; i < laneBudget; ++i )
 	{
 		auto *job = new CWorkerSegmentRefDX12;
 		job->m_Range.instances.reset( new CasterInstanceRowsDX12 );
@@ -149,28 +193,42 @@ bool CParallelRecordingDX12::Initialize( CShaderDeviceDX12 &device )
 
 void CParallelRecordingDX12::Shutdown()
 {
-	for ( auto *&job : m_Jobs )
+	m_Next = m_ActiveLanes = 0;
+	s_ActiveLanes.store( 0, std::memory_order_relaxed );
+	for ( auto *job : m_Jobs )
 	{
-		if ( job )
-		{
-			if ( job->m_Published )
-				job->AccessEvent()->Wait();
-			job->Release();
-			job = nullptr;
-		}
+		if ( job->m_Published )
+			job->AccessEvent()->Wait();
+		job->Release();
+	}
+	m_Jobs.Purge();
+}
+
+void CParallelRecordingDX12::BeginFrame( bool queued )
+{
+	const unsigned lanes = queued && g_pThreadPool
+	    ? static_cast<unsigned>( std::min( m_Jobs.Count(), g_pThreadPool->NumThreads() ) )
+	    : 0;
+	if ( lanes != m_ActiveLanes )
+	{
+		m_Next = 0;
+		m_ActiveLanes = lanes;
+		s_ActiveLanes.store( lanes, std::memory_order_relaxed );
 	}
 }
 
 PreparedModelRangeDX12 *CParallelRecordingDX12::Begin( CShaderDeviceDX12 &device, CPipelineCacheDX12 &pipeline,
     unsigned uploadBytes )
 {
-	if ( !g_pThreadPool || !g_pThreadPool->NumThreads() )
+	if ( !m_ActiveLanes )
 		return nullptr;
 	// A later, shorter job can finish first. Never wait on a busy slot while preparing the next ordered range.
+	// Lanes are claimed only for actual segments, so small frames fan out to fewer workers.
 	unsigned lane = m_Next;
 	while ( !m_Jobs[lane]->TryRecycle() )
 	{
-		lane = ( lane + 1 ) % ARRAYSIZE( m_Jobs );
+		if ( ++lane == m_ActiveLanes )
+			lane = 0;
 		if ( lane == m_Next )
 			return nullptr;
 	}
@@ -190,7 +248,8 @@ PreparedModelRangeDX12 *CParallelRecordingDX12::Begin( CShaderDeviceDX12 &device
 void CParallelRecordingDX12::Publish( CShaderDeviceDX12 &device, const PreparedResourceDX12 *resources, unsigned count )
 {
 	auto &job = *m_Jobs[m_Next];
-	m_Next = ( m_Next + 1 ) % ARRAYSIZE( m_Jobs );
+	if ( ++m_Next == m_ActiveLanes )
+		m_Next = 0;
 	Assert( count <= job.kAttachments && ( !count || job.m_Range.count ) );
 	D3D12_RESOURCE_BARRIER ends[CWorkerSegmentRefDX12::kAttachments];
 	unsigned endCount = 0;

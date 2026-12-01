@@ -112,12 +112,15 @@ public:
 		Assert( s_TransactionDepth > 0 );
 		return materialsystem_mod::BorrowLightmapAtlas();
 	}
+
+	bool IsQueuedRenderFrame() const override { return s_ActualMode == MATERIAL_QUEUED_THREADED; }
 };
 
 CDX12Host s_DX12Host;
 ConVar mat_dxlevel( "mat_dxlevel", "0", 0 );
 ConVar mat_queue_mode( "mat_queue_mode", "-1", FCVAR_ARCHIVE,
-                       "Material queue mode: -1 = engine policy, 0 = immediate, 2 = queued renderer" );
+                       "Material queue mode: -1 = engine policy, 0 = immediate, 2 = queued renderer. "
+                       "Shadow caster workers are used only in queued mode." );
 
 #define MOD_CONFIG_VARS( FLAG, FIELD )                                                                     \
 	FLAG( mat_vsync, "0", 0, MATSYS_VIDCFG_FLAGS_NO_WAIT_FOR_VSYNC, true )                                 \
