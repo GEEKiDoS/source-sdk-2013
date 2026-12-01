@@ -540,7 +540,7 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 	LocalFree( pArgs );
 	const bool bDx12Requested = !bLegacyRendererRequested;
 
-	std::wstring sRendererDll;
+	std::wstring sRendererDll, sExeDir;
 	if ( bDx12Requested )
 	{
 		const std::wstring sExePath = GetExePath();
@@ -550,7 +550,8 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 			MessageBoxA( 0, "Could not determine the complete launcher EXE path.", "Launcher Error", MB_OK );
 			return 1;
 		}
-		const std::wstring sBin = sExePath.substr( 0, slash + 1 ) + L"bin\\x64\\";
+		sExeDir = sExePath.substr( 0, slash + 1 );
+		const std::wstring sBin = sExeDir + L"bin\\x64\\";
 		sRendererDll = sBin + L"shaderapidx12.dll";
 #if defined( L4D2 )
 		if ( !bStockMaterialSystem )
@@ -672,6 +673,17 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 		preloads.filesystem ? NULL : "filesystem_stdio.dll" );
 	if ( bDx12Requested )
 	{
+		// The renderer's altered search path starts in bin\x64. Keep EXE-local graphics proxies loaded first.
+		for ( const wchar_t *name : { L"dxgi.dll", L"d3d12.dll" } )
+		{
+			const std::wstring path = sExeDir + name;
+			if ( FileExists( path.c_str() ) && !LoadLibraryExW( path.c_str(), NULL,
+				LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32 ) )
+			{
+				MessageBoxW( NULL, path.c_str(), L"Could not load graphics DLL", MB_OK | MB_ICONERROR );
+				return 1;
+			}
+		}
 		preloads.renderer = LoadLibraryExW( sRendererDll.c_str(), NULL, LOAD_WITH_ALTERED_SEARCH_PATH );
 		InstallLightmapHooks( preloads.renderer, preloads.stockMaterial );
 	}

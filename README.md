@@ -50,8 +50,8 @@ cd /d game
 mod_l4d2_win64.exe -game "%CD%\mod_l4d2" -novid -windowed +map c1m1_hotel
 ```
 
-For ReShade on DX12, put the 64-bit `dxgi.dll`, `ReShade.ini` and `reshade-shaders` in `game/bin/x64`,
-beside `shaderapidx12.dll`, not beside the launcher or in the Steam SDK installation.
+To install ReShade, select `game/mod_l4d2_win64.exe` in the installer and choose **DirectX 10/11/12**.
+Leave `dxgi.dll`, `ReShade.ini` and the shader folders beside the EXE. Existing installs in `game/bin/x64` also work.
 
 Listen servers default to LAN (`sv_lan 1`) for local/offline play. This avoids
 Steam ticket validation disconnecting an offline host on map load or chapter
