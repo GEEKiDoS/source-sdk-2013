@@ -331,6 +331,8 @@ public:
 	// Reserve at a playback boundary so a following run of packets never acquires a chunk.
 	void PrepareBytes( size_t bytes )
 	{
+		if ( m_FlushModelDraws )
+			m_FlushModelDraws();
 		if ( HasBytes( bytes ) )
 			return;
 		Flush();

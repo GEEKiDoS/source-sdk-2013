@@ -1571,7 +1571,8 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	const bool captureModel = m_InOpaqueMesh && !shadowPass && !MotionPassActive() && !m_ScreenSpace.contactReplay &&
 	    !m_bSkyboxPass && !m_RenderingInts[INT_RENDERPARM_DX12_VIEW_FLAGS] && !m_ActiveSnapshot.translucent &&
 	    m_ActiveSnapshot.depthTest && m_ActiveSnapshot.depthWrite && m_ActiveOcclusionQueries.IsEmpty() &&
-	    m_RenderTargets[0] == SHADER_RENDERTARGET_BACKBUFFER && !m_pDevice->GpuBreadcrumbsEnabled();
+	    m_RenderTargets[0] == SHADER_RENDERTARGET_BACKBUFFER && m_pDevice->CanSplitGraphicsList() &&
+	    !m_pDevice->GpuBreadcrumbsEnabled();
 	if ( !captureModel && m_OpaqueRange.count )
 		FlushOpaqueRange( false );
 	// Normal opaque submission also emits decals/overlays and ancillary model passes. They do not occlude the

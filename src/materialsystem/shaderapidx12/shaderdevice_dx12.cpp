@@ -2184,7 +2184,7 @@ bool CShaderDeviceDX12::BeginSceneDrawList()
 	if ( !m_bSceneBoundaryPending ) return false;
 	m_bSceneBoundaryPending = false;
 	if ( m_nSceneList >= ARRAYSIZE( m_RecordLanes ) || !m_RecordLanes[m_nSceneList].thread ||
-	     m_bShadowTimingEnabled || m_bGpuEventTiming || m_nGpuPixOverflow )
+	     !CanSplitGraphicsList() )
 		return false;
 	FrameContext &frame = m_Frames[m_nFrameIndex];
 	auto &allocator = frame.extraAllocators[m_nSceneList];
@@ -2249,7 +2249,7 @@ CShaderDeviceDX12::ReserveWorkerSegment( CPipelineCacheDX12 &pipeline,
 {
 	Assert( IsRecordingOwner() && m_bRecording );
 	// Exclusive timestamp/statistics scopes and PIX overflow cannot be moved across a direct-list boundary.
-	if ( m_bShadowTimingEnabled || m_bGpuEventTiming || m_nGpuPixOverflow )
+	if ( !CanSplitGraphicsList() )
 		return nullptr;
 	auto &frame = m_Frames[m_nFrameIndex];
 	if ( frame.workerUsed == frame.workerSlots.Count() )
