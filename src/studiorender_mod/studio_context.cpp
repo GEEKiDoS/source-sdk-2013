@@ -184,6 +184,7 @@ InitReturnVal_t CStudioRender::Init()
 	ConVar_Register();
 	if ( CreateInterfaceFn factory = Sys_GetFactory( "shaderapidx12" ) )
 		s_pStudioDraw = static_cast<IStudioDrawDX12 *>( factory( STUDIO_DRAW_DX12_INTERFACE_VERSION, nullptr ) );
+	InitStudioQueue();
 	InitStudioResources();
 	BindCallbacks();
 	return INIT_OK;
@@ -193,7 +194,10 @@ void CStudioRender::Shutdown()
 {
 	m_ImmediateRenderData.Release();
 	Materials().AllowThreading( false, -1 );
+	const MaterialLock_t lock = Materials().Lock();
 	SubmitClearStudioShadows();
+	ShutdownStudioQueue();
+	Materials().Unlock( lock );
 	UnbindCallbacks();
 	ShutdownStudioResources();
 	ConVar_Unregister();
