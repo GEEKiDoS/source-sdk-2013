@@ -153,11 +153,10 @@ public:
 	CShaderAPIDX12();
 	~CShaderAPIDX12();
 	bool SubmitCaster( const CStudioCasterStrip &strip, const matrix3x4_t *pSlotMatrices, int count ) override;
-	bool SubmitPropRange( const CStudioPropRange &range, const CStudioPropInstance *pInstances, int count ) override;
+	bool SubmitPropRange( const CStudioPropRange &range, const CStudioPropInstance *pInstances, int count,
+	    CStudioPropDrawCounts &counts ) override;
 	void FlushCasterBatch() override;
 	void ClearStudioCasters() override;
-	void RegisterPropLod( IMesh *pMesh, int firstIndex, int indexCount, bool alphaTested ) override;
-	void RetirePropLods( IMesh *pMesh ) override;
 	void ProcessPendingTextureDeletes();
 	// Internal studio packet API. Fill the returned slot on the ordered owner, then publish it before any later
 	// ordered draw or Submit. A null slot means that the original range must stay on the ordered recorder.
@@ -771,8 +770,6 @@ public:
 		// Draws that ran out of shader-visible sampler tables and submitted + waited for the GPU to recycle them.
 		uint64_t samplerStalls = 0;
 		uint64_t nativePropPassDraws = 0;
-		// Replayed draws that used a generated level of detail, and their triangles in full and as drawn.
-		uint64_t prepassPropLodDraws = 0, prepassPropLodTriangles[2]{};
 		uint64_t replayRunDraws = 0; // draws that continued the current pass's resolved state
 		// Replayed prepass draws that drew several props of one mesh and material at once, and the props they drew.
 		uint64_t prepassPropInstancedDraws = 0, prepassPropInstances = 0;
@@ -1103,20 +1100,6 @@ private:
 	void EnqueueScreenSpacePacket( ScreenSpacePacketDX12 *pPacket );
 	void ExecuteScreenSpacePacket( ScreenSpacePacketDX12 *pPacket );
 	void PurgeScreenSpacePackets();
-	// Generated levels of detail share the original vertex stream. Error is measured in model units.
-	// Registration, publication and retirement belong to the recording owner.
-	struct PropLodDX12
-	{
-		std::unique_ptr<CIndexBufferDX12> indices; // every level, back to back
-		struct Level { int firstIndex = 0, indexCount = 0; float error = 0.f; } levels[3];
-		int levelCount = 0;
-		bool ready = false;
-	};
-	struct PropLodJobDX12;
-	struct PropLodsDX12;
-	std::shared_ptr<PropLodsDX12> m_PropLods;
-	const PropLodDX12 *FindPropLod( const CMeshDX12 &mesh, int firstIndex, int indexCount, bool alphaTested ) const;
-	void PublishPropLods();
 	struct PropRangeDrawDX12;
 	PropRangeDrawDX12 *m_pPropRangeDraw = nullptr; // borrowed for one immediate material execution
 	bool RenderPropPass( CMeshDX12 &mesh );

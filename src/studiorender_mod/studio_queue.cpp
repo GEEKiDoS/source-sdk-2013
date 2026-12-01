@@ -236,29 +236,13 @@ struct CClearShadowsCommand
 	void Replay( IMatRenderContext &ctx ) const { ClearStudioShadows( ctx ); }
 };
 
-struct CRegisterModelPropLodsCommand
-{
-	explicit CRegisterModelPropLodsCommand( const CPreparedModel &model ) : m_Model( model )
-	{
-		AddModelRef( model );
-	}
-	CRegisterModelPropLodsCommand( const CRegisterModelPropLodsCommand &other ) :
-		CRegisterModelPropLodsCommand( other.m_Model ) {}
-	~CRegisterModelPropLodsCommand() { ReleaseModel( m_Model ); }
-	void Replay( IMatRenderContext & ) const { RegisterModelPropLods( m_Model ); }
-	const CPreparedModel &m_Model;
-};
-
 struct CRetireModelCommand
 {
 	// Takes the registry's reference, including if the command is discarded without replay.
 	explicit CRetireModelCommand( const CPreparedModel &model ) : m_Model( model ) {}
 	CRetireModelCommand( const CRetireModelCommand & ) = delete;
-	~CRetireModelCommand()
-	{
-		RetireModelPropLods( m_Model );
-		ReleaseModel( m_Model );
-	}
+
+	~CRetireModelCommand() { ReleaseModel( m_Model ); }
 	void Replay( IMatRenderContext &ctx ) const { ctx.Flush( false ); }
 	const CPreparedModel &m_Model;
 };
@@ -371,11 +355,6 @@ void ReleaseModel( const CPreparedModel &model )
 {
 	if ( --model.m_Refs == 0 )
 		delete &model;
-}
-
-void SubmitRegisterModelPropLods( const CPreparedModel &model )
-{
-	SubmitCommand( CRegisterModelPropLodsCommand( model ) );
 }
 
 void RetireModel( CPreparedModel &model )

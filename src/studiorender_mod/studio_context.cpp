@@ -198,13 +198,13 @@ void CStudioRender::Shutdown()
 	SubmitClearStudioShadows();
 	ShutdownStudioQueue();
 	Materials().Unlock( lock );
+	StopPropLodWorker();
 	UnbindCallbacks();
 	ShutdownStudioResources();
 	ConVar_Unregister();
 	FOR_EACH_MAP_FAST( m_Models, i )
 	{
 		CPreparedModel &model = *m_Models[i];
-		RetireModelPropLods( model );
 		ReleaseModel( model );
 	}
 	m_Models.Purge();
@@ -261,8 +261,7 @@ bool CStudioRender::LoadModel( studiohdr_t *pHdr, void *pVtx, studiohwdata_t *pH
 	}
 	pModel->m_Hardware = *pHW;
 	m_Models.Insert( pHW, pModel );
-	if ( pModel->m_pNativeDraw && ( pModel->m_Flags & STUDIOHDR_FLAGS_STATIC_PROP ) )
-		SubmitRegisterModelPropLods( *pModel );
+	ScheduleModelPropLods( *pModel );
 	return true;
 }
 
@@ -274,6 +273,7 @@ void CStudioRender::UnloadModel( studiohwdata_t *pHW )
 	{
 		CPreparedModel &model = *m_Models[index];
 		m_Models.RemoveAt( index );
+		CancelModelPropLods( model );
 		*pHW = {};
 		RetireModel( model );
 	}

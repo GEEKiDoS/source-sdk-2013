@@ -10,6 +10,8 @@
 class IFileSystem;
 class IStudioDrawDX12;
 class IMaterialSystemHardwareConfig;
+struct CStudioIndexRange;
+struct CStudioPropDrawCounts;
 
 namespace studio
 {
@@ -107,6 +109,13 @@ struct CPreparedStrip
 	bool m_StreamFlex;
 };
 
+inline bool IsRigidPropRange( const CPreparedStrip &strip )
+{
+	return ( strip.m_Flags & MESHGROUP_IS_HWSKINNED ) &&
+	    !( strip.m_Flags & ( MESHGROUP_IS_FLEXED | MESHGROUP_IS_DELTA_FLEXED ) ) &&
+	    strip.m_BoneWeights == 0 && strip.m_Primitive == MATERIAL_TRIANGLES;
+}
+
 struct CPreparedLod
 {
 	CStudioRange m_SubmodelStrips; // one range per submodel, in model order
@@ -160,6 +169,9 @@ struct CStudioScratch
 	bool m_LoadedSoftwarePose = false;
 };
 
+struct CPropLodGeneration;
+struct CPreparedPropLods;
+
 struct CPreparedModel
 {
 	CPreparedModel() = default;
@@ -172,6 +184,7 @@ struct CPreparedModel
 	studiohwdata_t m_Hardware{};
 	IMaterialSystem *m_pMeshOwner = nullptr;
 	IStudioDrawDX12 *m_pNativeDraw = nullptr;
+	CPropLodGeneration *m_pAutoLod = nullptr;
 	int m_Flags = 0;
 	int m_MaterialSlotCount = 0, m_SkinCount = 0, m_ColorMeshCount = 0, m_FlexCount = 0;
 	float m_FlexScale = 0;
@@ -308,9 +321,15 @@ IStudioDrawDX12 *StudioDrawDX12();
 
 // Loader owns the SDK layout, mesh/material resources and all CPU data that outlives MDL/VVD residency.
 bool BuildModel( studiohdr_t &hdr, const void *pVtx, studiohwdata_t &hw, CPreparedModel &out );
-void RegisterModelPropLods( const CPreparedModel &model );
-void RetireModelPropLods( const CPreparedModel &model );
-void SubmitRegisterModelPropLods( const CPreparedModel &model );
+void ScheduleModelPropLods( CPreparedModel &model );
+void CancelModelPropLods( const CPreparedModel &model );
+void DestroyModelPropLods( IMatRenderContext &ctx, CPropLodGeneration *pGeneration );
+void StopPropLodWorker();
+void BeginPropLodFrame( IMatRenderContext &ctx );
+const CPreparedPropLods *GetPropLods( const CPreparedModel &model, int strip, bool alphaTested, float &maxError );
+const CStudioIndexRange *SelectPropLod( IMatRenderContext &ctx, const CPreparedPropLods &lods,
+    float maxError, const matrix3x4_t &modelToWorld, float pixels );
+void RecordPropLodDraws( int authoredIndices, const CStudioPropDrawCounts &counts );
 void RefreshModelHeader( studiohdr_t &hdr, const CPreparedModel &model );
 CPreparedList SelectList( const CPreparedModel &model, int lod, int body, int skin );
 void GetPerfStats( DrawModelResults_t &out, const CPreparedList &list, CUtlBuffer *pSpew,

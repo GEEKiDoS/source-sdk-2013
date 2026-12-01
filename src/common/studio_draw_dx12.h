@@ -5,10 +5,11 @@
 #include "mathlib/mathlib.h"
 
 class IMaterial;
+class IIndexBuffer;
 class IMesh;
 class ITexture;
 
-#define STUDIO_DRAW_DX12_INTERFACE_VERSION "StudioDrawDX12_004"
+#define STUDIO_DRAW_DX12_INTERFACE_VERSION "StudioDrawDX12_005"
 
 struct CStudioTreeSway
 {
@@ -76,6 +77,12 @@ struct CStudioPropRange
 	StudioPropPass m_Pass;
 };
 
+struct CStudioIndexRange
+{
+	IIndexBuffer *m_pIndices;
+	int m_FirstIndex, m_IndexCount;
+};
+
 struct CStudioPropInstance
 {
 	matrix3x4_t m_ModelToWorld;
@@ -88,7 +95,15 @@ struct CStudioPropInstance
 	LightDesc_t m_Lights[4];
 	int m_LightCount;
 	bool m_StaticLighting, m_HasLightingOrigin;
-	float m_PixelWidth;
+	// Optional index range over the same vertices. Null uses the mesh's range.
+	const CStudioIndexRange *m_pIndexRange;
+};
+
+struct CStudioPropDrawCounts
+{
+	// Counts include instances and repeat material passes, but not skipped draws. Depth, then color.
+	unsigned m_Instances[2]{};
+	unsigned m_Triangles[2]{};
 };
 
 class IStudioDrawDX12
@@ -96,14 +111,11 @@ class IStudioDrawDX12
 public:
 	// False leaves the draw untouched. True retains all data and references through batch emission.
 	virtual bool SubmitCaster( const CStudioCasterStrip &strip, const matrix3x4_t *pSlotMatrices, int count ) = 0;
-	// Consumes the instances before returning. False requires the same range to be drawn through the public context.
-	virtual bool SubmitPropRange( const CStudioPropRange &range, const CStudioPropInstance *pInstances, int count ) = 0;
+	// Consumes the instances before returning. False leaves the authored geometry to the public path.
+	virtual bool SubmitPropRange( const CStudioPropRange &range, const CStudioPropInstance *pInstances, int count,
+	    CStudioPropDrawCounts &counts ) = 0;
 	// Emit queued studio casters before a public material draw, preserving the current batch scope.
 	virtual void FlushCasterBatch() = 0;
 	// Quiescent lifecycle boundary, while the renderer and all ownership callbacks are still live.
 	virtual void ClearStudioCasters() = 0;
-	// Recording-owner admission; captures geometry for offline simplification, not draw-time state.
-	virtual void RegisterPropLod( IMesh *pMesh, int firstIndex, int indexCount, bool alphaTested ) = 0;
-	// Ordered retirement or quiescent discard, before the registered mesh is destroyed.
-	virtual void RetirePropLods( IMesh *pMesh ) = 0;
 };

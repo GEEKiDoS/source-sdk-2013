@@ -9,13 +9,6 @@ namespace studio
 namespace
 {
 constexpr int kPropRun = 32;
-constexpr int kFlexGroups = MESHGROUP_IS_FLEXED | MESHGROUP_IS_DELTA_FLEXED;
-
-bool RigidPropRange( const CPreparedStrip &strip )
-{
-	return ( strip.m_Flags & MESHGROUP_IS_HWSKINNED ) && !( strip.m_Flags & kFlexGroups ) &&
-		strip.m_BoneWeights == 0 && strip.m_Primitive == MATERIAL_TRIANGLES;
-}
 
 bool AllowNativeProps( const CStudioPacket &draw )
 {
@@ -37,11 +30,14 @@ const CStudioColorMesh *PropColors( const CStudioPacket &draw, const CPreparedSt
 	return &draw.m_pColors[strip.m_ColorMeshID];
 }
 
-template<int Capacity>
-bool DrawNativeRange( const CStudioPacket &draw, const CPreparedStrip &strip, IMaterial &material,
-	const CStudioColorMesh *pColor, int first, int count )
+template <int Capacity>
+bool DrawNativeRange( IMatRenderContext &ctx, const CStudioPacket &draw, const CPreparedStrip &strip,
+    int stripIndex, IMaterial &material, const CStudioColorMesh *pColor, int first, int count )
 {
 	CStudioPropInstance instances[Capacity];
+	float maxError;
+	const auto *pLods = GetPropLods( *draw.m_List.m_pModel, stripIndex, material.IsAlphaTested(), maxError );
+	const float pixels = draw.m_Op == StudioOp::DrawArray ? 0.f : draw.m_PixelWidth;
 	for ( int i = 0; i < count; ++i )
 	{
 		auto &instance = instances[i];
@@ -49,12 +45,15 @@ bool DrawNativeRange( const CStudioPacket &draw, const CPreparedStrip &strip, IM
 		instance.m_pColorMesh = pColor ? pColor->m_pMesh : nullptr;
 		instance.m_ColorOffsetInBytes = pColor ? pColor->m_OffsetInBytes : 0;
 		instance.m_pLightmap = pColor ? pColor->m_pLightmap : nullptr;
-		instance.m_PixelWidth = draw.m_Op == StudioOp::DrawArray ? 0.f : draw.m_PixelWidth;
+		instance.m_pIndexRange = pLods ? SelectPropLod( ctx, *pLods, maxError, instance.m_ModelToWorld, pixels ) : nullptr;
 	}
 	const CStudioPropRange range{
 		strip.m_pMesh, &material, strip.m_FirstIndex, strip.m_IndexCount, StudioPropPass::Surface
 	};
-	return draw.m_List.m_pModel->m_pNativeDraw->SubmitPropRange( range, instances, count );
+	CStudioPropDrawCounts counts;
+	const bool drawn = draw.m_List.m_pModel->m_pNativeDraw->SubmitPropRange( range, instances, count, counts );
+	RecordPropLodDraws( strip.m_IndexCount, counts );
+	return drawn;
 }
 
 void DrawPropGroup( IMatRenderContext &ctx, const CStudioPacket &draw, int submodel, int firstStrip,
@@ -65,7 +64,7 @@ void DrawPropGroup( IMatRenderContext &ctx, const CStudioPacket &draw, int submo
 	const auto *pStrips = model.m_Strips.Base();
 	IMaterial *pMaterial = nullptr;
 	const CStudioColorMesh *pColors = nullptr;
-	if ( native && endStrip == firstStrip + 1 && RigidPropRange( pStrips[firstStrip] ) )
+	if ( native && endStrip == firstStrip + 1 && IsRigidPropRange( pStrips[firstStrip] ) )
 	{
 		const auto &strip = pStrips[firstStrip];
 		pColors = PropColors( draw, strip );
@@ -93,8 +92,8 @@ void DrawPropGroup( IMatRenderContext &ctx, const CStudioPacket &draw, int submo
 		{
 			const int count = MIN( kPropRun, draw.m_InstanceCount - i );
 			const bool nativeDrawn = count == 1 ?
-				DrawNativeRange<1>( draw, pStrips[firstStrip], *pMaterial, pColors, i, count ) :
-				DrawNativeRange<kPropRun>( draw, pStrips[firstStrip], *pMaterial, pColors, i, count );
+			    DrawNativeRange<1>( ctx, draw, pStrips[firstStrip], firstStrip, *pMaterial, pColors, i, count ) :
+			    DrawNativeRange<kPropRun>( ctx, draw, pStrips[firstStrip], firstStrip, *pMaterial, pColors, i, count );
 			if ( nativeDrawn )
 			{
 				i += count;
@@ -119,55 +118,6 @@ void DrawPropGroup( IMatRenderContext &ctx, const CStudioPacket &draw, int submo
 	}
 }
 } // namespace
-
-void RegisterModelPropLods( const CPreparedModel &model )
-{
-	if ( !model.m_pNativeDraw || !( model.m_Flags & STUDIOHDR_FLAGS_STATIC_PROP ) )
-		return;
-	for ( int lod = model.m_Hardware.m_RootLOD; lod < model.m_Hardware.m_NumLODs; ++lod )
-	{
-		const auto &prepared = model.m_Lods[lod];
-		for ( int i = 0; i < prepared.m_SubmodelStrips.m_Count; ++i )
-		{
-			const auto range = model.m_SubmodelStrips[prepared.m_SubmodelStrips.m_First + i];
-			for ( int s = range.m_First; s < range.m_First + range.m_Count; ++s )
-			{
-				const auto &strip = model.m_Strips[s];
-				if ( !RigidPropRange( strip ) )
-					continue;
-				bool alpha[2]{};
-				for ( int skin = 0; skin < model.m_SkinCount && !( alpha[0] && alpha[1] ); ++skin )
-				{
-					const int material = prepared.m_SkinMaterials.m_First + skin * model.m_MaterialSlotCount +
-						strip.m_MaterialSlot;
-					IMaterial *pMaterial = model.m_SkinMaterials[material];
-					if ( !pMaterial->HasProxy() )
-						alpha[pMaterial->IsAlphaTested()] = true;
-				}
-				for ( int mode = 0; mode < 2; ++mode )
-					if ( alpha[mode] )
-						model.m_pNativeDraw->RegisterPropLod( strip.m_pMesh, strip.m_FirstIndex,
-							strip.m_IndexCount, mode != 0 );
-			}
-		}
-	}
-}
-
-void RetireModelPropLods( const CPreparedModel &model )
-{
-	if ( !model.m_pNativeDraw || !( model.m_Flags & STUDIOHDR_FLAGS_STATIC_PROP ) )
-		return;
-	IMesh *pLast = nullptr;
-	for ( int i = 0; i < model.m_Strips.Count(); ++i )
-	{
-		const auto &strip = model.m_Strips[i];
-		if ( strip.m_pMesh != pLast && RigidPropRange( strip ) )
-		{
-			pLast = strip.m_pMesh;
-			model.m_pNativeDraw->RetirePropLods( pLast );
-		}
-	}
-}
 
 void DrawProps( IMatRenderContext &ctx, const CStudioPacket &draw )
 {

@@ -784,7 +784,9 @@ IMaterial *DecalWireframeMaterial()
 
 void ReplayStudioFrame( IMatRenderContext &ctx, bool begin )
 {
-	if ( !begin )
+	if ( begin )
+		BeginPropLodFrame( ctx );
+	else
 		ctx.Flush( false );
 }
 
