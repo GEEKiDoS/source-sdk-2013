@@ -200,6 +200,9 @@ public:
 	void EndSceneView() override;
 	void SetForwardInputs( const ForwardInputsDX12 &inputs ) override;
 	void SetPostSceneOutput( ITexture *texture ) override;
+	void DispatchSceneSSR() override;
+	void BeginSceneVolumetrics( const DX12VolumetricSettings &settings ) override;
+	void DrawSceneVolumetrics() override;
 
 	int AddRef() override;
 	int Release() override;
@@ -416,6 +419,9 @@ public:
 private:
 	struct State;
 	friend struct ContextAccess;
+	friend void ReleaseContextResources();
+	friend void RestoreContextResources();
+	friend void SetImmediateFrameTime( float frameTime );
 	State *m_State;
 };
 

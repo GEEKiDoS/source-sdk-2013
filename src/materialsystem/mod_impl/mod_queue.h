@@ -42,6 +42,7 @@ enum class PacketTag : uint16
 	ClearSelectionNames, LoadSelectionName, PushSelectionName, PopSelectionName,
 	FlexWeights, PushDeformation, PopDeformation, MeshMarkDrawn, Print,
 	DispatchCompute, BeginSceneView, EndSceneView, ForwardInputs, PostSceneOutput,
+	SceneSSR, BeginSceneVolumetrics, DrawSceneVolumetrics,
 };
 
 struct alignas( kPacketAlignment ) PacketHeader

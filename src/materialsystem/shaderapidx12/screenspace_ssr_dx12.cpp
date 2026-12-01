@@ -170,8 +170,7 @@ bool CShaderAPIDX12::RunSSRPasses( const Rect_t &sceneRect )
 	const DX12ScreenSpaceViewConstants &view = m_ScreenSpace.constants;
 	const SSRProfileDX12 &profile = kSSRProfiles[MIN( m_ScreenSpace.ssr.quality, 2u )];
 	const int nWidth = sceneRect.width, nHeight = sceneRect.height;
-	const bool raw = RayReconstructionView() && sceneRect.x == 0 && sceneRect.y == 0 &&
-		m_Upscaler.Feature().renderWidth == uint32( nWidth ) && m_Upscaler.Feature().renderHeight == uint32( nHeight );
+	const bool raw = SSRUsesRawTrace( sceneRect );
 	const int nProfileWidth = !raw && profile.halfResolution ? ( nWidth + 1 ) / 2 : nWidth;
 	const int nProfileHeight = !raw && profile.halfResolution ? ( nHeight + 1 ) / 2 : nHeight;
 	const float flResolutionScale = clamp( m_ScreenSpace.ssr.resolutionScale, 0.25f, 1.f );
@@ -204,9 +203,6 @@ bool CShaderAPIDX12::RunSSRPasses( const Rect_t &sceneRect )
 		}
 		return false;
 	}
-	TextureRecord *pScene = FindTexture( m_SSR.scene.handle );
-	if ( !pScene || !EnsureTextureResident( *pScene ) )
-		return false;
 	const bool bHistory = !raw && m_SSR.prevFrame != ~0ull && m_SSR.prevFrame + 1 == m_nFrameCounter &&
 		m_SSR.prevRect.x == sceneRect.x && m_SSR.prevRect.y == sceneRect.y && m_SSR.prevRect.width == nWidth && m_SSR.prevRect.height == nHeight &&
 		hPrevDepth == m_SSR.depth[nPrevious].handle && hPrevHistory == m_SSR.history[nPrevious].handle &&
@@ -271,17 +267,8 @@ bool CShaderAPIDX12::RunSSRPasses( const Rect_t &sceneRect )
 	// 1. Immutable copy of the scene at the opaque boundary, then view depth.
 	{
 		SSRGpuEventDX12 event( m_pDevice, "SSR capture" );
-		D3D12_RESOURCE_STATES sceneState = m_pDevice->SceneColorState();
-		const Rect_t localRect{ 0, 0, nWidth, nHeight };
-		if ( !BlitTexture( m_pDevice->SceneColor(), sceneState, true, CShaderDeviceDX12::kSceneImageFormat, pScene->resource.Get(), pScene->subresourceStates[0], false, pScene->format, sceneRect, localRect, false, false ) )
+		if ( !CaptureSSRColor( m_SSR.scene.handle, sceneRect ) )
 			return false;
-		m_pDevice->TransitionSceneColor( D3D12_RESOURCE_STATE_RENDER_TARGET );
-		pScene->dirtySubresources[0] = 0;
-		pScene->initializedSubresources[0] = 0;
-		pScene->gpuAuthoritativeSubresources[0] = 1;
-		pScene->gpuDirty = false; // scratch targets never carry CPU staging data
-		pScene->sampledStateValid = false;
-		++m_nTextureStateEpoch;
 
 		ShaderAPIDX12ComputeDispatch_t depth = SSRDispatch( "ssr_depth_cs51", constants, nWidth, nHeight );
 		depth.m_Srv[0] = SSRSpecial( SHADERAPIDX12_COMPUTE_RESOURCE_SCENE_DEPTH );
@@ -390,18 +377,14 @@ bool CShaderAPIDX12::RunSSRPasses( const Rect_t &sceneRect )
 			return false;
 	}
 
-	TextureRecord *pDelta = raw && !sparseRaw ? FindTexture( m_SSR.trace.handle ) : pScene;
-	D3D12_RESOURCE_STATES sceneState = m_pDevice->SceneColorState();
-	const Rect_t localRect{ 0, 0, nWidth, nHeight };
-	if ( !BlitTexture( pDelta->resource.Get(), pDelta->subresourceStates[0], false, pDelta->format, m_pDevice->SceneColor(), sceneState, true, CShaderDeviceDX12::kSceneImageFormat, localRect, sceneRect, false, false, nullptr, BlitEncodeDX12::None, constants.limits[3] == 0.f ) )
+	const ShaderAPITextureHandle_t delta = raw && !sparseRaw ? m_SSR.trace.handle : m_SSR.scene.handle;
+	if ( !CompositeSSRColor( delta, sceneRect, constants.limits[3] != 0.f ) )
 		return false;
-	pDelta->sampledStateValid = false;
-	++m_nTextureStateEpoch;
 	if ( raw )
 	{
 		// The raw trace uses the scratch targets too: ReleaseIdleSSRResources must not free them every frame.
 		m_SSR.rawTraceFrame = m_SSR.usedFrame = m_nFrameCounter;
-		m_SSR.rawDelta = sparseRaw ? m_SSR.scene.handle : m_SSR.trace.handle;
+		m_SSR.rawDelta = delta;
 		m_SSR.prevFrame = ~0ull; // returning to engine SSR must not sample pre-RR histories
 		m_SSR.current = nPrevious;
 		return true;
@@ -434,12 +417,13 @@ void CShaderAPIDX12::SetAmbientOcclusionTerm( ShaderAPITextureHandle_t hTerm, in
 // Purpose: Ordered DispatchSSR replay: only an active, SSR-capturing, single-sample bracket whose payload targets
 //			exist runs
 //-----------------------------------------------------------------------------
-void CShaderAPIDX12::ReplayDispatchSSR()
+bool CShaderAPIDX12::GetSSRRect( Rect_t &rect )
 {
 	m_SSR.rawTraceFrame = ~0ull;
-	if ( !m_pDevice || !m_pDevice->IsRecordingOwner() || !m_pDevice->CommandList() || !m_ScreenSpace.active || !m_ScreenSpace.ssrCapture ||
+	if ( !m_pDevice || !m_pDevice->IsRecordingOwner() || !m_pDevice->CommandList() || !m_ScreenSpace.active ||
+		!m_ScreenSpace.ssrCapture ||
 	     !m_pGBufferEnvironment || !m_pDevice->SceneColor() || !m_pDevice->SceneDepth() )
-		return;
+		return false;
 	if ( m_pDevice->SceneSampleCount() > 1 )
 	{
 		if ( !m_SSR.msaaWarned )
@@ -448,13 +432,79 @@ void CShaderAPIDX12::ReplayDispatchSSR()
 			Warning( "ShaderAPIDX12: SSR requires a single-sample scene; skipped at %dx MSAA\n", m_pDevice->SceneSampleCount() );
 		}
 		m_SSR.prevFrame = ~0ull;
-		return;
+		return false;
 	}
 	const float *pViewport = m_ScreenSpace.constants.viewport;
-	const Rect_t sceneRect{ static_cast<int>( pViewport[0] ), static_cast<int>( pViewport[1] ), static_cast<int>( pViewport[2] ), static_cast<int>( pViewport[3] ) };
-	if ( sceneRect.width <= 0 || sceneRect.height <= 0 )
-		return;
+	rect = { static_cast<int>( pViewport[0] ), static_cast<int>( pViewport[1] ),
+		static_cast<int>( pViewport[2] ), static_cast<int>( pViewport[3] ) };
+	if ( rect.width <= 0 || rect.height <= 0 )
+		return false;
 	FlushBufferedPrimitives();
+	return true;
+}
+
+bool CShaderAPIDX12::SSRUsesRawTrace( const Rect_t &rect ) const
+{
+	const auto &feature = m_Upscaler.Feature();
+	return RayReconstructionView() && rect.x == 0 && rect.y == 0 &&
+		feature.renderWidth == uint32( rect.width ) && feature.renderHeight == uint32( rect.height );
+}
+
+bool CShaderAPIDX12::SnapshotSSR( SSRSceneViewDX12 &view )
+{
+	if ( !GetSSRRect( view.rect ) )
+		return false;
+	view.camera = m_ScreenSpace.constants;
+	view.settings = m_ScreenSpace.ssr;
+	view.frame = m_nFrameCounter;
+	view.fixtureMargin = 2.f * m_pDevice->Lighting().GetLocalShadowNear();
+	const auto *motion = m_nMotionResolvedFrame == m_nFrameCounter ? FindTexture( m_hMotionResolvedHandle ) : nullptr;
+	view.motion = motion && motion->width == m_pDevice->SceneWidth() && motion->height == m_pDevice->SceneHeight() ?
+		m_hMotionResolvedHandle : 0;
+	view.raw = SSRUsesRawTrace( view.rect );
+	view.debug = r_ssr_debug.GetBool();
+	return true;
+}
+
+bool CShaderAPIDX12::CaptureSSRColor( ShaderAPITextureHandle_t scene, const Rect_t &rect )
+{
+	auto *target = FindTexture( scene );
+	if ( !target || !EnsureTextureResident( *target ) )
+		return false;
+	const Rect_t local{ 0, 0, rect.width, rect.height };
+	const bool copied = BlitTexture( m_pDevice->SceneColor(), m_pDevice->SceneColorBackingState(), true,
+		CShaderDeviceDX12::kSceneImageFormat, target->resource.Get(), target->subresourceStates[0], false,
+		target->format, rect, local, false, false );
+	m_pDevice->TransitionSceneColor( D3D12_RESOURCE_STATE_RENDER_TARGET );
+	if ( !copied )
+		return false;
+	target->dirtySubresources[0] = 0;
+	target->initializedSubresources[0] = 0;
+	target->gpuAuthoritativeSubresources[0] = 1;
+	target->gpuDirty = false; // Scratch targets have no CPU staging data.
+	target->sampledStateValid = false;
+	++m_nTextureStateEpoch;
+	return true;
+}
+
+bool CShaderAPIDX12::CompositeSSRColor( ShaderAPITextureHandle_t delta, const Rect_t &rect, bool debug )
+{
+	auto *source = FindTexture( delta );
+	const Rect_t local{ 0, 0, rect.width, rect.height };
+	if ( !BlitTexture( source->resource.Get(), source->subresourceStates[0], false, source->format,
+		m_pDevice->SceneColor(), m_pDevice->SceneColorBackingState(), true, CShaderDeviceDX12::kSceneImageFormat,
+		local, rect, false, false, nullptr, BlitEncodeDX12::None, !debug ) )
+		return false;
+	source->sampledStateValid = false;
+	++m_nTextureStateEpoch;
+	return true;
+}
+
+void CShaderAPIDX12::ReplayDispatchSSR()
+{
+	Rect_t sceneRect;
+	if ( !GetSSRRect( sceneRect ) )
+		return;
 	if ( !RunSSRPasses( sceneRect ) )
 	{
 		m_SSR.prevFrame = ~0ull;
@@ -462,17 +512,32 @@ void CShaderAPIDX12::ReplayDispatchSSR()
 		m_pDevice->TransitionSceneColor( D3D12_RESOURCE_STATE_RENDER_TARGET );
 		return;
 	}
+	const auto &profile = kSSRProfiles[MIN( m_ScreenSpace.ssr.quality, 2u )];
+	PublishSSR( m_SSR.scene.handle, m_SSR.scene.mipLevels, m_SSR.depth[m_SSR.current ^ 1].handle, 0,
+		profile.refinements );
+}
+
+void CShaderAPIDX12::PublishSSR( ShaderAPITextureHandle_t scene, int mips, ShaderAPITextureHandle_t depth,
+	ShaderAPITextureHandle_t rawDelta, uint32 refinements )
+{
+	if ( rawDelta )
+	{
+		m_SSR.rawDelta = rawDelta;
+		m_SSR.rawTraceFrame = m_nFrameCounter;
+	}
 	// The translucents and viewmodels after this bracket trace the same scene copy and view depth in their PBR shaders
 	// (pbr_forward_screenspace.hlsli): a clipped screen-space march with additional crossing refinements, no reuse
 	// or history. control.w (payload capture) stays zero. control.z carries the flags and step counts.
 	const uint32 nForwardSteps = MIN( m_ScreenSpace.ssr.forwardSteps, 32u );
 	if ( !nForwardSteps )
 		return;
-	const SSRProfileDX12 &profile = kSSRProfiles[MIN( m_ScreenSpace.ssr.quality, 2u )];
+	m_SSR.forwardScene = scene;
+	m_SSR.forwardMipLevels = mips;
+	m_SSR.forwardDepth = depth;
 	DX12ScreenSpaceViewConstants &forward = m_ScreenSpace.forwardConstants;
 	forward = m_ScreenSpace.constants;
 	forward.control[0] = forward.control[1] = forward.control[3] = 0;
-	forward.control[2] = DX12_SCREENSPACE_FORWARD_SSR | ( ( profile.refinements + 3u ) << 8 ) | nForwardSteps;
+	forward.control[2] = DX12_SCREENSPACE_FORWARD_SSR | ( ( refinements + 3u ) << 8 ) | nForwardSteps;
 	if ( r_ssr_debug.GetBool() )
 		forward.control[2] |= kForwardSSRDebug;
 	forward.eyeLength[3] = m_ScreenSpace.ssr.maxDistance;
@@ -501,6 +566,8 @@ void CShaderAPIDX12::ReleaseSSRResources()
 	m_SSR.prevFrame = ~0ull;
 	m_SSR.rawTraceFrame = ~0ull;
 	m_SSR.rawDelta = 0;
+	m_SSR.forwardScene = m_SSR.forwardDepth = 0;
+	m_SSR.forwardMipLevels = 0;
 	m_SSR.aoTerm = 0;
 	m_SSR.aoFrame = ~0ull;
 	m_SSR.warned = m_SSR.msaaWarned = false;

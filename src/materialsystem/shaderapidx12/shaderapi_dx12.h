@@ -179,6 +179,17 @@ public:
 	void GetSceneSampling( uint32 &samples, uint32 &quality ) const override;
 	bool ReserveMaterialComputeDispatch( uint32 uploadBytes ) override;
 	void SetPostSceneOutput( ShaderAPITextureHandle_t output ) override { m_hPostSceneOutput = output; }
+	bool SnapshotSSR( SSRSceneViewDX12 &view ) override;
+	bool CaptureSSRColor( ShaderAPITextureHandle_t scene, const Rect_t &rect ) override;
+	bool CompositeSSRColor( ShaderAPITextureHandle_t delta, const Rect_t &rect, bool debug ) override;
+	void PublishSSR( ShaderAPITextureHandle_t scene, int mips, ShaderAPITextureHandle_t depth,
+		ShaderAPITextureHandle_t rawDelta, uint32 refinements ) override;
+	void BeginVolumeScope( const DX12VolumetricSettings &settings, const DX12ScreenSpaceViewConstants *historyCamera,
+		uint64 historyFrame ) override;
+	bool SnapshotVolume( VolumetricSceneViewDX12 &view ) const override;
+	bool RecordVolume( const VolumetricTargetsDX12 &targets, const DX12ScreenSpaceViewConstants &historyCamera,
+		bool historyValid ) override;
+	void EndVolumeScope() override;
 
 	void SetViewports( int nCount, const ShaderViewport_t *pViewports ) override;
 	int GetViewports( ShaderViewport_t *pViewports, int nMax ) const override;
@@ -960,6 +971,8 @@ private:
 	void ReleaseUpscalerFeature();
 	bool PrepareRayReconstructionView();
 	bool PackRayReconstructionGuides( RayReconstructionInputsDX12 &inputs );
+	bool DispatchRayReconstructionGuides( const ShaderAPITextureHandle_t ( &targets )[4], bool hasTrace,
+		ConstantBytes constants, GroupCount groups );
 	void ReleaseRayReconstructionGuides();
 	bool RayReconstructionView() const { return m_bUpscalerViewEligible && m_UpscalerKind == UpscalerKindDX12::RayReconstruction; }
 	// DLSS-NR chain after the temporal AA, configured by INT_RENDERPARM_DX12_NR_CONFIG and the NR float parameters.
@@ -1178,6 +1191,9 @@ private:
 		uint64_t usedFrame = 0;
 		uint64_t rawTraceFrame = ~0ull;
 		ShaderAPITextureHandle_t rawDelta = 0; // render-size correction + hit distance; dense trace or expanded scene mip 0
+		// Borrowed targets published by the last successful opaque bracket.
+		ShaderAPITextureHandle_t forwardScene = 0, forwardDepth = 0;
+		int forwardMipLevels = 0;
 		// SetAmbientOcclusionTerm: the frame's AO term, used to occlude reflected hits when aoFrame is the current frame.
 		ShaderAPITextureHandle_t aoTerm = 0;
 		int aoWidth = 0, aoHeight = 0;
@@ -1185,6 +1201,8 @@ private:
 		uint64_t aoFrame = ~0ull;
 		bool warned = false, msaaWarned = false;
 	} m_SSR;
+	bool GetSSRRect( Rect_t &rect );
+	bool SSRUsesRawTrace( const Rect_t &rect ) const;
 	bool EnsureSSRTexture( SSRTextureDX12 &texture, int nWidth, int nHeight, ImageFormat format, bool bFullMips, const char *pszName );
 	bool RunSSRPasses( const Rect_t &sceneRect );
 
@@ -1219,7 +1237,9 @@ private:
 		VolumetricTargetDX12 scatter, depth, history[2];
 	} m_Volumetric;
 	bool EnsureVolumetricTarget( VolumetricTargetDX12 &target, int nWidth, int nHeight, ImageFormat format, const char *pszName );
-	bool DrawVolumetricPass();
+	void DrawLegacyVolumetricPass();
+	bool DrawVolumetricPass( const VolumetricTargetsDX12 &targets, const DX12ScreenSpaceViewConstants &historyCamera,
+		bool historyValid, bool legacy, bool &historyResolved );
 
 	// Jitter goes only into eligible perspective scene draws (or the motion pass) before this frame's dispatch.
 	bool UpscalerJitterActive( bool bMotionActive ) const
@@ -1688,6 +1708,7 @@ private:
 	bool m_bUpscalerViewEligible = false, m_bUpscalerHistoryGap = true;
 	bool m_bRrFailed = false;
 	SSRTextureDX12 m_RrDiffuse, m_RrSpecular, m_RrNormalRoughness, m_RrHitDistance;
+	IComputeShader *m_pRrGuideCompute = nullptr;
 	RayReconstructionInputsDX12 m_RrInputs[kUpscalerReplaySlots];
 	uint64_t m_nUpscalerFrameToken = ~0ull;
 	uint64_t m_nUpscalerQueuedFrame = ~0ull, m_nUpscalerLastDispatchFrame = ~0ull, m_nUpscalerLastSuccessFrame = ~0ull;
