@@ -655,6 +655,19 @@ void CMatRenderContext::EndRender()
 void CMatRenderContext::Flush( bool hardware )
 {
 	g_pShaderAPI->FlushBufferedPrimitives();
+	// Ordered scene markers can read the camera before the next draw, including without a depth prepass.
+	auto &state = m_State->m_Logical;
+	constexpr uint64 kView = uint64( 1 ) << MATERIAL_VIEW;
+	constexpr uint64 kProjection = uint64( 1 ) << MATERIAL_PROJECTION;
+	const uint64 camera = state.m_DirtyMatrices & ( kView | kProjection );
+	if ( camera )
+	{
+		if ( camera & kView )
+			ApplyMatrix( state, MATERIAL_VIEW );
+		if ( camera & kProjection )
+			ApplyMatrix( state, MATERIAL_PROJECTION );
+		g_pShaderAPI->MatrixMode( state.m_MatrixMode );
+	}
 	if ( hardware )
 		g_pShaderAPI->FlushHardware();
 }
