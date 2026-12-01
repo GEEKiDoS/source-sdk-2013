@@ -40,3 +40,17 @@ Frame and GPU time increased in both paired comparisons. Although the other conf
 trial and absolute timings varied substantially, the requirement was no regression **at every setting**.
 Remove the ordinary model collector, its switches and queue hooks; keep shadow caster recording. The data
 do not isolate a GPU idle bubble or a particular barrier as the cause.
+
+## Use caster workers only with multicore rendering
+
+Shadow casters use ordered recording when `mat_queue_mode 0` disables multicore rendering.
+They can use workers when the material system runs its queued render thread (`2`, or `-1` when
+the engine chooses threaded rendering). The change applies at the same frame boundary as the
+material queue switch.
+
+The lane budget uses physical cores, reserving one each for the main, material replay and DX12
+submission threads and one for the driver. Queued mode reserves at least one lane, up to the
+segment capacity of the backend. The job pool can lower that limit, and each eligible segment
+uses at most one lane.
+On the six-core i5-9400F that gives a budget of two in queued mode and none in immediate mode.
+`dx12_worker_stats` reports the active lane limit and cumulative segment count.

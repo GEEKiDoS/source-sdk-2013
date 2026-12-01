@@ -6342,6 +6342,7 @@ void CShaderAPIDX12::BeginFrame()
 	if ( m_pDevice && m_pDevice->IsRecordingOwner() )
 	{
 		ObserveRecordingOwner();
+		m_ParallelRecording.BeginFrame( m_pMaterialHost && m_pMaterialHost->IsQueuedRenderFrame() );
 		BeginRenderAllocFrame();
 	}
 	++m_nFrameCounter;

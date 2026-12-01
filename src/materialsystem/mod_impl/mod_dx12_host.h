@@ -6,7 +6,7 @@
 
 namespace materialsystem_mod
 {
-inline constexpr char kDX12HostVersion[] = "MaterialSystemDX12Host001";
+inline constexpr char kDX12HostVersion[] = "MaterialSystemDX12Host002";
 
 struct LightmapPageView
 {
@@ -35,5 +35,8 @@ public:
 
 	// Borrowed only while in the transaction and until the next atlas mutation. No ownership transfers.
 	virtual LightmapAtlasView BorrowLightmapAtlas() const = 0;
+
+	// Read by the recording owner at BeginFrame, after the material system selects the frame's mode.
+	virtual bool IsQueuedRenderFrame() const = 0;
 };
 } // namespace materialsystem_mod

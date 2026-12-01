@@ -90,12 +90,14 @@ class CParallelRecordingDX12
 public:
 	bool Initialize( CShaderDeviceDX12 &device );
 	void Shutdown();
+	void BeginFrame( bool queued );
 	PreparedModelRangeDX12 *Begin( CShaderDeviceDX12 &device, CPipelineCacheDX12 &pipeline, unsigned uploadBytes );
 	void Publish( CShaderDeviceDX12 &device, const PreparedResourceDX12 *resources, unsigned count );
 
 private:
 	// Only the recording owner selects slots. A published slot belongs to its job until completion.
-	CWorkerSegmentRefDX12 *m_Jobs[2]{};
+	CUtlVector<CWorkerSegmentRefDX12 *> m_Jobs;
 	unsigned m_Next = 0;
+	unsigned m_ActiveLanes = 0;
 };
 } // namespace shaderapidx12
