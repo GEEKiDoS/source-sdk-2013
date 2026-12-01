@@ -647,7 +647,7 @@ void CMaterialSystem::Shutdown()
 {
 	ShutdownQueue();
 	s_ActualMode = MATERIAL_SINGLE_THREADED;
-	ShutdownContactTargets();
+	ReleaseContactResources();
 	ShutdownBounceTargets();
 	ModShutdown();
 	if ( s_ContextsReady )
@@ -1119,7 +1119,7 @@ void ReleaseShaderObjects()
 		return;
 	s_Released = true;
 	g_pShaderAPI->FlushBufferedPrimitives();
-	ReleaseContactShaders();
+	ReleaseContactResources();
 	ReleaseBounceShaders();
 	if ( s_ContextsReady )
 		ReleaseContextResources();

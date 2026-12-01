@@ -121,13 +121,11 @@ void RetainTexture( ITexture *texture );
 void ReleaseTexture( ITexture *texture );
 
 // Prepare backing generations and shader combos on the drained material lifecycle, not in a view.
-void InitContactTargets();
 void InitBounceTargets();
 void RestoreContactShaders();
 void RestoreBounceShaders();
-void ReleaseContactShaders();
+void ReleaseContactResources();
 void ReleaseBounceShaders();
-void ShutdownContactTargets();
 void ShutdownBounceTargets();
 IColorCorrectionSystem &ColorCorrectionInterface();
 

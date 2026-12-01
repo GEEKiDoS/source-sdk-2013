@@ -365,7 +365,6 @@ void CMatRenderContext::BeginSceneView()
 	SetForwardInputs( {} );
 	SetPostSceneOutput( nullptr );
 	TextureBackend().ReserveMaterialComputeDispatch( 0 );
-	TextureBackend().PrepareSceneContactDepth();
 }
 
 void CMatRenderContext::EndSceneView()
