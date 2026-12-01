@@ -47,7 +47,6 @@ public:
 	}
 };
 
-class CBoneSetup;
 class IBoneSetup
 {
 public:
@@ -59,7 +58,15 @@ public:
 	void CalcBoneAdj( Vector pos[], Quaternion q[], const float controllers[] );
 	CStudioHdr *GetStudioHdr();
 private:
-	CBoneSetup *m_pBoneSetup;
+	void AddSequenceLayers( Vector pos[], Quaternion q[], mstudioseqdesc_t &seqdesc, int sequence, float cycle,
+		float flWeight, float flTime, CIKContext *pIKContext );
+	void AddLocalLayers( Vector pos[], Quaternion q[], mstudioseqdesc_t &seqdesc, int sequence, float cycle,
+		float flWeight, float flTime, CIKContext *pIKContext );
+
+	const CStudioHdr *m_pStudioHdr;
+	int m_boneMask;
+	const float *m_flPoseParameter;
+	IPoseDebugger *m_pPoseDebugger;
 };
 
 //-----------------------------------------------------------------------------
