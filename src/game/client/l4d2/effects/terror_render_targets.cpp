@@ -83,15 +83,20 @@ public:
 		PostProcessDX12_Init( pHardwareConfig );
 		PostProcessDX12_CreateRenderTargets( pMaterialSystem, pHardwareConfig );
 		TerrorGlow_CreateRenderTargets( pMaterialSystem, pHardwareConfig );
-		m_bRestoreCompute = pMaterialSystem->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) != nullptr;
-		if ( m_bRestoreCompute )
-			pMaterialSystem->AddRestoreFunc( RestoreComputeTargets );
+		if ( pMaterialSystem->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) )
+		{
+			m_pRestoreMaterialSystem = pMaterialSystem;
+			m_pRestoreMaterialSystem->AddRestoreFunc( RestoreComputeTargets );
+		}
 	}
 	virtual void ShutdownClientRenderTargets() OVERRIDE
 	{
-		if ( m_bRestoreCompute )
-			materials->RemoveRestoreFunc( RestoreComputeTargets );
-		m_bRestoreCompute = false;
+		// The engine shuts down the client interfaces before it calls this render-target owner.
+		if ( m_pRestoreMaterialSystem )
+		{
+			m_pRestoreMaterialSystem->RemoveRestoreFunc( RestoreComputeTargets );
+			m_pRestoreMaterialSystem = nullptr;
+		}
 		TerrorGlow_ShutdownRenderTargets();
 		PostProcessDX12_Shutdown();
 		ScreenSpaceDX12_Shutdown();
@@ -106,7 +111,7 @@ public:
 	}
 
 private:
-	bool m_bRestoreCompute = false;
+	IMaterialSystem *m_pRestoreMaterialSystem = nullptr;
 };
 
 static CTerrorRenderTargets g_TerrorRenderTargets;
