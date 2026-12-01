@@ -4,7 +4,7 @@
 #include "materialsystem/imaterialsystem.h"
 
 #define MATERIALSYSTEM_DX12_INTERFACE_VERSION "MaterialSystemDX12_001"
-#define MATRENDERCONTEXT_DX12_INTERFACE_VERSION "MatRenderContextDX12_001"
+#define MATRENDERCONTEXT_DX12_INTERFACE_VERSION "MatRenderContextDX12_002"
 
 class IComputeShader : public IRefCounted
 {
@@ -82,6 +82,13 @@ struct RenderTargetDescDX12
 	uint32 flags;
 };
 
+struct ForwardInputsDX12
+{
+	ITexture *ambientOcclusion;
+	int width, height;
+	bool packed, viewModel;
+};
+
 class IMatRenderContextDX12
 {
 public:
@@ -90,6 +97,10 @@ public:
 		GroupCount groups ) = 0;
 	// Borrowed snapshot of this context's current view, not the device's current attachments.
 	virtual const SceneTargets &GetSceneTargets() const = 0;
+	virtual void BeginSceneView() = 0;
+	virtual void EndSceneView() = 0;
+	virtual void SetForwardInputs( const ForwardInputsDX12 &inputs ) = 0;
+	virtual void SetPostSceneOutput( ITexture *texture ) = 0;
 };
 
 class IMaterialSystemDX12

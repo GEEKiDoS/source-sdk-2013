@@ -118,6 +118,8 @@ struct ContextAccess
 {
 	static ContextState &Logical( CMatRenderContext &context );
 	static void BindResolved( CMatRenderContext &context, IMaterial *material, void *proxyData );
+	static void PublishSceneView( CMatRenderContext &context );
+	static bool ValidDispatch( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants );
 };
 
 // Only read the backend's pure layout queries. These helpers never take recording ownership.

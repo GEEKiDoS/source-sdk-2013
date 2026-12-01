@@ -148,6 +148,30 @@ public:
 #undef Q_ARG
 #undef Q_VALUE
 
+	void Dispatch( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants,
+		GroupCount groups ) override;
+	void BeginSceneView() override
+	{
+		Frame().ReserveComputePackets();
+		ContextAccess::PublishSceneView( *this );
+		Queue( Tag::BeginSceneView );
+	}
+	void EndSceneView() override
+	{
+		CMatRenderContext::EndSceneView();
+		Queue( Tag::EndSceneView );
+	}
+	void SetForwardInputs( const ForwardInputsDX12 &inputs ) override
+	{
+		RetainPacketTexture( Frame(), inputs.ambientOcclusion );
+		Queue( Tag::ForwardInputs, inputs );
+	}
+	void SetPostSceneOutput( ITexture *texture ) override
+	{
+		RetainPacketTexture( Frame(), texture );
+		Queue( Tag::PostSceneOutput, texture );
+	}
+
 	void BeginRender() override;
 	void EndRender() override;
 	void Flush( bool hardware ) override { Queue( Tag::Flush, hardware ); }
@@ -280,6 +304,43 @@ private:
 	int m_Deformations = 0;
 	bool m_ComputingTone = false;
 };
+
+void CQueuedContext::Dispatch( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants,
+	GroupCount groups )
+{
+	if ( !ContextAccess::ValidDispatch( shader, bindings, constants ) )
+		return;
+	CFrameSlot &slot = Frame();
+	using Packet = packet::DispatchCompute;
+	const size_t bytes = sizeof( Packet ) + ( bindings.srvCount + bindings.uavCount ) * sizeof( ComputeView ) +
+		constants.size;
+	auto *packet = new ( AppendPacket( slot, Tag::DispatchCompute, bytes ) )
+		Packet{ shader, groups, bindings.srvCount, bindings.uavCount, constants.size };
+	const auto retain = [&slot]( IRefCounted *object )
+	{
+		object->AddRef();
+		slot.Retain( object, []( void *p ) { static_cast<IRefCounted *>( p )->Release(); } );
+	};
+	retain( shader );
+	auto *entry = reinterpret_cast<ComputeView *>( packet + 1 );
+	const auto copy = [&]( const ComputeView *views, uint32 count )
+	{
+		for ( uint32 i = 0; i < count; ++i )
+		{
+			const ComputeView &view = views[i];
+			new ( entry++ ) ComputeView( view );
+			// Replacing a texture's storage requires an exclusive transaction that drains this prefix.
+			if ( view.kind == ComputeView::Kind::Texture )
+				RetainPacketTexture( slot, view.texture.texture );
+			else if ( view.kind == ComputeView::Kind::Buffer )
+				retain( view.buffer.buffer );
+		}
+	};
+	copy( bindings.srvs, bindings.srvCount );
+	copy( bindings.uavs, bindings.uavCount );
+	if ( constants.size )
+		memcpy( entry, constants.data, constants.size );
+}
 
 void CQueuedContext::Seed( CMatRenderContext &from, bool keepProxy )
 {

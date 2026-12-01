@@ -1,6 +1,7 @@
 // Own the material app system, DX12 device and lifecycle transactions.
 #include "mod_core.h"
 #include "mod_queue.h"
+#include "../shaderapidx12/matsys_backend_dx12.h"
 #include "filesystem.h"
 #include "materialsystem/materialsystem_config.h"
 #include "materialsystem/imaterialsystemhardwareconfig.h"
@@ -48,6 +49,8 @@ CreateInterfaceFn s_BackendFactory;
 CreateInterfaceFn s_ModeFactory;
 HMODULE s_BackendModule;
 IShaderDynamicAPI *s_DynamicAPI;
+shaderapidx12::IMatSysBackendDX12 *s_TextureBackend;
+bool s_NativeComputeEnabled;
 IMaterialSystemHardwareConfig *s_HardwareCaps;
 IMaterialProxyFactory *s_ProxyFactory;
 CUtlVector<MaterialBufferReleaseFunc_t> s_ReleaseCallbacks;
@@ -319,10 +322,11 @@ bool BindBackend( CreateInterfaceFn factory )
 	g_pShaderAPI = GetInterface<IShaderAPI>( factory, SHADERAPI_INTERFACE_VERSION );
 	g_pShaderShadow = GetInterface<IShaderShadow>( factory, SHADERSHADOW_INTERFACE_VERSION );
 	s_DynamicAPI = GetInterface<IShaderDynamicAPI>( factory, SHADERDYNAMIC_INTERFACE_VERSION );
+	s_TextureBackend = GetInterface<shaderapidx12::IMatSysBackendDX12>( factory, MATSYS_BACKEND_DX12_INTERFACE_VERSION );
 	s_HardwareCaps =
 	    GetInterface<IMaterialSystemHardwareConfig>( factory, MATERIALSYSTEM_HARDWARECONFIG_INTERFACE_VERSION );
 	g_pMaterialSystemHardwareConfig = s_HardwareCaps;
-	return g_pShaderDevice && g_pShaderAPI && g_pShaderShadow && s_DynamicAPI && s_HardwareCaps;
+	return g_pShaderDevice && g_pShaderAPI && g_pShaderShadow && s_DynamicAPI && s_HardwareCaps && s_TextureBackend;
 }
 
 void *InterfaceResult( void *value, int *result )
@@ -512,6 +516,16 @@ IShaderDynamicAPI &DynamicAPI()
 	return *s_DynamicAPI;
 }
 
+shaderapidx12::IMatSysBackendDX12 &TextureBackend()
+{
+	return *s_TextureBackend;
+}
+
+bool NativeComputeEnabled()
+{
+	return s_NativeComputeEnabled;
+}
+
 IMaterialSystemHardwareConfig &HardwareCaps()
 {
 	return *s_HardwareCaps;
@@ -521,6 +535,9 @@ void *CreateOwnedInterface( const char *name, int *result )
 {
 	if ( !V_strcmp( name, MATERIAL_SYSTEM_INTERFACE_VERSION ) )
 		return InterfaceResult( static_cast<IMaterialSystem *>( &s_MaterialSystem ), result );
+	if ( !V_strcmp( name, MATERIALSYSTEM_DX12_INTERFACE_VERSION ) )
+		return InterfaceResult( s_NativeComputeEnabled ? static_cast<IMaterialSystemDX12 *>( &s_MaterialSystem ) :
+		                                                nullptr, result );
 	if ( !V_strcmp( name, MATERIALSYSTEM_CONFIG_VERSION ) )
 		return InterfaceResult( &g_config, result );
 	if ( !V_strcmp( name, SHADER_UTIL_INTERFACE_VERSION ) )
@@ -573,6 +590,7 @@ bool CMaterialSystem::Connect( CreateInterfaceFn factory )
 	}
 	ConVar_Register();
 	g_pMaterialSystem = materials = this;
+	s_NativeComputeEnabled = !CommandLine()->CheckParm( "-legacydx12compute" );
 	g_pShaderUtil = &s_ShaderUtil;
 	IShaderDeviceMgr *manager = GetInterface<IShaderDeviceMgr>( s_BackendFactory, SHADER_DEVICE_MGR_INTERFACE_VERSION );
 	if ( !manager || !BindBackend( s_BackendFactory ) || !manager->Connect( HostFactory ) )
@@ -598,6 +616,8 @@ void CMaterialSystem::Disconnect()
 	g_pShaderShadow = nullptr;
 	g_pShaderUtil = nullptr;
 	s_DynamicAPI = nullptr;
+	s_TextureBackend = nullptr;
+	s_NativeComputeEnabled = false;
 	s_HardwareCaps = nullptr;
 	s_ModeFactory = nullptr;
 	s_BackendFactory = nullptr;
@@ -615,6 +635,25 @@ void CMaterialSystem::Disconnect()
 void *CMaterialSystem::QueryInterface( const char *name )
 {
 	return CreateOwnedInterface( name, nullptr );
+}
+
+IMatRenderContextDX12 *CMaterialSystem::QueryRenderContext( IMatRenderContext *context, const char *version )
+{
+	return context && !V_strcmp( version, MATRENDERCONTEXT_DX12_INTERFACE_VERSION ) ?
+		static_cast<CMatRenderContext *>( context ) : nullptr;
+}
+
+IComputeShader *CMaterialSystem::LoadComputeShader( const char *name, int staticIndex, int dynamicIndex )
+{
+	CMaterialTransaction transaction;
+	return TextureBackend().LoadComputeShader( name, staticIndex, dynamicIndex );
+}
+
+IComputeBuffer *CMaterialSystem::CreateComputeBuffer( uint64 byteSize, uint32 stride, bool allowUAV,
+	const void *initialBytes )
+{
+	CMaterialTransaction transaction;
+	return TextureBackend().CreateComputeBuffer( byteSize, stride, allowUAV, initialBytes );
 }
 
 InitReturnVal_t CMaterialSystem::Init()

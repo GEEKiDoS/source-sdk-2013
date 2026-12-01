@@ -8,6 +8,7 @@
 #include "materialsystem/ishaderapi.h"
 #include "materialsystem/itexture.h"
 #include "shaderapi/ishaderutil.h"
+#include "imatgpu_dx12.h"
 
 namespace materialsystem_mod
 {
@@ -15,11 +16,17 @@ namespace materialsystem_mod
 // graph. Device-only bring-up records its stop point in L4D2_ABI_SURFACE_DIR/owned_device_init.log.
 // Remove the switch and the shim at stage-4 cutover; -stockmaterialsystem remains a launcher choice.
 
-class CMaterialSystem final : public IMaterialSystem
+class CMaterialSystem final : public IMaterialSystem, public IMaterialSystemDX12
 {
 public:
 	bool IsInStubMode() const;
 	bool InEditorMode() const;
+
+	IMatRenderContextDX12 *QueryRenderContext( IMatRenderContext *context, const char *version ) override;
+	ITexture *CreateRenderTarget( const RenderTargetDescDX12 &desc ) override;
+	IComputeShader *LoadComputeShader( const char *name, int staticIndex, int dynamicIndex ) override;
+	IComputeBuffer *CreateComputeBuffer( uint64 byteSize, uint32 stride, bool allowUAV,
+		const void *initialBytes ) override;
 
 	bool Connect( CreateInterfaceFn factory ) override;
 	void Disconnect() override;
@@ -179,12 +186,20 @@ public:
 	void ResumeTextureStreaming() override;
 };
 
-class CMatRenderContext : public IMatRenderContext
+class CMatRenderContext : public IMatRenderContext, public IMatRenderContextDX12
 {
 public:
 	explicit CMatRenderContext( MaterialContextType_t type );
 	~CMatRenderContext();
 	MaterialContextType_t GetContextType() const;
+
+	void Dispatch( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants,
+		GroupCount groups ) override;
+	const SceneTargets &GetSceneTargets() const override;
+	void BeginSceneView() override;
+	void EndSceneView() override;
+	void SetForwardInputs( const ForwardInputsDX12 &inputs ) override;
+	void SetPostSceneOutput( ITexture *texture ) override;
 
 	int AddRef() override;
 	int Release() override;

@@ -17,6 +17,7 @@
 #include "motionvectors_dx12.h"
 #include "upscaler_dx12.h"
 #include "postprocess_dx12.h"
+#include "../../materialsystem/mod_impl/imatgpu_dx12.h"
 #include "gtao_dx12.h"
 #include "pbr_debug_dx12.h"
 #include "screenspace_dx12.h"
@@ -3027,6 +3028,10 @@ void CViewRender::RenderView( const CViewSetup &viewRender, int nClearFlags, int
 		render->SceneBegin();
 
 		pRenderContext.GetFrom( materials );
+		static auto *const nativeSystem = static_cast<IMaterialSystemDX12 *>(
+			materials->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) );
+		if ( nativeSystem )
+			nativeSystem->QueryRenderContext( pRenderContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION )->BeginSceneView();
 		// The native integer-HDR capture sets an exposure bracket before each view and divides by it
 		// when merging the readbacks. Don't replace it with the player camera's exposure.
 		const bool bDX12HDRCubemap = building_cubemaps.GetBool() && ScreenSpaceDX12_Available() &&
@@ -3186,6 +3191,7 @@ void CViewRender::RenderView( const CViewSetup &viewRender, int nClearFlags, int
 		if ( bMainTemporalViewEligible )
 		{
 			pRenderContext.GetFrom( materials );
+			PostProcessDX12_SetUpscalerOutput( pRenderContext );
 			bTemporalUpscaled = UpscalerDX12_Dispatch( pRenderContext, viewRender, !MotionVectorsDX12_FrameValid( NULL ) );
 			pRenderContext.SafeRelease();
 		}
@@ -3346,6 +3352,8 @@ void CViewRender::RenderView( const CViewSetup &viewRender, int nClearFlags, int
 		}
 
 		pRenderContext = materials->GetRenderContext();
+		if ( nativeSystem )
+			nativeSystem->QueryRenderContext( pRenderContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION )->EndSceneView();
 		pRenderContext->SetRenderTarget( saveRenderTarget );
 		pRenderContext.SafeRelease();
 

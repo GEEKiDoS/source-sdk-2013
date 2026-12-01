@@ -77,6 +77,15 @@ void *CFrameArena::Allocate( size_t bytes, size_t alignment )
 	}
 }
 
+void CFrameArena::Reserve( size_t bytes, size_t alignment )
+{
+	Block *current = m_Current;
+	const size_t used = current ? current->m_Used : 0;
+	Allocate( bytes, alignment );
+	m_Current->m_Used = m_Current == current ? used : 0;
+	m_Current = current;
+}
+
 void CFrameArena::Reset()
 {
 	for ( Block *block = m_First; block; block = block->m_Next )
@@ -206,6 +215,13 @@ CFrameSlot::~CFrameSlot()
 void CFrameSlot::Retain( void *value, void ( *release )( void * ) )
 {
 	m_Refs = new ( m_Geometry.Allocate( sizeof( Reference ), alignof( Reference ) ) ) Reference{ m_Refs, value, release };
+}
+
+void CFrameSlot::ReserveComputePackets()
+{
+	// Reserve view headroom without consuming FIFO or reference space.
+	m_Packets.Reserve( 128 * 1024, kPacketAlignment );
+	m_Geometry.Reserve( 64 * 1024, alignof( Reference ) );
 }
 
 bool CFrameSlot::HasPending() const

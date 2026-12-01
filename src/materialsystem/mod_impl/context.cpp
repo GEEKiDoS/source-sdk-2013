@@ -1,5 +1,7 @@
 // Maintain render-context state and execute immediate commands on the render owner.
 #include "context_internal.h"
+#include "texture_internal.h"
+#include "../shaderapidx12/matsys_backend_dx12.h"
 #include "materialsystem/imaterialsystemhardwareconfig.h"
 #include "mathlib/mathlib.h"
 #include "tier0/threadtools.h"
@@ -256,13 +258,158 @@ void ContextState::UpdateViewProjection()
 
 struct CMatRenderContext::State
 {
-	explicit State( MaterialContextType_t type ) : m_Type( type ) {}
+	explicit State( MaterialContextType_t type ) : m_Type( type )
+	{
+		if ( !NativeComputeEnabled() )
+			return;
+		static constexpr const char *names[SceneAttachmentCount] = {
+			"scene color", "scene depth", "scene stencil", "contact depth", "G-buffer normal", "G-buffer specular",
+			"G-buffer albedo", "SSR environment", "SSR response", "SSR direct specular", "SSR specular distance"
+		};
+		for ( uint32 i = 0; i < SceneAttachmentCount; ++i )
+		{
+			auto &alias = m_SceneAliases[i];
+			auto &texture = TextureAccess::Data( alias );
+			texture.m_Name = names[i];
+			texture.m_Group = TEXTURE_GROUP_RENDER_TARGET;
+			texture.m_SceneAttachment = static_cast<SceneAttachment>( i );
+			texture.m_Flags = TEXTUREFLAGS_RENDERTARGET | TEXTUREFLAGS_NOMIP;
+		}
+	}
 
 	ContextState m_Logical;
 	CImmediateRenderData m_RenderData;
 	CInterlockedInt m_Refs{ 1 };
 	MaterialContextType_t m_Type;
+	// Producer and immediate contexts each own their view-facing ITexture identities.
+	CTexture m_SceneAliases[SceneAttachmentCount];
+	SceneTargets m_SceneTargets{};
 };
+
+void ContextAccess::PublishSceneView( CMatRenderContext &context )
+{
+	auto &state = *context.m_State;
+	auto &alias = state.m_SceneAliases;
+	auto &scene = state.m_SceneTargets;
+	scene = { &alias[SceneColor], &alias[SceneDepth], &alias[SceneStencil], &alias[SceneContactDepth],
+		&alias[SceneNormal], &alias[SceneSpecular], &alias[SceneAlbedo], &alias[SceneEnvironment],
+		&alias[SceneResponse], &alias[SceneDirectSpecular], &alias[SceneSpecularDistance], 0, 0, 0, 0 };
+	TextureBackend().GetSceneTargetShape( scene.width, scene.height, scene.sampleCount, scene.sampleQuality );
+	for ( auto &texture : alias )
+	{
+		auto &data = TextureAccess::Data( texture );
+		data.m_Actual = data.m_Mapping = { scene.width, scene.height, 1 };
+	}
+}
+
+bool ContextAccess::ValidDispatch( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants )
+{
+	const bool valid = shader && bindings.srvCount <= ComputeBindings::kMaxSRVs &&
+		bindings.uavCount <= ComputeBindings::kMaxUAVs && ( !bindings.srvCount || bindings.srvs ) &&
+		( !bindings.uavCount || bindings.uavs ) && constants.size <= ConstantBytes::kMaxBytes &&
+		( !constants.size || constants.data );
+	Assert( valid );
+	return valid;
+}
+
+const SceneTargets &CMatRenderContext::GetSceneTargets() const
+{
+	return m_State->m_SceneTargets;
+}
+
+void CMatRenderContext::BeginSceneView()
+{
+	ContextAccess::PublishSceneView( *this );
+	TextureBackend().ReserveMaterialComputeDispatch( 0 );
+	SetForwardInputs( {} );
+	SetPostSceneOutput( nullptr );
+}
+
+void CMatRenderContext::EndSceneView()
+{
+	m_State->m_SceneTargets = {};
+}
+
+void CMatRenderContext::SetForwardInputs( const ForwardInputsDX12 &inputs )
+{
+	g_pShaderAPI->FlushBufferedPrimitives();
+	TextureBackend().SetAmbientOcclusionTerm( TextureHandle( inputs.ambientOcclusion ), inputs.width,
+		inputs.height, inputs.packed, inputs.viewModel );
+}
+
+void CMatRenderContext::SetPostSceneOutput( ITexture *texture )
+{
+	TextureBackend().SetPostSceneOutput( TextureHandle( texture ) );
+}
+
+void CMatRenderContext::Dispatch( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants,
+	GroupCount groups )
+{
+	if ( !ContextAccess::ValidDispatch( shader, bindings, constants ) )
+		return;
+	g_pShaderAPI->FlushBufferedPrimitives();
+	using shaderapidx12::ResolvedComputeViewDX12;
+	using Views = shaderapidx12::SceneComputeViewsDX12;
+	auto &backend = TextureBackend();
+	ResolvedComputeViewDX12 srvs[ComputeBindings::kMaxSRVs], uavs[ComputeBindings::kMaxUAVs];
+	Views scene;
+	static constexpr ResolvedComputeViewDX12 Views::*members[SceneAttachmentCount] = {
+		&Views::color, &Views::depth, &Views::stencil, &Views::contactDepth, &Views::normal, &Views::specular,
+		&Views::albedo, &Views::environment, &Views::response, &Views::directSpecular, &Views::specularDistance
+	};
+	bool hasScene = false;
+	uint32 barriers = 0;
+	const auto lower = [&]( const ComputeView *views, uint32 count, ResolvedComputeViewDX12 *resolved, bool writable )
+	{
+		for ( uint32 i = 0; i < count; ++i )
+		{
+			const auto &view = views[i];
+			auto &out = resolved[i];
+			bool valid = true;
+			switch ( view.kind )
+			{
+			case ComputeView::Kind::Null:
+				break;
+			case ComputeView::Kind::Buffer:
+				valid = backend.ResolveComputeBuffer( view.buffer, writable, out );
+				break;
+			case ComputeView::Kind::Texture:
+			{
+				const auto &desc = view.texture;
+				const auto attachment = TextureAccess::Data( *desc.texture ).m_SceneAttachment;
+				if ( attachment == SceneAttachmentCount )
+				{
+					valid = backend.ResolveComputeTexture( TextureHandle( desc.texture ), desc.firstMip,
+						desc.mipCount, desc.srgb, writable, out );
+					break;
+				}
+				valid = m_State->m_SceneTargets.color && !writable && !desc.firstMip && desc.mipCount <= 1 && !desc.srgb;
+				if ( !valid )
+					break;
+				if ( !hasScene )
+				{
+					scene = backend.ResolveSceneComputeViews();
+					hasScene = true;
+				}
+				out = scene.*members[attachment];
+				break;
+			}
+			}
+			Assert( valid );
+			if ( !valid )
+				return false;
+			if ( out.resource )
+				barriers += out.arrayCount * out.mipCount;
+		}
+		return true;
+	};
+	if ( !lower( bindings.srvs, bindings.srvCount, srvs, false ) ||
+		!lower( bindings.uavs, bindings.uavCount, uavs, true ) ||
+		!backend.ReserveMaterialComputeDispatch( constants.size ) )
+		return;
+	backend.PrepareComputeRecorder( 1, barriers );
+	backend.ExecuteDispatch( shader, { srvs, uavs, bindings.srvCount, bindings.uavCount }, constants, groups );
+}
 
 ContextState &ContextAccess::Logical( CMatRenderContext &context )
 {

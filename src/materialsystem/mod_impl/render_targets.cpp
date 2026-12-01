@@ -116,6 +116,7 @@ void CacheTarget( ITexture *&cached, const char *name )
 bool RecreateTarget( CTexture &texture )
 {
 	auto &state = TextureAccess::Data( texture );
+	// The transaction drains every queued use before changing this texture's backing generation.
 	++state.m_Revision;
 	const bool reserve = !( state.m_Target.targetFlags & CREATERENDERTARGETFLAGS_TEMP );
 	state.m_LoadFailed = !AllocateTargetStorage( texture, reserve );
@@ -158,6 +159,14 @@ ITexture *CreateTarget( const char *name, const TargetRequest &request, bool add
 		texture->AddRef();
 	return texture;
 }
+
+TargetRequest EngineTargetRequest( const char *name, TargetRequest request )
+{
+	// The engine owns this named frame copy. DOF writes it in compute before its ordinary raster use.
+	if ( NativeComputeEnabled() && name && !V_stricmp( name, "_rt_FullFrameFB" ) )
+		request.gpuFlags = RenderTargetDescDX12::AllowUAV;
+	return request;
+}
 } // namespace
 
 bool AllocateTargetStorage( CTexture &texture, bool allocate )
@@ -195,7 +204,8 @@ bool AllocateTargetStorage( CTexture &texture, bool allocate )
 	if ( request.textureFlags & TEXTUREFLAGS_VERTEXTEXTURE )
 		flags |= TEXTURE_CREATE_VERTEXTEXTURE;
 	const bool autoMip = !state.m_DepthOnly && ( request.targetFlags & CREATERENDERTARGETFLAGS_AUTOMIPMAP );
-	state.m_Mips = state.m_AuthoredMips = autoMip ? TextureMipCount( state.m_Actual ) : 1;
+	const bool fullChain = autoMip || ( !state.m_DepthOnly && ( request.gpuFlags & RenderTargetDescDX12::FullMipChain ) );
+	state.m_Mips = state.m_AuthoredMips = fullChain ? TextureMipCount( state.m_Actual ) : 1;
 	state.m_AuthoredFaces = 1;
 	if ( autoMip )
 		flags |= TEXTURE_CREATE_AUTOMIPMAP;
@@ -207,7 +217,7 @@ bool AllocateTargetStorage( CTexture &texture, bool allocate )
 	const bool separate = request.depth == MATERIAL_RT_DEPTH_SEPARATE ||
 	    ( request.depth == MATERIAL_RT_DEPTH_SHARED && ( g_pShaderAPI->DoRenderTargetsNeedSeparateDepthBuffer() || state.m_Actual.width > screenWidth || state.m_Actual.height > screenHeight ) );
 	state.m_Flags = request.textureFlags | TEXTUREFLAGS_RENDERTARGET | TextureAlphaFlags( format );
-	if ( autoMip )
+	if ( fullChain )
 		state.m_Flags &= ~TEXTUREFLAGS_NOMIP;
 	else
 		state.m_Flags |= TEXTUREFLAGS_NOMIP;
@@ -222,9 +232,9 @@ bool AllocateTargetStorage( CTexture &texture, bool allocate )
 	const auto size = state.m_Actual;
 	const char *name = state.m_Name.Get(), *group = state.m_Group.Get();
 	ShaderAPITextureHandle_t handle;
-	if ( state.m_DepthOnly )
-		handle = TextureBackend().CreateMaterialRenderTarget( size.width, size.height, format, state.m_Mips,
-		    flags, false, name, group );
+	if ( state.m_DepthOnly || request.gpuFlags )
+		handle = TextureBackend().CreateMaterialRenderTarget( size.width, size.height, format, state.m_Mips, flags,
+		    ( request.gpuFlags & RenderTargetDescDX12::AllowUAV ) != 0, name, group );
 	else
 	{
 		// Legacy color targets still use the device's existing PostFX associations.
@@ -392,7 +402,8 @@ ITexture *CMaterialSystem::CreateNamedRenderTargetTextureEx( const char *name, i
     RenderTargetSizeMode_t size, ImageFormat format, MaterialRenderTargetDepth_t depth, uint32 flags, uint32 rtFlags )
 {
 	MaterialTransaction transaction;
-	auto *texture = CreateTarget( name, { w, h, size, format, depth, flags, rtFlags }, true );
+	auto *texture = CreateTarget( name, EngineTargetRequest( name, { w, h, size, format, depth, flags, rtFlags } ),
+		true );
 	if ( !s_Allocating )
 		EndRenderTargetAllocation();
 	return texture;
@@ -407,7 +418,15 @@ ITexture *CMaterialSystem::CreateNamedRenderTargetTextureEx2( const char *name, 
 		return nullptr;
 	}
 	MaterialTransaction transaction;
-	return CreateTarget( name, { w, h, size, format, depth, flags, rtFlags }, false );
+	return CreateTarget( name, EngineTargetRequest( name, { w, h, size, format, depth, flags, rtFlags } ), false );
+}
+
+ITexture *CMaterialSystem::CreateRenderTarget( const RenderTargetDescDX12 &desc )
+{
+	Assert( s_Allocating );
+	MaterialTransaction transaction;
+	return CreateTarget( desc.name, { desc.width, desc.height, desc.sizeMode, desc.format, desc.depthMode,
+		desc.textureFlags, desc.renderTargetFlags, desc.flags }, false );
 }
 
 void CMaterialSystem::SetRenderTargetFrameBufferSizeOverrides( int w, int h )

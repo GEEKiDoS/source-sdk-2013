@@ -508,6 +508,9 @@ void GTAODX12_Compute( IMatRenderContext *pRenderContext, const CViewSetup *pVie
 	{
 		DispatchGtao( *native, s_GtaoLayout, constants, scale < 1.f, denoisePasses,
 			bTemporalAccumulation ? &temporal : nullptr, motion, nHistoryOut );
+		ITexture *ao = bTemporalAccumulation ? static_cast<ITexture *>( s_GtaoHistory[nHistoryOut] ) :
+			( denoisePasses & 1 ? static_cast<ITexture *>( s_GtaoTerm1 ) : static_cast<ITexture *>( s_GtaoTerm0 ) );
+		native->SetForwardInputs( { ao, aoWidth, aoHeight, denoisePasses == 0, constants.viewModelDepth[3] != 0.f } );
 	}
 	else
 	{

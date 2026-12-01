@@ -21,6 +21,19 @@ void ReplayPacket( const PacketHeader &header, void *immediate )
 	case Tag::BeginRender: context.BeginRender(); break;
 	case Tag::EndRender: context.EndRender(); break;
 	case Tag::Flush: context.Flush( Read<bool>( header ) ); break;
+	case Tag::BeginSceneView: context.BeginSceneView(); break;
+	case Tag::EndSceneView: context.EndSceneView(); break;
+	case Tag::ForwardInputs: context.SetForwardInputs( Read<ForwardInputsDX12>( header ) ); break;
+	case Tag::PostSceneOutput: context.SetPostSceneOutput( Read<ITexture *>( header ) ); break;
+	case Tag::DispatchCompute:
+	{
+		const auto &packet = Read<packet::DispatchCompute>( header );
+		const auto *srvs = reinterpret_cast<const ComputeView *>( &packet + 1 );
+		const auto *uavs = srvs + packet.srvCount;
+		context.Dispatch( packet.shader, { srvs, uavs, packet.srvCount, packet.uavCount },
+			{ uavs + packet.uavCount, packet.constantBytes }, packet.groups );
+		break;
+	}
 	case Tag::Invoke:
 	{
 		CFunctor *functor = Read<packet::Invoke>( header ).functor;

@@ -8,6 +8,11 @@
 
 class CBasePerMaterialContextData;
 
+namespace shaderapidx12
+{
+class IMatSysBackendDX12;
+}
+
 namespace materialsystem_mod
 {
 namespace packet
@@ -23,6 +28,8 @@ void *HostFactory( const char *name, int *result );
 CreateInterfaceFn ModuleFactory( CSysModule *module ); // The shim owns CreateInterface; don't link tier1's factory.
 IShaderDynamicAPI &DynamicAPI();
 IMaterialSystemHardwareConfig &HardwareCaps();
+shaderapidx12::IMatSysBackendDX12 &TextureBackend();
+bool NativeComputeEnabled();
 CMaterialSystem &MaterialSystem();
 void ReleaseShaderObjects();
 void RestoreShaderObjects( CreateInterfaceFn factory, int changeFlags );

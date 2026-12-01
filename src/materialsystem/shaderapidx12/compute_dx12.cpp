@@ -27,6 +27,17 @@ constexpr UINT kComputeAlignment = D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMEN
 static_assert( ComputeBindings::kMaxSRVs == SHADERAPIDX12_COMPUTE_MAX_SRVS &&
 	ComputeBindings::kMaxUAVs == SHADERAPIDX12_COMPUTE_MAX_UAVS );
 
+int ComputeEffectIndex( const char *name )
+{
+	if ( !V_strnicmp( name, "gtao_", 5 ) )
+		return 0;
+	if ( !V_strnicmp( name, "postfx_", 7 ) )
+		return 1;
+	if ( !V_strnicmp( name, "motion_blur_tile", 16 ) )
+		return 2;
+	return -1;
+}
+
 // A UAV needs a fully typed, non-sRGB format; 8-bit render targets are created typeless to expose both encodings.
 DXGI_FORMAT UavFormat( DXGI_FORMAT resourceFormat )
 {
@@ -487,6 +498,7 @@ IComputeShader *CShaderAPIDX12::LoadComputeShader( const char *name, int staticI
 	shader->name = name;
 	shader->staticIndex = staticIndex;
 	shader->dynamicIndex = dynamicIndex;
+	shader->effectIndex = ComputeEffectIndex( name );
 	shader->root = m_pComputeRoot;
 	m_NativeComputeShaders.AddToTail( shader );
 	shader->AddRef();
@@ -534,6 +546,27 @@ bool CShaderAPIDX12::PrepareComputeDispatches( uint32 dispatchCount, uint32 uplo
 		m_pDevice->NativeDevice()->GetDescriptorHandleIncrementSize( D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV ),
 		m_pDevice->ReserveRetainedResources( static_cast<int>( dispatchCount * kComputeRetainCount ) ) };
 	return true;
+}
+
+bool CShaderAPIDX12::ReserveMaterialComputeDispatch( uint32 uploadBytes )
+{
+	if ( !m_pDevice->CommandList() )
+		return false;
+	if ( m_ComputeRecording.fence == m_pDevice->NextFenceValue() && m_ComputeRecording.dispatches &&
+		m_ComputeRecording.uploadBytes >= ( ( uploadBytes + kComputeAlignment - 1 ) & ~( kComputeAlignment - 1 ) ) )
+		return true;
+
+	// Budget one full view's native effects, including both bloom chains and all flare levels.
+	// Refresh when recording crosses a submission fence (slices retire with that fence).
+	constexpr uint32 kViewDispatches = 96;
+	const uint64 uploadPages = m_Pipeline.Stats().uploadPagesCreated;
+	const auto *heap = m_Pipeline.ResourceDescriptorHeap();
+	const int retains = m_pDevice->RetainedResourceCapacity();
+	const bool reserved = PrepareComputeDispatches( kViewDispatches, kViewDispatches * ConstantBytes::kMaxBytes );
+	if ( uploadBytes )
+		m_nNativeComputeGrowth += ( m_Pipeline.Stats().uploadPagesCreated - uploadPages ) +
+			( m_Pipeline.ResourceDescriptorHeap() != heap ) + ( m_pDevice->RetainedResourceCapacity() != retains );
+	return reserved;
 }
 
 void CShaderAPIDX12::PrepareComputeRecorder( uint32 dispatchCount, uint32 barrierUpperBound )
@@ -725,6 +758,8 @@ bool CShaderAPIDX12::ExecuteDispatch( IComputeShader *shader, const ResolvedComp
 	--recording.dispatches;
 	m_Pipeline.InvalidateGraphicsBindings();
 	++m_nNativeComputeDispatches;
+	if ( combo->effectIndex >= 0 )
+		++m_NativeEffectDispatches[combo->effectIndex];
 	m_nNativeComputeGrowth += ( list->CurrentChunk() != chunkBefore ) +
 		( m_Pipeline.Stats().uploadPagesCreated - uploadPagesBefore ) +
 		( m_Pipeline.ResourceDescriptorHeap() != heapBefore ) +
@@ -744,17 +779,21 @@ bool CShaderAPIDX12::DispatchGBufferDebug( const ShaderAPIDX12ComputeDispatch_t 
 	if ( !scene.stencil.resource )
 		return false;
 	ResolvedComputeViewDX12 uav;
-	if ( !ResolveComputeTexture( output->id, 0, 1, false, true, uav ) ||
-		!PrepareComputeDispatches( 1, kComputeAlignment ) )
+	if ( !ResolveComputeTexture( output->id, 0, 1, false, true, uav ) )
+		return false;
+	const auto materialReservation = m_ComputeRecording;
+	if ( !PrepareComputeDispatches( 1, kComputeAlignment ) )
 		return false;
 	// The debug shader reads stencil validity, not scene depth (t2 is unused).
 	const ResolvedComputeViewDX12 srvs[] = { scene.normal, scene.specular, {}, scene.stencil,
 		dispatch.m_Srv[4].m_nKind == SHADERAPIDX12_COMPUTE_RESOURCE_NONE ? ResolvedComputeViewDX12{} : scene.albedo };
 	PrepareComputeRecorder( 1, ARRAYSIZE( srvs ) + 1 );
-	return ExecuteDispatch( shader, { srvs, &uav, ARRAYSIZE( srvs ), 1 },
+	const bool dispatched = ExecuteDispatch( shader, { srvs, &uav, ARRAYSIZE( srvs ), 1 },
 		{ dispatch.m_pConstants, static_cast<uint32>( dispatch.m_nConstantBytes ) },
 		{ static_cast<uint32>( dispatch.m_nGroupsX ), static_cast<uint32>( dispatch.m_nGroupsY ),
 			static_cast<uint32>( dispatch.m_nGroupsZ ) } );
+	m_ComputeRecording = materialReservation;
+	return dispatched;
 }
 
 //-----------------------------------------------------------------------------
@@ -926,6 +965,8 @@ bool CShaderAPIDX12::Dispatch( const ShaderAPIDX12ComputeDispatch_t &dispatch )
 	}
 	if ( !V_stricmp( name, "pbr_gbuffer_debug_cs51" ) )
 		return DispatchGBufferDebug( dispatch );
+	if ( ComputeEffectIndex( name ) >= 0 )
+		++m_nLegacyEffectDispatches;
 	if ( !EnsureComputeRootSignature() )
 	{
 		WarnComputeOnce( name, "root signature unavailable" );

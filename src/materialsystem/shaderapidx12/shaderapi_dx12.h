@@ -176,6 +176,10 @@ public:
 	void PrepareComputeRecorder( uint32 dispatchCount, uint32 barrierUpperBound ) override;
 	bool ExecuteDispatch( IComputeShader *shader, const ResolvedComputeBindingsDX12 &bindings,
 		ConstantBytes constants, GroupCount groups ) override;
+	void GetSceneTargetShape( int &width, int &height, uint32 &samples, uint32 &quality ) const override;
+	bool ReserveMaterialComputeDispatch( uint32 uploadBytes ) override;
+	void SetPostSceneOutput( ShaderAPITextureHandle_t output ) override { m_hPostSceneOutput = output; }
+
 	void SetViewports( int nCount, const ShaderViewport_t *pViewports ) override;
 	int GetViewports( ShaderViewport_t *pViewports, int nMax ) const override;
 	double CurrentTime() const override;
@@ -1720,6 +1724,7 @@ private:
 		CInterlockedInt refs{ 1 };
 		CUtlString name;
 		int staticIndex = 0, dynamicIndex = 0;
+		int effectIndex = -1;
 		uint32 constantBytes = 0;
 		D3D12_SHADER_INPUT_BIND_DESC srv[ComputeBindings::kMaxSRVs]{}, uav[ComputeBindings::kMaxUAVs]{};
 		Microsoft::WRL::ComPtr<ID3D12RootSignature> root;
@@ -1740,6 +1745,8 @@ private:
 		int retainIndex = 0;
 	} m_ComputeRecording; // recording owner
 	uint64 m_nNativeComputeDispatches = 0, m_nNativeComputeGrowth = 0;
+	uint64 m_nLegacyEffectDispatches = 0;
+	uint64 m_NativeEffectDispatches[3]{};
 	void InitializeNativeCompute();
 	void ReleaseNativeCompute();
 	bool DispatchGBufferDebug( const ShaderAPIDX12ComputeDispatch_t &dispatch );
