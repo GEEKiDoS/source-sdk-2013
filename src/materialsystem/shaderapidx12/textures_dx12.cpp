@@ -2617,7 +2617,7 @@ void CShaderAPIDX12::DrawMaskedClear( bool bRGB, bool bAlpha, bool bDepth, bool 
 		desc.NumRenderTargets = target.colorCount;
 		for ( int i = 0; i < target.colorCount; ++i )
 		{
-			desc.RTVFormats[i] = target.colors[i] ? target.colorFormats[i] : RenderTargetBindingDX12::kNullColorFormat;
+			desc.RTVFormats[i] = target.colorFormats[i];
 			desc.BlendState.RenderTarget[i].RenderTargetWriteMask = target.colors[i] ? nMask : 0;
 		}
 		desc.DSVFormat = target.depth ? target.depthFormat : DXGI_FORMAT_UNKNOWN;

@@ -1051,7 +1051,6 @@ bool CShaderDeviceDX12::CreateViewTargets( View &view )
 	m_pDevice->CreateRenderTargetView( view.sceneColor.Get(), &colorView, sceneViewStart );
 	D3D12_CPU_DESCRIPTOR_HANDLE gammaView{ sceneViewStart.ptr + m_nRtvStride };
 	m_pDevice->CreateRenderTargetView( view.sceneColor.Get(), &colorView, gammaView );
-	colorView.Format = RenderTargetBindingDX12::kNullColorFormat;
 	colorView.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
 	m_pDevice->CreateRenderTargetView( nullptr, &colorView, { gammaView.ptr + m_nRtvStride } );
 	colorView.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DMS;

@@ -6,7 +6,6 @@
 
 #include "pipeline_dx12.h"
 #include "shader_reflect_dx12.h"
-#include "textures_dx12.h"
 #include "shaderapi/ishadershadow.h"
 #include "shaderapi/ishaderapidx12lighting.h"
 #include "shaderapi/scene_constants_dx12.h"
@@ -1673,8 +1672,7 @@ void CPipelineCacheDX12::DescribePipeline( const PipelineKeyDX12 &key, const Gra
 	desc.PrimitiveTopologyType = static_cast<D3D12_PRIMITIVE_TOPOLOGY_TYPE>( key.topology );
 	desc.NumRenderTargets = key.colorCount;
 	for ( UINT i = 0; i < key.colorCount && i < ARRAYSIZE( key.colorFormats ); ++i )
-		desc.RTVFormats[i] = key.colorFormats[i] == DXGI_FORMAT_UNKNOWN ?
-			RenderTargetBindingDX12::kNullColorFormat : key.colorFormats[i];
+		desc.RTVFormats[i] = key.colorFormats[i];
 	desc.DSVFormat = key.depth;
 	desc.SampleDesc.Count = key.samples;
 	desc.SampleDesc.Quality = key.sampleQuality;

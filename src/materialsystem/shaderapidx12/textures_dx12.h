@@ -20,7 +20,6 @@ struct RenderTargetBindingDX12
 {
 	// D3D12's eight output-merger color slots are available to the render context.
 	static constexpr int kMaxColorTargets = 8;
-	static constexpr DXGI_FORMAT kNullColorFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 	ID3D12Resource *colors[kMaxColorTargets]{};
 	D3D12_CPU_DESCRIPTOR_HANDLE rtvs[kMaxColorTargets]{};
 	DXGI_FORMAT colorFormats[kMaxColorTargets]{};
