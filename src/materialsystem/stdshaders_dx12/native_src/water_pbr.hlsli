@@ -160,10 +160,6 @@ float4 WaterPBR_Main( DX12_PS_INPUT dx12In )
 #if CHEAP
 	// Cubemap water (no reflection/refraction targets): the envmap stands in for the reflected scene.
 	float3 reflection = Envmap_SampleLegacy( EnvmapSampler.tex, EnvmapSampler.smp, reflect( -V, N ) ).rgb;
-	[branch] if ( !fromBelow && PBR_ForwardSSREnabled() )
-		reflection = Water_SSRBlend( reflection, dx12In.highresPosition, N, V, facing, dx12In.position.xy,
-			rcp( ENV_MAP_SCALE * LINEAR_LIGHT_SCALE ) );
-	reflection *= ENV_MAP_SCALE * g_ReflectTint.rgb;
 	float3 fogColor = g_WaterFogColor.rgb;
 #if HDRENABLED
 	fogColor = pow( fogColor, 2.2f );
@@ -173,6 +169,10 @@ float4 WaterPBR_Main( DX12_PS_INPUT dx12In )
 #else
 	float reflectance = g_ReflectTint.a;	// $nofresnel: the authored $reflectblendfactor
 #endif
+	[branch] if ( reflectance > WATER_SSR_MIN_WEIGHT && !fromBelow && PBR_ForwardSSREnabled() )
+		reflection = Water_SSRBlend( reflection, dx12In.highresPosition, N, V, facing,
+			rcp( ENV_MAP_SCALE * LINEAR_LIGHT_SCALE ) );
+	reflection *= ENV_MAP_SCALE * g_ReflectTint.rgb;
 	ShadowMapDirect direct = ShadowMap_GatherDirect( hls, WaterPBR_Shading( N, V, alpha2 ) );
 	result = lerp( fogColor, reflection, reflectance ) * LINEAR_LIGHT_SCALE + WaterPBR_LimitGlint( direct.specular );
 #else
@@ -224,9 +224,8 @@ float4 WaterPBR_Main( DX12_PS_INPUT dx12In )
 	float3 reflected = WaterPBR_Reflection( Nr, facing, V, WaterPBR_Alpha2( Nr ), dx12In.waterClipX, dx12In.waterClipY,
 		dx12In.waterClipZ );
 #if ABOVEWATER
-	[branch] if ( !fromBelow && PBR_ForwardSSREnabled() )
-		reflected = Water_SSRBlend( reflected, dx12In.highresPosition, Nr, V, facing, dx12In.position.xy,
-			1.0 );
+	[branch] if ( F * edge > WATER_SSR_MIN_WEIGHT && !fromBelow && PBR_ForwardSSREnabled() )
+		reflected = Water_SSRBlend( reflected, dx12In.highresPosition, Nr, V, facing, 1.0 );
 #endif
 	reflected *= g_ReflectTint.rgb;
 #else

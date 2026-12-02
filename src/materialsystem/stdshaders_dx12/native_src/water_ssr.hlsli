@@ -4,9 +4,9 @@
 #include "pbr_forward_screenspace.hlsli"
 
 static const float WATER_SLOPE_PER_REFLECTAMOUNT = 2.0;
+static const float WATER_SSR_MIN_WEIGHT = 1.0 / 128.0;
 
-float3 Water_SSRBlend( float3 fallback, float3 P, float3 N, float3 V, float3 facing, float2 svPos,
-	float sceneToSample )
+float3 Water_SSRBlend( float3 fallback, float3 P, float3 N, float3 V, float3 facing, float sceneToSample )
 {
 	const float3 luma = float3( 0.2126, 0.7152, 0.0722 );
 	const float fallbackLuminance = dot( fallback, luma );
@@ -18,13 +18,16 @@ float3 Water_SSRBlend( float3 fallback, float3 P, float3 N, float3 V, float3 fac
 	float3 start = P + facing * cScreenDepth.y + R * cScreenDepth.z;
 	float4 hit;
 	float penetration;
-	[branch] if ( !SSR_TraceForward( start, R, svPos, hit, penetration ) )
+	// Use the same regular sample phase for neighbouring ripple rays, then refine the crossing.
+	[branch] if ( !SSR_TraceForward( start, R, float2( 0.0, 0.0 ), hit, penetration ) )
 		return fallback;
-	float confidence = SSR_ForwardEdgeFade( hit.xy, hit.z ) *
+	const float2 viewport = cScreenViewport.zw;
+	const float2 edge = min( hit.xy, viewport - hit.xy );
+	float confidence = smoothstep( 0.0, cScreenDepth.w * 3.0, min( edge.x, edge.y ) ) *
+		( 1.0 - smoothstep( 0.65, 1.0, hit.z ) ) *
 		( 1.0 - smoothstep( 0.125, 0.75, penetration / cScreenForwardThickness.w ) );
 	// Only filter radiance across texels that support the hit. A depth discontinuity is a silhouette,
 	// not a surface the ray can enter, and bilinear filtering across it stretches that silhouette.
-	const float2 viewport = cScreenViewport.zw;
 	const float2 p = clamp( hit.xy - 0.5, 0.0, viewport - 1.0 );
 	const int2 lo = int2( p ), hi = min( lo + 1, int2( viewport ) - 1 );
 	const float4 depth = float4( g_ScreenSSRDepth.Load( int3( lo.x, lo.y, 0 ) ),
@@ -48,6 +51,21 @@ float3 Water_SSRBlend( float3 fallback, float3 P, float3 N, float3 V, float3 fac
 	const float surfaceRate = dot( slope, pixelRate );
 	const float crossing = ( clipR.w - surfaceRate ) / max( abs( clipR.w ) + abs( surfaceRate ), 1e-4 );
 	confidence *= smoothstep( 0.02, 0.25, crossing );
+	[branch] if ( confidence <= 0.0 )
+		return fallback;
+
+	// A subpixel hit on foliage can pass the bilinear footprint yet flash as the ripple moves.
+	// Require the same plane a few pixels out; this fades isolated hits without blurring radiance.
+	const int2 outerLo = max( lo - 2, 0 ), outerHi = min( hi + 2, int2( viewport ) - 1 );
+	const float z = lerp( lerp( depth.x, depth.y, f.x ), lerp( depth.z, depth.w, f.x ), f.y );
+	const float2 zLo = slope * ( float2( outerLo ) - p ), zHi = slope * ( float2( outerHi ) - p );
+	const float4 predicted = z + float4( zLo.x + zLo.y, zHi.x + zLo.y, zLo.x + zHi.y, zHi.x + zHi.y );
+	const float4 measured = float4( g_ScreenSSRDepth.Load( int3( outerLo.x, outerLo.y, 0 ) ),
+		g_ScreenSSRDepth.Load( int3( outerHi.x, outerLo.y, 0 ) ), g_ScreenSSRDepth.Load( int3( outerLo.x, outerHi.y, 0 ) ),
+		g_ScreenSSRDepth.Load( int3( outerHi.x, outerHi.y, 0 ) ) );
+	const float4 footprintError = abs( measured - predicted );
+	confidence *= 1.0 - smoothstep( tolerance, 2.0 * tolerance,
+		max( max( footprintError.x, footprintError.y ), max( footprintError.z, footprintError.w ) ) );
 	[branch] if ( confidence <= 0.0 )
 		return fallback;
 

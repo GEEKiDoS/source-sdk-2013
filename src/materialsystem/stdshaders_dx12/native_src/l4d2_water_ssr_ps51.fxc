@@ -26,10 +26,6 @@ float4 main( DX12_PS_INPUT input ) : SV_Target0
 	const float ndotv = dot( N, eye );
 	const float3 R = 2.0 * ndotv * N - dot( N, N ) * eye;
 	float3 reflection = EnvmapSampler.tex.Sample( EnvmapSampler.smp, R ).rgb;
-	[branch] if ( PBR_ForwardSSREnabled() && dot( V, up ) > 0.0 )
-		reflection = Water_SSRBlend( reflection, i.world, normalize( N ), V, up, input.position.xy,
-			rcp( lightScale.z * lightScale.x ) );
-	reflection *= lightScale.z * g_ReflectTint.rgb;
 	float3 fogColor = g_WaterFogColor.rgb;
 #if HDRENABLED
 	fogColor = pow( fogColor, 2.2 );
@@ -41,6 +37,9 @@ float4 main( DX12_PS_INPUT input ) : SV_Target0
 #else
 	const float fresnel = g_ReflectTint.a;
 #endif
+	[branch] if ( fresnel > WATER_SSR_MIN_WEIGHT && PBR_ForwardSSREnabled() && dot( V, up ) > 0.0 )
+		reflection = Water_SSRBlend( reflection, i.world, normalize( N ), V, up, rcp( lightScale.z * lightScale.x ) );
+	reflection *= lightScale.z * g_ReflectTint.rgb;
 	result = lerp( fogColor, reflection, fresnel ) * lightScale.x;
 #else
 	const float4 screenUV = i.reflectRefract / i.projected.w;
@@ -80,23 +79,28 @@ float4 main( DX12_PS_INPUT input ) : SV_Target0
 #endif
 #if REFLECT && !FLASHLIGHT
 	float3 reflection = ReflectSampler.tex.Sample( ReflectSampler.smp, warpedUV.xy ).rgb;
-#if ABOVEWATER
-	[branch] if ( PBR_ForwardSSREnabled() && dot( V, up ) > 0.0 )
-	{
-		const float3 slope = normal.x * input.highresTangentS + normal.y * input.highresTangentT;
-		const float3 N = normalize( up * normal.z + slope * ( WATER_SLOPE_PER_REFLECTAMOUNT * scale.x * normal.a ) );
-		reflection = Water_SSRBlend( reflection, i.world, N, V, up, input.position.xy, 1.0 );
-	}
-#endif
-	reflection *= g_ReflectTint.rgb;
 	float fresnel = 1.0 - saturate( dot( V, normal.xyz ) );
 	fresnel *= fresnel;
 	fresnel *= fresnel;
-#if REFRACT
-#if !BASETEXTURE
+#if REFRACT && !BASETEXTURE
 	fresnel *= saturate( ( depth - 0.05 ) * 20.0 );
 #endif
-	result += reflection * saturate( depth * 2.0 ) * fresnel;
+#if REFRACT
+	const float reflectionDepth = saturate( depth * 2.0 );
+#else
+	const float reflectionDepth = 1.0;
+#endif
+#if ABOVEWATER
+	[branch] if ( fresnel * reflectionDepth > WATER_SSR_MIN_WEIGHT && PBR_ForwardSSREnabled() && dot( V, up ) > 0.0 )
+	{
+		const float3 slope = normal.x * input.highresTangentS + normal.y * input.highresTangentT;
+		const float3 N = normalize( up * normal.z + slope * ( WATER_SLOPE_PER_REFLECTAMOUNT * scale.x * normal.a ) );
+		reflection = Water_SSRBlend( reflection, i.world, N, V, up, 1.0 );
+	}
+#endif
+	reflection *= g_ReflectTint.rgb;
+#if REFRACT
+	result += reflection * reflectionDepth * fresnel;
 #elif BASETEXTURE
 	const float4 base = BaseTextureSampler.tex.Sample( BaseTextureSampler.smp, i.bump );
 	float3 weights = saturate( float3( dot( normal.xyz, bumpBasis[0] ), dot( normal.xyz, bumpBasis[1] ),
