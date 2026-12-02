@@ -1,1 +1,5 @@
 # Shared HLSL includes and backend-owned engine cbuffers have no standalone VCS outputs.
+
+# Stock water keeps its shipped material combo ABI; the native pixel stage shares the water vertex layout.
+l4d2_water_ssr_ps51.fxc ps l4d2_water_ssr_ps51 20b l4d2_water_ps20b.fxc
+# noparity l4d2_water_ssr_ps51 - water-ssr-scope-variant

@@ -31,6 +31,7 @@ public:
 	void Release();
 	void BeginFrame();
 	void Draw( const ForwardInputsDX12 &ao );
+	void BeginWater( ITexture *opaqueColor );
 
 private:
 	void ReleaseTargets();

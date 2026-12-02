@@ -890,6 +890,13 @@ static bool HighresShaderName( const char *name, bool pixel, char (&out)[256] )
 	return len > 0 && len < int( sizeof( out ) );
 }
 
+static const char *WaterSSRShaderName( const char *name, bool pixel )
+{
+	if ( pixel )
+		return V_strcmp( name, "l4d2_water_ps20b" ) == 0 ? "l4d2_water_ssr_ps51" : nullptr;
+	return V_strcmp( name, "l4d2_water_vs20" ) == 0 ? "l4d2_water_highres_vs51" : nullptr;
+}
+
 // The map-load owner transaction has drained queued material work. Snapshots
 // already contain the static choices made by the shader DLL; each VCS static
 // record contains all of its dynamic payloads, including skipped indices.
@@ -954,7 +961,12 @@ void CShaderAPIDX12::WarmLevelShaderCombos()
 		}
 		if ( !V_strcmp( name, "pbr_world_ps51" ) || !V_strcmp( name, "pbr_world_highres_ps51" ) )
 			request( "pbr_world_depthprepass_ps51", true, key.staticIndex );
-		if ( !m_pDevice->Highres().EnhancedMap() ) continue;
+		if ( !m_pDevice->Highres().EnhancedMap() )
+		{
+			if ( const char *water = WaterSSRShaderName( name, key.pixel ) )
+				request( water, key.pixel, key.staticIndex );
+			continue;
+		}
 		char highres[256], early[256];
 		if ( !file->HighresAbi() && HighresShaderName( name, key.pixel, highres ) )
 		{
@@ -1270,6 +1282,18 @@ ShaderRecordDX12 *CShaderAPIDX12::ResolveActiveNamedShader( bool bPixel, int nDy
 				entry = { m_hActiveSnapshotId, nDynamicIndex, m_nNamedResolveEpoch, record, combo, 0, m_nNamedReferenceEpoch };
 		}
 		return record;
+	}
+	// Stock maps keep the shipped water outside the scoped SSR draw. The native PS reproduces
+	// the stock reflection/fog math and uses the same tangent-frame VS as enhanced water.
+	if ( m_ScreenSpace.waterDraw && m_ScreenSpace.forwardSSR && m_ActiveSnapshot.depthWrite )
+	{
+		if ( const char *water = WaterSSRShaderName( pszName, bPixel ) )
+		{
+			auto *record = ResolveNamedShader( water, bPixel, nStaticIndex, nDynamicIndex );
+			if ( record )
+				m_BoundNamedCombos[bPixel] = m_NamedShaderCombos[m_NamedComboHints[bPixel]];
+			return record;
+		}
 	}
 	if ( m_pDevice && m_pDevice->Lighting().ShadowPassActive() )
 	{
@@ -2308,7 +2332,11 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	const bool gbufferColorWrite = m_bColorWriteOverride ? m_bColorWriteOverrideValue : m_ActiveSnapshot.colorWrites;
 	const bool gbufferAlphaWrite = m_bAlphaWriteOverride ? m_bAlphaWriteOverrideValue : m_ActiveSnapshot.alphaWrites;
 	const bool gbufferDepthOnly = !motionActive && target.depth && ( shadowPass || prepassNullPS || ( !gbufferColorWrite && !gbufferAlphaWrite ) ) && !m_ActiveSnapshot.alphaTest;
-	const bool gbufferStencil = m_bGBufferPass && m_ActiveSnapshot.depthWrite && !gbufferDepthOnly && !shadowPass && !motionActive && !contactReplay && !depthPrepass && !skyboxDraw && !m_bStencilEnabled && !m_ActiveSnapshot.stencil;
+	const bool waterDraw = m_ScreenSpace.waterDraw && m_RenderTargets[0] == SHADER_RENDERTARGET_BACKBUFFER &&
+		m_hDepthTarget == SHADER_RENDERTARGET_DEPTHBUFFER;
+	const bool gbufferStencil = ( m_bGBufferPass || waterDraw ) && m_ActiveSnapshot.depthWrite &&
+		!gbufferDepthOnly && !shadowPass && !motionActive && !contactReplay && !depthPrepass && !skyboxDraw &&
+		!m_bStencilEnabled && !m_ActiveSnapshot.stencil;
 	PipelineSignatureDX12 signature;
 	memset( &signature, 0, sizeof( signature ) );
 	const bool memoEligible = meshStreams && m_hActiveSnapshotId >= 0;
@@ -2992,7 +3020,9 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	bindingInput.screenSpaceView = bindingInput.volumetricConstants = bindingInput.shadowSkyClipConstants = 0;
 	const bool sceneTarget = !shadowPass && !motionActive && !contactReplay && !skyboxDraw &&
 		m_RenderTargets[0] == SHADER_RENDERTARGET_BACKBUFFER && m_hDepthTarget == SHADER_RENDERTARGET_DEPTHBUFFER;
-	if ( sceneTarget && m_ScreenSpace.active && ( m_ScreenSpace.contactsEnabled || m_ScreenSpace.ssrCapture ||
+	if ( sceneTarget && waterDraw )
+		PrepareForwardScreenSpaceBinding( bindingInput, false );
+	else if ( sceneTarget && m_ScreenSpace.active && ( m_ScreenSpace.contactsEnabled || m_ScreenSpace.ssrCapture ||
 	     m_ScreenSpace.constants.contactControl[3] != 0 ) && !PrepareScreenSpaceBinding( bindingInput ) )
 		return;
 	// Viewmodels draw through the front of the depth range (DepthRange( 0, DX12_VIEWMODEL_DEPTH_MAX ), viewrender.cpp).
@@ -3360,7 +3390,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		}
 		if ( gbufferStencil )
 		{
-			key.gbufferPass = true;
+			key.gbufferPass = m_bGBufferPass;
 			key.stencil = true;
 			key.stencilFunction = STENCILCOMPARISONFUNCTION_ALWAYS;
 			key.stencilFail = STENCILOPERATION_KEEP;

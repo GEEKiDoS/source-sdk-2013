@@ -59,21 +59,21 @@ float3 SSR_ForwardSceneBilinear( float2 local, uint mip, uint2 baseSize )
 	return lerp( lerp( a, b, f.x ), lerp( c, d, f.x ), f.y );
 }
 
-// Scene radiance at the reflection hit (final scene units, rgb) and its confidence (a); a = 0 is a miss.
-float4 PBR_ForwardSSR( float3 P, float3 N, float3 V, float roughness, float2 svPos )
+// Return viewport-local hit XY, normalized ray distance, inverse W, and penetration into the hit.
+bool SSR_TraceForward( float3 start, float3 R, float2 svPos, out float4 hit, out float penetration )
 {
+	hit = 0.0;
+	penetration = 0.0;
 	const uint steps = max( cScreenControl.z & 0xffu, 1u );
 	const uint refinements = ( cScreenControl.z >> 8u ) & 0xffu;
 	const float maxDistance = cScreenEyeLength.w, thickness = cScreenForwardThickness.w;
-	const float3 R = reflect( -V, N );
-	const float3 start = P + N * cScreenDepth.y + R * cScreenDepth.z;
 	// P and R are in world space, even for a viewmodel. Its raster FOV and compressed device depth are
 	// irrelevant here: trace with the opaque projection and compare to opaque linear view depth.
 	const float4 clipStart = mul( cScreenWorldToClip, float4( start, 1.0 ) );
 	const float4 clipEnd = mul( cScreenWorldToClip, float4( start + R * maxDistance, 1.0 ) );
 	float t0, t1;
 	if ( !SSR_ClipSegment( clipStart, clipEnd, t0, t1 ) )
-		return 0.0;
+		return false;
 	const float4 q0 = lerp( clipStart, clipEnd, t0 ), q1 = lerp( clipStart, clipEnd, t1 );
 	const float2 viewport = cScreenViewport.zw;
 	const float2 pixel0 = SSR_ClipToPixel( q0, viewport ), pixel1 = SSR_ClipToPixel( q1, viewport );
@@ -110,29 +110,48 @@ float4 PBR_ForwardSSR( float3 P, float3 N, float3 V, float roughness, float2 svP
 			{
 				hitU = hi;
 				hitLocal = lerp( pixel0, pixel1, hi );
+				penetration = hiSeparation;
 			}
 		}
 		previousU = u;
 		previousSeparation = separation;
 	}
 	[branch] if ( hitU < 0.0 )
+		return false;
+	const float hitInvW = lerp( invW0, invW1, hitU );
+	const float hitT = lerp( t0 * invW0, t1 * invW1, hitU ) / hitInvW;
+	hit = float4( hitLocal, hitT, hitInvW );
+	return true;
+}
+
+float SSR_ForwardEdgeFade( float2 hitLocal, float hitT )
+{
+	const float2 viewport = cScreenViewport.zw;
+	const float edge = min( min( hitLocal.x, hitLocal.y ), min( viewport.x - hitLocal.x, viewport.y - hitLocal.y ) );
+	return saturate( edge / max( cScreenDepth.w, 1.0 ) ) * ( 1.0 - smoothstep( 0.8, 1.0, hitT ) );
+}
+
+// Scene radiance at the reflection hit (final scene units, rgb) and its confidence (a); a = 0 is a miss.
+float4 PBR_ForwardSSR( float3 P, float3 N, float3 V, float roughness, float2 svPos )
+{
+	const float3 R = reflect( -V, N );
+	const float3 start = P + N * cScreenDepth.y + R * cScreenDepth.z;
+	float4 hit;
+	float penetration;
+	[branch] if ( !SSR_TraceForward( start, R, svPos, hit, penetration ) )
 		return 0.0;
 	// A wider lobe sees a larger footprint around the same mirror hit. t5 starts at scene mip 1;
 	// mip 0 of the underlying texture has already been reused for the opaque composite delta.
-	const float hitInvW = lerp( invW0, invW1, hitU );
-	const float hitT = lerp( t0 * invW0, t1 * invW1, hitU ) / hitInvW;
-	const float footprint = roughness * roughness * hitT * maxDistance * hitInvW * viewport.y;
+	const float footprint = roughness * roughness * hit.z * cScreenEyeLength.w * hit.w * cScreenViewport.w;
 	uint mipWidth, mipHeight, mipCount;
 	g_ScreenSSRScene.GetDimensions( 0, mipWidth, mipHeight, mipCount );
 	// Trilinear between the two mips around the footprint: one unfiltered texel of a coarse mip shows as a block.
 	const float level = clamp( log2( max( footprint * 0.5, 1.0 ) ), 0.0, float( mipCount - 1u ) );
 	const uint mip0 = uint( level ), mip1 = min( mip0 + 1u, mipCount - 1u );
 	const uint2 baseSize = uint2( mipWidth, mipHeight );
-	const float3 radiance = lerp( SSR_ForwardSceneBilinear( hitLocal, mip0, baseSize ), SSR_ForwardSceneBilinear( hitLocal, mip1, baseSize ), level - float( mip0 ) );
-	// Fade at the viewport edge (cScreenDepth.w pixels) and over the last fifth of the ray, as the compute trace does.
-	const float edge = min( min( hitLocal.x, hitLocal.y ), min( viewport.x - hitLocal.x, viewport.y - hitLocal.y ) );
-	const float confidence = saturate( edge / max( cScreenDepth.w, 1.0 ) ) * ( 1.0 - smoothstep( 0.8, 1.0, hitT ) );
-	return float4( radiance, confidence );
+	const float3 radiance = lerp( SSR_ForwardSceneBilinear( hit.xy, mip0, baseSize ),
+		SSR_ForwardSceneBilinear( hit.xy, mip1, baseSize ), level - float( mip0 ) );
+	return float4( radiance, SSR_ForwardEdgeFade( hit.xy, hit.z ) );
 }
 
 // The GTAO visibility at this pixel (1 when no term is bound).

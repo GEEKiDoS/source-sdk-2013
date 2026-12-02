@@ -28,6 +28,7 @@ IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_DepthPrepass();
 bool ScreenSpaceDX12_ViewModelContacts();
 bool ScreenSpaceDX12_ViewModelBounce();
 bool ScreenSpaceDX12_ContactDebug();
+bool ScreenSpaceDX12_WaterSSREnabled();
 IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_BeginView( IMatRenderContext *pRenderContext, const Vector &eye, const Vector &forward, bool &contacts, bool &ssr );
 void ScreenSpaceDX12_BeginVolumetrics( const CViewSetup &view );
 void ScreenSpaceDX12_DrawVolumetrics();

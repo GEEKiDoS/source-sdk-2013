@@ -251,7 +251,8 @@ void CShaderAPIDX12::ReplayScreenSpaceBeginView( const DX12ScreenSpaceViewDesc &
 	state.ssr = view.ssr;
 	m_flBounceScale = view.bounceScale;
 	m_bBounceDebug = view.bounceDebug != 0;
-	state.active = state.contactReplay = state.contactsEnabled = state.ssrCapture = state.forwardSSR = false;
+	state.active = state.contactReplay = state.contactsEnabled = state.ssrCapture = state.forwardSSR =
+		state.waterDraw = false;
 	m_ContactDepth.replayDraws = false;
 	m_ContactDepth.prepared = false;
 	state.viewFrame = state.contactFrame = ~0ull;
@@ -603,7 +604,7 @@ void CShaderAPIDX12::ReplayScreenSpaceEndView()
 		}
 	}
 	VolumetricBracketEnd( state.active ? &state.constants : nullptr );
-	state.active = state.contactsEnabled = state.ssrCapture = false;
+	state.active = state.contactsEnabled = state.ssrCapture = state.waterDraw = false;
 	state.constants.contactControl[0] = 0;
 	++contact.constantsVersion;
 }
@@ -674,9 +675,11 @@ void CShaderAPIDX12::PrepareForwardScreenSpaceBinding( CPipelineCacheDX12::Bindi
 	ScreenSpaceViewStateDX12 &state = m_ScreenSpace;
 	CPipelineCacheDX12 &pipeline = m_Pipeline;
 	const uint64_t fence = m_pDevice->NextFenceValue();
+	const int firstMip = state.waterDraw ? 0 : 1;
 	const bool ssr = state.forwardSSR && state.forwardSSRFrame == m_nFrameCounter && m_SSR.forwardScene &&
-		m_SSR.forwardMipLevels >= 2 && m_SSR.forwardDepth;
-	const bool aoAvailable = m_SSR.aoTerm && m_SSR.aoFrame == m_nFrameCounter && m_SSR.aoViewModel && m_SSR.aoWidth > 0 && m_SSR.aoHeight > 0;
+		m_SSR.forwardMipLevels > firstMip && m_SSR.forwardDepth;
+	const bool aoAvailable = !state.waterDraw && m_SSR.aoTerm && m_SSR.aoFrame == m_nFrameCounter &&
+		m_SSR.aoViewModel && m_SSR.aoWidth > 0 && m_SSR.aoHeight > 0;
 	const bool contacts = viewModel && state.viewModelContacts && state.contactsEnabled;
 	const bool debugContacts = viewModel && state.viewFrame == m_nFrameCounter && state.constants.contactControl[3] != 0;
 	if ( !( ssr || ( viewModel && aoAvailable ) || contacts || debugContacts ) )
@@ -697,9 +700,9 @@ void CShaderAPIDX12::PrepareForwardScreenSpaceBinding( CPipelineCacheDX12::Bindi
 		ID3D12Resource *pScene = nullptr, *pDepth = nullptr, *pAO = nullptr;
 		D3D12_SHADER_RESOURCE_VIEW_DESC sceneSrv{}, depthSrv{}, aoSrv{};
 		D3D12_SAMPLER_DESC unusedSampler{};
-		// Leave mip 0 (the signed delta) out of the forward radiance view.
-		if ( ssr && ( !PrepareSampledTexture( m_SSR.forwardScene, false, &pScene, sceneSrv, unusedSampler,
-			nullptr, false, 1, 0 ) || !pScene || !PrepareSampledTexture( m_SSR.forwardDepth, false,
+		// Leave mip 0 (the signed delta) out of the post-bracket radiance view. Water reads the earlier FB copy.
+		if ( ssr && ( !PrepareSampledTexture( m_SSR.forwardScene, state.waterDraw, &pScene, sceneSrv, unusedSampler,
+			nullptr, false, firstMip, 0 ) || !pScene || !PrepareSampledTexture( m_SSR.forwardDepth, false,
 			&pDepth, depthSrv, unusedSampler, nullptr, false, -1, 0 ) || !pDepth ) )
 			return fail();
 		if ( aoAvailable && ( !PrepareSampledTexture( m_SSR.aoTerm, false, &pAO, aoSrv, unusedSampler, nullptr, false, -1, 0 ) || !pAO ) )
@@ -721,8 +724,8 @@ void CShaderAPIDX12::PrepareForwardScreenSpaceBinding( CPipelineCacheDX12::Bindi
 			else if ( slot == DX12_SCREENSPACE_T_SSR_SCENE && pScene )
 			{
 				srv.Format = sceneSrv.Format;
-				srv.Texture2D.MostDetailedMip = 1;
-				srv.Texture2D.MipLevels = m_SSR.forwardMipLevels - 1;
+				srv.Texture2D.MostDetailedMip = firstMip;
+				srv.Texture2D.MipLevels = m_SSR.forwardMipLevels - firstMip;
 				pResource = pScene;
 			}
 			else if ( slot == DX12_SCREENSPACE_T_SSR_DEPTH && pDepth )

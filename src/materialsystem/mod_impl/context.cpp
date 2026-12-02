@@ -391,6 +391,18 @@ void CMatRenderContext::DispatchSceneSSR()
 	m_State->m_Effects->ssr.Draw( m_State->m_Effects->ao );
 }
 
+void CMatRenderContext::BeginSceneWaterSSR( ITexture *opaqueColor )
+{
+	g_pShaderAPI->FlushBufferedPrimitives();
+	m_State->m_Effects->ssr.BeginWater( opaqueColor );
+}
+
+void CMatRenderContext::EndSceneWaterSSR()
+{
+	g_pShaderAPI->FlushBufferedPrimitives();
+	TextureBackend().SetWaterSSR( false, 0, 0, 0 );
+}
+
 void CMatRenderContext::BeginSceneVolumetrics( const DX12VolumetricSettings &settings )
 {
 	g_pShaderAPI->FlushBufferedPrimitives();

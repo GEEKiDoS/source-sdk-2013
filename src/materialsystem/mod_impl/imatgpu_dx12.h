@@ -4,7 +4,7 @@
 #include "materialsystem/imaterialsystem.h"
 
 #define MATERIALSYSTEM_DX12_INTERFACE_VERSION "MaterialSystemDX12_001"
-#define MATRENDERCONTEXT_DX12_INTERFACE_VERSION "MatRenderContextDX12_004"
+#define MATRENDERCONTEXT_DX12_INTERFACE_VERSION "MatRenderContextDX12_005"
 
 struct ProjectedLightDX12;
 
@@ -114,6 +114,8 @@ public:
 	virtual void DispatchSceneSSR() = 0;
 	virtual void BeginSceneVolumetrics( const DX12VolumetricSettings &settings ) = 0;
 	virtual void DrawSceneVolumetrics() = 0;
+	virtual void BeginSceneWaterSSR( ITexture *opaqueColor ) = 0;
+	virtual void EndSceneWaterSSR() = 0;
 };
 
 class IMaterialSystemDX12

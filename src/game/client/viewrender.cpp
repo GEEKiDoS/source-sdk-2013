@@ -686,7 +686,7 @@ CWorldListCache g_WorldListCache;
 // 
 //-----------------------------------------------------------------------------
 #if defined( L4D2 )
-static void CopyL4D2WaterRefractionTexture( IMatRenderContext *pRenderContext, const CViewSetup &view );
+static ITexture *CopyL4D2WaterRefractionTexture( IMatRenderContext *pRenderContext, const CViewSetup &view );
 #endif
 
 class CBaseWorldView : public CRendering3dView
@@ -699,7 +699,8 @@ protected:
 	virtual bool	AdjustView( float waterHeight );
 
 	void			DrawSetup( float waterHeight, int flags, float waterZAdjust, int iForceViewLeaf = -1 );
-	void			DrawExecute( float waterHeight, view_id_t viewID, float waterZAdjust, float flWaterFogEnd = 0.0f, bool bWaterFrameBuffer = false );
+	void			DrawExecute( float waterHeight, view_id_t viewID, float waterZAdjust,
+		float flWaterFogEnd = 0.0f, bool bWaterFrameBuffer = false, bool bCheapWaterView = false );
 
 	virtual void	PushView( float waterHeight );
 	virtual void	PopView();
@@ -7463,7 +7464,8 @@ void CBaseWorldView::DrawDeferredSkybox( view_id_t viewID )
 	EnableWorldFog();
 }
 
-void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float waterZAdjust, float flWaterFogEnd, bool bWaterFrameBuffer )
+void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float waterZAdjust, float flWaterFogEnd,
+	bool bWaterFrameBuffer, bool bCheapWaterView )
 {
 	int savedViewID = g_CurrentViewID;
 
@@ -7505,7 +7507,14 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 		pRenderContext->SetFrameBufferCopyTexture( GetPowerOfTwoFrameBufferTexture() );
 	}
 
+	const bool bMainSceneView = viewID == VIEW_MAIN && m_eStereoEye == STEREO_EYE_MONO && !building_cubemaps.GetBool() &&
+		!g_pIntroData && !( m_DrawFlags & ( DF_RENDER_REFLECTION | DF_RENDER_REFRACTION ) );
 #if defined( L4D2 )
+	const bool bCheapWaterSSR = bCheapWaterView && bMainSceneView && ( m_DrawFlags & DF_RENDER_WATER ) &&
+		( m_DrawFlags & DF_DRAW_ENTITITES ) && r_drawopaqueworld.GetBool() &&
+		pRenderContext->GetRenderTarget() == nullptr && ScreenSpaceDX12_WaterSSREnabled();
+	if ( bCheapWaterSSR )
+		m_DrawFlags &= ~DF_RENDER_WATER;
 	if ( bWaterFrameBuffer )
 	{
 		// The main opaque scene produces native vertical water depth.
@@ -7521,8 +7530,6 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 	if ( shadowScope.CanDraw() )
 	{
 	const bool bDrawEntities = ( m_DrawFlags & DF_DRAW_ENTITITES ) != 0;
-	const bool bMainSceneView = viewID == VIEW_MAIN && m_eStereoEye == STEREO_EYE_MONO && !building_cubemaps.GetBool() &&
-		!g_pIntroData && !( m_DrawFlags & ( DF_RENDER_REFLECTION | DF_RENDER_REFRACTION ) );
 
 	// Use the normal world/model submission, never the flashlight shadow list or shadow-LOD studio path.
 	// The backend changes only pixel coverage/color writes, so vertex transforms, skinning, flex and LOD match.
@@ -7628,16 +7635,26 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 		DrawMotionVectors( motionEntries );
 
 #if defined( L4D2 )
-	if ( bWaterFrameBuffer )
+	if ( bWaterFrameBuffer || bCheapWaterSSR )
 	{
 		pRenderContext.GetFrom( materials );
-		pRenderContext->SetIntRenderingParameter( INT_RENDERPARM_L4D2_WRITE_WATER_FOG_TO_DESTALPHA, 0 );
-		CopyL4D2WaterRefractionTexture( pRenderContext, *this );
+		if ( bWaterFrameBuffer )
+			pRenderContext->SetIntRenderingParameter( INT_RENDERPARM_L4D2_WRITE_WATER_FOG_TO_DESTALPHA, 0 );
+		ITexture *pOpaqueColor = CopyL4D2WaterRefractionTexture( pRenderContext, *this );
+		const bool bWaterScope = pNativeScene && bSSR && r_drawopaqueworld.GetBool();
+		if ( bWaterScope )
+			pNativeScene->BeginSceneWaterSSR( pOpaqueColor );
 		pRenderContext.SafeRelease();
 
 		int nOpaqueDrawFlags = m_DrawFlags;
 		m_DrawFlags = DF_RENDER_WATER;
-		DrawWorld( waterZAdjust );
+		{
+			CMatRenderContextPtr pPass( materials );
+			PIXEVENT( pPass, "Water surfaces" );
+			DrawWorld( waterZAdjust );
+		}
+		if ( bWaterScope )
+			pNativeScene->EndSceneWaterSSR();
 		m_DrawFlags = nOpaqueDrawFlags | DF_RENDER_WATER;
 	}
 #endif
@@ -7950,7 +7967,11 @@ void CSimpleWorldView::Draw()
 
 	pRenderContext.SafeRelease();
 
+#if defined( L4D2 )
+	DrawExecute( 0, CurrentViewID(), 0, 0.0f, false, !m_fogInfo.m_bEyeInFogVolume );
+#else
 	DrawExecute( 0, CurrentViewID(), 0 );
+#endif
 
 	pRenderContext.GetFrom( materials );
 	pRenderContext->ClearColor4ub( 0, 0, 0, 255 );

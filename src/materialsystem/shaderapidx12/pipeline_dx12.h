@@ -34,7 +34,7 @@ namespace shaderapidx12
 // b1 DX12Volumetric (80 B). The sun shadow-chart sky clip (ishaderapidx12lighting.h, native_src/shadow_sky_clip.hlsli)
 // adds t4 Texture2D<float> sky entry depth and b2 DX12ShadowSkyClip (16 B). Forward screen-space effects of the draws
 // after the opaque bracket (screenspace_dx12.cpp, native_src/pbr_forward_screenspace.hlsli) add t5 Texture2D<float4>
-// SSR scene colour (from its mip 1), t6 Texture2D<float> SSR view depth and t7 Texture2D<float> GTAO term, with the
+// SSR scene colour (from mip 1, or the full-resolution pre-water FB copy), t6 view depth and t7 GTAO term, with the
 // DX12_SCREENSPACE_FORWARD_* flags in the view block's control.z. No sampler.
 constexpr UINT DX12_SCREENSPACE_REGISTER_SPACE = 6;
 constexpr UINT DX12_SCREENSPACE_TABLE_COUNT = 12;

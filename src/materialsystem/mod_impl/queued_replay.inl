@@ -47,6 +47,8 @@ void ReplayPacket( const PacketHeader &header, void *immediate )
 		context.DrawSceneBounce( Read<bool>( header ) );
 		break;
 	case Tag::SceneSSR: context.DispatchSceneSSR(); break;
+	case Tag::BeginSceneWaterSSR: context.BeginSceneWaterSSR( Read<ITexture *>( header ) ); break;
+	case Tag::EndSceneWaterSSR: context.EndSceneWaterSSR(); break;
 	case Tag::BeginSceneVolumetrics:
 		context.BeginSceneVolumetrics( Read<DX12VolumetricSettings>( header ) );
 		break;
