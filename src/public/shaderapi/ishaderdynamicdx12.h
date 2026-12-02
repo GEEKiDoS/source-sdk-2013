@@ -16,7 +16,7 @@ public:
 	virtual void BindComputeBuffer( uint32 slot, bool uav, const ComputeBufferView &view ) = 0;
 	virtual void BindComputeSceneTexture( uint32 slot, CUtlStringToken name, const TextureViewDX12 &view = {} ) = 0;
 	virtual void BindComputeSceneBuffer( uint32 slot, CUtlStringToken name ) = 0;
-	// b0, space0. Bytes are copied by the call; assemble them from the current material vars.
+	// b0, space1. Bytes are copied by the call; assemble them from the current material vars.
 	virtual void SetComputeShaderConstants( const void *data, uint32 size ) = 0;
 
 	// Graphics SRVs address native t-registers. Keep using the stock texture API for ordinary sampler bindings.

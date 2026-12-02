@@ -80,4 +80,4 @@ struct ExternalTextureDX12
 // Executed on the submission thread. Resources parallel the declared texture array (null entries stay null).
 // Record native commands only; do not call the material system or shader API from this callback.
 using ExternalCommandFnDX12 = void ( * )( ID3D12GraphicsCommandList *list, ID3D12Device *device,
-	ID3D12Resource *const *resources, uint32 resourceCount, const void *payload ) noexcept;
+	ID3D12Resource *const *resources, uint32 resourceCount, const void *payload );
