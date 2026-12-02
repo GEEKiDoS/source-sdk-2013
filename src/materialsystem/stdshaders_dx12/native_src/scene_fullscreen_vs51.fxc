@@ -1,0 +1,8 @@
+// Native clip-space triangle, without the legacy half-pixel or temporal jitter epilogue.
+#define DX12_LEGACY_VS30 1
+#include "dx12_preamble.h"
+
+float4 main( float2 position : POSITION ) : SV_Position
+{
+	return float4( position, 1, 1 );
+}

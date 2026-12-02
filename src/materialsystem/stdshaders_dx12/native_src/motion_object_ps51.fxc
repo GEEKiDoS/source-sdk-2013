@@ -1,0 +1,25 @@
+// Motion replay preserves the original draw's alpha test and tags viewmodel pixels for blur.
+#define DX12_NATIVE_PS 1
+#include "dx12_preamble.h"
+#include "dx12_engine_cbuffers.h"
+
+Texture2D g_BaseTexture : register( t0 );
+SamplerState g_BaseSampler : register( s0 );
+
+float4 main( float4 position : SV_Position, float2 uv : TEXCOORD0,
+	float4 current : TEXCOORD1, float4 previous : TEXCOORD2 ) : SV_Target0
+{
+	if ( cAlphaTest.x != 0 )
+	{
+		const float alpha = g_BaseTexture.Sample( g_BaseSampler, uv ).a;
+		const int compare = (int)cAlphaTest.y;
+		const float ref = cAlphaTest.z;
+		const bool visible = ( compare == 2 && alpha < ref ) || ( compare == 3 && alpha == ref ) ||
+			( compare == 4 && alpha <= ref ) || ( compare == 5 && alpha > ref ) || ( compare == 6 && alpha != ref ) ||
+			( compare == 7 && alpha >= ref ) || compare == 8;
+		if ( !visible )
+			discard;
+	}
+	const float2 delta = current.xy / current.w - previous.xy / previous.w;
+	return float4( delta * float2( 0.5, -0.5 ), 0, position.z < 0.1 ? 2 : 1 );
+}
