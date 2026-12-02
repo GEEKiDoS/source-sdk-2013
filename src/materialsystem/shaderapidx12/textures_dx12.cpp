@@ -2553,7 +2553,7 @@ bool CShaderAPIDX12::EnsureBlitPrograms( BlitEncodeDX12 encode )
 // Purpose: Clears through a full-screen draw so color write masks, the stencil test and
 //          stencil writes apply like the DX9 "obey stencil" clears
 //-----------------------------------------------------------------------------
-void CShaderAPIDX12::DrawMaskedClear( bool bRGB, bool bAlpha, bool bDepth, const D3D12_RECT *pRect, bool bStencilOnly, bool farDepthTest )
+void CShaderAPIDX12::DrawMaskedClear( bool bRGB, bool bAlpha, bool bDepth, bool bStencilOnly )
 {
 	if ( !m_pDevice || !m_pDevice->CommandList() || ( !bRGB && !bAlpha && !bDepth && !bStencilOnly ) )
 		return;
@@ -2588,7 +2588,12 @@ void CShaderAPIDX12::DrawMaskedClear( bool bRGB, bool bAlpha, bool bDepth, const
 	for ( int i = 0; i < m_ClearPasses.Count(); ++i )
 	{
 		const ClearPassDX12 &pass = m_ClearPasses[i];
-		if ( !memcmp( pass.colors, target.colorFormats, sizeof( pass.colors ) ) && pass.colorCount == target.colorCount && pass.depth == target.depthFormat && pass.samples == static_cast<UINT>( target.sampleCount ) && pass.quality == static_cast<UINT>( target.sampleQuality ) && pass.mask == nMask && pass.stencilCompare == compare && pass.stencilReadMask == StencilReadMask() && pass.depthWrite == bDepth && pass.farDepthTest == farDepthTest && pass.stencilOnly == bStencilOnly && pass.stencilWriteMask == nStencilWriteMask && pass.stencilPass == stencilPass && pass.stencilFail == stencilFail )
+		if ( !memcmp( pass.colors, target.colorFormats, sizeof( pass.colors ) ) && pass.colorCount == target.colorCount &&
+			pass.depth == target.depthFormat && pass.samples == static_cast<UINT>( target.sampleCount ) &&
+			pass.quality == static_cast<UINT>( target.sampleQuality ) && pass.mask == nMask &&
+			pass.stencilCompare == compare && pass.stencilReadMask == StencilReadMask() &&
+			pass.depthWrite == bDepth && pass.stencilOnly == bStencilOnly && pass.stencilWriteMask == nStencilWriteMask &&
+			pass.stencilPass == stencilPass && pass.stencilFail == stencilFail )
 		{
 			pPipeline = pass.pipeline.Get();
 			break;
@@ -2621,15 +2626,15 @@ void CShaderAPIDX12::DrawMaskedClear( bool bRGB, bool bAlpha, bool bDepth, const
 		desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
 		desc.RasterizerState.DepthClipEnable = TRUE;
 		desc.RasterizerState.MultisampleEnable = target.sampleCount > 1;
-		desc.DepthStencilState.DepthEnable = bDepth || farDepthTest;
+		desc.DepthStencilState.DepthEnable = bDepth;
 		desc.DepthStencilState.DepthWriteMask = bDepth ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
-		desc.DepthStencilState.DepthFunc = farDepthTest ? D3D12_COMPARISON_FUNC_LESS_EQUAL : D3D12_COMPARISON_FUNC_ALWAYS;
+		desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
 		desc.DepthStencilState.StencilEnable = target.depth && target.depthFormat == DXGI_FORMAT_D24_UNORM_S8_UINT && m_bStencilEnabled;
 		desc.DepthStencilState.StencilReadMask = StencilReadMask();
 		desc.DepthStencilState.StencilWriteMask = nStencilWriteMask;
 		desc.DepthStencilState.FrontFace.StencilFunc = compare;
 		desc.DepthStencilState.FrontFace.StencilFailOp = stencilFail;
-		desc.DepthStencilState.FrontFace.StencilDepthFailOp = farDepthTest ? D3D12_STENCIL_OP_ZERO : D3D12_STENCIL_OP_KEEP;
+		desc.DepthStencilState.FrontFace.StencilDepthFailOp = D3D12_STENCIL_OP_KEEP;
 		desc.DepthStencilState.FrontFace.StencilPassOp = stencilPass;
 		desc.DepthStencilState.BackFace = desc.DepthStencilState.FrontFace;
 		ClearPassDX12 pass{};
@@ -2643,7 +2648,6 @@ void CShaderAPIDX12::DrawMaskedClear( bool bRGB, bool bAlpha, bool bDepth, const
 		pass.stencilCompare = compare;
 		pass.stencilReadMask = StencilReadMask();
 		pass.depthWrite = bDepth;
-		pass.farDepthTest = farDepthTest;
 		pass.stencilOnly = bStencilOnly;
 		pass.stencilWriteMask = nStencilWriteMask;
 		pass.stencilPass = stencilPass;
@@ -2654,7 +2658,7 @@ void CShaderAPIDX12::DrawMaskedClear( bool bRGB, bool bAlpha, bool bDepth, const
 		m_ClearPasses.AddToTail( pass );
 	}
 	D3D12_VIEWPORT viewport{ 0, 0, static_cast<float>( target.width ), static_cast<float>( target.height ), 0, 1 };
-	D3D12_RECT scissor = pRect ? *pRect : D3D12_RECT{ 0, 0, target.width, target.height };
+	const D3D12_RECT scissor{ 0, 0, target.width, target.height };
 	pList->RSSetViewports( 1, &viewport );
 	pList->RSSetScissorRects( 1, &scissor );
 	pList->OMSetRenderTargets( target.colorCount, target.colorCount ? target.rtvs : nullptr, FALSE, target.depth ? &target.dsv : nullptr );

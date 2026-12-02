@@ -1224,14 +1224,13 @@ private:
 		D3D12_STENCIL_OP stencilPass = D3D12_STENCIL_OP_KEEP, stencilFail = D3D12_STENCIL_OP_KEEP;
 		bool stencilOnly = false;
 		bool depthWrite = false;
-		bool farDepthTest = false;
 		Microsoft::WRL::ComPtr<ID3D12PipelineState> pipeline;
 	};
 
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> m_pClearRoot;
 	bool EnsureClearPrograms( int colorCount );
 	CUtlVector<ClearPassDX12> m_ClearPasses;
-	void DrawMaskedClear( bool bRGB, bool bAlpha, bool bDepth, const D3D12_RECT *pRect = nullptr, bool bStencilOnly = false, bool farDepthTest = false );
+	void DrawMaskedClear( bool color, bool alpha, bool depth, bool stencilOnly = false );
 
 	struct BlitPassDX12
 	{

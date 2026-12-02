@@ -7372,7 +7372,7 @@ void CShaderAPIDX12::Draw( MaterialPrimitiveType_t primitive, int firstIndex, in
 void CShaderAPIDX12::PerformFullScreenStencilOperation()
 {
 	FlushBufferedPrimitives();
-	DrawMaskedClear( false, false, false, nullptr, true );
+	DrawMaskedClear( false, false, false, true );
 }
 
 void CShaderAPIDX12::SetScissorRect( const int nLeft, const int nTop, const int nRight, const int nBottom, const bool bEnableScissor )
