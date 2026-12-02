@@ -6302,10 +6302,13 @@ void CShaderAPIDX12::SetPassState( const RenderPassStateDX12 &state )
 		return;
 	if ( previous != state.pass && ( previous == RenderPassDX12::DepthOnly || state.pass == RenderPassDX12::DepthOnly ) )
 	{
+		// The scene prepass owns both recording lanes. Atlas depth passes must not consume them.
 		if ( m_hDepthAttachment <= 0 && m_RenderTargets[0] == SHADER_RENDERTARGET_BACKBUFFER )
+		{
 			m_bDepthPrepassResolved = previous == RenderPassDX12::DepthOnly && state.pass == RenderPassDX12::Color;
-		if ( m_pDevice )
-			m_pDevice->RequestSceneRecordingBoundary();
+			if ( m_pDevice )
+				m_pDevice->RequestSceneRecordingBoundary();
+		}
 		m_bNamedPixelShaderDirty = !m_ActiveSnapshot.pixelShaderName.empty();
 	}
 	m_PassState = state;
