@@ -18,6 +18,7 @@
 #include "upscaler_dx12.h"
 #include "postprocess_dx12.h"
 #include "../../materialsystem/mod_impl/imatgpu_dx12.h"
+#include "../../materialsystem/mod_impl/imatcaster_dx12.h"
 #include "gtao_dx12.h"
 #include "pbr_debug_dx12.h"
 #include "screenspace_dx12.h"
@@ -6852,9 +6853,15 @@ public:
 		bool savedClipping = context->EnableClipping( false );
 		context->SetHeightClipMode( MATERIAL_HEIGHTCLIPMODE_DISABLE );
 		context->FogMode( MATERIAL_FOG_NONE );
-		{
-			s.lighting->BeginShadowPass( s.target, s.x, s.y, s.size, s.size, s.clear, s.skyClip );
-		}
+		auto *native = s.passMaterials->QueryRenderContext( context, MATRENDERCONTEXT_DX12_INTERFACE_VERSION );
+		const RenderPassStateDX12 savedPass = native->GetPassState();
+		if ( s.skyClip )
+			ShadowMapsDX12_RasterSkyClip( *context, *native, *s.skyClip, s.size );
+		context->PushRenderTargetAndViewport( s.target, s.target, s.x, s.y, s.size, s.size );
+		native->SetPassState( { RenderPassDX12::DepthOnly, RenderViewDX12::Main, 0 } );
+		if ( s.clear ) native->ClearDepthRect( { s.x, s.y, s.size, s.size }, 1.f );
+		s.casterDraw->BeginCasterDepth( s.skyClip ? s.skyClip->target : nullptr, s.x, s.y,
+			s.skyClip ? s.skyClip->depthBias : 0.f );
 		MDLCACHE_CRITICAL_SECTION();
 		if ( s.drawWorld )
 		{
@@ -6889,7 +6896,7 @@ public:
 		{
 			if ( !batchCount ) return;
 			render->SetColorModulation( white );
-			if ( s.skyClip ) s.lighting->SetShadowCasterSkyClipExempt( exempt );
+			if ( s.skyClip ) s.casterDraw->SetCasterClipExempt( exempt );
 			staticpropmgr->DrawStaticProps( props, batchCount, DEPTH_MODE_SHADOW, false );
 			batchCount = 0;
 		};
@@ -6902,7 +6909,7 @@ public:
 		// duplicate entries nor leave their depth geometry undrawn.
 		// Rigid opaque depthwrite casters inside the markers are batched into instanced draws by the backend
 		// (r_shadowmap_instancing); ropes/particles and detail casters below use other shaders and stay outside.
-		if ( s.instanceCasters ) s.lighting->BeginShadowCasterBatch();
+		if ( s.instanceCasters ) s.casterDraw->BeginCasterBatch();
 		{
 			VPROF_BUDGET( "CFeatureShadowDepthView::Draw.Casters", "Shadowmaps" );
 			RopeManager()->ResetRenderCache();
@@ -6962,21 +6969,21 @@ public:
 				{
 					const model_t *model = caster.renderable->GetModel();
 					const bool modelCaster = model && modelinfo->GetModelType( model ) == mod_studio;
-					if ( s.skyClip ) s.lighting->SetShadowCasterSkyClipExempt( modelCaster && caster.skyRegion >= 0 && caster.skyRegion == s.skyRegion );
+					if ( s.skyClip ) s.casterDraw->SetCasterClipExempt( modelCaster && caster.skyRegion >= 0 && caster.skyRegion == s.skyRegion );
 					const uint64 key = modelCaster && s.instanceCasters && r_shadowmap_caster_reuse.GetBool() ?
 						ShadowCasterReuseKey( caster.renderable ) : 0;
-					const int state = key ? s.lighting->ShadowCasterReplayState( key, gpGlobals->framecount ) : 2;
+					const int state = key ? s.casterDraw->CasterReplayState( key, gpGlobals->framecount ) : 2;
 					const bool captured = key && reuse.HasElement( key );
 					if ( captured && state == 1 )
-						s.lighting->ReplayShadowCaster( key );
+						s.casterDraw->ReplayCaster( key );
 					else
 					{
 						const bool capture = key && !captured && state != 2;
-						if ( capture ) s.lighting->BeginShadowCasterCapture( key, gpGlobals->framecount );
+						if ( capture ) s.casterDraw->BeginCasterCapture( key, gpGlobals->framecount );
 						DrawOpaqueRenderable( caster.renderable, modelinfo->IsTranslucentTwoPass(caster.renderable->GetModel()), DEPTH_MODE_SHADOW );
 						if ( capture )
 						{
-							s.lighting->EndShadowCasterCapture();
+							s.casterDraw->EndCasterCapture();
 							reuse.Insert( key );
 						}
 					}
@@ -6987,8 +6994,8 @@ public:
 			drawStaticBatch( statics, count, false );
 			drawStaticBatch( exemptStatics, exemptCount, true );
 		}
-		if ( s.instanceCasters ) s.lighting->EndShadowCasterBatch();
-		if ( s.skyClip ) s.lighting->SetShadowCasterSkyClipExempt( false );
+		if ( s.instanceCasters ) s.casterDraw->EndCasterBatch();
+		if ( s.skyClip ) s.casterDraw->SetCasterClipExempt( false );
 		{
 			VPROF_BUDGET( "CFeatureShadowDepthView::Draw.DeferredCasters", "Shadowmaps" );
 			RopeManager()->DrawRenderCache( true, s.overlayRopeFootprint );
@@ -7002,7 +7009,9 @@ public:
 		modelrender->ForcedMaterialOverride( NULL );
 		{
 			VPROF_BUDGET( "CFeatureShadowDepthView::Draw.EndShadowPass", "Shadowmaps" );
-			s.lighting->EndShadowPass();
+			s.casterDraw->EndCasterDepth();
+			native->SetPassState( savedPass );
+			context->PopRenderTargetAndViewport();
 		}
 		{
 			VPROF_BUDGET( "CFeatureShadowDepthView::Draw.RestoreViewState", "Shadowmaps" );

@@ -6,8 +6,6 @@
 #define MATERIALSYSTEM_DX12_INTERFACE_VERSION "MaterialSystemDX12_001"
 #define MATRENDERCONTEXT_DX12_INTERFACE_VERSION "MatRenderContextDX12_007"
 
-struct ProjectedLightDX12;
-
 class IComputeShader : public IRefCounted
 {
 };
@@ -96,7 +94,6 @@ public:
 	virtual const SceneTargets &GetSceneTargets() const = 0;
 	virtual void BeginSceneView() = 0;
 	virtual void EndSceneView() = 0;
-	virtual void SetProjectedLights( const ProjectedLightDX12 *lights, uint32 count ) = 0;
 
 	// Like a material draw, captures the current material variables in queued mode.
 	virtual void Dispatch( IMaterial *material, uint32 x, uint32 y, uint32 z ) = 0;

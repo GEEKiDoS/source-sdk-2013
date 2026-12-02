@@ -43,7 +43,6 @@ enum class PacketTag : uint16
 	FlexWeights, PushDeformation, PopDeformation, MeshMarkDrawn, Print,
 	DispatchCompute, BeginSceneView, EndSceneView,
 	PollQuery,
-	ProjectedLights,
 	DispatchMaterial, PassState, DepthFuncOverride, DepthAttachment, ClearDepthRect, SceneTexture, SceneBuffer,
 	ExternalCommand, SceneConstants, NativeStencilOverride,
 	GeometryReplay, GeometryReplayObject, FrameMotion,

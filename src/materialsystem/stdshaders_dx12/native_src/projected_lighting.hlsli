@@ -1,5 +1,5 @@
-// Projected lights (flashlight / env_projectedtexture) in the backend-owned register space 5: the one sampling
-// implementation shared by the PBR surface shaders (pbr_lighting.hlsli) and the volumetric pass (volumetric_ps51).
+// Projected lights (flashlight / env_projectedtexture). Materials bind the
+// client's scene table and texture slots in space 5; surface and volume share this sampler.
 // Stage-neutral: no BRDF, contact rays or shadow-attenuation blend live here.
 #ifndef PROJECTED_LIGHTING_HLSLI
 #define PROJECTED_LIGHTING_HLSLI
@@ -7,6 +7,12 @@
 #include "projected_light_limits.h"
 
 #include "projected_light_record.hlsli"
+
+// Reflection binds these names to the client publication. A named texture
+// array uses the numeric element suffix (ProjectedLightCookie0, ...).
+#define g_ProjectedLights ProjectedLightTable
+#define g_ProjectedCookies ProjectedLightCookie
+#define g_ProjectedDepth ProjectedLightDepth
 StructuredBuffer<PBRSpotGpu> g_ProjectedLights : register( t0, space5 );
 Texture2D<float4> g_ProjectedCookies[DX12_PBR_MAX_PROJECTED_LIGHTS] : register( t1, space5 );
 Texture2D<float> g_ProjectedDepth[DX12_PBR_MAX_PROJECTED_LIGHTS] : register( DX12_PBR_DEPTH_REGISTER, space5 );

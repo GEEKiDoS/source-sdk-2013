@@ -9,6 +9,7 @@
 //
 //===========================================================================//
 #include "pbr_helper.h"
+#include "shaderapi/ipbrmaterialmode_dx12.h"
 #include "commandbuilder.h"
 #include "convar.h"
 #include "mathlib/mathlib.h"
@@ -29,8 +30,8 @@
 // material, so draws and snapshots only ever see the committed value (DX12PbrOverride).
 static void OnPbrOverrideChanged( IConVar *pVar, const char *, float )
 {
-	if ( IShaderAPIDX12Lighting *lighting = DX12ShadowmapLighting() )
-		lighting->RequestPbrOverride( static_cast< ConVar * >( pVar )->GetBool() );
+	if ( auto *mode = QueryPbrMaterialModeDX12() )
+		mode->Request( static_cast<ConVar *>( pVar )->GetBool() );
 }
 
 ConVar mat_pbr_override( "mat_pbr_override", "1", FCVAR_ARCHIVE,
@@ -95,8 +96,8 @@ static float PbrNmsSteps()
 
 bool DX12PbrOverride()
 {
-	IShaderAPIDX12Lighting *lighting = DX12ShadowmapLighting();
-	return lighting && lighting->PbrOverride();
+	auto *mode = QueryPbrMaterialModeDX12();
+	return mode && mode->Enabled();
 }
 
 namespace

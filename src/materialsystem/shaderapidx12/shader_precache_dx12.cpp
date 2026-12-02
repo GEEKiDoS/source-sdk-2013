@@ -69,7 +69,7 @@ static bool ValidatePbrSpotBinding( ID3D12ShaderReflection *reflection, const D3
 {
 	unsigned bit = 0;
 	bool valid = false;
-	if ( !V_strcmp( binding.Name, "g_ProjectedLights" ) )
+	if ( !V_strcmp( binding.Name, "ProjectedLightTable" ) )
 	{
 		bit = 1;
 		D3D12_SHADER_TYPE_DESC type{};
@@ -78,9 +78,9 @@ static bool ValidatePbrSpotBinding( ID3D12ShaderReflection *reflection, const D3
 		        binding.BindCount == 1 && binding.NumSamples == sizeof( DX12ProjectedLightDesc ) && elementType &&
 		        MatchStructuredMembers( elementType, type, "PBRSpotGpu", dx12native::kPBRSpotGpuMembers, UINT( ARRAYSIZE( dx12native::kPBRSpotGpuMembers ) ) );
 	}
-	else if ( !V_strcmp( binding.Name, "g_ProjectedCookies" ) || !V_strcmp( binding.Name, "g_ProjectedDepth" ) )
+	else if ( !V_strcmp( binding.Name, "ProjectedLightCookie" ) || !V_strcmp( binding.Name, "ProjectedLightDepth" ) )
 	{
-		const bool depth = !V_strcmp( binding.Name, "g_ProjectedDepth" );
+		const bool depth = !V_strcmp( binding.Name, "ProjectedLightDepth" );
 		bit = depth ? 4 : 2;
 		valid = binding.Type == D3D_SIT_TEXTURE && binding.Dimension == D3D_SRV_DIMENSION_TEXTURE2D && binding.ReturnType == D3D_RETURN_TYPE_FLOAT &&
 		        binding.BindPoint == UINT( depth ? DX12_PBR_T_DEPTH_FIRST : DX12_PBR_T_COOKIE_FIRST ) && binding.BindCount == DX12_PBR_MAX_PROJECTED_LIGHTS &&

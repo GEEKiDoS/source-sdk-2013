@@ -76,8 +76,9 @@ void CShaderAPIDX12::FinishPreparedModelRange()
 	m_PreparedRange = nullptr;
 	if ( drew )
 	{
-		// A caster range ends inside the depth pass; its next ordered caster may still write the same atlas.
-		auto state = m_pDevice->Lighting().ShadowTargetState();
+		// Instanced caster ranges use the current material-system D32 page.
+		auto *texture = FindTexture( m_hDepthTarget );
+		const CResourceStateRefDX12 state( texture->resource.Get(), 0, texture->subresourceStates[0] );
 		const auto use = state.DeclareSegment( D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_DEPTH_WRITE, false );
 		const PreparedResourceDX12 depth{ state, use, D3D12_RESOURCE_STATE_DEPTH_WRITE };
 		PublishPreparedModelRange( &depth, 1 );
@@ -309,6 +310,7 @@ bool ReflectNativeCBuffersDX12( ShaderRecordDX12 *record )
 		record->lightmapSamplerMask = 0; // Published alpha-only/replay combo, no RGB participation.
 	record->nativeCBuffers.RemoveAll();
 	record->sceneResources.RemoveAll();
+	record->projectedSceneMask = 0;
 	record->nativeAbiHash = dx12native::kFnvOffset;
 	record->nativeSamplerMask = 0;
 	record->nativeCBufferMask = 0;
@@ -329,8 +331,26 @@ bool ReflectNativeCBuffersDX12( ShaderRecordDX12 *record )
 					return false;
 				size = desc.Size;
 			}
-			record->sceneResources.AddToTail( { MakeStringToken( binding.Name ), binding.BindPoint, size,
+			record->sceneResources.AddToTail( { MakeStringToken( binding.Name ), binding.Space, binding.BindPoint, size,
 				binding.Type == D3D_SIT_STRUCTURED || binding.Type == D3D_SIT_BYTEADDRESS } );
+		}
+		else if ( binding.Space == DX12_PBR_REGISTER_SPACE && binding.Type != D3D_SIT_SAMPLER )
+		{
+			// The fixed space-5 ranges are validated above. An array binds named
+			// slots by appending its zero-based element index.
+			for ( UINT element = 0; element < binding.BindCount; ++element )
+			{
+				const UINT slot = binding.BindPoint + element;
+				char elementName[64];
+				const char *name = binding.Name;
+				if ( binding.BindCount > 1 )
+				{
+					V_snprintf( elementName, sizeof( elementName ), "%s%u", name, element );
+					name = elementName;
+				}
+				record->sceneResources.AddToTail( { MakeStringToken( name ), binding.Space, slot, 0, binding.Type == D3D_SIT_STRUCTURED } );
+				record->projectedSceneMask |= 1u << slot;
+			}
 		}
 		// Spaces 3 (highres), 4 (ambient probes), 5 (PBR projected lights) and 6 (screen-space view/volumetric blocks) are
 		// owned draw ABIs, not material constant blocks; ValidateLightingShaderDX12 above admitted only their named layouts.
@@ -1182,10 +1202,8 @@ ShaderRecordDX12 *CShaderAPIDX12::ResolveNamedShader( const char *pszName, bool 
 		Warning( "ShaderAPIDX12: failed to create %s shader %s combo %d/%d\n", bPixel ? "pixel" : "vertex", pszName, nStaticIndex, nDynamic );
 		return nullptr;
 	}
-	const bool restoreShader = !V_strcmp( pszName, "shadow_depth_restore_vs51" ) || !V_strcmp( pszName, "shadow_depth_restore_ps51" );
 	const bool instancedCaster = !bPixel && !V_strcmp( pszName, "depthwrite_instanced_vs51" );
-	if ( ( restoreShader || instancedCaster ) && ( !pRecord->legacyBytecode.IsEmpty() ||
-		( restoreShader ? !ValidateShadowDepthRestoreShaderDX12( pRecord->Bytecode(), bPixel ) : !ValidateInstancedCasterShaderDX12( pRecord->Bytecode() ) ) ) )
+	if ( instancedCaster && ( !pRecord->legacyBytecode.IsEmpty() || !ValidateInstancedCasterShaderDX12( pRecord->Bytecode() ) ) )
 	{
 		if ( bPixel ) m_pDevice->DestroyPixelShader( reinterpret_cast<PixelShaderHandle_t>( pRecord ) );
 		else m_pDevice->DestroyVertexShader( reinterpret_cast<VertexShaderHandle_t>( pRecord ) );
@@ -1218,7 +1236,7 @@ ShaderRecordDX12 *CShaderAPIDX12::ResolveActiveNamedShader( bool bPixel, int nDy
 	m_BoundNamedCombos[bPixel ? 1 : 0] = nullptr;
 	const char *pszName = ( bPixel ? m_ActiveSnapshot.pixelShaderName : m_ActiveSnapshot.vertexShaderName ).c_str();
 	const int nStaticIndex = bPixel ? m_ActiveSnapshot.staticPixelIndex : m_ActiveSnapshot.staticVertexIndex;
-	if ( m_pDevice && m_pDevice->Highres().EnhancedMap() && !m_pDevice->Lighting().ShadowPassActive() &&
+	if ( m_pDevice && m_pDevice->Highres().EnhancedMap() && !ShadowCasterPassActive() &&
 		!( m_RenderingInts[INT_RENDERPARM_DX12_VIEW_FLAGS] & DX12_VIEW_FLAG_REFLECTION ) )
 	{
 		// The snapshot fixes shader names, static combos and cutout state. The
@@ -1274,7 +1292,7 @@ ShaderRecordDX12 *CShaderAPIDX12::ResolveActiveNamedShader( bool bPixel, int nDy
 		}
 		return record;
 	}
-	if ( m_pDevice && m_pDevice->Lighting().ShadowPassActive() )
+	if ( ShadowCasterPassActive() )
 	{
 		if ( bPixel && !m_ActiveSnapshot.alphaTest )
 			return nullptr; // Opaque casters never need a receiver/cutout pixel shader.
@@ -1548,7 +1566,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	const ExtraShaderDX12 *hullShader = m_ActiveSnapshot.hullShader;
 	const ExtraShaderDX12 *domainShader = m_ActiveSnapshot.domainShader;
 	const bool extraStages = geometryShader || hullShader;
-	const bool shadowPass = m_pDevice->Lighting().ShadowPassActive();
+	const bool shadowPass = ShadowCasterPassActive();
 	if ( m_PreparedRange && ( !shadowPass || !m_CasterEmit.active || m_PreparedRange->count == PreparedModelRangeDX12::kCapacity ) )
 		FinishPreparedModelRange();
 	const bool typedDepthOnly = m_PassState.pass == RenderPassDX12::DepthOnly;
@@ -1590,7 +1608,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		m_bEarlyDepthNamedRoute = earlyDepthNamedRoute;
 		m_bNamedPixelShaderDirty = !m_ActiveSnapshot.pixelShaderName.empty();
 	}
-	if ( !shadowPass && m_pDevice->Lighting().PresentationBlocked() )
+	if ( m_pDevice->Lighting().PresentationBlocked() )
 		return;
 	++m_nFrameDrawCount;
 	++m_DrawStats.draws;
@@ -2181,8 +2199,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	bool gbufferTargets = false, ssrPayloadTargets = false;
 	{
 		ZoneNamedN( drawTargets, "DX12 DrawTargets", DX12_DRAW_ZONES_ACTIVE );
-		if ( !( shadowPass ? m_pDevice->Lighting().PrepareShadowDraw( target, m_PrivateShadowViewport, m_PrivateShadowScissor ) :
-			PrepareRenderTargets( target ) ) || ( !target.colorCount && !target.depth ) )
+		if ( !PrepareRenderTargets( target ) || ( !target.colorCount && !target.depth ) )
 		{
 			static unsigned invalidTarget = 0;
 			if ( invalidTarget++ < 6 )
@@ -2272,11 +2289,8 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		scissor.right = MAX( scissor.left, MIN( static_cast<LONG>( target.width ), static_cast<LONG>( m_FastIntParams[2] ) ) );
 		scissor.bottom = MAX( scissor.top, MIN( static_cast<LONG>( target.height ), static_cast<LONG>( m_FastIntParams[3] ) ) );
 	}
-	if ( shadowPass )
-	{
-		viewport = m_PrivateShadowViewport;
-		scissor = m_PrivateShadowScissor;
-	}
+	if ( shadowPass ) // This chart's viewport is its caster scissor, independent of the parent view.
+		scissor = { LONG( viewport.TopLeftX ), LONG( viewport.TopLeftY ), LONG( viewport.TopLeftX + viewport.Width ), LONG( viewport.TopLeftY + viewport.Height ) };
 	if ( m_PreparedRange )
 	{
 		auto &view = m_PreparedRange->view;
@@ -3039,15 +3053,16 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		return;
 	}
 	bindingInput.screenSpaceTable = {};
+	bindingInput.pbrSpotsTable = {};
 	bindingInput.screenSpaceView = bindingInput.volumetricConstants = bindingInput.shadowSkyClipConstants =
 		bindingInput.sceneConstants = 0;
 	if ( ( m_PixelBindingMasks[1] || m_PixelBindingMasks[2] ||
-		( m_nSceneInputRevision && psRecord && !psRecord->sceneResources.IsEmpty() ) ) &&
+		( psRecord && ( psRecord->projectedSceneMask || ( m_nSceneInputRevision && !psRecord->sceneResources.IsEmpty() ) ) ) &&
 		!m_Pipeline.ReserveResourceDescriptors( DX12_LIGHTING_RESOURCE_TABLE_COUNT + 2 * DX12_PBR_TABLE_COUNT +
 			3 * DX12_SCREENSPACE_TABLE_COUNT + DX12_PROBE_TABLE_COUNT + 8 + 32 + 16 + 3, retireFence ) )
 		return;
 	// Sky-clipped sun chart passes bind their sky map / constants (t4, b2 space 6) to every caster draw.
-	if ( shadowPass && !m_pDevice->Lighting().PrepareShadowSkyClipDraw( bindingInput ) )
+	if ( shadowPass && !PrepareCasterClipDraw( bindingInput ) )
 	{
 		m_pDevice->Lighting().FailRecording( SHADOWMAP_ERR_RESIDENCY );
 		return;
@@ -3060,13 +3075,6 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	bindingInput.highresAbi = !shadowPass && psRecord && psRecord->highresAbi && psRecord->lightmapSamplerMask != 0;
 	bindingInput.highresTable = {};
 	bindingInput.highresConstants = bindingInput.highresFailure = 0;
-	if ( !psRecord || !psRecord->pbrSpots )
-		bindingInput.pbrSpotsTable.count = 0; // PrepareBindings binds the table only when count is set
-	else if ( !m_pDevice->Lighting().PreparePbrSpots( bindingInput ) )
-	{
-		Warning( "ShaderAPIDX12: projected-light descriptors unavailable\n" );
-		return;
-	}
 	if ( bindingInput.highresAbi &&
 		!m_pDevice->Highres().PrepareDraw( psRecord->lightmapSamplerMask, m_Matrices[MATERIAL_MODEL].Base(),
 		    { m_ActiveSnapshot.vertexShaderName.c_str(), m_ActiveSnapshot.pixelShaderName.c_str(), meshToken, uint32_t( firstIndex ), uint32_t( indexCount ) }, bindingInput ) )
@@ -3128,7 +3136,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		ZoneNamedN( pipelineSetup, "DX12 PipelineSetup", DX12_DRAW_ZONES_ACTIVE );
 		ShaderRecordDX12 *vs = vsRecord;
 		// Opaque casters have no material pixel stage; a sky-clipped sun pass runs shadow_sky_clip_ps51 instead.
-		ShaderRecordDX12 *ps = depthOnly ? m_pDevice->Lighting().ShadowSkyClipPixelShader() : psRecord;
+		ShaderRecordDX12 *ps = depthOnly ? m_CasterClip.pixel : psRecord;
 		// D3D12 cannot pair DXBC and DXIL stages in one pipeline. Native shaders are DXIL; translated DX9 shaders and
 		// the runtime-generated fixed-function stages are DXBC. A translated caster (spline ropes) therefore draws
 		// depth-only without the sky clip.
@@ -3322,7 +3330,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 			}
 		}
 		key.culling = m_ActiveSnapshot.culling && ( !m_bRasterOverride || m_RasterState.m_bCullEnable );
-		key.frontCounterClockwise = m_CullMode == MATERIAL_CULLMODE_CW;
+		key.frontCounterClockwise = !shadowPass && m_CullMode == MATERIAL_CULLMODE_CW;
 		key.wireframe = raster.fillMode == 2;
 		key.scissor = m_bRasterOverride && m_RasterState.m_bScissorEnable;
 		if ( !shadowPass )
@@ -7144,7 +7152,7 @@ void CShaderAPIDX12::SetIntRenderingParameter( int parm_number, int value )
 		m_UpscalerProbeRequested = 1;
 		return;
 	}
-	if ( m_pDevice && m_pDevice->Lighting().ShadowPassActive() &&
+	if ( ShadowCasterPassActive() &&
 		( parm_number == INT_RENDERPARM_DX12_UPSCALE_MODE || parm_number == INT_RENDERPARM_DX12_UPSCALE_DISPATCH ||
 		  parm_number == INT_RENDERPARM_DX12_FRAMEGEN_VIEW || parm_number == INT_RENDERPARM_DX12_FRAMEGEN_DISPATCH ||
 		  parm_number == INT_RENDERPARM_DX12_FRAMEGEN_FRAME || parm_number == INT_RENDERPARM_DX12_PBR_GBUFFER_PASS ) )

@@ -197,7 +197,6 @@ public:
 	void PublishFrameMotion( const FrameMotionDX12 &motion ) override;
 	void BeginSceneView() override;
 	void EndSceneView() override;
-	void SetProjectedLights( const ProjectedLightDX12 *lights, uint32 count ) override;
 	void Dispatch( IMaterial *material, uint32 x, uint32 y, uint32 z ) override;
 	void SetPassState( const RenderPassStateDX12 &state ) override;
 	RenderPassStateDX12 GetPassState() const override;

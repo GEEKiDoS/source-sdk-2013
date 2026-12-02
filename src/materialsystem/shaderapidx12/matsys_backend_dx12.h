@@ -6,7 +6,6 @@
 #include "shaderapi/ishaderapidx12screenspace.h"
 #include <d3d12.h>
 
-struct DX12ProjectedLightDesc;
 struct FrameMotionDX12;
 struct GeometryReplayDX12;
 
@@ -78,8 +77,6 @@ public:
 	// Sampling is mode-owned, stable on the producer until the queue drains for a mode change.
 	virtual void GetSceneSampling( uint32 &samples, uint32 &quality ) const = 0;
 	virtual bool ReserveMaterialComputeDispatch( uint32 uploadBytes ) = 0;
-	virtual void SetSceneProjectedLights( const DX12ProjectedLightDesc *lights, const ShaderAPITextureHandle_t *cookies,
-	    const ShaderAPITextureHandle_t *depths, uint32 count ) = 0;
 	virtual bool IsComputeSnapshot( StateSnapshot_t snapshot ) const = 0;
 	virtual void DispatchMaterialPass( GroupCount groups ) = 0;
 	virtual bool ResolveTextureView( ShaderAPITextureHandle_t handle, const TextureViewDX12 &view, bool writable,

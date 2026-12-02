@@ -18,6 +18,8 @@
 #include "shaderapi/ishaderapidx12lighting.h"
 #include "shaderapi/ishaderapidx12screenspace.h"
 #include "materialsystem/shaderapidx12/matsys_backend_dx12.h"
+#include "materialsystem/mod_impl/imatcaster_dx12.h"
+#include "materialsystem/mod_impl/imatsceneupload_dx12.h"
 #include "materialsystem/idebugtextureinfo.h"
 #include "shaderapi/ishadershadow.h"
 #include "mathlib/lightdesc.h"
@@ -151,7 +153,7 @@ protected:
 //-----------------------------------------------------------------------------
 class CShaderAPIDX12 final : public CShaderDynamicDX12, public IShaderAPI, public IDebugTextureInfo,
 	public IShaderAPIDX12, public IShaderAPIDX12ScreenSpace, public IStudioDrawDX12, public IMatSysBackendDX12,
-	public IShaderDynamicDX12
+	public IShaderDynamicDX12, public IMatCasterDX12, public IMatSceneUploadDX12
 {
 public:
 	CShaderAPIDX12();
@@ -161,6 +163,18 @@ public:
 	    CStudioPropDrawCounts &counts ) override;
 	void FlushCasterBatch() override;
 	void ClearStudioCasters() override;
+	void BeginCasterDepth( ITexture *clipMap, int chartX, int chartY, float bias ) override;
+	void EndCasterDepth() override;
+	IComputeBuffer *CreateUploadBuffer( uint32 capacity, uint32 stride ) override;
+	void UpdateUploadBuffer( IComputeBuffer *buffer, const void *data, uint32 count ) override;
+	void BeginCasterBatch() override;
+	void EndCasterBatch() override;
+	void SetCasterClipExempt( bool exempt ) override;
+	void BeginCasterCapture( uint64 key, int frame ) override;
+	void EndCasterCapture() override;
+	void ReplayCaster( uint64 key ) override;
+	int CasterReplayState( uint64 key, int frame ) override;
+	void ResetCasterReplay() override;
 	void ProcessPendingTextureDeletes();
 	// Internal studio packet API. Fill the returned slot on the ordered owner, then publish it before any later
 	// ordered draw or Submit. A null slot means that the original range must stay on the ordered recorder.
@@ -205,8 +219,6 @@ public:
 	void BindPixelSceneBuffer( uint32 slot, uint32 space, CUtlStringToken name ) override;
 	bool HasSceneTexture( CUtlStringToken name ) const override;
 
-	void SetSceneProjectedLights( const DX12ProjectedLightDesc *lights, const ShaderAPITextureHandle_t *cookies,
-	    const ShaderAPITextureHandle_t *depths, uint32 count ) override;
 	void SetViewports( int nCount, const ShaderViewport_t *pViewports ) override;
 	int GetViewports( ShaderViewport_t *pViewports, int nMax ) const override;
 	double CurrentTime() const override;
@@ -913,7 +925,24 @@ private:
 	void ClearCasterBatch();
 	void ClearTaggedCasters();
 	void FlushShadowCasterBatch( bool close ); // emits every group; close=false keeps the scope open (capacity overflow)
-	// Shadow caster reuse within a frame (IShaderAPIDX12Lighting::BeginShadowCasterCapture): the batched draws of the
+	enum class CasterControl : uint8 { BatchBegin, BatchEnd, CaptureBegin, CaptureEnd, Replay, ClipExempt, ClipEnabled };
+	void SubmitCasterControl( CasterControl op, uint64 key = 0, int frame = 0 );
+	void ExecuteCasterControl( CasterControl op, uint64 key, int frame );
+	bool m_CasterClipExempt = false;
+	bool ShadowCasterPassActive() const;
+	void ApplyCasterDepth( ITexture *clipMap, int x, int y, float bias );
+	void EndCasterDepthOnOwner();
+	bool PrepareCasterClipDraw( CPipelineCacheDX12::BindingInputDX12 &input );
+	struct CasterClipDX12
+	{
+		ITexture *texture = nullptr;
+		ShaderRecordDX12 *pixel = nullptr;
+		DX12ShadowSkyClipConstants data{};
+		DescriptorRangeDX12 table{};
+		D3D12_GPU_VIRTUAL_ADDRESS constants[2]{};
+		uint64 fence = 0;
+	} m_CasterClip;
+	// Shadow caster reuse within a frame (IMatCasterDX12::BeginCasterCapture): the batched draws of the
 	// caster between Begin and End are recorded under its key; Replay adds them to the open batch of another chart.
 	// Keys of an earlier frame are dropped when the first capture of a new frame begins.
 	static constexpr int kTaggedCasters = 4096;
@@ -933,6 +962,10 @@ private:
 		CUtlVector<TaggedCasterDrawDX12> draws;
 		CUtlVector<float> rows;
 	} m_TaggedCasters;
+	// Exact key/frame completion results readable by the producer without draining the recording owner.
+	CThreadFastMutex m_CasterReplayMutex;
+	CUtlHashtable<uint64, uint8> m_CasterReplayStates{ kTaggedCasters };
+	int m_CasterReplayFrame = INT_MIN;
 	void BeginTaggedCaster( uint64 key, int frame );
 	bool EndTaggedCaster();                   // true when every shadow draw of the caster went into the batch
 	void ReplayTaggedCaster( uint64 key );
@@ -1047,7 +1080,7 @@ private:
 	// Jitter goes only into eligible perspective scene draws (or the motion pass) before this frame's dispatch.
 	bool UpscalerJitterActive( bool bMotionActive ) const
 	{
-		return m_pDevice && !m_pDevice->Lighting().ShadowPassActive() && m_bUpscalerViewEligible && m_nUpscalerFrameToken == m_nFrameCounter && m_nUpscalerQueuedFrame != m_nFrameCounter &&
+		return m_pDevice && !ShadowCasterPassActive() && m_bUpscalerViewEligible && m_nUpscalerFrameToken == m_nFrameCounter && m_nUpscalerQueuedFrame != m_nFrameCounter &&
 		    ( m_UpscalerJitter[0] != 0.f || m_UpscalerJitter[1] != 0.f ) && ( bMotionActive || m_RenderTargets[0] == SHADER_RENDERTARGET_BACKBUFFER ) &&
 		    m_Matrices[MATERIAL_PROJECTION][3][3] == 0.f && m_Matrices[MATERIAL_PROJECTION][3][2] != 0.f && m_pDevice && m_pDevice->SceneSampleCount() == 1;
 	}
@@ -1182,8 +1215,6 @@ private:
 
 	CThreadFastMutex m_StateMutex;
 	CPipelineCacheDX12 m_Pipeline;
-	D3D12_VIEWPORT m_PrivateShadowViewport{};
-	D3D12_RECT m_PrivateShadowScissor{};
 
 	struct ClearPassDX12
 	{
@@ -1558,7 +1589,7 @@ private:
 	{
 		const ShaderRecordDX12 *shader = nullptr;
 		uint64 revision = 0, textureEpoch = 0, drawEpoch = 0, fence = 0, base = 0;
-		uint32 mask = 0;
+		uint64 masks = 0;
 		DescriptorRangeDX12 table{};
 	};
 	struct SceneConstantCacheDX12

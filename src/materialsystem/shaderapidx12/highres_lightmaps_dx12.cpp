@@ -4,6 +4,7 @@
 #include "shaderdevice_dx12.h"
 #include "staticprop_visibility_dx12.h"
 #include "shaderapi/ishaderutil.h"
+#include "shaderapi/ipbrmaterialmode_dx12.h"
 #include "filesystem.h"
 #include "materialsystem/imaterial.h"
 #include "materialsystem/imaterialsystem.h"
@@ -1364,7 +1365,7 @@ void CHighresLightmapsDX12::OnNativeLevelInit(IMaterialSystem *pMaterials)
     // Re-snapshot without reparsing VMTs, before R_LevelInit builds world meshes from the materials' vertex formats.
     // Snapshots are routed by the committed PBR mode, so commit it first (FRAME_START then has nothing pending).
     COM_TimestampedLog("Highres lightmaps: material snapshots - start");
-    s.device->Lighting().CommitPbrOverride();
+    QueryPbrMaterialModeDX12()->Commit();
     for (MaterialHandle_t h = pMaterials->FirstMaterial(); h != pMaterials->InvalidMaterial();
         h = pMaterials->NextMaterial(h))
     {

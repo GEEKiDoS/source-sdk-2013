@@ -8,10 +8,12 @@
 #include "shaderdevice_dx12.h"
 #include "shaderapi_dx12.h"
 #include "materialsystem/mod_impl/mod_dx12_host.h"
+#include "../materialsystem_global.h"
 #include "tier1/convar.h"
 #include "shaderapi/ishaderutil.h"
 #include "tier0/dbg.h"
 #include "tier0/threadtools.h"
+#include "tier1/callqueue.h"
 #include <algorithm>
 #include <atomic>
 #include <new>
@@ -400,6 +402,10 @@ struct CComputeBufferDX12 final : IComputeBuffer
 	bool allowUAV = false;
 	D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON; // recording owner
 	uint64 fence = 0;
+	CUtlVector<uint8> uploadBytes;
+	uint32 written = 0;
+	ID3D12Resource *upload = nullptr;
+	uint64 uploadOffset = 0;
 };
 }
 
@@ -449,6 +455,67 @@ IComputeBuffer *CShaderAPIDX12::CreateComputeBuffer( uint64 byteSize, uint32 str
 	return buffer;
 }
 
+IComputeBuffer *CShaderAPIDX12::CreateUploadBuffer( uint32 capacity, uint32 stride )
+{
+	if ( !capacity || !stride || ( stride % 4 ) || stride > D3D12_REQ_MULTI_ELEMENT_STRUCTURE_SIZE_IN_BYTES ||
+		uint64( capacity ) * stride > INT_MAX - 256 )
+		return nullptr;
+	auto *buffer = new CComputeBufferDX12;
+	buffer->stride = stride;
+	buffer->elements = capacity;
+	buffer->uploadBytes.SetCount( static_cast<int>( capacity * stride ) );
+	buffer->state = D3D12_RESOURCE_STATE_GENERIC_READ;
+	return buffer;
+}
+
+void CShaderAPIDX12::UpdateUploadBuffer( IComputeBuffer *handle, const void *data, uint32 count )
+{
+	auto &buffer = *static_cast<CComputeBufferDX12 *>( handle );
+	Assert( !buffer.uploadBytes.IsEmpty() && count <= buffer.elements && data );
+	struct Command final : CFunctor
+	{
+		Command( CShaderAPIDX12 &api, CComputeBufferDX12 &buffer, uint32 count )
+			: api( api ), buffer( buffer ), count( count ) { buffer.AddRef(); }
+		~Command() { buffer.Release(); }
+		int AddRef() override { return ++refs; }
+		int Release() override
+		{
+			const int remaining = --refs;
+			if ( !remaining ) this->~Command();
+			return remaining;
+		}
+		static void Apply( CShaderAPIDX12 &api, CComputeBufferDX12 &buffer, uint32 count, const void *data )
+		{
+			memcpy( buffer.uploadBytes.Base(), data, size_t( count ) * buffer.stride );
+			buffer.written = count;
+			buffer.fence = 0;
+			api.SceneInputsChanged();
+		}
+		void operator()() override { Apply( api, buffer, count, this + 1 ); }
+
+		CShaderAPIDX12 &api;
+		CComputeBufferDX12 &buffer;
+		uint32 count;
+		CInterlockedInt refs{ 1 };
+	};
+
+	CMatRenderContextPtr context( g_pMaterialSystem );
+	context->Flush( false );
+	if ( ICallQueue *queue = context->GetCallQueue() )
+	{
+		const uint32 bytes = count * buffer.stride;
+		void *storage = context->LockRenderData( static_cast<int>( sizeof( Command ) + bytes ) );
+		if ( !storage ) Error( "Scene buffer render-data pool exhausted\n" );
+		auto *command = new ( storage ) Command( *this, buffer, count );
+		memcpy( command + 1, data, bytes );
+		queue->QueueFunctor( command );
+		command->Release();
+		context->UnlockRenderData( storage );
+	}
+	else
+		Command::Apply( *this, buffer, count, data );
+}
+
 bool CShaderAPIDX12::ResolveComputeBuffer( const ComputeBufferView &view, bool writable, ResolvedComputeViewDX12 &out )
 {
 	auto *buffer = static_cast<CComputeBufferDX12 *>( view.buffer );
@@ -460,6 +527,23 @@ bool CShaderAPIDX12::ResolveComputeBuffer( const ComputeBufferView &view, bool w
 	out.states = &buffer->state;
 	out.bufferFence = &buffer->fence;
 	out.wholeResource = true;
+	uint64 firstElement = view.firstElement;
+	if ( !buffer->uploadBytes.IsEmpty() )
+	{
+		if ( view.firstElement + view.elementCount > buffer->written )
+			return false;
+		const uint64 fence = m_pDevice->NextFenceValue();
+		if ( buffer->fence != fence )
+		{
+			if ( !m_Pipeline.UploadStructured( buffer->uploadBytes.Base(), size_t( buffer->written ) * buffer->stride,
+				buffer->stride, fence, &buffer->upload, &buffer->uploadOffset ) )
+				return false;
+			buffer->fence = fence;
+		}
+		out.resource = buffer->upload;
+		out.bufferFence = nullptr; // upload heaps do not decay or transition
+		firstElement += buffer->uploadOffset / buffer->stride;
+	}
 	const DXGI_FORMAT format = buffer->stride ? DXGI_FORMAT_UNKNOWN : DXGI_FORMAT_R32_TYPELESS;
 	if ( writable )
 	{
@@ -473,7 +557,7 @@ bool CShaderAPIDX12::ResolveComputeBuffer( const ComputeBufferView &view, bool w
 		out.srv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
 		out.srv.Format = format;
 		out.srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-		out.srv.Buffer = { view.firstElement, view.elementCount, buffer->stride,
+		out.srv.Buffer = { firstElement, view.elementCount, buffer->stride,
 			buffer->stride ? D3D12_BUFFER_SRV_FLAG_NONE : D3D12_BUFFER_SRV_FLAG_RAW };
 	}
 	return true;
