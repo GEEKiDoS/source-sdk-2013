@@ -180,19 +180,32 @@ void SceneDX12_SetGBufferStencil( IMatRenderContextDX12 *native, bool enable, bo
 }
 
 bool SceneDX12_BeginGBuffer( IMatRenderContext *context, IMatRenderContextDX12 *native,
-	bool ssr, bool albedo, bool preserveAlbedo, bool viewModel )
+	bool ssr, unsigned guides, bool preserveAlbedo, bool viewModel )
 {
-	if ( !s_Normal.IsValid() || !s_Specular.IsValid() )
-		return false;
 	const auto &scene = native->GetSceneTargets();
 	const bool compact = r_color_precision.GetBool();
 	ssr = ssr && scene.sampleCount == 1 && EnsureSSRTargets( compact );
 	if ( !viewModel )
 		SceneDX12_ResetGBuffer();
-	s_Guides.normal = s_Normal;
-	s_Guides.specular = s_Specular;
-	ITexture *slots[8] = { nullptr, s_Normal, s_Specular };
-	uint8 count = 3;
+	if ( ssr )
+		guides |= GBUFFER_GUIDE_NORMAL | GBUFFER_GUIDE_SPECULAR;
+	if ( !guides || ( ( guides & GBUFFER_GUIDE_NORMAL ) && !s_Normal.IsValid() ) ||
+		( ( guides & GBUFFER_GUIDE_SPECULAR ) && !s_Specular.IsValid() ) ||
+		( ( guides & GBUFFER_GUIDE_ALBEDO ) && !s_Albedo.IsValid() ) )
+		return false;
+
+	ITexture *slots[8] = {};
+	uint8 count = 1;
+	if ( guides & GBUFFER_GUIDE_NORMAL )
+	{
+		s_Guides.normal = slots[1] = s_Normal;
+		count = 2;
+	}
+	if ( guides & GBUFFER_GUIDE_SPECULAR )
+	{
+		s_Guides.specular = slots[2] = s_Specular;
+		count = 3;
+	}
 	if ( ssr )
 	{
 		s_Guides.environment = slots[3] = s_Payload[compact][0];
@@ -203,6 +216,7 @@ bool SceneDX12_BeginGBuffer( IMatRenderContext *context, IMatRenderContextDX12 *
 			slots[6] = s_Distance;
 		count = compact ? 7 : 6;
 	}
+	const bool albedo = ( guides & GBUFFER_GUIDE_ALBEDO ) != 0;
 	if ( albedo )
 	{
 		s_Guides.albedo = slots[7] = s_Albedo;

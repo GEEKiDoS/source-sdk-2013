@@ -1759,10 +1759,13 @@ void CViewRender::DrawViewModels( const CViewSetup &viewRender, bool drawViewmod
 			if ( forward )
 				SSRDX12_BeginForward( pRenderContext, *forward, true );
 			const bool rayReconstruction = UpscalerDX12_RayReconstructionView();
+			const unsigned handsGuides = rayReconstruction
+				? GBUFFER_GUIDE_NORMAL | GBUFFER_GUIDE_SPECULAR | GBUFFER_GUIDE_ALBEDO
+				: bViewModelBounce ? GBUFFER_GUIDE_NORMAL | GBUFFER_GUIDE_ALBEDO : 0;
 			IMatRenderContextDX12 *pGuideContext = SceneDX12_Context( pRenderContext );
 			const bool captureViewModel = pGuideContext && pRenderContext->GetRenderTarget() == nullptr &&
-				SceneDX12_GetGBufferTargets().albedo && ( bViewModelBounce || rayReconstruction ) &&
-				SceneDX12_BeginGBuffer( pRenderContext, pGuideContext, false, true, rayReconstruction, true );
+				handsGuides && SceneDX12_GetGBufferTargets().albedo &&
+				SceneDX12_BeginGBuffer( pRenderContext, pGuideContext, false, handsGuides, rayReconstruction, true );
 			{
 				PIXEVENT( pRenderContext, "Viewmodel opaque lighting" );
 				DrawRenderablesInList( opaqueViewModelList );
@@ -7570,7 +7573,7 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 	CMatRenderContextPtr pEffectContext;
 	IMatRenderContextDX12 *pNativeScene = nullptr;
 	bool bContacts = false, bSSR = false;
-	const bool bBounce = ScreenSpaceDX12_ViewModelBounce();
+	const bool bBounce = bDrawEntities && bMainSceneView && ScreenSpaceDX12_WantsBounce();
 	if ( bDrawEntities && bMainSceneView )
 	{
 		pEffectContext.GetFrom( materials );
@@ -7580,7 +7583,7 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 		{
 			Vector forward;
 			AngleVectors( angles, &forward );
-			bContacts = ScreenSpaceDX12_BeginEffects( pEffectContext, origin, forward );
+			bContacts = ScreenSpaceDX12_BeginEffects( pEffectContext, origin, forward, bBounce );
 			bSSR = SSRDX12_Enabled();
 		}
 	}
@@ -7595,13 +7598,17 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 		ScreenSpaceDX12_EndContacts( pEffectContext );
 	}
 
-	// The client publishes the exact guides wanted by this camera, in shader output order.
-	CMatRenderContextPtr pGBufferContext( materials );
-	const bool bGBuffer = bDrawEntities && bMainSceneView && nativeView &&
-		!pGBufferContext->GetRenderTarget() && PBRDebugDX12_GBufferEnabled() &&
-		SceneDX12_BeginGBuffer( pGBufferContext, nativeView, bSSR,
-			bBounce || UpscalerDX12_RayReconstructionView(), false );
-	pGBufferContext.SafeRelease();
+	const int gbufferDebug = pNativeScene && !ScreenSpaceDX12_ContactDebug() ? PBRDebugDX12_GBufferChannel() : 0;
+	unsigned guides = 0;
+	if ( pNativeScene && UpscalerDX12_RayReconstructionView() )
+		guides = GBUFFER_GUIDE_NORMAL | GBUFFER_GUIDE_SPECULAR | GBUFFER_GUIDE_ALBEDO;
+	if ( bBounce )
+		guides |= GBUFFER_GUIDE_NORMAL | GBUFFER_GUIDE_ALBEDO;
+	if ( gbufferDebug )
+		guides |= gbufferDebug == 1 ? GBUFFER_GUIDE_NORMAL :
+			gbufferDebug == 4 ? GBUFFER_GUIDE_ALBEDO : GBUFFER_GUIDE_SPECULAR;
+	const bool bGBuffer = pNativeScene && ( bSSR || guides ) &&
+		SceneDX12_BeginGBuffer( pEffectContext, pNativeScene, bSSR, guides, false );
 	if ( viewID == VIEW_MAIN )
 	{
 		CMatRenderContextPtr pPass( materials );
@@ -7632,11 +7639,7 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 			DrawOpaqueRenderables( DepthMode );
 	}
 	if ( bGBuffer )
-	{
-		pGBufferContext.GetFrom( materials );
-		SceneDX12_EndGBuffer( pGBufferContext, nativeView );
-		pGBufferContext.SafeRelease();
-	}
+		SceneDX12_EndGBuffer( pEffectContext, pNativeScene );
 	if ( bDepthPrepass )
 		nativeView->OverrideDepthFunc( false );
 	if ( bMotionVectors )
@@ -7696,8 +7699,8 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 			GTAODX12_Apply( pGtaoContext );
 		}
 		// mat_pbr_showgbuffer replaces the opaque scene color with the selected G-buffer channel (after GTAO, so AO does not tint it).
-		if ( bGBuffer && !ScreenSpaceDX12_ContactDebug() )
-			PBRDebugDX12_Dispatch();
+		if ( bGBuffer && gbufferDebug )
+			PBRDebugDX12_Dispatch( gbufferDebug );
 
 #ifdef TF_CLIENT_DLL
 		bool bVisionOverride = ( localplayer_visionflags.GetInt() & ( 0x01 ) ); // Pyro-vision Goggles

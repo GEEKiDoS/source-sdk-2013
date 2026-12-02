@@ -11,7 +11,11 @@ inline const char *PbrRtvSuffix( unsigned int mask )
 	{
 	case 0x00: return "_rtv00";
 	case 0x01: return "_rtv01";
+	case 0x03: return "_rtv03";
+	case 0x05: return "_rtv05";
 	case 0x07: return "_rtv07";
+	case 0x81: return "_rtv81";
+	case 0x83: return "_rtv83";
 	case 0x87: return "_rtv87";
 	case 0x3f: return "_rtv3f";
 	case 0x7f: return "_rtv7f";
@@ -28,7 +32,7 @@ void VisitPbrRtvLayouts( std::string_view source, Visitor &&emit )
 	if ( source.find( "// PBR_RTV_VARIANTS: color" ) != std::string_view::npos )
 	{
 		emit( 0xff, "" );
-		constexpr int masks[] = { 0x00, 0x01, 0x07, 0x87, 0x3f, 0x7f, 0xbf };
+		constexpr int masks[] = { 0x00, 0x01, 0x03, 0x05, 0x07, 0x81, 0x83, 0x87, 0x3f, 0x7f, 0xbf };
 		for ( int mask : masks )
 			emit( mask, PbrRtvSuffix( mask ) );
 	}

@@ -122,10 +122,23 @@ bool ScreenSpaceDX12_ViewModelContacts()
 	    !( compact.IsValid() && compact.GetBool() );
 }
 
+bool ScreenSpaceDX12_WantsBounce()
+{
+	if ( !ScreenSpaceDX12_Available() || !r_flashlight_bounce.GetBool() ||
+		r_flashlight_bounce_scale.GetFloat() <= 0.f || ScreenSpaceDX12_ContactDebug() ||
+		!s_BounceMeasure.material || !s_BounceApply[0].material )
+		return false;
+	const ProjectedLightDX12 *lights;
+	const int count = g_pClientShadowMgr->GetProjectedLights( lights );
+	for ( int i = 0; i < count; ++i )
+		if ( lights[i].light.flags >> 8 )
+			return true;
+	return false;
+}
+
 bool ScreenSpaceDX12_ViewModelBounce()
 {
-	return ScreenSpaceDX12_Available() && r_flashlight_bounce.GetBool() &&
-	    r_flashlight_bounce_scale.GetFloat() > 0.f;
+	return s_BounceFrame == gpGlobals->framecount && s_BounceCount != 0;
 }
 
 bool ScreenSpaceDX12_ContactDebug()
@@ -133,7 +146,8 @@ bool ScreenSpaceDX12_ContactDebug()
 	return ScreenSpaceDX12_Available() && r_contactshadows_debug.GetBool();
 }
 
-bool ScreenSpaceDX12_BeginEffects( IMatRenderContext *pRenderContext, const Vector &eye, const Vector &forward )
+bool ScreenSpaceDX12_BeginEffects( IMatRenderContext *pRenderContext, const Vector &eye, const Vector &forward,
+	bool bounce )
 {
 	s_MainCameraFrame = -1;
 	if ( !r_contactshadows_edge_threshold_migrated.GetBool() )
@@ -144,7 +158,6 @@ bool ScreenSpaceDX12_BeginEffects( IMatRenderContext *pRenderContext, const Vect
 	}
 	const bool contacts = r_contactshadows.GetBool();
 	const bool debugContacts = ScreenSpaceDX12_ContactDebug();
-	const bool bounce = ScreenSpaceDX12_ViewModelBounce() && !debugContacts;
 	auto &native = *ScreenSpaceDX12_NativeContext( pRenderContext );
 	if ( ( contacts || bounce || s_bVolumetricScope ) &&
 		CaptureCamera( *pRenderContext, native.GetSceneTargets(), s_MainCamera, eye, forward ) )

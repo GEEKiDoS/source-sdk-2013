@@ -16,7 +16,8 @@
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
-ConVar mat_pbr_showgbuffer( "mat_pbr_showgbuffer", "0", FCVAR_CHEAT, "DX12 PBR G-buffer debug view: 0 off, 1 world normals, 2 F0, 3 roughness, 4 albedo (requires flashlight bounce)", true, 0, true, 4 );
+ConVar mat_pbr_showgbuffer( "mat_pbr_showgbuffer", "0", FCVAR_CHEAT,
+	"DX12 PBR G-buffer debug view: 0 off, 1 world normals, 2 F0, 3 roughness, 4 albedo", true, 0, true, 4 );
 
 namespace
 {
@@ -126,17 +127,13 @@ void PBRDebugDX12_Shutdown()
 	s_bDX12 = false;
 }
 
-bool PBRDebugDX12_GBufferEnabled()
+int PBRDebugDX12_GBufferChannel()
 {
-	return s_bDX12 && s_pNativeSystem;
+	return s_bDX12 && s_bMaterialsReady ? mat_pbr_showgbuffer.GetInt() : 0;
 }
 
-void PBRDebugDX12_Dispatch()
+void PBRDebugDX12_Dispatch( int nChannel )
 {
-	const int nChannel = mat_pbr_showgbuffer.GetInt();
-	if ( !s_bMaterialsReady || nChannel <= 0 )
-		return;
-
 	CMatRenderContextPtr pRenderContext( materials );
 	int viewportX, viewportY, width, height;
 	pRenderContext->GetViewport( viewportX, viewportY, width, height );
@@ -151,11 +148,10 @@ void PBRDebugDX12_Dispatch()
 		return;
 	auto &pass = s_DebugMaterials[scene.sampleCount > 1];
 	const int targetWidth = s_DebugTarget->GetActualWidth(), targetHeight = s_DebugTarget->GetActualHeight();
-	pass.SetTexture( Normals, guides.normal );
-	pass.SetTexture( Specular, guides.specular );
+	pass.SetTexture( Normals, nChannel == 1 ? guides.normal : nullptr );
+	pass.SetTexture( Specular, nChannel == 2 || nChannel == 3 ? guides.specular : nullptr );
 	pass.SetTexture( Stencil, scene.stencil );
-	if ( nChannel == 4 )
-		pass.SetTexture( Albedo, guides.albedo );
+	pass.SetTexture( Albedo, nChannel == 4 ? guides.albedo : nullptr );
 	pass.SetTexture( Output, s_DebugTarget );
 	pass.Var( View )->SetVecValue( static_cast<float>( nChannel - 1 ),
 		static_cast<float>( targetWidth ), static_cast<float>( targetHeight ) );
