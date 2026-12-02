@@ -1,0 +1,7 @@
+# Engine fixed-function programs. Coverage, input declaration and pipeline shape are static combos.
+fixed_function_vs51.fxc vs fixed_function_vs51 native -
+# noparity fixed_function_vs51 - native-only
+fixed_function_ps51.fxc ps fixed_function_ps51 native -
+# noparity fixed_function_ps51 - native-only
+fixed_function_highres_ps51.fxc ps fixed_function_highres_ps51 native -
+# noparity fixed_function_highres_ps51 - native-only

@@ -688,21 +688,6 @@ static bool ResizeBytes( CUtlMemoryConservative<unsigned char> &bytes, size_t &n
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: Copies the shader blob into owned storage
-//-----------------------------------------------------------------------------
-CShaderBufferDX12::CShaderBufferDX12( const void *pData, size_t nSize )
-{
-	if ( pData && nSize )
-	{
-		m_Bytes.ReAlloc( nSize );
-		if ( !m_Bytes.Base() )
-			return;
-		memcpy( m_Bytes.Base(), pData, nSize );
-		m_nByteSize = nSize;
-	}
-}
-
-//-----------------------------------------------------------------------------
 // Purpose: Static buffers allocate their whole storage up front
 //-----------------------------------------------------------------------------
 CVertexBufferDX12::CVertexBufferDX12( VertexFormat_t format, int nCount, bool bDynamic )

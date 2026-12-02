@@ -124,6 +124,11 @@ bool CPipelineCacheDX12::Initialize( ID3D12Device *pDevice, bool lowTier, IFileS
 	ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 	ranges[0].NumDescriptors = 16;
 	ranges[0].BaseShaderRegister = 0;
+	// Fixed-function sampling can use one 2D, cube or volume view at each
+	// stage. Alias the PS table so each HLSL resource type can address it.
+	D3D12_DESCRIPTOR_RANGE pixelSrvRanges[] = { ranges[0], ranges[0], ranges[0] };
+	pixelSrvRanges[1].BaseShaderRegister = 16;
+	pixelSrvRanges[2].BaseShaderRegister = 32;
 	ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER;
 	ranges[1].NumDescriptors = 16;
 	ranges[1].BaseShaderRegister = 0;
@@ -140,6 +145,7 @@ bool CPipelineCacheDX12::Initialize( ID3D12Device *pDevice, bool lowTier, IFileS
 		params[i].DescriptorTable.pDescriptorRanges = &ranges[i & 1];
 		params[i].ShaderVisibility = i < 2 ? D3D12_SHADER_VISIBILITY_PIXEL : D3D12_SHADER_VISIBILITY_VERTEX;
 	}
+	params[0].DescriptorTable = { ARRAYSIZE( pixelSrvRanges ), pixelSrvRanges };
 	for ( UINT i = kRootVertexConstants; i < kRootNativeVertex; ++i )
 	{
 		params[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;

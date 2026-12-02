@@ -90,21 +90,6 @@ std::string hex(uint64_t n) {
     std::ostringstream s; s << "0x" << std::hex << std::setw(16) << std::setfill('0') << n;
     return s.str();
 }
-std::string embedHlsl(const char *name, const std::string &text) {
-    // Numeric initializers avoid MSVC's individual/concatenated string limits.
-    // The consumer still gets one zero-terminated, read-only array with no assembly.
-    std::ostringstream out;
-    out << "static const char " << name << "[] = {\n";
-    size_t column = 0;
-    for (unsigned char byte : text) {
-        if (byte < 128) out << unsigned(byte);
-        else out << "char(" << unsigned(byte) << ")";
-        out << ',';
-        if (++column == 32) { out << '\n'; column = 0; }
-    }
-    out << "0};\n";
-    return out.str();
-}
 std::string stripSpace(std::string s) {
     s.erase(std::remove_if(s.begin(), s.end(), [](unsigned char c) { return std::isspace(c); }), s.end());
     return s;
@@ -771,15 +756,6 @@ void validateInstanceResources(ID3D12ShaderReflection *reflection, const D3D12_S
 		if (!valid) throw std::runtime_error("Space-7 resource contract mismatch: " + logical + "." + b.Name);
 	}
 }
-// Flattens an authored header for the include-handler-free fixed-function compile: its #include lines are dropped
-// because the embed already carries every header it names, in order.
-std::string stripIncludes(const std::string &text) {
-	std::istringstream lines(text); std::string line, out;
-	while (std::getline(lines, line)) {
-		if (trim(line).rfind("#include", 0) != 0) out += line + '\n';
-	}
-	return out;
-}
 void validateDepthRestoreBlock(const Block &b, const Shader &shader, const D3D12_SHADER_INPUT_BIND_DESC &binding) {
     const bool restore = shader.profile == "native" &&
         ((shader.stage == "vs" && shader.logical == "shadow_depth_restore_vs51") ||
@@ -793,6 +769,52 @@ void validateDepthRestoreBlock(const Block &b, const Shader &shader, const D3D12
         if (m.name != names[i] || m.offset != i * 16 || m.size != 16 || m.kind != D3D_SVC_VECTOR ||
             m.type != D3D_SVT_UINT || m.rows != 1 || m.cols != 4 || m.elements)
             throw std::runtime_error("Depth-restore member mismatch: " + m.name);
+    }
+}
+
+struct FixedFunctionBlock {
+    const char *name;
+    unsigned reg, size;
+    bool pixel;
+};
+
+const FixedFunctionBlock *fixedFunctionBlock(const std::string &name) {
+    static constexpr FixedFunctionBlock blocks[] = {
+        {"FixedFunctionVSFloat", 0, 4096, false},
+        {"FixedFunctionVSTexture", 1, 644, false},
+        {"FixedFunctionVSBools", 2, 64, false},
+        {"FixedFunctionVSClip", 3, 160, false},
+        {"FixedFunctionPSFloat", 0, 480, true},
+        {"FixedFunctionPSState", 1, 80, true},
+    };
+    for (const auto &block : blocks)
+        if (name == block.name) return &block;
+    return nullptr;
+}
+
+bool fixedFunctionPixel(const Shader &shader) {
+    return shader.logical == "fixed_function_ps51" || shader.logical == "fixed_function_highres_ps51";
+}
+
+void validateFixedFunctionBlock(const Block &b, const Shader &shader, const FixedFunctionBlock &layout) {
+    const bool program = layout.pixel ? fixedFunctionPixel(shader) : shader.logical == "fixed_function_vs51";
+    if (!program || shader.profile != "native" || shader.stage != (layout.pixel ? "ps" : "vs") ||
+        b.space != 0 || b.reg != layout.reg || b.size != layout.size)
+        throw std::runtime_error("Fixed-function cbuffer layout mismatch: " + shader.logical + "." + b.name);
+}
+
+void validateFixedFunctionCombos(const Shader &shader, unsigned total) {
+    const bool vertex = shader.logical == "fixed_function_vs51";
+    if (!vertex && !fixedFunctionPixel(shader)) return;
+    const bool highres = shader.logical == "fixed_function_highres_ps51";
+    const unsigned expected = vertex ? 16u * 2 * 9 * 2 : 3u * 2 * 2 * (highres ? 3u : 2u);
+    if (total != expected || shader.dynamicCount != 1)
+        throw std::runtime_error("Fixed-function combo ABI mismatch: " + shader.logical);
+    for (unsigned index = 0; index < expected; ++index) {
+        const bool reachable = vertex ? !(index / 16 % 2) || (index % 16 & 9) :
+            index % 3 || (!highres && !(index / 3 % 2));
+        if (reachable != (shader.presentCombos.count(index) != 0))
+            throw std::runtime_error("Fixed-function combo coverage mismatch: " + shader.logical + " " + std::to_string(index));
     }
 }
 
@@ -1032,6 +1054,8 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
         }
     }
     if (shaders.empty()) throw std::runtime_error("No shaders in manifests");
+    for (const char *required : {"fixed_function_vs51", "fixed_function_ps51", "fixed_function_highres_ps51"})
+        if (!names.count(required)) throw std::runtime_error(std::string("Missing fixed-function manifest: ") + required);
 	loadComboFolds(root, shaders);
     // Native-only hand-authored sources live outside generated hlsl/ but participate in the same
     // cbuffer-space and @legacy annotation validation.
@@ -1052,33 +1076,12 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
         if (name == "DX12HighresDrawConstants" ? space != 3 :
             lighting ? space != DX12_LIGHTING_REGISTER_SPACE :
             probeLayout(name) ? space != DX12_PROBE_REGISTER_SPACE :
-            (name == "ShadowDepthRestoreConstants" || name == "DX12ExtraStageVertexConstants") ? space != 0 :
+            (name == "ShadowDepthRestoreConstants" || name == "DX12ExtraStageVertexConstants" || fixedFunctionBlock(name)) ? space != 0 :
             space != 1 && space != kScreenSpaceRegisterSpace)
             throw std::runtime_error("Cbuffer outside its declared register-space contract: " + name);
     }
     std::map<std::string, Block> shared;
     std::map<std::string, std::string> output;
-	output["inc/highres_lightmaps_hlsl.inc"] = embedHlsl("kHighresLightmapsHlsl",
-		readText(root / "native_src" / "highres_lightmaps.hlsli"));
-	// Fixed-function shaders are compiled without an include handler. Embed the same
-	// authored selected-direct kernel and the space2-only constant/type declarations, preceded by the
-	// space-6 screen-space view block and the contact helper it calls (their includes flattened).
-	// The mirror is the DX12_SHADOWMAPS block of the engine header; the header ends it with three #endif
-	// (DX12_SHADOWMAPS, DX12_STAGE_PIXEL, include guard), so the slice stops before the second-to-last one.
-	const std::string engineHlsl = readText(root / "hlsl" / "common" / "dx12_engine_cbuffers.h");
-	const size_t lightingStart = engineHlsl.find("#if defined(DX12_SHADOWMAPS)");
-	const size_t guardEnd = engineHlsl.rfind("#endif");
-	const size_t outerEnd = guardEnd == std::string::npos || guardEnd == 0 ? std::string::npos : engineHlsl.rfind("#endif", guardEnd - 1);
-	if (lightingStart == std::string::npos || outerEnd == std::string::npos || outerEnd <= lightingStart)
-		throw std::runtime_error("Cannot locate standalone space2 lighting mirror");
-	output["inc/shadowmap_lighting_hlsl.inc"] = embedHlsl("kShadowmapLightingHlsl",
-		std::string("#define DX12_SHADOWMAPS 1\n") +
-		stripIncludes(readText(root / "native_src" / "screenspace_view.hlsli")) +
-		stripIncludes(readText(root / "native_src" / "screenspace_contact.hlsli")) +
-		engineHlsl.substr(lightingStart, outerEnd - lightingStart) +
-		stripIncludes(readText(root / "native_src" / "shadow_dither.hlsli")) +
-		stripIncludes(readText(root / "native_src" / "shadow_pcss_disks.hlsli")) +
-		stripIncludes(readText(root / "native_src" / "shadowmap_lighting.hlsli")));
     // Staged VCS -> published VCS with its native metadata trailer appended.
     struct Publication { fs::path source, target; std::string trailer; };
     std::vector<Publication> publish;
@@ -1209,7 +1212,10 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
                     if (declared != spaces.end() && declared->second != binding.Space)
                         throw std::runtime_error("Reflected cbuffer register space disagrees with source: " + b.name);
                     b.space = binding.Space;
-                    if (binding.Space == 0) {
+                    if (const auto *layout = fixedFunctionBlock(b.name)) {
+                        validateFixedFunctionBlock(b, sh, *layout);
+                        b.engine = true;
+                    } else if (binding.Space == 0) {
                         validateDepthRestoreBlock(b, sh, binding);
                         b.engine = true;
                     } else if (stage != VcsStage::Compute) {
@@ -1225,6 +1231,7 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
             }
         }
         if (!sh.present) throw std::runtime_error("No present shader payloads: " + sh.logical);
+        validateFixedFunctionCombos(sh, total);
         // Native-only logicals have no legacy runtime record or combo-ABI comparison.
         const fs::path legacyVcs = game / "shaders" / "fxc" / (sh.legacyName + ".vcs");
         if (!nativeOnly && !sh.fold.enabled && fs::exists(legacyVcs)) {

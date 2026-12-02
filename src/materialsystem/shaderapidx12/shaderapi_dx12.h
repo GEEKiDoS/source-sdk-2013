@@ -751,7 +751,8 @@ public:
 		ShaderRecordDX12 *vs = nullptr, *ps = nullptr;
 		int pipelineIndex = -1;
 		uint64_t vsVariant = 0, psVariant = 0, epoch = 0, psoEpoch = 0;
-		bool depthOnly = false, generatedVS = false, generatedPS = false, zeroInput = false, geometryStage = false;
+		uint32_t fixedHighresMask = 0;
+		bool depthOnly = false, fixedVS = false, fixedPS = false, zeroInput = false, geometryStage = false;
 	};
 
 	struct DrawStatsDX12
@@ -1359,35 +1360,11 @@ private:
 	bool m_bEarlyDepthNamedRoute = false;
 	uint64_t m_nComboFoldVersion = 0;
 
-	struct FixedShaderKey
-	{
-		StateSnapshot_t snapshot;
-		VertexFormat_t format;
-		bool pixel;
-		uint32_t textureTypes;
-		uint32_t highresSamplerMask;
-		uint64_t linkage;
-		bool earlyDepth;
-
-		bool operator<( const FixedShaderKey &other ) const
-		{
-			if ( snapshot != other.snapshot )
-				return snapshot < other.snapshot;
-			if ( format != other.format )
-				return format < other.format;
-			if ( pixel != other.pixel )
-				return pixel < other.pixel;
-			if ( textureTypes != other.textureTypes )
-				return textureTypes < other.textureTypes;
-			if ( highresSamplerMask != other.highresSamplerMask )
-				return highresSamplerMask < other.highresSamplerMask;
-			if ( earlyDepth != other.earlyDepth )
-				return earlyDepth < other.earlyDepth;
-			return linkage < other.linkage;
-		}
-	};
-
-	CUtlMap<FixedShaderKey, ShaderRecordDX12 *, uint32_t> m_FixedShaders{ DefLessFunc( FixedShaderKey ) };
+	StateSnapshot_t m_hFixedVertexSnapshot = -2, m_hFixedPixelSnapshot = -2;
+	VertexFormat_t m_FixedVertexFormat = 0;
+	uint32_t m_nFixedPixelTextureTypes = 0, m_nFixedHighresMask = 0;
+	FixedFunctionVertexUniformsDX12 m_FixedVertexUniforms{};
+	FixedFunctionPixelUniformsDX12 m_FixedPixelUniforms{};
 	bool m_TextureTransformEnabled[8]{};
 	int m_TextureTransformDimension[8]{};
 	bool m_TextureTransformProjected[8]{};
