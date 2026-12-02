@@ -170,8 +170,7 @@
  *          #define SMAA_SEARCHTEX_SELECT(sample) sample.r
  *
  *     If your engine is already using porting macros, you can define
- *     )SMAA"
-R"SMAA(SMAA_CUSTOM_SL, and define the porting functions by yourself.
+ *     SMAA_CUSTOM_SL, and define the porting functions by yourself.
  *
  *  7. Then, you'll have to setup the passes as indicated in the scheme above.
  *     You can take a look into SMAA.fx, to see how we did it for our demo.
@@ -359,8 +358,7 @@ R"SMAA(SMAA_CUSTOM_SL, and define the porting functions by yourself.
  * horizontal/vertical pattern searches, at each side of the pixel.
  *
  * In number of pixels, it's actually the double. So the maximum line length
- * perfectly handled by, for example 16, is 64 (by perfectly, we)SMAA"
-R"SMAA( meant that
+ * perfectly handled by, for example 16, is 64 (by perfectly, we meant that
  * longer lines won't look as good, but still antialiased).
  *
  * Range: [0, 112]
@@ -580,8 +578,7 @@ SamplerState PointSampler { Filter = MIN_MAG_MIP_POINT; AddressU = Clamp; Addres
 #define mad(a, b, c) (a * b + c)
 #endif
 #define float2 vec2
-#define float3 ve)SMAA"
-R"SMAA(c3
+#define float3 vec3
 #define float4 vec4
 #define int2 ivec2
 #define int3 ivec3
@@ -798,8 +795,7 @@ float2 SMAAColorEdgeDetectionPS(float2 texcoord,
     // Calculate left-left and top-top deltas:
     float3 Cleftleft  = SMAASamplePoint(colorTex, offset[2].xy).rgb;
     t = abs(C - Cleftleft);
-    delta.z = max(max(t.r, t.g), t.)SMAA"
-R"SMAA(b);
+    delta.z = max(max(t.r, t.g), t.b);
 
     float3 Ctoptop = SMAASamplePoint(colorTex, offset[2].zw).rgb;
     t = abs(C - Ctoptop);
@@ -1004,8 +1000,7 @@ float SMAASearchLength(SMAATexture2D(searchTex), float2 e, float offset) {
     // The texture is flipped vertically, with left and right cases taking half
     // of the space horizontally:
     float2 scale = SMAA_SEARCHTEX_SIZE * float2(0.5, -1.0);
-    flo)SMAA"
-R"SMAA(at2 bias = SMAA_SEARCHTEX_SIZE * float2(offset, 1.0);
+    float2 bias = SMAA_SEARCHTEX_SIZE * float2(offset, 1.0);
 
     // Scale and bias to access texel centers:
     scale += float2(-1.0,  1.0);
@@ -1177,8 +1172,7 @@ float4 SMAABlendingWeightCalculationPS(float2 texcoord,
 
         // Find the distance to the left:
         float3 coords;
-        coords.x = SMAASearchXLeft(SMAATexturePass2D(edgesTex),)SMAA"
-R"SMAA( SMAATexturePass2D(searchTex), offset[0].xy, offset[2].x);
+        coords.x = SMAASearchXLeft(SMAATexturePass2D(edgesTex), SMAATexturePass2D(searchTex), offset[0].xy, offset[2].x);
         coords.y = offset[1].y; // offset[1].y = texcoord.y - 0.25 * SMAA_RT_METRICS.y (@CROSSING_OFFSET)
         d.x = coords.x;
 

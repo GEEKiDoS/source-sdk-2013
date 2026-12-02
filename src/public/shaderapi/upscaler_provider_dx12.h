@@ -7,10 +7,14 @@
 
 namespace UpscalerProviderDX12
 {
-enum TemporalTexture
+// Native resource-state bits for leased SDK textures, without Windows headers in the client.
+constexpr uint32 ShaderReadState = 0xc0u;
+constexpr uint32 UnorderedAccessState = 0x08u;
+
+enum TemporalTexture : uint32
+{
 	SceneColor, SceneDepth, TypedDepth, Velocity, TypedVelocity, Output, Diffuse, Specular, NormalRoughness,
 	HitDistance, TemporalTextureCount
-	SceneColor, Depth, Velocity, Output, Diffuse, Specular, NormalRoughness, HitDistance, TemporalTextureCount
 };
 
 struct Temporal
@@ -21,7 +25,7 @@ struct Temporal
 	float worldToView[16], viewToClip[16];
 };
 
-enum NrTexture { Proxy, NrDepth, NrVelocity, Answer, NrTextureCount };
+enum NrTexture : uint32 { Proxy, NrDepth, NrVelocity, Answer, NrTextureCount };
 struct Neural
 {
 	uint32 layer, width, height;

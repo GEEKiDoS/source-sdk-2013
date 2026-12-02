@@ -59,6 +59,8 @@ namespace
 constexpr uint32_t kReplayNoContext = 0x10002u;
 constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 constexpr auto kUav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+static_assert( kRead == UpscalerProviderDX12::ShaderReadState && kUav == UpscalerProviderDX12::UnorderedAccessState,
+	"External SDK packet states match D3D12_RESOURCE_STATES" );
 
 //-----------------------------------------------------------------------------
 // Purpose: Appends a whole-resource transition to `pBarriers` unless the states match

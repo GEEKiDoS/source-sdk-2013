@@ -31,7 +31,6 @@
 #endif
 
 #include <math.h>
-#include <d3d12.h>
 #include <initializer_list>
 
 // memdbgon must be the last include file in a .cpp file!!!
@@ -149,8 +148,8 @@ namespace
 {
 namespace Pass = UpscaleMaterialsDX12;
 namespace SDK = UpscalerProviderDX12;
-constexpr uint32 kShaderRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-constexpr uint32 kUav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+constexpr uint32 kShaderRead = SDK::ShaderReadState;
+constexpr uint32 kUav = SDK::UnorderedAccessState;
 constexpr ImageFormat kHdr = IMAGE_FORMAT_RGBA16161616F;
 
 IMaterialSystemDX12 *s_pGpu;
