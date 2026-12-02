@@ -259,6 +259,7 @@ public:
 		D3D12_GPU_VIRTUAL_ADDRESS screenSpaceView = 0;     // b0 space6, DX12ScreenSpaceViewConstants
 		D3D12_GPU_VIRTUAL_ADDRESS volumetricConstants = 0; // b1 space6, DX12VolumetricConstants
 		D3D12_GPU_VIRTUAL_ADDRESS shadowSkyClipConstants = 0; // b2 space6, DX12ShadowSkyClipConstants
+		D3D12_GPU_VIRTUAL_ADDRESS sceneConstants = 0;          // b3 space6, reflected scene constants.
 		// VS space-7 root SRV of batched shadow-caster instance rows; 0 = draw is not instanced (parameter left stale,
 		// the shader never declares it).
 		D3D12_GPU_VIRTUAL_ADDRESS instanceTransforms = 0;
@@ -583,6 +584,13 @@ private:
 	static constexpr UINT kHighresRootParameterCount = 38;
 	// Typed-null space-6 table for draws without screen-space inputs; rebuilt per recording fence / heap generation.
 	bool PrepareScreenSpaceNullTable( uint64_t nRetireFence );
+	struct SceneCBVTableDX12
+	{
+		DescriptorRangeDX12 table{};
+		D3D12_GPU_VIRTUAL_ADDRESS sky = 0, scene = 0;
+		uint64 fence = 0;
+	} m_SceneCBVTables[4]{};
+	uint32 m_nSceneCBVTable = 0;
 	bool AllocateUploadLocked( const void *pData, size_t nBytes, size_t nAllocationBytes, size_t nAlignment, uint64_t nRetireFence, D3D12_GPU_VIRTUAL_ADDRESS &nGpuAddress, ID3D12Resource **ppSource, size_t *pSourceOffset, const uint32_t *pSwapOffsets, size_t nSwapCount, size_t nVertexStride, unsigned char **ppMapped = nullptr );
 	bool CaptureConstant( CCommandRecorderDX12 *list, UINT slot, const void *source,
 		size_t bytes, size_t copyBytes, uint64_t fence );

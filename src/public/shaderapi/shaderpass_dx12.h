@@ -77,6 +77,9 @@ struct ExternalTextureDX12
 	uint32 state; // D3D12_RESOURCE_STATES required by the provider, also the expected state on return.
 };
 
+constexpr uint32 kMaxExternalTexturesDX12 = 16;
+constexpr uint32 kMaxExternalPayloadDX12 = 4096;
+
 // Executed on the submission thread. Resources parallel the declared texture array (null entries stay null).
 // Record native commands only; do not call the material system or shader API from this callback.
 using ExternalCommandFnDX12 = void ( * )( ID3D12GraphicsCommandList *list, ID3D12Device *device,

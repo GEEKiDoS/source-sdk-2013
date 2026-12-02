@@ -10,7 +10,7 @@ struct BounceViewDX12;
 struct ContactMasksDX12;
 struct ContactViewDX12;
 
-#define MATSYS_BACKEND_DX12_INTERFACE_VERSION "MatSysBackendDX12_006"
+#define MATSYS_BACKEND_DX12_INTERFACE_VERSION "MatSysBackendDX12_007"
 
 namespace shaderapidx12
 {
@@ -117,5 +117,17 @@ public:
 	virtual void EndVolumeScope() = 0;
 	virtual void SetWaterSSR( bool drawing, ShaderAPITextureHandle_t color, ShaderAPITextureHandle_t depth,
 		uint32 refinements ) = 0;
+	virtual bool IsComputeSnapshot( StateSnapshot_t snapshot ) const = 0;
+	virtual void DispatchMaterialPass( GroupCount groups ) = 0;
+	virtual bool ResolveTextureView( ShaderAPITextureHandle_t handle, const TextureViewDX12 &view, bool writable,
+		ResolvedComputeViewDX12 &out ) = 0;
+	virtual void SetPassState( const RenderPassStateDX12 &state ) = 0;
+	virtual void OverrideDepthFunc( bool enable, ShaderDepthFunc_t func ) = 0;
+	virtual void SetDepthAttachment( ShaderAPITextureHandle_t depth, DepthAccessDX12 access ) = 0;
+	virtual void ClearDepthRect( const Rect_t &rect, float depth ) = 0;
+	virtual void RecordExternalCommand( ExternalCommandFnDX12 callback, const ExternalTextureDX12 *textures,
+		uint32 count, const void *payload, uint32 size ) = 0;
+	virtual void OverrideStencil( const StencilStateDX12 *state ) = 0;
+	virtual void SceneInputsChanged() = 0;
 };
 } // namespace shaderapidx12

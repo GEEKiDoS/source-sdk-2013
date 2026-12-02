@@ -309,6 +309,7 @@ bool shaderapidx12::ReflectNativeCBuffersDX12( ShaderRecordDX12 *record )
 	if ( record->highresAbi && record->stagePixel && !highresResources )
 		record->lightmapSamplerMask = 0; // Published alpha-only/replay combo, no RGB participation.
 	record->nativeCBuffers.RemoveAll();
+	record->sceneResources.RemoveAll();
 	record->nativeAbiHash = dx12native::kFnvOffset;
 	record->nativeSamplerMask = 0;
 	record->nativeCBufferMask = 0;
@@ -319,6 +320,19 @@ bool shaderapidx12::ReflectNativeCBuffersDX12( ShaderRecordDX12 *record )
 			return false;
 		if ( binding.Space == 0 && binding.Type == D3D_SIT_TEXTURE && binding.BindPoint < 16 && binding.BindCount <= 16 - binding.BindPoint )
 			record->nativeSamplerMask |= ( ( 1u << binding.BindCount ) - 1u ) << binding.BindPoint;
+		if ( binding.Space == DX12_SCREENSPACE_REGISTER_SPACE )
+		{
+			uint32 size = 0;
+			if ( binding.Type == D3D_SIT_CBUFFER )
+			{
+				D3D12_SHADER_BUFFER_DESC desc{};
+				if ( FAILED( reflection->GetConstantBufferByName( binding.Name )->GetDesc( &desc ) ) )
+					return false;
+				size = desc.Size;
+			}
+			record->sceneResources.AddToTail( { MakeStringToken( binding.Name ), binding.BindPoint, size,
+				binding.Type == D3D_SIT_STRUCTURED || binding.Type == D3D_SIT_BYTEADDRESS } );
+		}
 		// Spaces 3 (highres), 4 (ambient probes), 5 (PBR projected lights) and 6 (screen-space view/volumetric blocks) are
 		// owned draw ABIs, not material constant blocks; ValidateLightingShaderDX12 above admitted only their named layouts.
 		if ( binding.Type != D3D_SIT_CBUFFER || binding.Space == 3 || binding.Space == DX12_PROBE_REGISTER_SPACE || binding.Space == DX12_PBR_REGISTER_SPACE || binding.Space == DX12_SCREENSPACE_REGISTER_SPACE )
@@ -1517,7 +1531,8 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	const bool shadowPass = ShadowCasterPassActive();
 	if ( m_PreparedRange && ( !shadowPass || !m_CasterEmit.active || m_PreparedRange->count == PreparedModelRangeDX12::kCapacity ) )
 		FinishPreparedModelRange();
-	const bool depthPrepass = !shadowPass && m_bDepthPrepass;
+	const bool typedDepthOnly = m_PassState.pass == RenderPassDX12::DepthOnly;
+	const bool depthPrepass = !shadowPass && ( m_bDepthPrepass || typedDepthOnly );
 	// Normal opaque submission also emits decals/overlays and ancillary model passes. They do not occlude the
 	// color pass; admit only its actual opaque depth writers and leave all original vertex/raster state intact.
 	if ( depthPrepass && ( m_ActiveSnapshot.translucent || !m_ActiveSnapshot.depthTest || !m_ActiveSnapshot.depthWrite ||
@@ -1533,7 +1548,8 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		return;
 	const bool opaqueCaster = shadowPass && !m_ActiveSnapshot.alphaTest;
 	const int nViewFlags = m_RenderingInts[INT_RENDERPARM_DX12_VIEW_FLAGS];
-	const bool cheapAuxiliary = ( nViewFlags & DX12_VIEW_FLAG_REFLECTION ) != 0;
+	const bool cheapAuxiliary = m_PassState.view == RenderViewDX12::Reflection ||
+		( nViewFlags & DX12_VIEW_FLAG_REFLECTION ) != 0;
 	// Auxiliary water views deliberately use the original BSP lightmap route.
 	// Their native highres receiver would pay for the full baked/probe/shadow
 	// path a second time and would not improve the reflection image.
@@ -2155,7 +2171,8 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		}
 		// Main-view attachments can be named engine render targets, not only the logical back buffer.
 		// Match the physical scene depth; reflection, refraction and private passes were excluded above.
-		if ( depthPrepass && ( target.depth != m_pDevice->SceneDepth() || m_RenderTargets[0] != SHADER_RENDERTARGET_BACKBUFFER ) )
+		if ( depthPrepass && !typedDepthOnly &&
+			( target.depth != m_pDevice->SceneDepth() || m_RenderTargets[0] != SHADER_RENDERTARGET_BACKBUFFER ) )
 			return;
 		// Contact replay: the scene depth is replaced by the private copy (same shape); RTV0 stays bound only so the
 		// raster/A2C configuration matches the ordinary draw, with every colour write masked off in the PSO.
@@ -2210,6 +2227,13 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 			TransitionGBufferTargets( mask, D3D12_RESOURCE_STATE_RENDER_TARGET );
 			gbufferTargets = true;
 			ssrPayloadTargets = ssrPayload;
+		}
+		if ( m_PassState.gbufferTargetCount && !depthPrepass && !shadowPass && !motionActive && !contactReplay )
+		{
+			gbufferTargets = psRecord && psRecord->gbuffer && !m_ActiveSnapshot.translucent;
+			ssrPayloadTargets = gbufferTargets && m_PassState.gbufferTargetCount > 3;
+			if ( !gbufferTargets )
+				target.colorCount = 1;
 		}
 		// Start a new list only at a real scene draw. Rebind every native
 		// graphics argument and never split a native occlusion query.
@@ -2332,7 +2356,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		m_hDepthTarget == SHADER_RENDERTARGET_DEPTHBUFFER;
 	const bool gbufferStencil = ( m_bGBufferPass || waterDraw ) && m_ActiveSnapshot.depthWrite &&
 		!gbufferDepthOnly && !shadowPass && !motionActive && !contactReplay && !depthPrepass && !skyboxDraw &&
-		!m_bStencilEnabled && !m_ActiveSnapshot.stencil;
+		!m_bNativeStencilOverride && !m_bStencilEnabled && !m_ActiveSnapshot.stencil;
 	PipelineSignatureDX12 signature;
 	memset( &signature, 0, sizeof( signature ) );
 	const bool memoEligible = meshStreams && m_hActiveSnapshotId >= 0;
@@ -3013,7 +3037,13 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	// its scene copy and view depth (translucent reflections); every other draw (shadow, motion, sky, the replay itself,
 	// off-scene targets, brackets with neither effect) keeps the neutral bindings.
 	bindingInput.screenSpaceTable = {};
-	bindingInput.screenSpaceView = bindingInput.volumetricConstants = bindingInput.shadowSkyClipConstants = 0;
+	bindingInput.screenSpaceView = bindingInput.volumetricConstants = bindingInput.shadowSkyClipConstants =
+		bindingInput.sceneConstants = 0;
+	if ( ( m_PixelBindingMasks[1] || m_PixelBindingMasks[2] ||
+		( m_nSceneInputRevision && psRecord && !psRecord->sceneResources.IsEmpty() ) ) &&
+		!m_Pipeline.ReserveResourceDescriptors( DX12_LIGHTING_RESOURCE_TABLE_COUNT + 2 * DX12_PBR_TABLE_COUNT +
+			3 * DX12_SCREENSPACE_TABLE_COUNT + DX12_PROBE_TABLE_COUNT + 8 + 32 + 16 + 3, retireFence ) )
+		return;
 	const bool sceneTarget = !shadowPass && !motionActive && !contactReplay && !skyboxDraw &&
 		m_RenderTargets[0] == SHADER_RENDERTARGET_BACKBUFFER && m_hDepthTarget == SHADER_RENDERTARGET_DEPTHBUFFER;
 	if ( sceneTarget && waterDraw )
@@ -3056,6 +3086,8 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		Warning( "Probe draw rejected: vertex=%s pixel=%s\n", m_ActiveSnapshot.vertexShaderName.c_str(), m_ActiveSnapshot.pixelShaderName.c_str() );
 		return;
 	}
+	if ( !PrepareMaterialSceneBindings( psRecord, target, bindingInput ) )
+		return;
 	bindingInput.instanceTransforms = m_CasterEmit.active ? m_CasterEmit.transforms : m_PropInstances.transforms;
 	{
 		ZoneNamedN( ___tracy_scoped_zone, "DX12 PrepareBindings", DX12_DRAW_ZONES_ACTIVE );
@@ -3083,7 +3115,9 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		    D3D_PRIMITIVE_TOPOLOGY_1_CONTROL_POINT_PATCHLIST + hullShader->inputControlPoints - 1u );
 	}
 	const UINT instanceCount = bindings[0].repetitions;
-	const int stencilReference = skyboxDraw ? kSkyboxStencilBit : ( gbufferStencil ? ( gbufferTargets ? kGBufferStencilBit : 0 ) : ( m_bStencilEnabled ? m_nStencilRef : m_ActiveSnapshot.stencilReference ) );
+	const int stencilReference = m_bNativeStencilOverride && !shadowPass ? m_NativeStencilOverride.reference :
+		skyboxDraw ? kSkyboxStencilBit : gbufferStencil ? ( gbufferTargets ? kGBufferStencilBit : 0 ) :
+		m_bStencilEnabled ? m_nStencilRef : m_ActiveSnapshot.stencilReference;
 	RecordedPipelineDX12 *drawPipeline = nullptr;
 	if ( memoHit )
 	{
@@ -3252,7 +3286,8 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		key.sampleQuality = target.sampleQuality;
 		key.blend = m_ActiveSnapshot.translucent || m_ActiveSnapshot.separateAlpha ? 1 : 0;
 		key.blendSource = m_ActiveSnapshot.translucent ? m_ActiveSnapshot.blendSource : SHADER_BLEND_ONE;
-		key.blendDestination = m_ActiveSnapshot.translucent ? m_ActiveSnapshot.blendDestination : SHADER_BLEND_ZERO;
+		key.blendDestination = m_ActiveSnapshot.secondSourceColor ? kBlendSecondSourceColor :
+			m_ActiveSnapshot.translucent ? m_ActiveSnapshot.blendDestination : SHADER_BLEND_ZERO;
 		key.blendOperation = m_ActiveSnapshot.translucent ? m_ActiveSnapshot.blendOperation : SHADER_BLEND_OP_ADD;
 		key.separateAlpha = m_ActiveSnapshot.separateAlpha;
 		key.blendAlphaSource = m_ActiveSnapshot.blendAlphaSource;
@@ -3260,11 +3295,13 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		key.blendAlphaOperation = m_ActiveSnapshot.blendAlphaOperation;
 		key.depthState = m_ActiveSnapshot.depthWrite ? 1 : 0;
 		key.depthTest = m_bOverrideDepthEnable ? m_bOverrideDepthValue : m_ActiveSnapshot.depthTest;
-		key.depthWrite = m_ActiveSnapshot.depthWrite && !prepassReadOnly;
+		key.depthWrite = m_ActiveSnapshot.depthWrite && !prepassReadOnly &&
+			!( static_cast<uint8>( m_DepthAccess ) & 1 );
 		// The prepass resolved exactly which fragments of this surface are visible: EQUAL passes those and rejects, before
 		// shading, the fragments in front of a farther surface seen through this draw's own cutout holes. Under <= those
 		// would shade and discard, keeping every warp with a surviving leaf pixel running the full lighting.
-		key.depthFunction = m_bForceDepthEquals || prepassReadOnly ? SHADER_DEPTHFUNC_EQUAL : m_ActiveSnapshot.depthFunction;
+		key.depthFunction = m_bOverrideDepthFunc ? m_OverrideDepthFunc :
+			m_bForceDepthEquals || prepassReadOnly ? SHADER_DEPTHFUNC_EQUAL : m_ActiveSnapshot.depthFunction;
 		const bool reverseDepth = !shadowPass && m_pShaderUtil && m_pShaderUtil->GetConfig().bReverseDepth;
 		if ( reverseDepth )
 		{
@@ -3358,6 +3395,18 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 			key.stencilReadMask = m_ActiveSnapshot.stencilReadMask;
 			key.stencilWriteMask = m_ActiveSnapshot.stencilWriteMask;
 		}
+		if ( m_bNativeStencilOverride && !shadowPass )
+		{
+			const StencilStateDX12 &stencil = m_NativeStencilOverride;
+			key.stencil = stencil.enable;
+			key.stencilFunction = static_cast<uint32>( stencil.comparison ) + 1;
+			key.stencilFail = static_cast<uint32>( stencil.fail ) + 1;
+			key.stencilDepthFail = static_cast<uint32>( stencil.depthFail ) + 1;
+			key.stencilPass = static_cast<uint32>( stencil.pass ) + 1;
+			key.stencilReadMask = stencil.testMask;
+			key.stencilWriteMask = stencil.writeMask;
+			key.raster = ( key.raster & ~2u ) | ( key.stencil ? 2u : 0 );
+		}
 		if ( motionActive )
 		{
 			key.depthState = 0;
@@ -3407,6 +3456,8 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 			key.colorWrites = key.alphaWrites = false;
 			key.stencilWriteMask = 0;
 		}
+		if ( static_cast<uint8>( m_DepthAccess ) & 2 )
+			key.stencilWriteMask = 0;
 		RecordedPipelineDX12 *pso = nullptr;
 		{
 			ZoneNamedN( ___tracy_scoped_zone, "DX12 GetOrCreatePSO", DX12_DRAW_ZONES_ACTIVE );
@@ -5759,6 +5810,9 @@ void CShaderAPIDX12::Snapshot::VisitIdentity( const Snapshot &other, Visitor &&v
 	SNAPSHOT_FIELD( pixelShaderName );
 	SNAPSHOT_FIELD( staticVertexIndex );
 	SNAPSHOT_FIELD( staticPixelIndex );
+	SNAPSHOT_FIELD( computeShaderName );
+	SNAPSHOT_FIELD( staticComputeIndex );
+	SNAPSHOT_FIELD( secondSourceColor );
 	SNAPSHOT_FIELD( geometryShader );
 	SNAPSHOT_FIELD( hullShader );
 	SNAPSHOT_FIELD( domainShader );
@@ -5859,14 +5913,19 @@ StateSnapshot_t CShaderAPIDX12::TakeSnapshot()
 		snapshot.stencilFail = shadow.StencilFailOperation();
 		snapshot.stencilDepthFail = shadow.StencilDepthFailOperation();
 		snapshot.stencilPass = shadow.StencilPassOperation();
-		snapshot.stencilReadMask = shadow.StencilTestMask() & kGameStencilMask;
-		snapshot.stencilWriteMask = shadow.StencilWriteMask() & kGameStencilMask;
+		const uint8 stencilMask = shadow.UsesNativeStencil() ? 0xff : kGameStencilMask;
+		snapshot.stencilReadMask = shadow.StencilTestMask() & stencilMask;
+		snapshot.stencilWriteMask = shadow.StencilWriteMask() & stencilMask;
 		snapshot.stencilReference = shadow.StencilReferenceValue();
 		snapshot.depthFunction = shadow.DepthFunction();
 		snapshot.vertexShaderName = InternShaderNameDX12( shadow.VertexShaderName().Get() );
 		snapshot.pixelShaderName = InternShaderNameDX12( shadow.PixelShaderName().Get() );
 		snapshot.staticVertexIndex = shadow.StaticVertexIndex();
 		snapshot.staticPixelIndex = shadow.StaticPixelIndex();
+		const ShadowShaderDX12 &cs = shadow.ComputeShader();
+		snapshot.computeShaderName = InternShaderNameDX12( cs.name.Get() );
+		snapshot.staticComputeIndex = cs.staticIndex;
+		snapshot.secondSourceColor = shadow.UsesSecondSourceColor();
 		const ShadowShaderDX12 &gs = shadow.GeometryShader(), &hs = shadow.HullShader(), &ds = shadow.DomainShader();
 		snapshot.geometryShader = ResolveExtraShader( gs.name.Get(), gs.staticIndex, VcsStage::Geometry );
 		snapshot.hullShader = ResolveExtraShader( hs.name.Get(), hs.staticIndex, VcsStage::Hull );
@@ -5876,6 +5935,9 @@ StateSnapshot_t CShaderAPIDX12::TakeSnapshot()
 		    ( !snapshot.hullShader || snapshot.hullShader->bytecode.BytecodeLength ) &&
 		    ( !snapshot.domainShader || snapshot.domainShader->bytecode.BytecodeLength );
 		snapshot.shaders = !snapshot.vertexShaderName.empty() && !snapshot.pixelShaderName.empty();
+		Assert( snapshot.computeShaderName.empty() ||
+			( snapshot.vertexShaderName.empty() && snapshot.pixelShaderName.empty() && !snapshot.geometryShader &&
+				!snapshot.hullShader && !snapshot.domainShader ) );
 		snapshot.format = shadow.VertexFormat();
 		snapshot.usage = snapshot.format;
 		snapshot.morph = shadow.MorphFormat();
@@ -6142,6 +6204,14 @@ void CShaderAPIDX12::BeginPass( StateSnapshot_t snapshot )
 		m_ActiveSnapshot = next;
 		m_hActiveSnapshotId = snapshot;
 	}
+	m_PixelBindingMasks[0] = m_PixelBindingMasks[1] = m_PixelBindingMasks[2] = 0;
+	if ( !m_ActiveSnapshot.computeShaderName.empty() )
+	{
+		m_MaterialCompute.srvCount = m_MaterialCompute.uavCount = m_MaterialCompute.constantBytes = 0;
+		m_MaterialCompute.dynamicIndex = 0;
+		m_MaterialCompute.valid = true;
+		return;
+	}
 	if ( m_ActiveSnapshot.vertexShaderName.empty() )
 	{
 		m_hBoundVS = VERTEX_SHADER_HANDLE_INVALID;
@@ -6162,7 +6232,7 @@ void CShaderAPIDX12::BeginPass( StateSnapshot_t snapshot )
 
 void CShaderAPIDX12::RenderPass( int nPass, int nPassCount )
 {
-	if ( !m_pRenderMesh || nPass < 0 || nPass >= nPassCount )
+	if ( !m_ActiveSnapshot.computeShaderName.empty() || !m_pRenderMesh || nPass < 0 || nPass >= nPassCount )
 		return;
 	if ( m_pPropRangeDraw && RenderPropPass( *m_pRenderMesh ) )
 		return;
@@ -6230,6 +6300,28 @@ void CShaderAPIDX12::CullMode( MaterialCullMode_t mode )
 void CShaderAPIDX12::ForceDepthFuncEquals( bool enable )
 {
 	m_bForceDepthEquals = enable;
+}
+
+void CShaderAPIDX12::SetPassState( const RenderPassStateDX12 &state )
+{
+	m_PassState = state;
+	m_RenderTargetCache.valid = false;
+	++m_nPipelineMemoEpoch;
+}
+
+void CShaderAPIDX12::OverrideDepthFunc( bool enable, ShaderDepthFunc_t func )
+{
+	m_bOverrideDepthFunc = enable;
+	m_OverrideDepthFunc = func;
+	++m_nPipelineMemoEpoch;
+}
+
+void CShaderAPIDX12::OverrideStencil( const StencilStateDX12 *state )
+{
+	m_bNativeStencilOverride = state != nullptr;
+	if ( state )
+		m_NativeStencilOverride = *state;
+	++m_nPipelineMemoEpoch;
 }
 
 void CShaderAPIDX12::OverrideDepthEnable( bool enable, bool depthEnable )

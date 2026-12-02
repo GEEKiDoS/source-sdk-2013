@@ -185,6 +185,67 @@ public:
 		Queue( Tag::BeginSceneVolumetrics, settings );
 	}
 	void DrawSceneVolumetrics() override { Queue( Tag::DrawSceneVolumetrics ); }
+	void Dispatch( IMaterial *material, uint32 x, uint32 y, uint32 z ) override
+	{
+		material = BindMaterial( material, nullptr );
+		RetainPacketMaterial( Frame(), material );
+		Queue( Tag::DispatchMaterial, packet::DispatchMaterial{ material, { x, y, z } } );
+	}
+	void SetPassState( const RenderPassStateDX12 &state ) override
+	{
+		State().m_Pass = state;
+		Queue( Tag::PassState, state );
+	}
+	void OverrideDepthFunc( bool enable, ShaderDepthFunc_t func ) override
+	{
+		Queue( Tag::DepthFuncOverride, packet::DepthFuncOverride{ enable, func } );
+	}
+	void SetDepthAttachment( ITexture *page, DepthAccessDX12 access ) override
+	{
+		RetainPacketTexture( Frame(), page );
+		Queue( Tag::DepthAttachment, packet::DepthAttachment{ page, access } );
+	}
+	void ClearDepthRect( const Rect_t &rect, float depth ) override
+	{
+		Queue( Tag::ClearDepthRect, packet::ClearDepthRect{ rect, depth } );
+	}
+	void SetSceneTexture( CUtlStringToken name, ITexture *texture ) override
+	{
+		SetSceneTextureView( name, texture, {} );
+	}
+	void SetSceneTextureView( CUtlStringToken name, ITexture *texture, const TextureViewDX12 &view ) override
+	{
+		RetainPacketTexture( Frame(), texture );
+		Queue( Tag::SceneTexture, packet::SceneTexture{ name, texture, view } );
+	}
+	void SetSceneBuffer( CUtlStringToken name, const ComputeBufferView &view ) override
+	{
+		if ( view.buffer )
+		{
+			view.buffer->AddRef();
+			Frame().Retain( view.buffer, []( void *p ) { static_cast<IComputeBuffer *>( p )->Release(); } );
+		}
+		Queue( Tag::SceneBuffer, packet::SceneBuffer{ name, view } );
+	}
+	void SetSceneConstants( CUtlStringToken name, const void *data, uint32 size ) override
+	{
+		if ( size > ConstantBytes::kMaxBytes || ( size && !data ) )
+		{
+			Assert( false );
+			return;
+		}
+		auto *entry = new ( AppendPacket( Frame(), Tag::SceneConstants, sizeof( packet::SceneConstants ) + size ) )
+			packet::SceneConstants{ name, size };
+		if ( size )
+			memcpy( entry + 1, data, size );
+	}
+	void OverrideStencil( const StencilStateDX12 *state ) override
+	{
+		Queue( Tag::NativeStencilOverride, packet::NativeStencilOverride{ state != nullptr,
+			state ? *state : StencilStateDX12{} } );
+	}
+	void ExternalCommand( ExternalCommandFnDX12 callback, const ExternalTextureDX12 *textures,
+		uint32 count, const void *payload, uint32 size ) override;
 
 	void BeginSceneContacts( bool viewModel, bool reuseDepth ) override
 	{
@@ -364,6 +425,28 @@ void CQueuedContext::Dispatch( IComputeShader *shader, const ComputeBindings &bi
 	copy( bindings.uavs, bindings.uavCount );
 	if ( constants.size )
 		memcpy( entry, constants.data, constants.size );
+}
+
+void CQueuedContext::ExternalCommand( ExternalCommandFnDX12 callback, const ExternalTextureDX12 *textures,
+	uint32 count, const void *payload, uint32 size )
+{
+	if ( !callback || count > kMaxExternalTexturesDX12 || size > kMaxExternalPayloadDX12 ||
+		( count && !textures ) || ( size && !payload ) )
+	{
+		Assert( false );
+		return;
+	}
+	auto &frame = Frame();
+	for ( uint32 i = 0; i < count; ++i )
+		RetainPacketTexture( frame, textures[i].texture );
+	const size_t textureBytes = count * sizeof( *textures );
+	auto *entry = new ( AppendPacket( frame, Tag::ExternalCommand,
+		sizeof( packet::ExternalCommand ) + textureBytes + size ) ) packet::ExternalCommand{ callback, count, size };
+	auto *data = reinterpret_cast<unsigned char *>( entry + 1 );
+	if ( count )
+		memcpy( data, textures, textureBytes );
+	if ( size )
+		memcpy( data + textureBytes, payload, size );
 }
 
 void CQueuedContext::Seed( CMatRenderContext &from, bool keepProxy )

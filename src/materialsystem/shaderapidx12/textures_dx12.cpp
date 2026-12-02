@@ -636,7 +636,9 @@ void CShaderAPIDX12::AdvanceTextureCopy( TextureRecord &texture )
 			texture.rtvSRGB.ptr = texture.rtv.ptr + nStride;
 		}
 		if ( texture.dsvHeap )
-			texture.dsv.ptr = texture.dsvHeap->GetCPUDescriptorHandleForHeapStart().ptr + static_cast<SIZE_T>( texture.currentCopy ) * m_pDevice->NativeDevice()->GetDescriptorHandleIncrementSize( D3D12_DESCRIPTOR_HEAP_TYPE_DSV );
+			texture.dsv.ptr = texture.dsvHeap->GetCPUDescriptorHandleForHeapStart().ptr +
+				static_cast<SIZE_T>( texture.currentCopy ) * 4 *
+					m_pDevice->NativeDevice()->GetDescriptorHandleIncrementSize( D3D12_DESCRIPTOR_HEAP_TYPE_DSV );
 	}
 	for ( int i = 0; i < ARRAYSIZE( m_BoundTextures ); ++i )
 	{
@@ -1034,7 +1036,7 @@ bool CShaderAPIDX12::AllocateNativeTexture( TextureRecord &texture )
 	if ( bDepth )
 	{
 		D3D12_DESCRIPTOR_HEAP_DESC hd{};
-		hd.NumDescriptors = texture.copies;
+		hd.NumDescriptors = texture.copies * 4;
 		hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
 		if ( FAILED( m_pDevice->NativeDevice()->CreateDescriptorHeap( &hd, IID_PPV_ARGS( &texture.dsvHeap ) ) ) )
 			return false;
@@ -1045,10 +1047,14 @@ bool CShaderAPIDX12::AllocateNativeTexture( TextureRecord &texture )
 		view.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
 		for ( int nCopy = 0; nCopy < texture.copies; ++nCopy )
 		{
-			D3D12_CPU_DESCRIPTOR_HANDLE handle{ start.ptr + static_cast<SIZE_T>( nCopy ) * nIncrement };
-			m_pDevice->NativeDevice()->CreateDepthStencilView( texture.resources[nCopy].resource.Get(), &view, handle );
+			for ( UINT access = 0; access < 4; ++access )
+			{
+				view.Flags = static_cast<D3D12_DSV_FLAGS>( access & ( format == DXGI_FORMAT_R24G8_TYPELESS ? 3u : 1u ) );
+				m_pDevice->NativeDevice()->CreateDepthStencilView( texture.resources[nCopy].resource.Get(), &view,
+					{ start.ptr + ( static_cast<SIZE_T>( nCopy ) * 4 + access ) * nIncrement } );
+			}
 		}
-		texture.dsv.ptr = start.ptr + static_cast<SIZE_T>( texture.currentCopy ) * nIncrement;
+		texture.dsv.ptr = start.ptr + static_cast<SIZE_T>( texture.currentCopy ) * 4 * nIncrement;
 	}
 	texture.statePlanes = format == DXGI_FORMAT_R24G8_TYPELESS ? 2 : 1;
 	texture.subresourceStates.SetCount( texture.copies * Faces( texture ) * texture.mipLevels * texture.statePlanes );
@@ -2100,8 +2106,17 @@ bool CShaderAPIDX12::PrepareSampledTexture( ShaderAPITextureHandle_t hTexture, b
 bool CShaderAPIDX12::ResolveComputeTexture( ShaderAPITextureHandle_t handle, uint32 firstMip, uint32 mipCount,
 	bool srgb, bool writable, ResolvedComputeViewDX12 &out )
 {
+	return ResolveTextureView( handle, { firstMip, mipCount, DXGI_FORMAT_UNKNOWN, 0, srgb }, writable, out );
+}
+
+bool CShaderAPIDX12::ResolveTextureView( ShaderAPITextureHandle_t handle, const TextureViewDX12 &view, bool writable,
+	ResolvedComputeViewDX12 &out )
+{
+	const uint32 firstMip = view.firstMip, mipCount = writable && !view.mipCount ? 1 : view.mipCount;
+	const bool srgb = view.srgb;
 	TextureRecord *texture = FindTexture( handle );
-	if ( !texture || !texture->resourceResident || firstMip >= static_cast<uint32>( texture->mipLevels ) )
+	if ( !texture || !texture->resourceResident || firstMip >= static_cast<uint32>( texture->mipLevels ) ||
+		view.plane >= texture->statePlanes )
 		return false;
 	const UINT remaining = texture->mipLevels - firstMip;
 	if ( mipCount > remaining || ( writable && ( mipCount != 1 || srgb || !texture->uavCapable ) ) )
@@ -2110,7 +2125,7 @@ bool CShaderAPIDX12::ResolveComputeTexture( ShaderAPITextureHandle_t handle, uin
 	out.resource = texture->resource.Get();
 	out.arrayCount = Faces( *texture );
 	out.arrayStride = texture->mipLevels;
-	out.firstSubresource = firstMip;
+	out.firstSubresource = firstMip + view.plane * out.arrayCount * out.arrayStride;
 	out.mipCount = mipCount ? mipCount : remaining;
 	const int dataBase = texture->currentCopy * out.arrayCount * out.arrayStride;
 	for ( UINT face = 0; face < out.arrayCount; ++face )
@@ -2118,16 +2133,25 @@ bool CShaderAPIDX12::ResolveComputeTexture( ShaderAPITextureHandle_t handle, uin
 			if ( texture->dirtySubresources[dataBase + face * out.arrayStride + mip] )
 				return false;
 	out.states = texture->subresourceStates.Base() + texture->StateBase( out.arrayCount );
+	out.gpuAuthoritative = texture->gpuAuthoritativeSubresources.Base() + dataBase;
 	out.sampledStateValid = &texture->sampledStateValid;
 	if ( writable )
 	{
-		out.gpuAuthoritative = texture->gpuAuthoritativeSubresources.Base() + dataBase;
-		out.uav.Format = SRVFormat( out.resource->GetDesc().Format, false, false );
+		out.uav.Format = view.format != DXGI_FORMAT_UNKNOWN ? view.format : SRVFormat( out.resource->GetDesc().Format, false, false );
 		out.uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
 		out.uav.Texture2D.MipSlice = firstMip;
+		out.uav.Texture2D.PlaneSlice = view.plane;
 	}
 	else
+	{
 		out.srv = DescribeTextureSRV( *texture, srgb, firstMip, out.mipCount );
+		if ( view.format != DXGI_FORMAT_UNKNOWN )
+			out.srv.Format = view.format;
+		else if ( view.plane == 1 && texture->statePlanes == 2 )
+			out.srv.Format = DXGI_FORMAT_X24_TYPELESS_G8_UINT;
+		if ( out.srv.ViewDimension == D3D12_SRV_DIMENSION_TEXTURE2D )
+			out.srv.Texture2D.PlaneSlice = view.plane;
+	}
 	return true;
 }
 
@@ -2316,10 +2340,13 @@ bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &bin
 	const bool bSRGB = bEncodeSRGB && api.EffectiveSRGBWrite();
 	if ( !api.m_pDevice || !api.m_pDevice->CommandList() )
 		return false;
+	const auto depthTarget = api.m_hDepthAttachment > 0 ? api.m_hDepthAttachment : api.m_hDepthTarget;
+	const auto depthAccess = api.m_DepthAccess;
 	// Resolution (records, views, formats, validation) depends only on the bound handles, the sRGB view choice,
 	// the view's scene targets and texture identity; state transitions and uploads below still run every call.
 	CShaderAPIDX12::RenderTargetCacheDX12 &cache = api.m_RenderTargetCache;
-	const bool bCacheHit = cache.valid && cache.identityEpoch == api.m_nTextureIdentityEpoch && cache.srgb == bSRGB && cache.depthTarget == api.m_hDepthTarget &&
+	const bool bCacheHit = cache.valid && cache.identityEpoch == api.m_nTextureIdentityEpoch && cache.srgb == bSRGB &&
+		cache.depthTarget == depthTarget &&
 	    !memcmp( cache.handles, api.m_RenderTargets, sizeof( cache.handles ) ) && cache.sceneColor == api.m_pDevice->SceneColor() && cache.sceneDepth == api.m_pDevice->SceneDepth() && cache.sceneRtv == api.m_pDevice->SceneRTV( bSRGB ).ptr;
 	CShaderAPIDX12::TextureRecord **records = cache.records;
 	CShaderAPIDX12::TextureRecord *&depth = cache.depth;
@@ -2331,20 +2358,23 @@ bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &bin
 		binding = {};
 		memset( cache.records, 0, sizeof( cache.records ) );
 		depth = nullptr;
-		for ( int index = 0; index < RenderTargetBindingDX12::kMaxColorTargets; ++index )
+		int colorCount = api.m_PassState.gbufferTargetCount;
+		if ( !colorCount )
+		{
+			colorCount = RenderTargetBindingDX12::kMaxColorTargets;
+			while ( colorCount && api.m_RenderTargets[colorCount - 1] == SHADER_RENDERTARGET_NONE )
+				--colorCount;
+		}
+		if ( api.m_PassState.pass == RenderPassDX12::DepthOnly && api.m_hDepthAttachment > 0 )
+			colorCount = 0;
+		for ( int index = 0; index < colorCount; ++index )
 		{
 			const ShaderAPITextureHandle_t hTarget = api.m_RenderTargets[index];
 			if ( hTarget == SHADER_RENDERTARGET_NONE )
 			{
-				for ( int later = index + 1; later < RenderTargetBindingDX12::kMaxColorTargets; ++later )
-				{
-					if ( api.m_RenderTargets[later] != SHADER_RENDERTARGET_NONE )
-					{
-						Warning( "ShaderAPIDX12: MRT hole slot %d before occupied slot %d=%lld\n", index, later, static_cast<long long>( api.m_RenderTargets[later] ) );
-						return false;
-					}
-				}
-				break;
+				binding.rtvs[index] = api.m_pDevice->NullColorRTV();
+				++binding.colorCount;
+				continue;
 			}
 			if ( hTarget == SHADER_RENDERTARGET_BACKBUFFER )
 			{
@@ -2399,20 +2429,21 @@ bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &bin
 		binding.color = binding.colors[0];
 		binding.rtv = binding.rtvs[0];
 		binding.colorFormat = binding.colorFormats[0];
-		if ( api.m_hDepthTarget == SHADER_RENDERTARGET_DEPTHBUFFER )
+		if ( depthTarget == SHADER_RENDERTARGET_DEPTHBUFFER )
 		{
 			binding.depth = api.m_pDevice->SceneDepth();
-			binding.dsv = api.m_pDevice->SceneDSV();
+			binding.dsv = api.m_pDevice->SceneDSV( depthAccess );
 			binding.depthFormat = api.m_pDevice->SceneDepthFormat();
 		}
-		else if ( api.m_hDepthTarget > 0 )
+		else if ( depthTarget > 0 )
 		{
-			CShaderAPIDX12::TextureRecord *pRecord = api.FindTexture( api.m_hDepthTarget );
+			CShaderAPIDX12::TextureRecord *pRecord = api.FindTexture( depthTarget );
 			if ( pRecord == nullptr || !( pRecord->flags & TEXTURE_CREATE_DEPTHBUFFER ) || !pRecord->dsv.ptr || !api.EnsureTextureResident( *pRecord ) )
 				return false;
 			depth = pRecord;
 			binding.depth = depth->resource.Get();
-			binding.dsv = depth->dsv;
+			const UINT stride = api.m_pDevice->NativeDevice()->GetDescriptorHandleIncrementSize( D3D12_DESCRIPTOR_HEAP_TYPE_DSV );
+			binding.dsv.ptr = depth->dsv.ptr + static_cast<UINT>( depthAccess ) * stride;
 		}
 		if ( binding.depth )
 		{
@@ -2446,7 +2477,7 @@ bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &bin
 		cache.binding = binding;
 		cache.identityEpoch = api.m_nTextureIdentityEpoch;
 		cache.srgb = bSRGB;
-		cache.depthTarget = api.m_hDepthTarget;
+		cache.depthTarget = depthTarget;
 		memcpy( cache.handles, api.m_RenderTargets, sizeof( cache.handles ) );
 		cache.sceneColor = api.m_pDevice->SceneColor();
 		cache.sceneDepth = api.m_pDevice->SceneDepth();
@@ -2466,7 +2497,8 @@ bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &bin
 		texture.dirtySubresources[nIndex] = 0;
 		return true;
 	};
-	auto transition = [&]( CShaderAPIDX12::TextureRecord &texture, D3D12_RESOURCE_STATES desired )
+	auto transition = [&]( CShaderAPIDX12::TextureRecord &texture, D3D12_RESOURCE_STATES desired,
+		DepthAccessDX12 access = DepthAccessDX12::ReadWrite )
 	{
 		const int faces = Faces( texture ), base = texture.StateBase( faces );
 		D3D12_RESOURCE_BARRIER barriers[2];
@@ -2475,7 +2507,10 @@ bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &bin
 		{
 			const UINT sub = plane * faces * texture.mipLevels;
 			const CResourceStateRefDX12 state( texture.resource.Get(), sub, texture.subresourceStates[base + sub] );
-			if ( state.MakeTransition( desired, barriers[count] ) )
+			const auto stateForPlane = ( static_cast<UINT>( access ) & ( 1u << plane ) ) ?
+				D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE |
+					D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : desired;
+			if ( state.MakeTransition( stateForPlane, barriers[count] ) )
 				++count;
 		}
 		if ( count )
@@ -2494,19 +2529,54 @@ bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &bin
 			transition( *records[index], D3D12_RESOURCE_STATE_RENDER_TARGET );
 			records[index]->gpuAuthoritativeSubresources[records[index]->currentCopy * Faces( *records[index] ) * records[index]->mipLevels] = 1;
 		}
-		else
+		else if ( binding.colors[index] )
 			api.m_pDevice->TransitionSceneColor( D3D12_RESOURCE_STATE_RENDER_TARGET );
 	}
 	if ( depth )
 	{
 		if ( !flush( *depth ) )
 			return false;
-		transition( *depth, D3D12_RESOURCE_STATE_DEPTH_WRITE );
-		depth->gpuAuthoritativeSubresources[depth->currentCopy * Faces( *depth ) * depth->mipLevels] = 1;
+		transition( *depth, D3D12_RESOURCE_STATE_DEPTH_WRITE, depthAccess );
+		if ( !( static_cast<UINT>( depthAccess ) & 1 ) )
+			depth->gpuAuthoritativeSubresources[depth->currentCopy * Faces( *depth ) * depth->mipLevels] = 1;
 	}
 	else if ( binding.depth )
-		api.m_pDevice->TransitionSceneDepth( D3D12_RESOURCE_STATE_DEPTH_WRITE );
+	{
+		auto *states = api.m_pDevice->SceneDepthBackingStates();
+		D3D12_RESOURCE_BARRIER barriers[2];
+		UINT count = 0;
+		for ( UINT plane = 0; plane < 2; ++plane )
+		{
+			const CResourceStateRefDX12 state( binding.depth, plane, states[plane] );
+			const auto desired = ( static_cast<UINT>( depthAccess ) & ( 1u << plane ) ) ?
+				D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE |
+					D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_DEPTH_WRITE;
+			if ( state.MakeTransition( desired, barriers[count] ) )
+				++count;
+		}
+		if ( count )
+			api.m_pDevice->CommandList()->ResourceBarrier( count, barriers );
+	}
 	return true;
+}
+
+void CShaderAPIDX12::SetDepthAttachment( ShaderAPITextureHandle_t depth, DepthAccessDX12 access )
+{
+	m_hDepthAttachment = depth;
+	m_DepthAccess = access;
+	m_RenderTargetCache.valid = false;
+	++m_nPipelineMemoEpoch;
+}
+
+void CShaderAPIDX12::ClearDepthRect( const Rect_t &rect, float depth )
+{
+	Assert( rect.width > 0 && rect.height > 0 && !( static_cast<UINT>( m_DepthAccess ) & 1 ) );
+	RenderTargetBindingDX12 target;
+	if ( PrepareRenderTargets( target, false ) && target.depth )
+	{
+		const D3D12_RECT native{ rect.x, rect.y, rect.x + rect.width, rect.y + rect.height };
+		m_pDevice->CommandList()->ClearDepthStencilView( target.dsv, D3D12_CLEAR_FLAG_DEPTH, depth, 0, 1, &native );
+	}
 }
 
 //-----------------------------------------------------------------------------
@@ -2691,7 +2761,8 @@ void CShaderAPIDX12::ClearBuffers( bool color, bool depth, bool stencil, int wid
 	if ( color )
 	{
 		for ( int index = 0; index < binding.colorCount; ++index )
-			m_pDevice->CommandList()->ClearRenderTargetView( binding.rtvs[index], m_ClearColor, 1, &rect );
+			if ( binding.colors[index] )
+				m_pDevice->CommandList()->ClearRenderTargetView( binding.rtvs[index], m_ClearColor, 1, &rect );
 	}
 	if ( binding.depth )
 	{

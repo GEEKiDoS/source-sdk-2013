@@ -643,6 +643,7 @@ bool CShaderAPIDX12::PrepareScreenSpaceBinding( CPipelineCacheDX12::BindingInput
 			D3D12_CPU_DESCRIPTOR_HANDLE cpu = table.cpu;
 			cpu.ptr += SIZE_T( slot ) * stride;
 			pNative->CreateShaderResourceView( pResource, &srv, cpu );
+			RememberSceneSrv( table, slot, pResource, srv );
 		}
 		contact.table = table;
 		contact.tableFence = fence;
@@ -741,6 +742,7 @@ void CShaderAPIDX12::PrepareForwardScreenSpaceBinding( CPipelineCacheDX12::Bindi
 			D3D12_CPU_DESCRIPTOR_HANDLE cpu = table.cpu;
 			cpu.ptr += SIZE_T( slot ) * stride;
 			pNative->CreateShaderResourceView( pResource, &srv, cpu );
+			RememberSceneSrv( table, slot, pResource, srv );
 		}
 		state.forwardTable = table;
 		state.forwardTableFence = fence;

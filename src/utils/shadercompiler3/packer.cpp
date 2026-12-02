@@ -725,82 +725,36 @@ void validateProbePbrResources(ID3D12ShaderReflection *reflection, const D3D12_S
 	}
 	if (probeSeen && !(probeSeen & 1)) throw std::runtime_error("Space-4 resources require DX12ProbeConstantsV1: " + logical);
 }
-// Space 6 is backend-owned and pixel-stage only: cbuffer DX12ScreenSpaceView b0 (272 bytes) and DX12Volumetric b1
-// (80 bytes), byte-identical to ishaderapidx12screenspace.h, plus the viewport-local sun visibility g_ScreenContactShadow
-// t0 (Texture2D<float>), final scene depth g_ScreenSceneDepth t2 / g_ScreenSceneDepthMS t3, and the sun shadow-chart
-// sky clip: DX12ShadowSkyClip b2 (16 bytes, ishaderapidx12lighting.h) with g_ShadowSkyClip t4.
-// and the forward screen-space inputs of the draws after the opaque bracket (native_src/pbr_forward_screenspace.hlsli):
-// g_ScreenSSRScene t5 (Texture2D<float4>), g_ScreenSSRDepth t6 and g_ScreenAO t7 (Texture2D<float>), and the local
-// lights' contact masks g_ScreenLocalContact0..3 t8..t11 (Texture2D<float>, native_src/screenspace_contact.hlsli).
-// Private contact prepass depth is compute-only; t1 is reserved. Reflection contains only retained resources, so
-// any subset may appear, but every retained binding must match and nothing else may live in the space.
+// Pixel space 6 is populated by reflected scene input names, not shader-specific tables.
 constexpr unsigned kScreenSpaceRegisterSpace = 6;
-struct ScreenSpaceMember { const char *name; unsigned offset, size; };
-struct ScreenSpaceLayout { const char *name; unsigned shaderRegister, byteSize, memberCount; const ScreenSpaceMember *members; };
-const ScreenSpaceMember kScreenSpaceViewMembers[] = {
-	{"cScreenWorldToClip", 0, 64}, {"cScreenClipToWorld", 64, 64}, {"cScreenEyeLength", 128, 16},
-	{"cScreenForwardThickness", 144, 16}, {"cScreenViewport", 160, 16}, {"cScreenControl", 176, 16}, {"cScreenDepth", 192, 16},
-	{"cScreenContactParams", 208, 16}, {"cScreenContactDepth", 224, 16}, {"cScreenContactLights", 240, 16}, {"cScreenContactControl", 256, 16},
-};
-const ScreenSpaceMember kVolumetricMembers[] = {
-	{"cVolumeMedium", 0, 16}, {"cVolumeSunMedium", 16, 16}, {"cVolumeBeamMedium", 32, 16},
-	{"cVolumeControl", 48, 16}, {"cVolumeOutputScale", 64, 16},
-};
-// Sun shadow-chart sky clip (native_src/shadow_sky_clip.hlsli): b2 block and the t4 sky entry depth plane.
-const ScreenSpaceMember kShadowSkyClipMembers[] = {
-	{"cShadowSkyClip", 0, 16},
-};
-const ScreenSpaceLayout kScreenSpaceLayouts[] = {
-	{"DX12ScreenSpaceView", 0, 272, 11, kScreenSpaceViewMembers},
-	{"DX12Volumetric", 1, 80, 5, kVolumetricMembers},
-	{"DX12ShadowSkyClip", 2, 16, 1, kShadowSkyClipMembers},
-};
-const ScreenSpaceLayout *screenSpaceLayout(const std::string &name) {
-	for (const auto &layout : kScreenSpaceLayouts)
-		if (name == layout.name) return &layout;
-	return nullptr;
-}
 void validateScreenSpaceBlock(const Block &b) {
-	const auto *layout = screenSpaceLayout(b.name);
-	if (!layout || b.stage != dx12native::kStagePixel || b.reg != layout->shaderRegister || b.space != kScreenSpaceRegisterSpace ||
-	    b.size != layout->byteSize || b.members.size() != layout->memberCount)
-		throw std::runtime_error("Screen-space cbuffer mismatch: " + b.name);
-	for (size_t i = 0; i < b.members.size(); ++i) {
-		const auto &m = b.members[i];
-		const auto &expected = layout->members[i];
-		if (m.name != expected.name || m.offset != expected.offset || m.size != expected.size)
-			throw std::runtime_error("Screen-space member mismatch: " + b.name + "." + m.name);
-	}
+	if (b.stage != dx12native::kStagePixel || b.reg >= 4 || b.space != kScreenSpaceRegisterSpace ||
+	    !b.size || b.size > (b.reg < 2 ? 512u : 256u))
+		throw std::runtime_error("Scene cbuffer outside its register/size contract: " + b.name);
 }
 void validateScreenSpaceResources(ID3D12ShaderReflection *reflection, const D3D12_SHADER_DESC &desc, VcsStage stage, const std::string &logical) {
-	static const char *const textureNames[12] = {"g_ScreenContactShadow", nullptr, "g_ScreenSceneDepth", "g_ScreenSceneDepthMS", "g_ShadowSkyClip", "g_ScreenSSRScene", "g_ScreenSSRDepth", "g_ScreenAO",
-		"g_ScreenLocalContact0", "g_ScreenLocalContact1", "g_ScreenLocalContact2", "g_ScreenLocalContact3"};
 	unsigned seen = 0;
 	for (unsigned i = 0; i < desc.BoundResources; ++i) {
 		D3D12_SHADER_INPUT_BIND_DESC b{};
-		if (FAILED(reflection->GetResourceBindingDesc(i, &b)) || !b.Name) throw std::runtime_error("Screen-space binding reflection failed");
-		const auto *layout = screenSpaceLayout(b.Name);
-		if (b.Space != kScreenSpaceRegisterSpace && !layout) continue;
-		if (stage != VcsStage::Pixel)
-			throw std::runtime_error("Space-6 resource outside pixel stage: " + logical + "." + b.Name);
-		bool valid = b.Space == kScreenSpaceRegisterSpace && b.BindCount == 1;
-		unsigned slot = 0;
-		if (b.Type == D3D_SIT_CBUFFER) {
-			valid = valid && layout && b.BindPoint == layout->shaderRegister;
+		if (FAILED(reflection->GetResourceBindingDesc(i, &b)) || !b.Name)
+			throw std::runtime_error("Scene resource reflection failed");
+		if (b.Space != kScreenSpaceRegisterSpace) continue;
+		unsigned mask = 0;
+		if (stage == VcsStage::Pixel && b.Type == D3D_SIT_CBUFFER && b.BindPoint < 4 && b.BindCount == 1) {
 			auto *buffer = reflection->GetConstantBufferByName(b.Name);
 			D3D12_SHADER_BUFFER_DESC bd{};
-			valid = valid && buffer && SUCCEEDED(buffer->GetDesc(&bd)) && bd.Type == D3D_CT_CBUFFER && bd.Name;
-			if (valid) validateScreenSpaceBlock(reflectBlock(reflection, buffer, bd, b, dx12native::kStagePixel));
-			slot = valid ? 16 + layout->shaderRegister : 0; // seen bits: textures 0..11, cbuffers 16..18
-		} else if (b.Type == D3D_SIT_TEXTURE && b.BindPoint < 12 && textureNames[b.BindPoint] && !strcmp(b.Name, textureNames[b.BindPoint])) {
-			const bool multisampled = b.BindPoint == 3;
-			const bool colour = b.BindPoint == 5;
-			valid = valid && b.ReturnType == D3D_RETURN_TYPE_FLOAT && ((b.uFlags & D3D_SIF_TEXTURE_COMPONENTS) == (colour ? D3D_SIF_TEXTURE_COMPONENTS : 0u)) &&
-				b.Dimension == (multisampled ? D3D_SRV_DIMENSION_TEXTURE2DMS : D3D_SRV_DIMENSION_TEXTURE2D);
-			slot = b.BindPoint;
-		} else valid = false;
-		if (!valid || (seen & (1u << slot))) throw std::runtime_error("Space-6 resource contract mismatch: " + logical + "." + b.Name);
-		seen |= 1u << slot;
+			if (buffer && SUCCEEDED(buffer->GetDesc(&bd)) && bd.Type == D3D_CT_CBUFFER && bd.Size &&
+			    bd.Size <= (b.BindPoint < 2 ? 512u : 256u))
+				mask = 1u << b.BindPoint;
+		} else if (stage == VcsStage::Pixel && b.BindPoint < 12 && b.BindCount && b.BindCount <= 12 - b.BindPoint &&
+		           (b.Type == D3D_SIT_STRUCTURED || b.Type == D3D_SIT_BYTEADDRESS ||
+		            (b.Type == D3D_SIT_TEXTURE && (b.Dimension == D3D_SRV_DIMENSION_TEXTURE2D ||
+		                                          b.Dimension == D3D_SRV_DIMENSION_TEXTURE2DMS)))) {
+			mask = ((1u << b.BindCount) - 1) << (4 + b.BindPoint);
+		}
+		if (!mask || (seen & mask))
+			throw std::runtime_error("Scene resource contract mismatch: " + logical + "." + b.Name);
+		seen |= mask;
 	}
 }
 // Space 7 is backend-owned and vertex-stage only: the batched shadow-caster instance rows
@@ -892,8 +846,8 @@ void annotate(Block &b, const std::map<std::string, std::string> &tags) {
         b.engine = true;
         return;
     }
-    // Space 6 screen-space view / volumetric blocks (pixel stage): exact layout, backend-owned.
-    if (screenSpaceLayout(b.name) || b.space == kScreenSpaceRegisterSpace) {
+    // Reflected scene constants aren't material blocks and need no legacy register annotations.
+    if (b.space == kScreenSpaceRegisterSpace) {
         validateScreenSpaceBlock(b);
         b.engine = true;
         return;
@@ -1098,9 +1052,8 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
         if (name == "DX12HighresDrawConstants" ? space != 3 :
             lighting ? space != DX12_LIGHTING_REGISTER_SPACE :
             probeLayout(name) ? space != DX12_PROBE_REGISTER_SPACE :
-            screenSpaceLayout(name) ? space != kScreenSpaceRegisterSpace :
             (name == "ShadowDepthRestoreConstants" || name == "DX12ExtraStageVertexConstants") ? space != 0 :
-            space != 1)
+            space != 1 && space != kScreenSpaceRegisterSpace)
             throw std::runtime_error("Cbuffer outside its declared register-space contract: " + name);
     }
     std::map<std::string, Block> shared;

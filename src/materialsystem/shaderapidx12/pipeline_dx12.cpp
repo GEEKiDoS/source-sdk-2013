@@ -119,7 +119,7 @@ bool CPipelineCacheDX12::Initialize( ID3D12Device *pDevice, bool lowTier, IFileS
 	}
 	// Ranges: SRV t0-15, sampler s0-15, native CBV b0-b7 in register space 1; [4] lighting visibility, [5] highres, [6] PBR
 	// projected lights, [7] ambient probes t0-t9, [8] screen-space depth t0-t3.
-	D3D12_DESCRIPTOR_RANGE ranges[9]{};
+	D3D12_DESCRIPTOR_RANGE ranges[10]{};
 	ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 	ranges[0].NumDescriptors = 16;
 	ranges[0].BaseShaderRegister = 0;
@@ -186,9 +186,12 @@ bool CPipelineCacheDX12::Initialize( ID3D12Device *pDevice, bool lowTier, IFileS
 	params[kRootVolumetricConstants].Descriptor.ShaderRegister = DX12_SCREENSPACE_B_VOLUMETRIC;
 	params[kRootVolumetricConstants].Descriptor.RegisterSpace = DX12_SCREENSPACE_REGISTER_SPACE;
 	params[kRootVolumetricConstants].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-	params[kRootShadowSkyClipConstants].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-	params[kRootShadowSkyClipConstants].Descriptor.ShaderRegister = DX12_SCREENSPACE_B_SHADOW_SKY_CLIP;
-	params[kRootShadowSkyClipConstants].Descriptor.RegisterSpace = DX12_SCREENSPACE_REGISTER_SPACE;
+	ranges[9].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
+	ranges[9].NumDescriptors = 2;
+	ranges[9].BaseShaderRegister = DX12_SCREENSPACE_B_SHADOW_SKY_CLIP;
+	ranges[9].RegisterSpace = DX12_SCREENSPACE_REGISTER_SPACE;
+	params[kRootShadowSkyClipConstants].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+	params[kRootShadowSkyClipConstants].DescriptorTable = { 1, &ranges[9] };
 	params[kRootShadowSkyClipConstants].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 	params[kRootInstanceTransforms].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 	params[kRootInstanceTransforms].Descriptor.ShaderRegister = DX12_INSTANCE_T_MODEL_ROWS;
@@ -467,6 +470,8 @@ void CPipelineCacheDX12::Shutdown()
 	m_pBoundRoot = nullptr;
 	m_ScreenSpaceNullTable = {};
 	m_nScreenSpaceNullTableFence = 0;
+	for ( auto &table : m_SceneCBVTables )
+		table = {};
 	m_pDevice = nullptr;
 	m_NullSrv = {};
 	m_LinearClampSampler = {};
@@ -939,12 +944,36 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 	// allocation must not roll the heap after either stage has captured its native CBV table.
 	const bool neutralTable = input.screenSpaceTable.count == 0;
 	const bool neutralTableStale = neutralTable && ( m_nScreenSpaceNullTableFence != input.retireFence || m_ScreenSpaceNullTable.generation != ResourceHeapGeneration() );
-	const uint32_t descriptorCount = 32u + ( input.nativeStage[0] ? 8u : 0u ) + ( input.nativeStage[1] ? 8u : 0u ) + ( neutralTableStale ? DX12_SCREENSPACE_TABLE_COUNT : 0u );
+	const uint32_t descriptorCount = 34u + ( input.nativeStage[0] ? 8u : 0u ) + ( input.nativeStage[1] ? 8u : 0u ) +
+		( neutralTableStale ? DX12_SCREENSPACE_TABLE_COUNT : 0u );
 	if ( !ReserveResourceDescriptors( descriptorCount, input.retireFence ) )
 		return false;
 	if ( neutralTable ? !PrepareScreenSpaceNullTable( input.retireFence ) :
 	     ( input.screenSpaceTable.count != DX12_SCREENSPACE_TABLE_COUNT || !input.screenSpaceTable.gpu.ptr || input.screenSpaceTable.generation != ResourceHeapGeneration() ) )
 		return false;
+	const auto sceneGeneration = ResourceHeapGeneration();
+	const SceneCBVTableDX12 *sceneCBVs = nullptr;
+	for ( const auto &cached : m_SceneCBVTables )
+		if ( cached.fence == input.retireFence && cached.table.generation == sceneGeneration &&
+			cached.sky == input.shadowSkyClipConstants && cached.scene == input.sceneConstants && cached.table.count )
+		{
+			sceneCBVs = &cached;
+			break;
+		}
+	if ( !sceneCBVs )
+	{
+		const auto table = AllocateTransientResources( 2, input.retireFence );
+		if ( table.count != 2 )
+			return false;
+		D3D12_CONSTANT_BUFFER_VIEW_DESC desc{ input.shadowSkyClipConstants ? input.shadowSkyClipConstants :
+			m_nZeroConstantAddress, 256 };
+		m_pDevice->CreateConstantBufferView( &desc, table.cpu );
+		desc.BufferLocation = input.sceneConstants ? input.sceneConstants : m_nZeroConstantAddress;
+		m_pDevice->CreateConstantBufferView( &desc, { table.cpu.ptr + m_nResourceStride } );
+		auto &cached = m_SceneCBVTables[m_nSceneCBVTable++ % ARRAYSIZE( m_SceneCBVTables )];
+		cached = { table, input.shadowSkyClipConstants, input.sceneConstants, input.retireFence };
+		sceneCBVs = &cached;
+	}
 	if ( input.lightingAbi && ( !m_pLightingRoot || input.lightingViewTable.count != DX12_LIGHTING_RESOURCE_TABLE_COUNT ||
 	     !input.lightingViewTable.gpu.ptr || !input.lightingViewConstants || !input.propDrawConstants || !input.propTriangles ||
 	     input.lightingViewTable.generation != ResourceHeapGeneration() ||
@@ -1124,7 +1153,8 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 		packet.heaps[1] = m_Bindings.SamplerHeap().Heap();
 		constexpr auto bit = []( UINT i ) { return uint64_t( 1 ) << i; };
 		packet.tables = 15 | bit( kRootNativeVertex ) | bit( kRootNativePixel ) | bit( kRootPbrSpots ) | bit( kRootScreenSpaceTable ) |
-			bit( kRootLightingView ) | bit( kRootLightingVisibility ) | bit( kRootProbeTable ) | bit( kRootHighresTable );
+			bit( kRootShadowSkyClipConstants ) | bit( kRootLightingView ) | bit( kRootLightingVisibility ) |
+			bit( kRootProbeTable ) | bit( kRootHighresTable );
 		packet.srvs = bit( kRootInstanceTransforms ) | bit( kRootPropTriangles );
 		packet.uavs = bit( kRootHighresFailure );
 		packet.Set( 0, publish ? m_LastSrvTable.gpu.ptr : 0 );
@@ -1157,7 +1187,7 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 		packet.Set( kRootScreenSpaceTable, input.screenSpaceTable.count ? input.screenSpaceTable.gpu.ptr : m_ScreenSpaceNullTable.gpu.ptr );
 		packet.Set( kRootScreenSpaceView, input.screenSpaceView ? input.screenSpaceView : m_nZeroConstantAddress );
 		packet.Set( kRootVolumetricConstants, input.volumetricConstants ? input.volumetricConstants : m_nZeroConstantAddress );
-		packet.Set( kRootShadowSkyClipConstants, input.shadowSkyClipConstants ? input.shadowSkyClipConstants : m_nZeroConstantAddress );
+		packet.Set( kRootShadowSkyClipConstants, sceneCBVs->table.gpu.ptr );
 		if ( input.instanceTransforms ) packet.Set( kRootInstanceTransforms, input.instanceTransforms );
 		if ( input.lightingAbi )
 		{

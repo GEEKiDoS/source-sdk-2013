@@ -163,84 +163,37 @@ static bool ValidateProbeBinding( ID3D12ShaderReflection *reflection, const D3D1
 	return true;
 }
 
-// Space 6 (screen-space effects, pixel stage): cbuffer DX12ScreenSpaceView b0 (272 B, 11 members), cbuffer DX12Volumetric b1
-// (80 B, 5 members), cbuffer DX12ShadowSkyClip b2 (16 B, 1 member), g_ScreenContactShadow t0 / g_ScreenSceneDepth t2 /
-// g_ShadowSkyClip t4 / g_ScreenSSRDepth t6 / g_ScreenAO t7 / g_ScreenLocalContact0..3 t8..t11 (Texture2D<float>),
-// g_ScreenSceneDepthMS t3 (Texture2DMS<float>) and g_ScreenSSRScene t5 (Texture2D<float4>). Private contact depth is
-// compute-only; t1 and unknown space-6 resources are rejected. screenSeen collects one bit per name.
+// The pixel-only scene space is filled by reflected names. Validate register ranges and resource shapes.
 static bool ValidateScreenSpaceBinding( ID3D12ShaderReflection *reflection, const D3D12_SHADER_INPUT_BIND_DESC &binding, unsigned &screenSeen )
 {
-	struct Block
-	{
-		const char *name;
-		UINT reg, size, members;
-		const char *memberNames[11];
-		UINT memberSizes[11];
-	};
-	static const Block blocks[] = {
-		{ "DX12ScreenSpaceView", DX12_SCREENSPACE_B_VIEW, 272, 11,
-		  { "cScreenWorldToClip", "cScreenClipToWorld", "cScreenEyeLength", "cScreenForwardThickness", "cScreenViewport", "cScreenControl", "cScreenDepth",
-		    "cScreenContactParams", "cScreenContactDepth", "cScreenContactLights", "cScreenContactControl" },
-		  { 64, 64, 16, 16, 16, 16, 16, 16, 16, 16, 16 } },
-		{ "DX12Volumetric", DX12_SCREENSPACE_B_VOLUMETRIC, 80, 5,
-		  { "cVolumeMedium", "cVolumeSunMedium", "cVolumeBeamMedium", "cVolumeControl", "cVolumeOutputScale" },
-		  { 16, 16, 16, 16, 16 } },
-		{ "DX12ShadowSkyClip", DX12_SCREENSPACE_B_SHADOW_SKY_CLIP, 16, 1,
-		  { "cShadowSkyClip" },
-		  { 16 } },
-	};
-	struct Texture
-	{
-		const char *name;
-		UINT reg;
-		D3D_SRV_DIMENSION dimension;
-		UINT components; // D3D_SIF_TEXTURE_COMPONENTS bits: 0 for float, all for float4
-	};
-	static const Texture textures[] = {
-		{ "g_ScreenContactShadow", 0, D3D_SRV_DIMENSION_TEXTURE2D, 0 },
-		{ "g_ScreenSceneDepth", 2, D3D_SRV_DIMENSION_TEXTURE2D, 0 },
-		{ "g_ScreenSceneDepthMS", 3, D3D_SRV_DIMENSION_TEXTURE2DMS, 0 },
-		{ "g_ShadowSkyClip", DX12_SCREENSPACE_T_SHADOW_SKY_CLIP, D3D_SRV_DIMENSION_TEXTURE2D, 0 },
-		{ "g_ScreenSSRScene", DX12_SCREENSPACE_T_SSR_SCENE, D3D_SRV_DIMENSION_TEXTURE2D, D3D_SIF_TEXTURE_COMPONENTS },
-		{ "g_ScreenSSRDepth", DX12_SCREENSPACE_T_SSR_DEPTH, D3D_SRV_DIMENSION_TEXTURE2D, 0 },
-		{ "g_ScreenAO", DX12_SCREENSPACE_T_AO, D3D_SRV_DIMENSION_TEXTURE2D, 0 },
-		{ "g_ScreenLocalContact0", DX12_SCREENSPACE_T_LOCAL_CONTACT + 0, D3D_SRV_DIMENSION_TEXTURE2D, 0 },
-		{ "g_ScreenLocalContact1", DX12_SCREENSPACE_T_LOCAL_CONTACT + 1, D3D_SRV_DIMENSION_TEXTURE2D, 0 },
-		{ "g_ScreenLocalContact2", DX12_SCREENSPACE_T_LOCAL_CONTACT + 2, D3D_SRV_DIMENSION_TEXTURE2D, 0 },
-		{ "g_ScreenLocalContact3", DX12_SCREENSPACE_T_LOCAL_CONTACT + 3, D3D_SRV_DIMENSION_TEXTURE2D, 0 },
-	};
-	unsigned bit = 0;
-	bool valid = false;
-	for ( unsigned i = 0; i < ARRAYSIZE( blocks ); ++i )
-	{
-		const Block &block = blocks[i];
-		if ( V_strcmp( binding.Name, block.name ) )
-			continue;
-		bit = 1u << i;
-		auto *buffer = reflection->GetConstantBufferByName( binding.Name );
-		D3D12_SHADER_BUFFER_DESC bd{};
-		valid = binding.Type == D3D_SIT_CBUFFER && binding.BindPoint == block.reg && binding.BindCount == 1 &&
-		        buffer && SUCCEEDED( buffer->GetDesc( &bd ) ) && bd.Type == D3D_CT_CBUFFER && bd.Size == block.size && bd.Variables == block.members;
-		for ( UINT member = 0, offset = 0; valid && member < block.members; offset += block.memberSizes[member], ++member )
-		{
-			auto *variable = buffer->GetVariableByIndex( member );
-			D3D12_SHADER_VARIABLE_DESC vd{};
-			valid = variable && SUCCEEDED( variable->GetDesc( &vd ) ) && vd.Name && !V_strcmp( vd.Name, block.memberNames[member] ) &&
-			        vd.StartOffset == offset && vd.Size == block.memberSizes[member];
-		}
-	}
-	for ( unsigned i = 0; !bit && i < ARRAYSIZE( textures ); ++i )
-	{
-		const Texture &texture = textures[i];
-		if ( V_strcmp( binding.Name, texture.name ) )
-			continue;
-		bit = 8u << i;
-		valid = binding.Type == D3D_SIT_TEXTURE && binding.Dimension == texture.dimension && binding.ReturnType == D3D_RETURN_TYPE_FLOAT &&
-		        binding.BindPoint == texture.reg && binding.BindCount == 1 && ( binding.uFlags & D3D_SIF_TEXTURE_COMPONENTS ) == texture.components;
-	}
-	if ( !valid || ( screenSeen & bit ) )
+	if ( !binding.BindCount )
 		return false;
-	screenSeen |= bit;
+	unsigned mask = 0;
+	if ( binding.Type == D3D_SIT_CBUFFER )
+	{
+		if ( binding.BindPoint >= 4 || binding.BindCount != 1 )
+			return false;
+		auto *buffer = reflection->GetConstantBufferByName( binding.Name );
+		D3D12_SHADER_BUFFER_DESC desc{};
+		if ( !buffer || FAILED( buffer->GetDesc( &desc ) ) || desc.Type != D3D_CT_CBUFFER || !desc.Size ||
+			desc.Size > ( binding.BindPoint < 2 ? ConstantBytes::kMaxBytes : 256u ) )
+			return false;
+		mask = 1u << binding.BindPoint;
+	}
+	else
+	{
+		if ( binding.BindPoint >= DX12_SCREENSPACE_TABLE_COUNT ||
+			binding.BindCount > DX12_SCREENSPACE_TABLE_COUNT - binding.BindPoint )
+			return false;
+		if ( binding.Type != D3D_SIT_STRUCTURED && binding.Type != D3D_SIT_BYTEADDRESS &&
+			( binding.Type != D3D_SIT_TEXTURE ||
+				( binding.Dimension != D3D_SRV_DIMENSION_TEXTURE2D && binding.Dimension != D3D_SRV_DIMENSION_TEXTURE2DMS ) ) )
+			return false;
+		mask = ( ( 1u << binding.BindCount ) - 1 ) << ( 4 + binding.BindPoint );
+	}
+	if ( screenSeen & mask )
+		return false;
+	screenSeen |= mask;
 	return true;
 }
 

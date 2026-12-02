@@ -3,10 +3,16 @@
 
 #include "materialsystem/imaterial.h"
 #include "shaderapi/ishaderdynamic.h"
+#include "shaderapi/shaderpass_dx12.h"
+
+namespace shaderapidx12
+{
+struct ResolvedComputeViewDX12;
+}
 
 namespace materialsystem_mod
 {
-inline constexpr char kDX12HostVersion[] = "MaterialSystemDX12Host002";
+inline constexpr char kDX12HostVersion[] = "MaterialSystemDX12Host003";
 
 struct LightmapPageView
 {
@@ -38,5 +44,11 @@ public:
 
 	// Read by the recording owner at BeginFrame, after the material system selects the frame's mode.
 	virtual bool IsQueuedRenderFrame() const = 0;
+
+	virtual bool ResolveTextureView( ITexture *texture, const TextureViewDX12 &view, bool writable,
+		shaderapidx12::ResolvedComputeViewDX12 &out ) = 0;
+	virtual ITexture *GetSceneTexture( CUtlStringToken name, TextureViewDX12 &view ) const = 0;
+	virtual ComputeBufferView GetSceneBuffer( CUtlStringToken name ) const = 0;
+	virtual const void *GetSceneConstants( CUtlStringToken name, uint32 &size ) const = 0;
 };
 } // namespace materialsystem_mod

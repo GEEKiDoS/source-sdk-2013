@@ -1,5 +1,6 @@
 // Own the material app system, DX12 device and lifecycle transactions.
 #include "material_internal.h"
+#include "context_internal.h"
 #include "mod_core.h"
 #include "mod_queue.h"
 #include "../shaderapidx12/matsys_backend_dx12.h"
@@ -116,6 +117,25 @@ public:
 	}
 
 	bool IsQueuedRenderFrame() const override { return s_ActualMode == MATERIAL_QUEUED_THREADED; }
+	bool ResolveTextureView( ITexture *texture, const TextureViewDX12 &view, bool writable,
+		shaderapidx12::ResolvedComputeViewDX12 &out ) override
+	{
+		return ContextAccess::ResolveTextureView( texture, view, writable, out );
+	}
+	ITexture *GetSceneTexture( CUtlStringToken name, TextureViewDX12 &view ) const override
+	{
+		return ContextAccess::GetSceneTexture( name, view );
+	}
+	ComputeBufferView GetSceneBuffer( CUtlStringToken name ) const override
+	{
+		return ContextAccess::GetSceneBuffer( name );
+	}
+	const void *GetSceneConstants( CUtlStringToken name, uint32 &size ) const override
+	{
+		const ConstantBytes constants = ContextAccess::GetSceneConstants( name );
+		size = constants.size;
+		return constants.data;
+	}
 };
 
 CDX12Host s_DX12Host;

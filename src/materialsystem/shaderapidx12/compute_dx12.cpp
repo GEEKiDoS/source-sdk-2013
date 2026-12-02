@@ -7,6 +7,7 @@
 #include "shader_reflect_dx12.h"
 #include "shaderdevice_dx12.h"
 #include "command_recorder_dx12.h"
+#include "../mod_impl/mod_dx12_host.h"
 #include "tier0/dbg.h"
 #include <cstring>
 
@@ -331,19 +332,26 @@ bool CShaderAPIDX12::EnsureComputeRootSignature()
 
 IComputeShader *CShaderAPIDX12::LoadComputeShader( const char *name, int staticIndex, int dynamicIndex )
 {
-	if ( !name || !*name || !EnsureComputeRootSignature() )
+	auto *shader = FindOrCreateComputePipeline( InternShaderNameDX12( name ), staticIndex, dynamicIndex );
+	if ( shader )
+		shader->AddRef();
+	return shader;
+}
+
+CShaderAPIDX12::NativeComputeShaderDX12 *CShaderAPIDX12::FindOrCreateComputePipeline( InternedNameDX12 name,
+	int staticIndex, int dynamicIndex )
+{
+	if ( name.empty() )
 		return nullptr;
 	for ( auto *shader : m_NativeComputeShaders )
-		if ( shader->staticIndex == staticIndex && shader->dynamicIndex == dynamicIndex &&
-			!V_stricmp( shader->name.Get(), name ) )
-		{
-			shader->AddRef();
+		if ( shader->staticIndex == staticIndex && shader->dynamicIndex == dynamicIndex && shader->name == name )
 			return shader;
-		}
-	const auto bytecode = ResolveComputeShader( name, staticIndex, dynamicIndex );
+	if ( !EnsureComputeRootSignature() )
+		return nullptr;
+	const auto bytecode = ResolveComputeShader( name.c_str(), staticIndex, dynamicIndex );
 	if ( !bytecode.pShaderBytecode )
 	{
-		WarnComputeOnce( name, "shader combo unavailable" );
+		WarnComputeOnce( name.c_str(), "shader combo unavailable" );
 		return nullptr;
 	}
 	auto *shader = new NativeComputeShaderDX12;
@@ -359,7 +367,7 @@ IComputeShader *CShaderAPIDX12::LoadComputeShader( const char *name, int staticI
 		FAILED( device->CreateDescriptorHeap( &heap, IID_PPV_ARGS( &shader->nullViews ) ) ) )
 	{
 		shader->Release();
-		WarnComputeOnce( name, "unsupported compute combo or pipeline creation failed" );
+		WarnComputeOnce( name.c_str(), "unsupported compute combo or pipeline creation failed" );
 		return nullptr;
 	}
 	const UINT stride = device->GetDescriptorHandleIncrementSize( heap.Type );
@@ -378,11 +386,156 @@ IComputeShader *CShaderAPIDX12::LoadComputeShader( const char *name, int staticI
 	shader->name = name;
 	shader->staticIndex = staticIndex;
 	shader->dynamicIndex = dynamicIndex;
-	shader->effectIndex = ComputeEffectIndex( name );
+	shader->effectIndex = ComputeEffectIndex( name.c_str() );
 	shader->root = m_pComputeRoot;
 	m_NativeComputeShaders.AddToTail( shader );
-	shader->AddRef();
 	return shader;
+}
+
+bool CShaderAPIDX12::IsComputeSnapshot( StateSnapshot_t snapshot ) const
+{
+	return m_Snapshots.IsValidIndex( snapshot ) && !m_Snapshots[snapshot].computeShaderName.empty();
+}
+
+ResolvedComputeViewDX12 &CShaderAPIDX12::MaterialComputeStateDX12::Bind( uint32 slot, bool uav )
+{
+	auto &count = uav ? uavCount : srvCount;
+	auto *views = uav ? uavs : srvs;
+	while ( count < slot )
+		views[count++] = {};
+	count = Max( count, slot + 1 );
+	views[slot] = {};
+	return views[slot];
+}
+
+void CShaderAPIDX12::SetComputeShaderIndex( int dynamicIndex )
+{
+	m_MaterialCompute.dynamicIndex = dynamicIndex;
+}
+
+void CShaderAPIDX12::BindComputeTexture( uint32 slot, bool uav, ITexture *texture, const TextureViewDX12 &view )
+{
+	Assert( slot < ( uav ? ComputeBindings::kMaxUAVs : ComputeBindings::kMaxSRVs ) );
+	auto &out = m_MaterialCompute.Bind( slot, uav );
+	if ( texture )
+		m_MaterialCompute.valid &= m_pMaterialHost->ResolveTextureView( texture, view, uav, out );
+}
+
+void CShaderAPIDX12::BindComputeBuffer( uint32 slot, bool uav, const ComputeBufferView &view )
+{
+	Assert( slot < ( uav ? ComputeBindings::kMaxUAVs : ComputeBindings::kMaxSRVs ) );
+	auto &out = m_MaterialCompute.Bind( slot, uav );
+	if ( view.buffer )
+		m_MaterialCompute.valid &= ResolveComputeBuffer( view, uav, out );
+}
+
+void CShaderAPIDX12::BindComputeSceneTexture( uint32 slot, CUtlStringToken name, const TextureViewDX12 &view )
+{
+	TextureViewDX12 published;
+	ITexture *texture = m_pMaterialHost->GetSceneTexture( name, published );
+	const bool overrideView = view.firstMip || view.mipCount || view.format != DXGI_FORMAT_UNKNOWN || view.plane ||
+		view.srgb || view.frame;
+	BindComputeTexture( slot, false, texture, overrideView ? view : published );
+}
+
+void CShaderAPIDX12::BindComputeSceneBuffer( uint32 slot, CUtlStringToken name )
+{
+	BindComputeBuffer( slot, false, m_pMaterialHost->GetSceneBuffer( name ) );
+}
+
+void CShaderAPIDX12::SetComputeShaderConstants( const void *data, uint32 size )
+{
+	Assert( size <= ConstantBytes::kMaxBytes );
+	m_MaterialCompute.constantBytes = size;
+	if ( size )
+		memcpy( m_MaterialCompute.constants, data, size );
+}
+
+void CShaderAPIDX12::DispatchMaterialPass( GroupCount groups )
+{
+	auto &compute = m_MaterialCompute;
+	if ( !compute.valid || !m_pDevice->CommandList() )
+		return;
+	auto *shader = FindOrCreateComputePipeline( m_ActiveSnapshot.computeShaderName,
+		m_ActiveSnapshot.staticComputeIndex, compute.dynamicIndex );
+	if ( !shader )
+		return;
+	if ( ReserveMaterialComputeDispatch( compute.constantBytes ) )
+	{
+		uint32 barriers = 0;
+		for ( uint32 i = 0; i < compute.srvCount; ++i )
+			if ( compute.srvs[i].resource )
+				barriers += compute.srvs[i].arrayCount * compute.srvs[i].mipCount;
+		for ( uint32 i = 0; i < compute.uavCount; ++i )
+			if ( compute.uavs[i].resource )
+				barriers += compute.uavs[i].arrayCount * compute.uavs[i].mipCount;
+		PrepareComputeRecorder( 1, barriers );
+		ExecuteDispatch( shader, { compute.srvs, compute.uavs, compute.srvCount, compute.uavCount },
+			{ compute.constants, compute.constantBytes }, groups );
+	}
+}
+
+namespace
+{
+struct ExternalMaterialCommandDX12
+{
+	ExternalCommandFnDX12 callback;
+	uint32 count;
+};
+
+void PlayExternalMaterialCommandDX12( ID3D12GraphicsCommandList *list, ID3D12Device *device,
+	const void *payload ) noexcept
+{
+	const auto &command = *static_cast<const ExternalMaterialCommandDX12 *>( payload );
+	const auto *textures = reinterpret_cast<ID3D12Resource *const *>( &command + 1 );
+	command.callback( list, device, textures, command.count, textures + command.count );
+}
+}
+
+void CShaderAPIDX12::RecordExternalCommand( ExternalCommandFnDX12 callback,
+	const ExternalTextureDX12 *textures, uint32 count, const void *payload, uint32 size )
+{
+	if ( !m_pDevice->CommandList() )
+		return;
+	ResolvedComputeViewDX12 views[kMaxExternalTexturesDX12];
+	for ( uint32 i = 0; i < count; ++i )
+	{
+		if ( textures[i].texture && ( !m_pMaterialHost->ResolveTextureView( textures[i].texture, {}, false, views[i] ) ||
+			!views[i].resource ) )
+			return;
+	}
+	auto &list = *m_pDevice->CommandList();
+	ID3D12Resource *resources[kMaxExternalTexturesDX12];
+	constexpr auto writes = D3D12_RESOURCE_STATE_UNORDERED_ACCESS | D3D12_RESOURCE_STATE_COPY_DEST |
+		D3D12_RESOURCE_STATE_RESOLVE_DEST | D3D12_RESOURCE_STATE_RENDER_TARGET | D3D12_RESOURCE_STATE_DEPTH_WRITE;
+	for ( uint32 i = 0; i < count; ++i )
+	{
+		auto &view = views[i];
+		resources[i] = view.resource;
+		if ( !view.resource )
+			continue;
+		const auto state = static_cast<D3D12_RESOURCE_STATES>( textures[i].state );
+		const UINT subresources = view.arrayCount * view.arrayStride;
+		const UINT planes = view.resource->GetDesc().Format == DXGI_FORMAT_R24G8_TYPELESS ? 2u : 1u;
+		for ( UINT sub = 0; sub < subresources * planes; ++sub )
+			CResourceStateRefDX12( view.resource, sub, view.states[sub] ).Transition( list, state );
+		if ( view.sampledStateValid )
+			*view.sampledStateValid = false;
+		if ( view.gpuAuthoritative && ( state & writes ) )
+			memset( view.gpuAuthoritative, 1, subresources );
+		m_pDevice->RetainResource( view.resource );
+	}
+	const auto textureBytes = static_cast<uint32>( count * sizeof( resources[0] ) );
+	const auto bytes = static_cast<uint32>( sizeof( ExternalMaterialCommandDX12 ) ) + textureBytes + size;
+	auto *out = list.BeginExternalCommand( PlayExternalMaterialCommandDX12, bytes, true );
+	const ExternalMaterialCommandDX12 command{ callback, count };
+	memcpy( out, &command, sizeof( command ) );
+	if ( count )
+		memcpy( out + sizeof( command ), resources, textureBytes );
+	if ( size )
+		memcpy( out + sizeof( command ) + textureBytes, payload, size );
+	++m_nTextureStateEpoch;
+	m_Pipeline.InvalidateGraphicsBindings();
 }
 
 void CShaderAPIDX12::ReleaseNativeCompute()

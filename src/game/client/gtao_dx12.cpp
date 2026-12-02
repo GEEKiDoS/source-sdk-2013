@@ -27,9 +27,52 @@ namespace
 {
 using namespace DX12EffectPasses;
 
-// Target setup owns the provider/combo references; the ordered view producer owns the layout and history.
+// The client owns the pass materials, their texture bindings, and view history.
 static IMaterialSystemDX12 *s_pGtaoSystem = nullptr;
-static IComputeShader *s_GtaoShaders[ARRAYSIZE( kGtaoShaders )] = {};
+struct GtaoComputeMaterial
+{
+	IMaterial *material = nullptr;
+	IMaterialVar *inputs[5], *outputs[2], *constants[12];
+
+	bool Init( IMaterialSystem &system, int pass )
+	{
+		KeyValues *values = new KeyValues( "DX12_GTAOCompute" );
+		values->SetInt( "$pass", pass );
+		material = system.CreateMaterial( CFmtStr( "dx12/gtao_compute_%d", pass ), values );
+		if ( material->IsErrorMaterial() )
+			return false;
+		for ( int i = 0; i < ARRAYSIZE( inputs ); ++i )
+			inputs[i] = material->FindVar( CFmtStr( "$input%d", i ), nullptr );
+		for ( int i = 0; i < ARRAYSIZE( outputs ); ++i )
+			outputs[i] = material->FindVar( CFmtStr( "$output%d", i ), nullptr );
+		for ( int i = 0; i < ARRAYSIZE( constants ); ++i )
+			constants[i] = material->FindVar( CFmtStr( "$c%d", i ), nullptr );
+		return true;
+	}
+
+	template <size_t N, size_t M, size_t R>
+	void Dispatch( IMatRenderContextDX12 &context, GroupCount groups, ITexture *const ( &srvs )[N],
+		ITexture *const ( &uavs )[M], const float ( &rows )[R][4] ) const
+	{
+		for ( size_t i = 0; i < N; ++i )
+			inputs[i]->SetTextureValue( srvs[i] );
+		for ( size_t i = 0; i < M; ++i )
+			outputs[i]->SetTextureValue( uavs[i] );
+		for ( size_t i = 0; i < R; ++i )
+			constants[i]->SetVecValue( rows[i], 4 );
+		context.Dispatch( material, groups.x, groups.y, groups.z );
+	}
+
+	template <size_t N, size_t M>
+	void Dispatch( IMatRenderContextDX12 &context, GroupCount groups, ITexture *const ( &srvs )[N],
+		ITexture *const ( &uavs )[M], const GtaoConstantsDX12 &values ) const
+	{
+		float rows[9][4];
+		PackGtaoMaterialConstants( values, rows );
+		Dispatch( context, groups, srvs, uavs, rows );
+	}
+};
+static GtaoComputeMaterial s_GtaoMaterials[GtaoPassCount];
 static GtaoLayout s_GtaoLayout = {};
 static float s_flGtaoScale = 0.f;
 
@@ -39,8 +82,33 @@ static bool s_bMaterialsReady = false;
 static int s_nComputedFrame = -1;
 static int s_nAppliedFrame = -1;
 static int s_nApplyWidth = 0, s_nApplyHeight = 0;
-static IMaterial *s_Apply = nullptr;
-static IMaterial *s_ApplyDebug = nullptr;
+struct GtaoApplyMaterial
+{
+	enum Var
+	{
+		Ao, ViewDepth, DepthMips, Origin, FullSize, AoSize, FullRes, RestoreScale, FogClipZ, FogEye,
+		FogWorld, Count = FogWorld + 4,
+	};
+	IMaterial *material = nullptr;
+	IMaterialVar *vars[Count];
+
+	bool Init( IMaterialSystem &system, const char *name, bool debug )
+	{
+		KeyValues *values = new KeyValues( "DX12_GTAOApply" );
+		values->SetInt( "$debugview", debug );
+		material = system.CreateMaterial( name, values );
+		if ( material->IsErrorMaterial() )
+			return false;
+		static const char *const names[Count] = {
+			"$aoin", "$viewdepth", "$depthmips", "$sceneorigin", "$fullsize", "$aosize", "$fullres", "$restorescale",
+			"$fogclipz", "$fogeye", "$fogworld0", "$fogworld1", "$fogworld2", "$fogworld3",
+		};
+		for ( int i = 0; i < Count; ++i )
+			vars[i] = material->FindVar( names[i], nullptr );
+		return true;
+	}
+};
+static GtaoApplyMaterial s_Apply, s_ApplyDebug;
 static CTextureReference s_GtaoDepth;
 static CTextureReference s_GtaoViewDepth;
 static CTextureReference s_GtaoTerm0;
@@ -58,39 +126,6 @@ static VMatrix s_TemporalPreviousWorldToClip;
 static char s_TemporalLevel[256] = {};
 static int s_nTemporalPreviousFrame = -1;
 
-static IMaterialVar *FindVar( IMaterial *pMaterial, const char *pName )
-{
-	if ( !pMaterial )
-		return nullptr;
-	bool bFound = false;
-	return pMaterial->FindVar( pName, &bFound, false );
-}
-
-static void SetInt( IMaterial *pMaterial, const char *pName, int value )
-{
-	if ( IMaterialVar *pVar = FindVar( pMaterial, pName ) )
-		pVar->SetIntValue( value );
-}
-
-
-static void SetVector4( IMaterial *pMaterial, const char *pName, const float *value )
-{
-	if ( IMaterialVar *pVar = FindVar( pMaterial, pName ) )
-		pVar->SetVecValue( value, 4 );
-}
-
-static void SetTexture( IMaterial *pMaterial, const char *pName, ITexture *pTexture )
-{
-	if ( IMaterialVar *pVar = FindVar( pMaterial, pName ) )
-		pVar->SetTextureValue( pTexture );
-}
-
-static IMaterial *CreateApplyMaterial( IMaterialSystem *pMaterialSystem, const char *pName, bool debug )
-{
-	KeyValues *pKeyValues = new KeyValues( "DX12_GTAOApply" );
-	pKeyValues->SetInt( "$debugview", debug );
-	return pMaterialSystem->CreateMaterial( pName, pKeyValues );
-}
 
 static void ReleaseMaterial( IMaterial *&material )
 {
@@ -101,47 +136,35 @@ static void ReleaseMaterial( IMaterial *&material )
 	}
 }
 
-static bool MaterialValid( IMaterial *pMaterial )
-{
-	return pMaterial && !pMaterial->IsErrorMaterial();
-}
-
-static void SetGtaoApplyConstants( IMaterial *pMaterial, int aoWidth, int aoHeight, int fullWidth, int fullHeight, bool bRestoreScale, int originX, int originY,
-	const VMatrix &view, const VMatrix &projection )
+static void SetGtaoApplyConstants( const GtaoApplyMaterial &material, int aoWidth, int aoHeight, int fullWidth,
+	int fullHeight, bool restoreScale, int originX, int originY, const Vector &eye, const VMatrix &clipToWorld,
+	const VMatrix &projection )
 {
 	const float sceneOrigin[4] = { static_cast<float>( originX ), static_cast<float>( originY ), 0.f, 0.f };
 	const float fullSize[4] = { static_cast<float>( fullWidth ), static_cast<float>( fullHeight ), 0.f, 0.f };
 	const float aoSize[4] = { static_cast<float>( aoWidth ), static_cast<float>( aoHeight ), 0.f, 0.f };
-	SetVector4( pMaterial, "$sceneorigin", sceneOrigin );
-	SetVector4( pMaterial, "$fullsize", fullSize );
-	SetVector4( pMaterial, "$aosize", aoSize );
-	SetInt( pMaterial, "$fullres", aoWidth == fullWidth && aoHeight == fullHeight );
-	SetInt( pMaterial, "$restorescale", bRestoreScale );
+	using Param = GtaoApplyMaterial;
+	auto *const *vars = material.vars;
+	vars[Param::Origin]->SetVecValue( sceneOrigin, 4 );
+	vars[Param::FullSize]->SetVecValue( fullSize, 4 );
+	vars[Param::AoSize]->SetVecValue( aoSize, 4 );
+	vars[Param::FullRes]->SetIntValue( aoWidth == fullWidth && aoHeight == fullHeight );
+	vars[Param::RestoreScale]->SetIntValue( restoreScale );
 
 	// Scene fog reconstruction. GTAO view depth d is -z_view, so the materials' projPos.z is P23 - P22 * d, and
 	// clip = C * ( ndc.xy * d, d, 1 ) with clip.w = -P32 * d; world = inverse( P * V ) * C (homogeneous).
 	const float clipZ[4] = { projection[2][3], -projection[2][2], 0.f, 0.f };
-	SetVector4( pMaterial, "$fogclipz", clipZ );
-	VMatrix inverseView;
-	if ( MatrixInverseGeneral( view, inverseView ) )
-	{
-		const Vector eye = inverseView.GetTranslation();
-		const float fogEye[4] = { eye.x, eye.y, eye.z, 0.f };
-		SetVector4( pMaterial, "$fogeye", fogEye );
-	}
-	VMatrix inverseViewProjection;
-	if ( MatrixInverseGeneral( projection * view, inverseViewProjection ) )
-	{
-		const float w = -projection[3][2];
-		const VMatrix depthToClip( w, 0.f, 0.f, 0.f,
-			0.f, w, 0.f, 0.f,
-			0.f, 0.f, -projection[2][2], projection[2][3],
-			0.f, 0.f, w, 0.f );
-		const VMatrix toWorld = inverseViewProjection * depthToClip;
-		static const char *const kRows[4] = { "$fogworld0", "$fogworld1", "$fogworld2", "$fogworld3" };
-		for ( int i = 0; i < 4; ++i )
-			SetVector4( pMaterial, kRows[i], toWorld[i] );
-	}
+	const float fogEye[4] = { eye.x, eye.y, eye.z, 0.f };
+	vars[Param::FogClipZ]->SetVecValue( clipZ, 4 );
+	vars[Param::FogEye]->SetVecValue( fogEye, 4 );
+	const float w = -projection[3][2];
+	const VMatrix depthToClip( w, 0.f, 0.f, 0.f,
+		0.f, w, 0.f, 0.f,
+		0.f, 0.f, -projection[2][2], projection[2][3],
+		0.f, 0.f, w, 0.f );
+	const VMatrix toWorld = clipToWorld * depthToClip;
+	for ( int i = 0; i < 4; ++i )
+		vars[Param::FogWorld + i]->SetVecValue( toWorld[i], 4 );
 }
 
 static void DispatchGtao( IMatRenderContextDX12 &context, const GtaoLayout &layout, GtaoConstantsDX12 &constants,
@@ -149,41 +172,40 @@ static void DispatchGtao( IMatRenderContextDX12 &context, const GtaoLayout &layo
 {
 	const auto &scene = context.GetSceneTargets();
 	const int msaa = scene.sampleCount > 1;
-	const ComputeView depthSrvs[] = { Texture( scene.depth ) };
-	ComputeView depthUavs[kGtaoDepthMipLevels];
-	for ( uint32 mip = 0; mip < kGtaoDepthMipLevels; ++mip )
-		depthUavs[mip] = Texture( s_GtaoDepth, mip );
-	Dispatch( context, s_GtaoShaders[GtaoPrefilter + msaa], constants, layout.prefilter, depthSrvs, depthUavs );
+	ITexture *const depthSrvs[] = { scene.depth };
+	ITexture *const depthUavs[] = { s_GtaoDepth };
+	s_GtaoMaterials[GtaoPrefilter + msaa].Dispatch( context, layout.prefilter, depthSrvs, depthUavs, constants );
 
 	if ( reduced )
 	{
 		const auto full = MakeGtaoFullConstants( constants, layout.full );
-		const ComputeView viewDepthUavs[] = { Texture( s_GtaoViewDepth ) };
-		Dispatch( context, s_GtaoShaders[GtaoViewDepth + msaa], full, layout.viewDepth, depthSrvs, viewDepthUavs );
+		ITexture *const viewDepthUavs[] = { s_GtaoViewDepth };
+		s_GtaoMaterials[GtaoViewDepth + msaa].Dispatch( context, layout.viewDepth, depthSrvs, viewDepthUavs, full );
 	}
 
-	const ComputeView mainSrvs[] = { Texture( s_GtaoDepth, 0, kGtaoDepthMipLevels ) };
-	const ComputeView mainUavs[] = { Texture( s_GtaoTerm0 ), Texture( s_GtaoEdges ) };
-	Dispatch( context, s_GtaoShaders[GtaoMain], constants, layout.main, mainSrvs, mainUavs );
+	ITexture *const mainSrvs[] = { s_GtaoDepth };
+	ITexture *const mainUavs[] = { s_GtaoTerm0, s_GtaoEdges };
+	s_GtaoMaterials[GtaoMain].Dispatch( context, layout.main, mainSrvs, mainUavs, constants );
 
 	ITexture *terms[] = { s_GtaoTerm0, s_GtaoTerm1 };
 	for ( int i = 0; i < denoisePasses; ++i )
 	{
 		const bool final = i + 1 == denoisePasses;
 		SetGtaoDenoiseFinal( constants, final );
-		const ComputeView srvs[] = { Texture( terms[i & 1] ), Texture( s_GtaoEdges ) };
-		const ComputeView uavs[] = { Texture( terms[( i & 1 ) ^ 1] ) };
-		Dispatch( context, s_GtaoShaders[GtaoDenoise + final], constants, layout.denoise, srvs, uavs );
+		ITexture *const srvs[] = { terms[i & 1], s_GtaoEdges };
+		ITexture *const uavs[] = { terms[( i & 1 ) ^ 1] };
+		s_GtaoMaterials[GtaoDenoise + final].Dispatch( context, layout.denoise, srvs, uavs, constants );
 	}
 
 	if ( temporal )
 	{
 		const int historyIn = historyOut ^ 1;
-		const ComputeView srvs[] = { Texture( terms[denoisePasses & 1] ),
-			Texture( reduced ? s_GtaoViewDepth : s_GtaoDepth, 0, 0 ), Texture( s_GtaoHistory[historyIn] ),
-			Texture( s_GtaoHistoryDepth[historyIn] ), Texture( motion ) };
-		const ComputeView uavs[] = { Texture( s_GtaoHistory[historyOut] ), Texture( s_GtaoHistoryDepth[historyOut] ) };
-		Dispatch( context, s_GtaoShaders[GtaoTemporal], *temporal, layout.main, srvs, uavs );
+		ITexture *const srvs[] = { terms[denoisePasses & 1], reduced ? static_cast<ITexture *>( s_GtaoViewDepth ) :
+			static_cast<ITexture *>( s_GtaoDepth ), s_GtaoHistory[historyIn], s_GtaoHistoryDepth[historyIn], motion };
+		ITexture *const uavs[] = { s_GtaoHistory[historyOut], s_GtaoHistoryDepth[historyOut] };
+		float rows[12][4];
+		memcpy( rows, temporal, sizeof( rows ) );
+		s_GtaoMaterials[GtaoTemporal].Dispatch( context, layout.main, srvs, uavs, rows );
 	}
 }
 }
@@ -248,19 +270,20 @@ void GTAODX12_CreateRenderTargets( IMaterialSystem *pMaterialSystem, IMaterialSy
 	if ( !s_bRenderTargetsReady )
 		return;
 
-	s_Apply = CreateApplyMaterial( pMaterialSystem, "dx12/gtao_apply", false );
-	s_ApplyDebug = CreateApplyMaterial( pMaterialSystem, "dx12/gtao_apply_debug", true );
-	s_bMaterialsReady = Load( *s_pGtaoSystem, s_GtaoShaders, kGtaoShaders ) &&
-	    MaterialValid( s_Apply ) && MaterialValid( s_ApplyDebug );
+	s_bMaterialsReady = s_Apply.Init( *pMaterialSystem, "dx12/gtao_apply", false );
+	s_bMaterialsReady &= s_ApplyDebug.Init( *pMaterialSystem, "dx12/gtao_apply_debug", true );
+	for ( int i = 0; i < GtaoPassCount; ++i )
+		s_bMaterialsReady &= s_GtaoMaterials[i].Init( *pMaterialSystem, i );
 }
 
 void GTAODX12_Shutdown()
 {
-	Release( s_GtaoShaders );
+	for ( auto &pass : s_GtaoMaterials )
+		ReleaseMaterial( pass.material );
 	s_pGtaoSystem = nullptr;
 	s_GtaoLayout = {};
-	ReleaseMaterial( s_Apply );
-	ReleaseMaterial( s_ApplyDebug );
+	ReleaseMaterial( s_Apply.material );
+	ReleaseMaterial( s_ApplyDebug.material );
 	s_GtaoDepth.Shutdown();
 	s_GtaoViewDepth.Shutdown();
 	s_GtaoTerm0.Shutdown();
@@ -382,10 +405,10 @@ void GTAODX12_Compute( IMatRenderContext *pRenderContext, const CViewSetup *pVie
 		return;
 	ITexture *ao = bTemporalAccumulation ? s_GtaoHistory[nHistoryOut] :
 	                                       ( denoisePasses & 1 ? s_GtaoTerm1 : s_GtaoTerm0 );
-	IMaterial *pApply = r_gtao_debug.GetBool() ? s_ApplyDebug : s_Apply;
-	SetTexture( pApply, "$aoin", ao );
-	SetTexture( pApply, "$viewdepth", s_GtaoViewDepth );
-	SetTexture( pApply, "$depthmips", s_GtaoDepth );
+	const auto &apply = r_gtao_debug.GetBool() ? s_ApplyDebug : s_Apply;
+	apply.vars[GtaoApplyMaterial::Ao]->SetTextureValue( ao );
+	apply.vars[GtaoApplyMaterial::ViewDepth]->SetTextureValue( s_GtaoViewDepth );
+	apply.vars[GtaoApplyMaterial::DepthMips]->SetTextureValue( s_GtaoDepth );
 
 	const GtaoProjection proj = { projection[0][0], projection[1][1], projection[0][2], projection[1][2],
 		projection[2][2], projection[2][3], projectionDepth };
@@ -399,7 +422,8 @@ void GTAODX12_Compute( IMatRenderContext *pRenderContext, const CViewSetup *pVie
 	DispatchGtao( *native, s_GtaoLayout, constants, scale < 1.f, denoisePasses,
 	    bTemporalAccumulation ? &temporal : nullptr, motion, nHistoryOut );
 	native->SetForwardInputs( { ao, aoWidth, aoHeight, denoisePasses == 0, constants.viewModelDepth[3] != 0.f } );
-	SetGtaoApplyConstants( pApply, aoWidth, aoHeight, fullWidth, fullHeight, denoisePasses == 0, viewportX, viewportY, view, projection );
+	SetGtaoApplyConstants( apply, aoWidth, aoHeight, fullWidth, fullHeight, denoisePasses == 0, viewportX, viewportY,
+		eye, clipToWorld, projection );
 	if ( bTemporalAccumulation )
 	{
 		s_bTemporalValid = true;
@@ -422,7 +446,7 @@ void GTAODX12_Apply( IMatRenderContext *pRenderContext )
 {
 	if ( !GTAODX12_Enabled() || s_nComputedFrame != gpGlobals->framecount || s_nAppliedFrame == gpGlobals->framecount )
 		return;
-	IMaterial *pApply = r_gtao_debug.GetBool() ? s_ApplyDebug : s_Apply;
+	IMaterial *pApply = ( r_gtao_debug.GetBool() ? s_ApplyDebug : s_Apply ).material;
 	pRenderContext->DrawScreenSpaceRectangle( pApply, 0, 0, s_nApplyWidth, s_nApplyHeight, 0, 0, s_nApplyWidth - 1, s_nApplyHeight - 1, s_nApplyWidth, s_nApplyHeight );
 	s_nAppliedFrame = gpGlobals->framecount;
 }
