@@ -105,6 +105,8 @@ ssr_resolve_cs51.fxc cs ssr_resolve_cs51 native -
 # noparity ssr_resolve_cs51 - native-only
 ssr_composite_cs51.fxc cs ssr_composite_cs51 native -
 # noparity ssr_composite_cs51 - native-only
+ssr_apply_ps51.fxc ps ssr_apply_ps51 native -
+# noparity ssr_apply_ps51 - native-only
 rr_guides_cs51.fxc cs rr_guides_cs51 native -
 # noparity rr_guides_cs51 - native-only
 flashlight_bounce_cs51.fxc cs flashlight_bounce_cs51 native -

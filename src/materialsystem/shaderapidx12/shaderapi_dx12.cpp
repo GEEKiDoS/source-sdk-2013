@@ -897,18 +897,10 @@ static bool HighresShaderName( const char *name, bool pixel, char (&out)[256] )
 	const char *marker = V_strstr( name, "_shadowmap_" );
 	const char *stage = marker ? marker : V_strrchr( name, '_' );
 	if ( !stage ) return false;
-	const bool retail = pixel ? !V_strcmp( name, "l4d2_lightmappedgeneric_ps20b" ) || !V_strcmp( name, "l4d2_water_ps20b" ) :
-		!V_strcmp( name, "l4d2_lightmappedgeneric_vs20" ) || !V_strcmp( name, "l4d2_water_vs20" );
+	const bool retail = !V_strcmp( name, pixel ? "l4d2_lightmappedgeneric_ps20b" : "l4d2_lightmappedgeneric_vs20" );
 	const char *suffix = retail ? ( pixel ? "_ps51" : "_vs51" ) : marker ? marker + sizeof( "_shadowmap" ) - 1 : stage;
 	const int len = V_snprintf( out, sizeof( out ), "%.*s_highres%s", int( stage - name ), name, suffix );
 	return len > 0 && len < int( sizeof( out ) );
-}
-
-static const char *WaterSSRShaderName( const char *name, bool pixel )
-{
-	if ( pixel )
-		return V_strcmp( name, "l4d2_water_ps20b" ) == 0 ? "l4d2_water_ssr_ps51" : nullptr;
-	return V_strcmp( name, "l4d2_water_vs20" ) == 0 ? "l4d2_water_highres_vs51" : nullptr;
 }
 
 // The map-load owner transaction has drained queued material work. Snapshots
@@ -976,11 +968,7 @@ void CShaderAPIDX12::WarmLevelShaderCombos()
 		if ( !V_strcmp( name, "pbr_world_ps51" ) || !V_strcmp( name, "pbr_world_highres_ps51" ) )
 			request( "pbr_world_depthprepass_ps51", true, key.staticIndex );
 		if ( !m_pDevice->Highres().EnhancedMap() )
-		{
-			if ( const char *water = WaterSSRShaderName( name, key.pixel ) )
-				request( water, key.pixel, key.staticIndex );
 			continue;
-		}
 		char highres[256], early[256];
 		if ( !file->HighresAbi() && HighresShaderName( name, key.pixel, highres ) )
 		{
@@ -1257,10 +1245,7 @@ ShaderRecordDX12 *CShaderAPIDX12::ResolveActiveNamedShader( bool bPixel, int nDy
 		ShaderRecordDX12 *record = ResolveNamedShader( pszName, bPixel, nStaticIndex, nDynamicIndex );
 		char highresName[256];
 		const ShaderRecordDX12 *pixel = bPixel ? record : reinterpret_cast<ShaderRecordDX12 *>( m_hBoundPS );
-		// L4D2 water takes its native twin in every combo: the twin carries the physically based water shading
-		// (stdshaders_dx12/native_src/water_pbr.hlsli), not only the lightmap-reading $basetexture/$lightmapwaterfog cells.
-		const bool l4d2LegacyReceiver = bPixel &&
-			( !V_strcmp( pszName, "l4d2_lightmappedgeneric_ps20b" ) || !V_strcmp( pszName, "l4d2_water_ps20b" ) );
+		const bool l4d2LegacyReceiver = bPixel && !V_strcmp( pszName, "l4d2_lightmappedgeneric_ps20b" );
 		const bool needsHighres = l4d2LegacyReceiver || ( pixel && ( pixel->lightmapSamplerMask || pixel->highresAbi ) );
 		if ( needsHighres && record && !record->highresAbi )
 		{
@@ -1296,18 +1281,6 @@ ShaderRecordDX12 *CShaderAPIDX12::ResolveActiveNamedShader( bool bPixel, int nDy
 				entry = { m_hActiveSnapshotId, nDynamicIndex, m_nNamedResolveEpoch, record, combo, 0, m_nNamedReferenceEpoch };
 		}
 		return record;
-	}
-	// Stock maps keep the shipped water outside the scoped SSR draw. The native PS reproduces
-	// the stock reflection/fog math and uses the same tangent-frame VS as enhanced water.
-	if ( m_ScreenSpace.waterDraw && m_ScreenSpace.forwardSSR && m_ActiveSnapshot.depthWrite )
-	{
-		if ( const char *water = WaterSSRShaderName( pszName, bPixel ) )
-		{
-			auto *record = ResolveNamedShader( water, bPixel, nStaticIndex, nDynamicIndex );
-			if ( record )
-				m_BoundNamedCombos[bPixel] = m_NamedShaderCombos[m_NamedComboHints[bPixel]];
-			return record;
-		}
 	}
 	if ( m_pDevice && m_pDevice->Lighting().ShadowPassActive() )
 	{
@@ -2415,9 +2388,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	const bool gbufferColorWrite = m_bColorWriteOverride ? m_bColorWriteOverrideValue : m_ActiveSnapshot.colorWrites;
 	const bool gbufferAlphaWrite = m_bAlphaWriteOverride ? m_bAlphaWriteOverrideValue : m_ActiveSnapshot.alphaWrites;
 	const bool gbufferDepthOnly = !motionActive && target.depth && ( shadowPass || prepassNullPS || ( !gbufferColorWrite && !gbufferAlphaWrite ) ) && !m_ActiveSnapshot.alphaTest;
-	const bool waterDraw = m_ScreenSpace.waterDraw && m_RenderTargets[0] == SHADER_RENDERTARGET_BACKBUFFER &&
-		m_hDepthTarget == SHADER_RENDERTARGET_DEPTHBUFFER;
-	const bool gbufferStencil = ( m_bGBufferPass || waterDraw ) && m_ActiveSnapshot.depthWrite &&
+	const bool gbufferStencil = m_bGBufferPass && m_ActiveSnapshot.depthWrite &&
 		!gbufferDepthOnly && !shadowPass && !motionActive && !contactReplay && !depthPrepass && !skyboxDraw &&
 		!m_bNativeStencilOverride && !m_bStencilEnabled && !m_ActiveSnapshot.stencil;
 	PipelineSignatureDX12 signature;
@@ -3095,10 +3066,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		m_pDevice->Lighting().RejectUnsupportedLitShader( m_ActiveSnapshot.pixelShaderName.c_str() );
 		return;
 	}
-	// Space 6: ordinary scene draws of a bracket that reads contacts or captures the SSR payload see the bracket's view
-	// block (and, with contacts, the private depth copy); translucent scene draws after a bracket whose SSR succeeded see
-	// its scene copy and view depth (translucent reflections); every other draw (shadow, motion, sky, the replay itself,
-	// off-scene targets, brackets with neither effect) keeps the neutral bindings.
+	// The remaining bracket inputs are contact masks and the opaque material payload selector.
 	bindingInput.screenSpaceTable = {};
 	bindingInput.screenSpaceView = bindingInput.volumetricConstants = bindingInput.shadowSkyClipConstants =
 		bindingInput.sceneConstants = 0;
@@ -3109,15 +3077,16 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		return;
 	const bool sceneTarget = !shadowPass && !motionActive && !contactReplay && !skyboxDraw &&
 		m_RenderTargets[0] == SHADER_RENDERTARGET_BACKBUFFER && m_hDepthTarget == SHADER_RENDERTARGET_DEPTHBUFFER;
-	if ( sceneTarget && waterDraw )
-		PrepareForwardScreenSpaceBinding( bindingInput, false );
-	else if ( sceneTarget && m_ScreenSpace.active && ( m_ScreenSpace.contactsEnabled || m_ScreenSpace.ssrCapture ||
+	if ( sceneTarget && m_ScreenSpace.active && ( m_ScreenSpace.contactsEnabled || m_ScreenSpace.ssrCapture ||
 	     m_ScreenSpace.constants.contactControl[3] != 0 ) && !PrepareScreenSpaceBinding( bindingInput ) )
 		return;
 	// Viewmodels draw through the front of the depth range (DepthRange( 0, DX12_VIEWMODEL_DEPTH_MAX ), viewrender.cpp).
 	const bool viewModelDraw = m_nViewportCount > 0 && m_Viewports[0].m_flMaxZ <= 0.1f;
-	if ( sceneTarget && !m_ScreenSpace.active && ( m_ActiveSnapshot.translucent || viewModelDraw ) )
-		PrepareForwardScreenSpaceBinding( bindingInput, viewModelDraw );
+	if ( sceneTarget && !m_ScreenSpace.active && viewModelDraw &&
+		( m_ScreenSpace.viewModelContacts ||
+			( m_ScreenSpace.viewFrame == m_nFrameCounter && m_ScreenSpace.constants.contactControl[3] ) ) &&
+		!PrepareScreenSpaceBinding( bindingInput, true ) )
+		return;
 	// Sky-clipped sun chart passes bind their sky map / constants (t4, b2 space 6) to every caster draw.
 	if ( shadowPass && !m_pDevice->Lighting().PrepareShadowSkyClipDraw( bindingInput ) )
 	{
@@ -6460,7 +6429,6 @@ void CShaderAPIDX12::BeginFrame()
 	}
 	++m_nFrameCounter;
 	ZoneNamedN( ___tracy_scoped_zone, "DX12 BeginFrame", DX12_ZONES_ACTIVE );
-	ReleaseIdleSSRResources();
 	ProcessPendingTextureDeletes();
 	m_nFrameDrawCount = 0;
 	m_nFrameFlushCount = 0;

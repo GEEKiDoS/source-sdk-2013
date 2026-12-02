@@ -197,13 +197,9 @@ public:
 	void PublishFrameMotion( const FrameMotionDX12 &motion ) override;
 	void BeginSceneView() override;
 	void EndSceneView() override;
-	void SetForwardInputs( const ForwardInputsDX12 &inputs ) override;
 	void SetPostSceneOutput( ITexture *texture ) override;
-	void DispatchSceneSSR() override;
 	void BeginSceneVolumetrics( const DX12VolumetricSettings &settings ) override;
 	void DrawSceneVolumetrics() override;
-	void BeginSceneWaterSSR( ITexture *opaqueColor ) override;
-	void EndSceneWaterSSR() override;
 	void SetProjectedLights( const ProjectedLightDX12 *lights, uint32 count ) override;
 	void BeginSceneContacts( bool viewModel, bool reuseDepth ) override;
 	void EndSceneContacts() override;

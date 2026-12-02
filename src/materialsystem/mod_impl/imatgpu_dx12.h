@@ -86,13 +86,6 @@ struct RenderTargetDescDX12
 	uint32 flags;
 };
 
-struct ForwardInputsDX12
-{
-	ITexture *ambientOcclusion;
-	int width, height;
-	bool packed, viewModel;
-};
-
 struct DX12VolumetricSettings;
 
 class IMatRenderContextDX12
@@ -105,18 +98,14 @@ public:
 	virtual const SceneTargets &GetSceneTargets() const = 0;
 	virtual void BeginSceneView() = 0;
 	virtual void EndSceneView() = 0;
-	virtual void SetForwardInputs( const ForwardInputsDX12 &inputs ) = 0;
 	virtual void SetPostSceneOutput( ITexture *texture ) = 0;
 	virtual void SetProjectedLights( const ProjectedLightDX12 *lights, uint32 count ) = 0;
 	virtual void BeginSceneContacts( bool viewModel, bool reuseDepth ) = 0;
 	virtual void EndSceneContacts() = 0;
 	virtual void EndSceneViewModelContacts() = 0;
 	virtual void DrawSceneBounce( bool viewModel ) = 0;
-	virtual void DispatchSceneSSR() = 0;
 	virtual void BeginSceneVolumetrics( const DX12VolumetricSettings &settings ) = 0;
 	virtual void DrawSceneVolumetrics() = 0;
-	virtual void BeginSceneWaterSSR( ITexture *opaqueColor ) = 0;
-	virtual void EndSceneWaterSSR() = 0;
 
 	// Like a material draw, captures the current material variables in queued mode.
 	virtual void Dispatch( IMaterial *material, uint32 x, uint32 y, uint32 z ) = 0;

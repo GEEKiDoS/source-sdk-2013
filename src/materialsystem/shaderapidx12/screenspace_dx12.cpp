@@ -248,16 +248,13 @@ void CShaderAPIDX12::ReplayScreenSpaceBeginView( const DX12ScreenSpaceViewDesc &
 	FlushBufferedPrimitives();
 	ScreenSpaceViewStateDX12 &state = m_ScreenSpace;
 	state.constants = view.constants;
-	state.ssr = view.ssr;
 	m_flBounceScale = view.bounceScale;
 	m_bBounceDebug = view.bounceDebug != 0;
-	state.active = state.contactReplay = state.contactsEnabled = state.ssrCapture = state.forwardSSR =
-		state.waterDraw = false;
+	state.active = state.contactReplay = state.contactsEnabled = state.ssrCapture = false;
 	m_ContactDepth.replayDraws = false;
 	m_ContactDepth.prepared = false;
 	state.viewFrame = state.contactFrame = ~0ull;
 	state.viewModelContacts = state.contactHasViewModelDepth = false;
-	state.forwardConstantsFence[1] = 0;
 	++m_ContactDepth.constantsVersion;
 	DX12ScreenSpaceViewConstants &constants = state.constants;
 	constants.control[0] = 0;
@@ -491,7 +488,7 @@ void CShaderAPIDX12::EndSceneViewModelContacts()
 {
 	FlushBufferedPrimitives();
 	m_ScreenSpace.viewModelContacts = m_ScreenSpace.contactsEnabled = false;
-	m_ScreenSpace.forwardConstantsFence[1] = 0;
+	++m_ContactDepth.constantsVersion;
 }
 
 bool CShaderAPIDX12::FinishSceneContactDepth( ContactViewDX12 &view )
@@ -555,17 +552,14 @@ void CShaderAPIDX12::PublishSceneContacts( const ContactMasksDX12 &masks )
 	auto &state = m_ScreenSpace;
 	auto &contact = m_ContactDepth;
 	contact.tableFence = 0;
-	state.forwardTableFence = 0;
 	state.contactsEnabled = ready;
 	state.contactFrame = m_nFrameCounter;
-	if ( state.viewModelContacts )
-		state.forwardConstantsFence[1] = 0;
-	else
+	if ( !state.viewModelContacts )
 	{
 		state.constants.contactControl[0] = ready ? 1u : 0u;
 		PublishContactMasks( state.constants );
-		++contact.constantsVersion;
 	}
+	++contact.constantsVersion;
 }
 
 // A space-6 contact slot's view: the sun mask at t0, local masks at t8..t11, each once its texture exists (its
@@ -604,7 +598,7 @@ void CShaderAPIDX12::ReplayScreenSpaceEndView()
 		}
 	}
 	VolumetricBracketEnd( state.active ? &state.constants : nullptr );
-	state.active = state.contactsEnabled = state.ssrCapture = state.waterDraw = false;
+	state.active = state.contactsEnabled = state.ssrCapture = false;
 	state.constants.contactControl[0] = 0;
 	++contact.constantsVersion;
 }
@@ -615,7 +609,7 @@ void CShaderAPIDX12::ReplayScreenSpaceEndView()
 //			enabled t0 is the viewport-local sun visibility mask; other slots remain typed nulls.
 //			Table and constants are built once per recording fence and reused by every draw.
 //-----------------------------------------------------------------------------
-bool CShaderAPIDX12::PrepareScreenSpaceBinding( CPipelineCacheDX12::BindingInputDX12 &input )
+bool CShaderAPIDX12::PrepareScreenSpaceBinding( CPipelineCacheDX12::BindingInputDX12 &input, bool viewModel )
 {
 	ContactDepthDX12 &contact = m_ContactDepth;
 	CPipelineCacheDX12 &pipeline = m_Pipeline;
@@ -651,7 +645,15 @@ bool CShaderAPIDX12::PrepareScreenSpaceBinding( CPipelineCacheDX12::BindingInput
 	if ( contact.constantsFence != fence || contact.uploadedVersion != contact.constantsVersion )
 	{
 		D3D12_GPU_VIRTUAL_ADDRESS address = 0;
-		if ( !pipeline.UploadTransient( &m_ScreenSpace.constants, sizeof( m_ScreenSpace.constants ), 512, 256, fence, address ) )
+		auto constants = m_ScreenSpace.constants;
+		if ( viewModel )
+		{
+			constants.control[3] = 0;
+			constants.contactControl[0] = bContacts ? 2u : 0u;
+			if ( bContacts )
+				PublishContactMasks( constants );
+		}
+		if ( !pipeline.UploadTransient( &constants, sizeof( constants ), 512, 256, fence, address ) )
 			return false;
 		contact.constants = address;
 		contact.constantsFence = fence;
@@ -660,133 +662,6 @@ bool CShaderAPIDX12::PrepareScreenSpaceBinding( CPipelineCacheDX12::BindingInput
 	input.screenSpaceTable = bContacts ? contact.table : DescriptorRangeDX12{};
 	input.screenSpaceView = contact.constants;
 	return true;
-}
-
-//-----------------------------------------------------------------------------
-// Purpose: Space-6 inputs of a translucent or viewmodel scene draw after the opaque bracket
-//			(native_src/pbr_forward_screenspace.hlsli). Once the bracket's SSR succeeded this frame: b0 its camera with the
-//			trace in control.z / eyeLength.w / forwardThickness.w, t5 the SSR scene copy's mip 1 (mip 0 now holds the
-//			composite's delta) and t6 its positive view depth (opaque only: translucents, the sky and the viewmodel read
-//			as far). Viewmodel draws also get t7, this frame's GTAO term, when it was computed with their depth. The table
-//			and both constant blocks are built once per recording fence; the textures stay readable until the next
-//			frame's compute passes write them.
-//-----------------------------------------------------------------------------
-void CShaderAPIDX12::PrepareForwardScreenSpaceBinding( CPipelineCacheDX12::BindingInputDX12 &input, bool viewModel )
-{
-	ScreenSpaceViewStateDX12 &state = m_ScreenSpace;
-	CPipelineCacheDX12 &pipeline = m_Pipeline;
-	const uint64_t fence = m_pDevice->NextFenceValue();
-	const int firstMip = state.waterDraw ? 0 : 1;
-	const bool ssr = state.forwardSSR && state.forwardSSRFrame == m_nFrameCounter && m_SSR.forwardScene &&
-		m_SSR.forwardMipLevels > firstMip && m_SSR.forwardDepth;
-	const bool aoAvailable = !state.waterDraw && m_SSR.aoTerm && m_SSR.aoFrame == m_nFrameCounter &&
-		m_SSR.aoViewModel && m_SSR.aoWidth > 0 && m_SSR.aoHeight > 0;
-	const bool contacts = viewModel && state.viewModelContacts && state.contactsEnabled;
-	const bool debugContacts = viewModel && state.viewFrame == m_nFrameCounter && state.constants.contactControl[3] != 0;
-	if ( !( ssr || ( viewModel && aoAvailable ) || contacts || debugContacts ) )
-		return;
-	auto fail = [&]()
-	{
-		state.forwardSSR = false;
-		m_SSR.aoViewModel = false;
-		input.screenSpaceTable = {};
-		input.screenSpaceView = 0;
-	};
-	// Same reservation as the bracket's own table: the tables allocated after this one must not roll the heap.
-	if ( !pipeline.ReserveResourceDescriptors( 2 * DX12_SCREENSPACE_TABLE_COUNT + DX12_LIGHTING_RESOURCE_TABLE_COUNT + 1 + 8 + DX12_PBR_TABLE_COUNT + DX12_PROBE_TABLE_COUNT + 32 + 16, fence ) )
-		return fail();
-	if ( state.forwardTableFence != fence || state.forwardTable.generation != pipeline.ResourceHeapGeneration() ||
-	     state.forwardTableSSR != ssr || state.forwardTableAO != aoAvailable || state.forwardTableContacts != contacts )
-	{
-		ID3D12Resource *pScene = nullptr, *pDepth = nullptr, *pAO = nullptr;
-		D3D12_SHADER_RESOURCE_VIEW_DESC sceneSrv{}, depthSrv{}, aoSrv{};
-		D3D12_SAMPLER_DESC unusedSampler{};
-		// Leave mip 0 (the signed delta) out of the post-bracket radiance view. Water reads the earlier FB copy.
-		if ( ssr && ( !PrepareSampledTexture( m_SSR.forwardScene, state.waterDraw, &pScene, sceneSrv, unusedSampler,
-			nullptr, false, firstMip, 0 ) || !pScene || !PrepareSampledTexture( m_SSR.forwardDepth, false,
-			&pDepth, depthSrv, unusedSampler, nullptr, false, -1, 0 ) || !pDepth ) )
-			return fail();
-		if ( aoAvailable && ( !PrepareSampledTexture( m_SSR.aoTerm, false, &pAO, aoSrv, unusedSampler, nullptr, false, -1, 0 ) || !pAO ) )
-			return fail();
-		const DescriptorRangeDX12 table = pipeline.AllocateTransientResources( DX12_SCREENSPACE_TABLE_COUNT, fence );
-		if ( table.count != DX12_SCREENSPACE_TABLE_COUNT )
-			return fail();
-		ID3D12Device *pNative = m_pDevice->NativeDevice();
-		const UINT stride = pNative->GetDescriptorHandleIncrementSize( D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV );
-		for ( UINT slot = 0; slot < DX12_SCREENSPACE_TABLE_COUNT; ++slot )
-		{
-			D3D12_SHADER_RESOURCE_VIEW_DESC srv = CPipelineCacheDX12::ScreenSpaceNullSrvDesc( slot );
-			ID3D12Resource *pResource = nullptr;
-			if ( contacts && ( slot == 0 || slot >= DX12_SCREENSPACE_T_LOCAL_CONTACT ) )
-			{
-				if ( !PrepareContactMaskSrv( slot, pResource, srv ) )
-					return fail();
-			}
-			else if ( slot == DX12_SCREENSPACE_T_SSR_SCENE && pScene )
-			{
-				srv.Format = sceneSrv.Format;
-				srv.Texture2D.MostDetailedMip = firstMip;
-				srv.Texture2D.MipLevels = m_SSR.forwardMipLevels - firstMip;
-				pResource = pScene;
-			}
-			else if ( slot == DX12_SCREENSPACE_T_SSR_DEPTH && pDepth )
-			{
-				srv.Format = depthSrv.Format;
-				pResource = pDepth;
-			}
-			else if ( slot == DX12_SCREENSPACE_T_AO && pAO )
-			{
-				srv.Format = aoSrv.Format;
-				pResource = pAO;
-			}
-			D3D12_CPU_DESCRIPTOR_HANDLE cpu = table.cpu;
-			cpu.ptr += SIZE_T( slot ) * stride;
-			pNative->CreateShaderResourceView( pResource, &srv, cpu );
-			RememberSceneSrv( table, slot, pResource, srv );
-		}
-		state.forwardTable = table;
-		state.forwardTableFence = fence;
-		state.forwardTableSSR = ssr;
-		state.forwardTableAO = aoAvailable;
-		state.forwardTableContacts = contacts;
-		state.forwardConstantsFence[0] = state.forwardConstantsFence[1] = 0;
-	}
-	const int kind = viewModel ? 1 : 0;
-	if ( state.forwardConstantsFence[kind] != fence )
-	{
-		DX12ScreenSpaceViewConstants constants{};
-		if ( ssr )
-			constants = state.forwardConstants;
-		else if ( m_nViewportCount > 0 )
-		{
-			// AO alone needs only the viewport the term covers: the viewmodel view shares the scene's.
-			constants.viewport[0] = static_cast<float>( m_Viewports[0].m_nTopLeftX );
-			constants.viewport[1] = static_cast<float>( m_Viewports[0].m_nTopLeftY );
-			constants.viewport[2] = static_cast<float>( MAX( 1, m_Viewports[0].m_nWidth ) );
-			constants.viewport[3] = static_cast<float>( MAX( 1, m_Viewports[0].m_nHeight ) );
-		}
-		if ( viewModel && aoAvailable )
-		{
-			constants.control[1] = static_cast<uint32>( m_SSR.aoWidth ) | ( static_cast<uint32>( m_SSR.aoHeight ) << 16 );
-			constants.control[2] |= DX12_SCREENSPACE_FORWARD_AO | ( m_SSR.aoPacked ? DX12_SCREENSPACE_FORWARD_AO_PACKED : 0u );
-		}
-		// The SSR camera snapshot comes from the opaque bracket. Publish a contact scope and its masks only when *this*
-		// draw's table binds them; a null SRV would read as fully shadowed.
-		constants.contactControl[0] = contacts ? 2u : 0u;
-		if ( contacts )
-			PublishContactMasks( constants );
-		else
-		{
-			constants.contactParams[3] = 0.f;
-			memset( constants.contactLights, 0, sizeof( constants.contactLights ) );
-		}
-		constants.contactControl[3] = debugContacts ? 1u : 0u;
-		if ( !pipeline.UploadTransient( &constants, sizeof( constants ), 512, 256, fence, state.forwardConstantsAddress[kind] ) )
-			return fail();
-		state.forwardConstantsFence[kind] = fence;
-	}
-	input.screenSpaceTable = state.forwardTable;
-	input.screenSpaceView = state.forwardConstantsAddress[kind];
 }
 
 //-----------------------------------------------------------------------------

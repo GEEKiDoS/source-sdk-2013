@@ -26,7 +26,6 @@ void ReplayPacket( const PacketHeader &header, void *immediate )
 	case Tag::FrameMotion: context.PublishFrameMotion( Read<FrameMotionDX12>( header ) ); break;
 	case Tag::BeginSceneView: context.BeginSceneView(); break;
 	case Tag::EndSceneView: context.EndSceneView(); break;
-	case Tag::ForwardInputs: context.SetForwardInputs( Read<ForwardInputsDX12>( header ) ); break;
 	case Tag::PostSceneOutput: context.SetPostSceneOutput( Read<ITexture *>( header ) ); break;
 	case Tag::ProjectedLights:
 	{
@@ -49,9 +48,6 @@ void ReplayPacket( const PacketHeader &header, void *immediate )
 	case Tag::DrawSceneBounce:
 		context.DrawSceneBounce( Read<bool>( header ) );
 		break;
-	case Tag::SceneSSR: context.DispatchSceneSSR(); break;
-	case Tag::BeginSceneWaterSSR: context.BeginSceneWaterSSR( Read<ITexture *>( header ) ); break;
-	case Tag::EndSceneWaterSSR: context.EndSceneWaterSSR(); break;
 	case Tag::BeginSceneVolumetrics:
 		context.BeginSceneVolumetrics( Read<DX12VolumetricSettings>( header ) );
 		break;

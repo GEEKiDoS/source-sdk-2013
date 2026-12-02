@@ -1,11 +1,11 @@
 //========= Copyright Valve Corporation, All rights reserved. ============//
 //
 // Purpose: DX12 screen-space effect controls and main-view scheduling.
-//          The owned render context records SSR and the volumetric passes.
 //
 //===========================================================================//
 #include "cbase.h"
 #include "screenspace_dx12.h"
+#include "ssr_dx12.h"
 #include "shadowmaps_dx12.h"
 #include "upscaler_dx12.h"
 #include "viewrender.h"
@@ -21,14 +21,6 @@
 
 extern ConVar building_cubemaps;
 
-static ConVar r_ssr( "r_ssr", "1", FCVAR_ARCHIVE,
-	"DX12: screen-space reflections on reflective PBR materials and water", true, 0, true, 1 );
-static ConVar r_ssr_quality( "r_ssr_quality", "1", FCVAR_ARCHIVE, "SSR quality: 0 low, 1 balanced, 2 high", true, 0, true, 2 );
-static ConVar r_ssr_resolution( "r_ssr_resolution", "1", FCVAR_ARCHIVE, "SSR trace resolution per axis relative to the quality profile (render size for DLSS-RR); 0.5 under RR traces one rotating sample per 2x2 quad", true, 0.25f, true, 1.f );
-static ConVar r_ssr_max_distance( "r_ssr_max_distance", "1024", FCVAR_ARCHIVE, "SSR ray distance in Source units", true, 16.f, true, 2048.f );
-static ConVar r_ssr_thickness( "r_ssr_thickness", "2", FCVAR_ARCHIVE, "SSR depth thickness in Source units", true, 0.1f, true, 16.f );
-static ConVar r_ssr_forward_steps( "r_ssr_forward_steps", "16", FCVAR_ARCHIVE,
-	"SSR of water, translucents and viewmodels in their own shaders: march steps, 0 off", true, 0, true, 32 );
 static ConVar r_contactshadows( "r_contactshadows", "0", FCVAR_ARCHIVE, "DX12: Bend screen-space contact shadows for the shadowmapped sun and r_contactshadows_local local lights", true, 0, true, 1 );
 static ConVar r_contactshadows_local( "r_contactshadows_local", "4", FCVAR_ARCHIVE,
 	"Realtime-shadowed local lights also given Bend contact shadows with r_contactshadows, nearest relative to their radius first; one full-screen pass each", true, 0, true, 4 );
@@ -85,10 +77,12 @@ void ScreenSpaceDX12_Init( IMaterialSystem *pMaterialSystem, IMaterialSystemHard
 	s_pScreenSpace = factory ? static_cast<IShaderAPIDX12ScreenSpace *>( factory( SHADERAPIDX12_SCREENSPACE_INTERFACE_VERSION, nullptr ) ) : nullptr;
 	s_pSceneSystem = static_cast<IMaterialSystemDX12 *>(
 	    pMaterialSystem->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) );
+	SSRDX12_Init( pMaterialSystem, pHardwareConfig );
 }
 
 void ScreenSpaceDX12_Shutdown()
 {
+	SSRDX12_Shutdown();
 	if ( s_bVolumetricScope )
 		ShadowMapsDX12_EndVolumetrics();
 	s_bVolumetricScope = false;
@@ -131,12 +125,6 @@ bool ScreenSpaceDX12_ContactDebug()
 	return ScreenSpaceDX12_NativeEffectsAvailable() && r_contactshadows_debug.GetBool();
 }
 
-bool ScreenSpaceDX12_WaterSSREnabled()
-{
-	return ScreenSpaceDX12_NativeEffectsAvailable() && !r_contactshadows_debug.GetBool() && r_ssr.GetBool() &&
-		r_ssr_forward_steps.GetInt() > 0;
-}
-
 IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_BeginView( IMatRenderContext *pRenderContext, const Vector &eye, const Vector &forward, bool &contacts, bool &ssr )
 {
 	contacts = false;
@@ -152,7 +140,7 @@ IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_BeginView( IMatRenderContext *pRender
 	}
 	contacts = r_contactshadows.GetBool();
 	const bool debugContacts = ScreenSpaceDX12_ContactDebug();
-	ssr = !debugContacts && r_ssr.GetBool();
+	ssr = SSRDX12_Enabled();
 	const bool bounce = r_flashlight_bounce.GetBool() && !debugContacts;
 	if ( !contacts && !debugContacts && !ssr && !s_bVolumetricScope && !bounce )
 		return nullptr;
@@ -163,7 +151,6 @@ IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_BeginView( IMatRenderContext *pRender
 	view.constants.eyeLength[0] = eye.x;
 	view.constants.eyeLength[1] = eye.y;
 	view.constants.eyeLength[2] = eye.z;
-	// The legacy eye/forward .w lanes are reserved for the backend's forward SSR settings.
 	view.constants.forwardThickness[0] = forward.x;
 	view.constants.forwardThickness[1] = forward.y;
 	view.constants.forwardThickness[2] = forward.z;
@@ -184,11 +171,6 @@ IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_BeginView( IMatRenderContext *pRender
 	view.bounceScale = bounce ? r_flashlight_bounce_scale.GetFloat() : 0.f;
 	view.bounceDebug = bounce && r_flashlight_bounce_debug.GetBool();
 	view.contactLocalLights = contacts || debugContacts ? static_cast<uint32>( r_contactshadows_local.GetInt() ) : 0u;
-	view.ssr.quality = static_cast<uint32>( r_ssr_quality.GetInt() );
-	view.ssr.maxDistance = r_ssr_max_distance.GetFloat();
-	view.ssr.thickness = r_ssr_thickness.GetFloat();
-	view.ssr.resolutionScale = r_ssr_resolution.GetFloat();
-	view.ssr.forwardSteps = static_cast<uint32>( r_ssr_forward_steps.GetInt() );
 	// Matrices, sample count and depth clear are filled on ordered backend replay.
 	// Submit zero-sized views too: a rejected latest main bracket must invalidate a volume capture.
 	s_pScreenSpace->BeginView( view );

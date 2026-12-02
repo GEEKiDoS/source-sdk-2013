@@ -22,6 +22,7 @@
 #include "pbr_debug_dx12.h"
 #include "screenspace_dx12.h"
 #include "scene_passes_dx12.h"
+#include "ssr_dx12.h"
 #include "shaderapi/ishaderapidx12screenspace.h"
 #include "framegen_dx12.h"
 #include "iclientmode.h"
@@ -1752,6 +1753,11 @@ void CViewRender::DrawViewModels( const CViewSetup &viewRender, bool drawViewmod
 				}
 			}
 
+			IMatRenderContextDX12 *forward = bUseDepthHack && CurrentViewID() == VIEW_MAIN &&
+				viewRender.m_eStereoEye == STEREO_EYE_MONO && pRenderContext->GetRenderTarget() == nullptr
+				? ScreenSpaceDX12_NativeContext( pRenderContext ) : nullptr;
+			if ( forward )
+				SSRDX12_BeginForward( pRenderContext, *forward, true );
 			const bool rayReconstruction = UpscalerDX12_RayReconstructionView();
 			IMatRenderContextDX12 *pGuideContext = SceneDX12_Context( pRenderContext );
 			const bool captureViewModel = pGuideContext && pRenderContext->GetRenderTarget() == nullptr &&
@@ -1777,6 +1783,8 @@ void CViewRender::DrawViewModels( const CViewSetup &viewRender, bool drawViewmod
 				PIXEVENT( pRenderContext, "Viewmodel transparency" );
 				DrawRenderablesInList( translucentViewModelList, STUDIO_TRANSPARENCY );
 			}
+			if ( forward )
+				SSRDX12_EndForward( *forward );
 			if ( pNativeScene && bViewModelContacts )
 				pNativeScene->EndSceneViewModelContacts();
 		}
@@ -3035,7 +3043,11 @@ void CViewRender::RenderView( const CViewSetup &viewRender, int nClearFlags, int
 		static auto *const nativeSystem = static_cast<IMaterialSystemDX12 *>(
 			materials->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) );
 		if ( nativeSystem )
-			nativeSystem->QueryRenderContext( pRenderContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION )->BeginSceneView();
+		{
+			auto *native = nativeSystem->QueryRenderContext( pRenderContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION );
+			native->BeginSceneView();
+			SSRDX12_BeginFrame( *native );
+		}
 		// The native integer-HDR capture sets an exposure bracket before each view and divides by it
 		// when merging the readbacks. Don't replace it with the player camera's exposure.
 		const bool bDX12HDRCubemap = building_cubemaps.GetBool() && ScreenSpaceDX12_Available() &&
@@ -7498,7 +7510,7 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 #if defined( L4D2 )
 	const bool bCheapWaterSSR = bCheapWaterView && bMainSceneView && ( m_DrawFlags & DF_RENDER_WATER ) &&
 		( m_DrawFlags & DF_DRAW_ENTITITES ) && r_drawopaqueworld.GetBool() &&
-		pRenderContext->GetRenderTarget() == nullptr && ScreenSpaceDX12_WaterSSREnabled();
+		pRenderContext->GetRenderTarget() == nullptr && SSRDX12_WaterEnabled();
 	if ( bCheapWaterSSR )
 		m_DrawFlags &= ~DF_RENDER_WATER;
 	if ( bWaterFrameBuffer )
@@ -7631,9 +7643,7 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 		ITexture *pOpaqueColor = CopyL4D2WaterRefractionTexture( pRenderContext, *this );
 		const bool bWaterScope = pNativeScene && bSSR && r_drawopaqueworld.GetBool();
 		if ( bWaterScope )
-			pNativeScene->BeginSceneWaterSSR( pOpaqueColor );
-		if ( bWaterScope )
-			SceneDX12_SetGBufferStencil( nativeView, true, false );
+			SSRDX12_BeginWater( pRenderContext, *pNativeScene, pOpaqueColor );
 		pRenderContext.SafeRelease();
 
 		int nOpaqueDrawFlags = m_DrawFlags;
@@ -7644,9 +7654,7 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 			DrawWorld( waterZAdjust );
 		}
 		if ( bWaterScope )
-			pNativeScene->EndSceneWaterSSR();
-		if ( bWaterScope )
-			SceneDX12_SetGBufferStencil( nativeView, false, false );
+			SSRDX12_EndWater( *pNativeScene );
 		m_DrawFlags = nOpaqueDrawFlags | DF_RENDER_WATER;
 	}
 #endif
@@ -7670,7 +7678,7 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 			if ( pNativeScene && bBounce )
 				pNativeScene->DrawSceneBounce( false );
 			if ( pNativeScene && bSSR )
-				pNativeScene->DispatchSceneSSR();
+				SSRDX12_Draw( pEffectContext, *pNativeScene, bMotionVectors );
 			pScreenSpace->EndView();
 		}
 		if ( bGtao )
@@ -7694,9 +7702,13 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 		if ( viewID == VIEW_MAIN )
 		{
 			CMatRenderContextPtr pPass( materials );
+			if ( pNativeScene )
+				SSRDX12_BeginForward( pPass, *pNativeScene, false );
 			PIXEVENT( pPass, "Translucent" );
 			DrawTranslucentRenderables( false, false );
 			DrawNoZBufferTranslucentRenderables();
+			if ( pNativeScene )
+				SSRDX12_EndForward( *pNativeScene );
 		}
 		else
 		{

@@ -211,6 +211,7 @@ $Project
 		$File	"pbr_debug_dx12.cpp"
 		$File	"screenspace_dx12.cpp"
 		$File	"scene_passes_dx12.cpp"
+		$File	"ssr_dx12.cpp"
 		$File	"sky_ambientmatch_dx12.cpp"
 		$File	"postprocess_dx12.cpp"
 		$File	"framegen_dx12.cpp"

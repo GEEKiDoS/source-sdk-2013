@@ -404,7 +404,6 @@ void CMatRenderContext::BeginSceneView()
 	int width, height;
 	g_pShaderDevice->GetBackBufferDimensions( width, height );
 	ContextAccess::PublishSceneView( *this, width, height );
-	SetForwardInputs( {} );
 	SetPostSceneOutput( nullptr );
 	TextureBackend().ReserveMaterialComputeDispatch( 0 );
 }
@@ -414,35 +413,9 @@ void CMatRenderContext::EndSceneView()
 	m_State->m_SceneTargets = {};
 }
 
-void CMatRenderContext::SetForwardInputs( const ForwardInputsDX12 &inputs )
-{
-	if ( m_State->m_Effects )
-		m_State->m_Effects->ao = inputs;
-	g_pShaderAPI->FlushBufferedPrimitives();
-	TextureBackend().SetAmbientOcclusionTerm( inputs.ambientOcclusion ? TextureHandle( inputs.ambientOcclusion ) : 0,
-		inputs.width, inputs.height, inputs.packed, inputs.viewModel );
-}
-
 void CMatRenderContext::SetPostSceneOutput( ITexture *texture )
 {
 	TextureBackend().SetPostSceneOutput( TextureHandle( texture ) );
-}
-
-void CMatRenderContext::DispatchSceneSSR()
-{
-	m_State->m_Effects->ssr.Draw( m_State->m_Effects->ao );
-}
-
-void CMatRenderContext::BeginSceneWaterSSR( ITexture *opaqueColor )
-{
-	g_pShaderAPI->FlushBufferedPrimitives();
-	m_State->m_Effects->ssr.BeginWater( opaqueColor );
-}
-
-void CMatRenderContext::EndSceneWaterSSR()
-{
-	g_pShaderAPI->FlushBufferedPrimitives();
-	TextureBackend().SetWaterSSR( false, 0, 0, 0 );
 }
 
 void CMatRenderContext::BeginSceneVolumetrics( const DX12VolumetricSettings &settings )
@@ -803,9 +776,7 @@ void ReleaseContextResources()
 {
 	if ( auto *effects = s_Immediate->m_State->m_Effects )
 	{
-		effects->ssr.Release();
 		effects->volume.Release();
-		effects->ao = {};
 	}
 	ContextState &state = ImmediateState();
 	state.m_BatchMesh = state.m_BatchIndices = nullptr;
@@ -822,8 +793,6 @@ void ReleaseContextResources()
 void RestoreContextResources()
 {
 	ResetImmediateState();
-	if ( auto *effects = s_Immediate->m_State->m_Effects )
-		effects->ssr.LoadShaders();
 }
 
 void ResetImmediateState()
@@ -878,8 +847,6 @@ void BeginImmediateFrame( float frameTime )
 {
 	s_Immediate->m_State->m_RenderData.BeginFrame();
 	ImmediateState().m_FrameTime = frameTime;
-	if ( auto *effects = s_Immediate->m_State->m_Effects )
-		effects->ssr.BeginFrame();
 }
 
 void SyncImmediateMatrices()

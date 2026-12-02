@@ -5,6 +5,7 @@
 //===========================================================================//
 #include "cbase.h"
 #include "gtao_dx12.h"
+#include "ssr_dx12.h"
 #include "motionvectors_dx12.h"
 #include "upscaler_dx12.h"
 #include "materialsystem/imaterialsystem.h"
@@ -421,7 +422,7 @@ void GTAODX12_Compute( IMatRenderContext *pRenderContext, const CViewSetup *pVie
 
 	DispatchGtao( *native, s_GtaoLayout, constants, scale < 1.f, denoisePasses,
 	    bTemporalAccumulation ? &temporal : nullptr, motion, nHistoryOut );
-	native->SetForwardInputs( { ao, aoWidth, aoHeight, denoisePasses == 0, constants.viewModelDepth[3] != 0.f } );
+	SSRDX12_SetAmbientOcclusion( ao, aoWidth, aoHeight, denoisePasses == 0, constants.viewModelDepth[3] != 0.f );
 	SetGtaoApplyConstants( apply, aoWidth, aoHeight, fullWidth, fullHeight, denoisePasses == 0, viewportX, viewportY,
 		eye, clipToWorld, projection );
 	if ( bTemporalAccumulation )

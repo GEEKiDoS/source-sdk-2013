@@ -767,7 +767,6 @@ void CShaderAPIDX12::ReleaseTextureDeviceResources()
 	m_nMotionResolvedFrame = ~0ull;
 	ReleaseGBufferResources();
 	ReleaseScreenSpaceResources();
-	m_SSR = {};
 	ReleaseVolumetricResources();
 	m_nBounceFrame = ~0ull;
 	for ( int i = 0; i < ARRAYSIZE( m_PreparedTextureSlots ); ++i )

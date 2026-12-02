@@ -181,23 +181,11 @@ public:
 		CMatRenderContext::EndSceneView();
 		Queue( Tag::EndSceneView );
 	}
-	void SetForwardInputs( const ForwardInputsDX12 &inputs ) override
-	{
-		RetainPacketTexture( Frame(), inputs.ambientOcclusion );
-		Queue( Tag::ForwardInputs, inputs );
-	}
 	void SetPostSceneOutput( ITexture *texture ) override
 	{
 		RetainPacketTexture( Frame(), texture );
 		Queue( Tag::PostSceneOutput, texture );
 	}
-	void DispatchSceneSSR() override { Queue( Tag::SceneSSR ); }
-	void BeginSceneWaterSSR( ITexture *opaqueColor ) override
-	{
-		RetainPacketTexture( Frame(), opaqueColor );
-		Queue( Tag::BeginSceneWaterSSR, opaqueColor );
-	}
-	void EndSceneWaterSSR() override { Queue( Tag::EndSceneWaterSSR ); }
 	void BeginSceneVolumetrics( const DX12VolumetricSettings &settings ) override
 	{
 		Queue( Tag::BeginSceneVolumetrics, settings );

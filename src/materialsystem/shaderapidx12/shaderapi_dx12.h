@@ -205,19 +205,12 @@ public:
 	void BindPixelSceneBuffer( uint32 slot, uint32 space, CUtlStringToken name ) override;
 	bool HasSceneTexture( CUtlStringToken name ) const override;
 	void SetPostSceneOutput( ShaderAPITextureHandle_t output ) override { m_hPostSceneOutput = output; }
-	bool SnapshotSSR( SSRSceneViewDX12 &view ) override;
-	bool CaptureSSRColor( ShaderAPITextureHandle_t scene, const Rect_t &rect ) override;
-	bool CompositeSSRColor( ShaderAPITextureHandle_t delta, const Rect_t &rect, bool debug ) override;
-	void PublishSSR( ShaderAPITextureHandle_t scene, int mips, ShaderAPITextureHandle_t depth,
-		ShaderAPITextureHandle_t rawDelta, uint32 refinements ) override;
 	void BeginVolumeScope( const DX12VolumetricSettings &settings, const DX12ScreenSpaceViewConstants *historyCamera,
 		uint64 historyFrame ) override;
 	bool SnapshotVolume( VolumetricSceneViewDX12 &view ) const override;
 	bool RecordVolume( const VolumetricTargetsDX12 &targets, const DX12ScreenSpaceViewConstants &historyCamera,
 		bool historyValid ) override;
 	void EndVolumeScope() override;
-	void SetWaterSSR( bool drawing, ShaderAPITextureHandle_t color, ShaderAPITextureHandle_t depth,
-		uint32 refinements ) override;
 
 	void SetSceneProjectedLights( const DX12ProjectedLightDesc *lights, const ShaderAPITextureHandle_t *cookies,
 	    const ShaderAPITextureHandle_t *depths, uint32 count ) override;
@@ -1029,7 +1022,6 @@ private:
 	int AdapterPerformanceTier() override;
 	bool GetVideoMemory( uint64 &nUsage, uint64 &nBudget, uint64 &nDedicated ) override;
 	void WarmPipelineBatch( unsigned budget, unsigned &done, unsigned &total ) override { m_Pipeline.WarmRecipes( budget, done, total ); }
-	void SetAmbientOcclusionTerm( ShaderAPITextureHandle_t hTerm, int nWidth, int nHeight, bool bPacked, bool bViewModel ) override;
 	void SampleUpscalerJitter();
 
 	// IShaderAPIDX12ScreenSpace (screenspace_dx12.cpp): ordered markers; each queues an immutable pooled packet that
@@ -1058,38 +1050,16 @@ private:
 	struct ScreenSpaceViewStateDX12
 	{
 		DX12ScreenSpaceViewConstants constants{}; // backend-completed (matrices, sample count, clear depth)
-		DX12SSRSettings ssr{};
 		bool active = false;          // between a valid BeginView replay and its EndView
 		bool contactReplay = false;   // between BeginContactDepth / EndContactDepth: draws write private depth only (or are dropped)
 		bool contactsEnabled = false; // the current receiver scope has a completed contact mask (sun and/or local lights)
 		uint32 contactLocalMax = 0;   // DX12ScreenSpaceViewDesc::contactLocalLights of the bracket
 		bool ssrCapture = false;      // control.w: fresh PBR writers attach G-buffer targets 3/4/5 in this bracket
-		bool waterDraw = false;       // water-only scope after G-buffer END; depth writers invalidate stale receivers
 		uint64_t viewFrame = ~0ull, contactFrame = ~0ull;
 		bool contactHasViewModelDepth = false;
 		bool viewModelContacts = false;
 		float viewModelContactDepth[4]{};
-		// Forward screen-space inputs (native_src/pbr_forward_screenspace.hlsli) of the draws that follow the bracket's SSR
-		// and GTAO: translucents and the first-person viewmodels. forwardSSRFrame is the frame whose bracket SSR
-		// succeeded; until the next BeginView of that frame such draws bind the SSR scene copy (t5, from mip 1: mip 0 holds
-		// the delta) and view depth (t6) with forwardConstants: the bracket camera, control.z the trace
-		// (0x10000 | refinements << 8 | steps; contacts and capture off), eyeLength.w the max distance and
-		// forwardThickness.w the thickness. Viewmodel draws (viewport depth range ending at DX12_VIEWMODEL_DEPTH_MAX) also
-		// bind this frame's GTAO term (t7) when GTAO saw viewmodel depth (m_SSR.aoViewModel), flagged in control.z with
-		// its working size in control.y. The table and both constant blocks ([0] translucent, [1] viewmodel) are built
-		// once per recording fence.
-		bool forwardSSR = false;
-		uint64_t forwardSSRFrame = ~0ull;
-		DX12ScreenSpaceViewConstants forwardConstants{};
-		DescriptorRangeDX12 forwardTable{};
-		uint64_t forwardTableFence = 0, forwardConstantsFence[2] = {};
-		D3D12_GPU_VIRTUAL_ADDRESS forwardConstantsAddress[2] = {};
-		bool forwardTableSSR = false, forwardTableAO = false;
-		bool forwardTableContacts = false;
 	} m_ScreenSpace;
-	// Binds them for one translucent (viewModel false) or viewmodel draw; on any failure the draw keeps the neutral
-	// bindings (its cubemap reflection, no AO) and the frame's forward inputs are dropped.
-	void PrepareForwardScreenSpaceBinding( CPipelineCacheDX12::BindingInputDX12 &input, bool viewModel );
 	// Ordered-marker packets (screenspace_dx12.cpp): pooled, refcounted, immutable once queued.
 	struct ScreenSpacePacketDX12;
 	struct ScreenSpacePacketPoolDX12
@@ -1133,30 +1103,11 @@ private:
 	bool PrepareContactMaskSrv( UINT slot, ID3D12Resource *&pResource, D3D12_SHADER_RESOURCE_VIEW_DESC &srv );
 	bool EnsureContactDepthResources();
 	void TransitionContactDepth( D3D12_RESOURCE_STATES desiredState );
-	bool PrepareScreenSpaceBinding( CPipelineCacheDX12::BindingInputDX12 &input );
+	bool PrepareScreenSpaceBinding( CPipelineCacheDX12::BindingInputDX12 &input, bool viewModel = false );
 
-	// ---- SSR (screenspace_ssr_dx12.cpp), recording owner ----
-	void ReleaseIdleSSRResources();
 	uint64_t m_nBounceFrame = ~0ull;
 	float m_flBounceScale = 0;
 	bool m_bBounceDebug = false;
-
-	struct SSRForwardInputsDX12
-	{
-		uint64_t rawTraceFrame = ~0ull;
-		ShaderAPITextureHandle_t rawDelta = 0; // render-size correction + hit distance; dense trace or expanded scene mip 0
-		// Borrowed targets published by the last successful opaque bracket.
-		ShaderAPITextureHandle_t forwardScene = 0, forwardDepth = 0;
-		int forwardMipLevels = 0;
-		// This frame's AO term for the viewmodel receiver.
-		ShaderAPITextureHandle_t aoTerm = 0;
-		int aoWidth = 0, aoHeight = 0;
-		bool aoPacked = false, aoViewModel = false;
-		uint64_t aoFrame = ~0ull;
-		bool msaaWarned = false;
-	} m_SSR;
-	bool GetSSRRect( Rect_t &rect );
-	bool SSRUsesRawTrace( const Rect_t &rect ) const;
 
 	// ---- Volumetric lighting (screenspace_volumetric_dx12.cpp), recording owner ----
 	// Called by ReplayScreenSpaceBeginView / ReplayScreenSpaceEndView of every bracket; no-ops outside a volume scope.

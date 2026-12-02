@@ -95,6 +95,7 @@ WATER = [
     pair('water_refract', 'portal_refract_vs20', 'portal_refract_ps20b', ['portal_refract_helper.cpp']),
     pair('water_refract', 'refract_vs20', 'refract_ps20b', ['refract_dx9_helper.cpp']),
     pair('water_refract', 'shatteredglass_vs20', 'shatteredglass_ps20b', ['shatteredglass.cpp']),
+    pair('water_refract', 'l4d2_water_vs20', 'l4d2_water_ps20b', ['l4d2_water.cpp']),
     pair('water_refract', 'water_vs20', 'water_ps20b', ['water.cpp']),
     pair('water_refract', 'watercheap_vs20', 'watercheap_ps20b', ['water.cpp']),
 ]
@@ -122,8 +123,6 @@ LIGHTMAPPED = [
 HIGHRES_ONLY = [
     pair('lightmapped', 'l4d2_lightmappedgeneric_vs20', 'l4d2_lightmappedgeneric_ps20b',
          ['l4d2_lightmappedgeneric_dx9_helper.cpp']),
-    pair('water_refract', 'l4d2_water_vs20', 'l4d2_water_ps20b',
-         ['l4d2_water.cpp']),
 ]
 MORPH = [
     pair('morph_debug', 'debugmorphaccumulator_vs30', 'debugmorphaccumulator_ps30', ['debugmorphaccumulator_dx9.cpp']),
@@ -163,6 +162,7 @@ NATIVE_ONLY = [
     native_only('postfx', 'ssr_rr_expand_cs51.fxc', 'cs', 'ssr_rr_expand_cs51'),
     native_only('postfx', 'ssr_resolve_cs51.fxc', 'cs', 'ssr_resolve_cs51'),
     native_only('postfx', 'ssr_composite_cs51.fxc', 'cs', 'ssr_composite_cs51'),
+    native_only('postfx', 'ssr_apply_ps51.fxc', 'ps', 'ssr_apply_ps51'),
     native_only('postfx', 'rr_guides_cs51.fxc', 'cs', 'rr_guides_cs51'),
     native_only('postfx', 'flashlight_bounce_cs51.fxc', 'cs', 'flashlight_bounce_cs51'),
     native_only('postfx', 'flashlight_bounce_vs51.fxc', 'vs', 'flashlight_bounce_vs51'),

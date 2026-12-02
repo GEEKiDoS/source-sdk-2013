@@ -4,6 +4,33 @@
 
 namespace materialsystem_mod
 {
+bool CSceneEffectTarget::Resize( int width, int height, ImageFormat format, uint32 flags, const char *name )
+{
+	// Scene-private ITextures are never named or touched by the producer. Replace their backing only at a
+	// shape change; shaderapidx12 retires the old generation after the recording fence.
+	auto &state = TextureAccess::Data( m_Texture );
+	if ( !state.m_Handles.IsEmpty() && state.m_Actual.width == width && state.m_Actual.height == height )
+		return true;
+	Release();
+	const TextureExtent size{ width, height, 1 };
+	const int mips = flags & RenderTargetDescDX12::FullMipChain ? TextureMipCount( size ) : 1;
+	const auto handle = TextureBackend().CreateMaterialRenderTarget( width, height, format, mips, 0,
+		( flags & RenderTargetDescDX12::AllowUAV ) != 0, name, TEXTURE_GROUP_RENDER_TARGET );
+	if ( !handle )
+		return false;
+	state.m_Handles.AddToTail( handle );
+	state.m_Actual = state.m_Mapping = size;
+	state.m_Format = state.m_SourceFormat = format;
+	state.m_Mips = state.m_AuthoredMips = mips;
+	state.m_Flags = TEXTUREFLAGS_RENDERTARGET | TEXTUREFLAGS_NODEPTHBUFFER | ( mips == 1 ? TEXTUREFLAGS_NOMIP : 0 );
+	if ( state.m_Name.IsEmpty() )
+	{
+		state.m_Name = name;
+		state.m_Group = TEXTURE_GROUP_RENDER_TARGET;
+	}
+	return true;
+}
+
 void CSceneVolumetrics::Begin( const DX12VolumetricSettings &settings )
 {
 	// Changes in the participating medium invalidate its previous scattering.

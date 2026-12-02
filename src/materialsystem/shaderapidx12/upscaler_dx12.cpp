@@ -2677,7 +2677,8 @@ bool CShaderAPIDX12::PackRayReconstructionGuides( RayReconstructionInputsDX12 &i
 	} c{};
 	c.width = desc.renderWidth;
 	c.height = desc.renderHeight;
-	c.hasTrace = m_SSR.rawTraceFrame == m_nFrameCounter;
+	TextureViewDX12 rawView;
+	c.hasTrace = m_pMaterialHost->GetSceneTexture( MakeStringToken( "DX12.SSR.RawDelta" ), rawView ) != nullptr;
 	c.clear = 1.f;
 
 	VMatrix view, proj;
@@ -2726,8 +2727,13 @@ bool CShaderAPIDX12::DispatchRayReconstructionGuides( const ShaderAPITextureHand
 	const auto scene = ResolveSceneComputeViews();
 	ResolvedComputeViewDX12 srvs[] = { scene.albedo, scene.normal, scene.specular, scene.stencil, scene.depth, {} };
 	ResolvedComputeViewDX12 uavs[ARRAYSIZE( targets )];
-	if ( hasTrace && !ResolveComputeTexture( m_SSR.rawDelta, 0, 1, false, false, srvs[5] ) )
-		return false;
+	if ( hasTrace )
+	{
+		TextureViewDX12 view;
+		ITexture *raw = m_pMaterialHost->GetSceneTexture( MakeStringToken( "DX12.SSR.RawDelta" ), view );
+		if ( !m_pMaterialHost->ResolveTextureView( raw, view, false, srvs[5] ) )
+			return false;
+	}
 	for ( int i = 0; i < ARRAYSIZE( targets ); ++i )
 		if ( !ResolveComputeTexture( targets[i], 0, 1, false, true, uavs[i] ) )
 			return false;

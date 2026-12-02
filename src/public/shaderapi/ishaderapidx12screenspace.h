@@ -30,10 +30,10 @@ struct alignas( 16 ) DX12ScreenSpaceViewConstants	// 272 bytes
 {
 	float	worldToClip[16];		// row-major, clip = mul( worldToClip, float4( P, 1 ) ); backend-filled (native raster epilogue + jitter)
 	float	clipToWorld[16];		// inverse of worldToClip; forward viewmodel contacts reuse this lane for their projection
-	float	eyeLength[4];			// eye xyz; forward SSR ray length
-	float	forwardThickness[4];	// camera forward xyz; forward SSR depth thickness
+	float	eyeLength[4];			// eye xyz
+	float	forwardThickness[4];	// camera forward xyz
 	float	viewport[4];			// scene-pixel x, y, width, height
-	uint32	control[4];				// reserved; scene samples or forward AO size; forward flags; SSR capture
+	uint32	control[4];				// reserved; scene samples; reserved; SSR payload capture
 	float	depth[4];				// depth-clear value (backend), normal bias 0.25, first ray distance 0.5, edge fade 8 pixels
 	float	contactParams[4];		// Bend surface thickness (relative depth), edge threshold, contrast; w backend: 1 when t0 holds this scope's sun mask
 	float	contactDepth[4];		// depth projection and valid raw range for the current receiver layer
@@ -41,19 +41,9 @@ struct alignas( 16 ) DX12ScreenSpaceViewConstants	// 272 bytes
 	uint32	contactControl[4];		// mask scope: 0 off, 1 world, 2 viewmodel; samples; trace pixels; debug
 };
 
-struct DX12SSRSettings				// 20 bytes
-{
-	uint32	quality;				// 0 low, 1 balanced, 2 high
-	float	maxDistance;			// Source units
-	float	thickness;				// Source units
-	float	resolutionScale;		// trace scale per axis relative to the quality profile, [0.25, 1]
-	uint32	forwardSteps;			// march steps of the forward reflections of translucents and viewmodels, [0, 32]; 0 off
-};
-
 struct DX12ScreenSpaceViewDesc
 {
 	DX12ScreenSpaceViewConstants constants;
-	DX12SSRSettings ssr;
 	float bounceScale;
 	uint32 bounceDebug;
 	uint32 contactLocalLights;		// local lights given Bend contact masks, [0, 4]; only with contactControl[0]
@@ -76,7 +66,6 @@ struct alignas( 16 ) DX12VolumetricConstants	// 80 bytes, HLSL cbuffer DX12Volum
 };
 
 static_assert( sizeof( DX12ScreenSpaceViewConstants ) == 272, "DX12ScreenSpaceViewConstants must match HLSL DX12ScreenSpaceView" );
-static_assert( sizeof( DX12SSRSettings ) == 20, "DX12SSRSettings layout" );
 static_assert( sizeof( DX12VolumetricSettings ) == 64, "DX12VolumetricSettings layout" );
 static_assert( sizeof( DX12VolumetricConstants ) == 80, "DX12VolumetricConstants must match HLSL DX12Volumetric" );
 
