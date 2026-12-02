@@ -1288,6 +1288,11 @@ def caster_sky_clip(text):
         if not conv: raise RuntimeError('shadow caster pixel main lacks input conversion')
         body = body[:conv.end()] + f'\n\tShadowSkyClip_Discard( dx12In.{pos} );' + body[conv.end():]
         text = text[:bs + 1] + body + text[be:]
+    declaration = 'float4 main( DX12_PS_INPUT dx12In ) : SV_Target0'
+    text = text.replace(declaration, '#if !PBR_RTV_MASK\nvoid main( DX12_PS_INPUT dx12In )\n#else\n'
+                        + declaration + '\n#endif', 1)
+    text = text.replace('#if ( COLOR_DEPTH == 1 )', '#if !PBR_RTV_MASK\n'
+                        '\tDX12AlphaTest( COLOR_DEPTH ? 1.0f : color.a );\n#elif ( COLOR_DEPTH == 1 )', 1)
     return text
 
 
@@ -1363,7 +1368,9 @@ def convert(source, profile, logical, interp=None, centroid=(), engine_regs=None
         head = head.replace('#include "dx12_preamble.h"', '#define DX12_COMBO_FOLD 1\n#include "dx12_preamble.h"')
     if shadowmaps: head = '#define DX12_SHADOWMAPS 1\n' + head
     if highres: head = '#define DX12_HIGHRES_LIGHTMAPS 1\n#define DX12_SHADOWMAPS 1\n' + head
-    if logical in SKY_CLIP_CASTERS: head += '#include "shadow_sky_clip.hlsli"\n'
+    if logical in SKY_CLIP_CASTERS:
+        head += ('#include "shadow_sky_clip.hlsli"\n// PBR_RTV_VARIANTS: depth\n'
+                 '#ifndef PBR_RTV_MASK\n#define PBR_RTV_MASK 0x01\n#endif\n')
     if stage == 'ps':
         if logical.startswith(('shatteredglass_', 'refract_', 'vertexlit_and_unlit_generic_', 'skin_',
                                'lightmappedgeneric_', 'l4d2_lightmappedgeneric_', 'l4d2_water_',

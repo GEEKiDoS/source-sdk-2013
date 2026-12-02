@@ -3,6 +3,10 @@
 #define DX12_LEGACY_PS30 1
 #include "dx12_preamble.h"
 #include "shadow_sky_clip.hlsli"
+// PBR_RTV_VARIANTS: depth
+#ifndef PBR_RTV_MASK
+#define PBR_RTV_MASK 0x01
+#endif
 //  STATIC: "COLOR_DEPTH"					"0..1"
 
 //	DYNAMIC: "ALPHACLIP"					"0..1"
@@ -63,7 +67,11 @@ Texture2D BaseTextureSampler_Texture : register( t0 );
 SamplerState BaseTextureSampler_Sampler : register( s0 );
 static DX12Sampler2D BaseTextureSampler = { BaseTextureSampler_Texture, BaseTextureSampler_Sampler };
 
+#if !PBR_RTV_MASK
+void main( DX12_PS_INPUT dx12In )
+#else
 float4 main( DX12_PS_INPUT dx12In ) : SV_Target0
+#endif
 {
 	PS_INPUT i = DX12ConvertInput( dx12In );
 	ShadowSkyClip_Discard( dx12In.vProjPos );
@@ -76,7 +84,9 @@ float4 main( DX12_PS_INPUT dx12In ) : SV_Target0
 
 #endif
 
-#if ( COLOR_DEPTH == 1 )
+#if !PBR_RTV_MASK
+	DX12AlphaTest( COLOR_DEPTH ? 1.0f : color.a );
+#elif ( COLOR_DEPTH == 1 )
 
 	return DX12FinishPixel( float4( i.vWorldPos_projPosZ.w / g_flFarPlane, 0.0, 0.0, 1.0 ), 0.0f );
 

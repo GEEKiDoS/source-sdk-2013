@@ -94,7 +94,11 @@ float3 AmbientCubeMean()
 	return ( cAmbientCube[0] + cAmbientCube[1] + cAmbientCube[2] +
 		cAmbientCube[3] + cAmbientCube[4] + cAmbientCube[5] ) / 6.0;
 }
+#if !PBR_RTV_MASK
+void main( NekoPixelInput input )
+#else
 PBR_PSOut main( NekoPixelInput input )
+#endif
 {
 	float3 worldNormal = normalize( input.normal );
 	float3 viewDirection = normalize( input.eye );
@@ -231,6 +235,9 @@ PBR_PSOut main( NekoPixelInput input )
 	float3 emissionColor = g_NekoEmit.w != 0 ? Emission.Sample( SEmission, input.uv.xy ).rgb : albedo;
 	rgb = min( rgb, kPaperWhite ) + emissionColor * g_NekoEmit.rgb;
 #endif
+#if !PBR_RTV_MASK
+	DX12AlphaTest( alpha );
+#else
 	// The paint, matcap and outline are display-authored. Undo the grade in
 	// encoded space before undoing the filmic curve. Limit luminance rather
 	// than clipping RGB channels: pale hair should keep its lavender tint.
@@ -265,4 +272,5 @@ PBR_PSOut main( NekoPixelInput input )
 	output.albedo = float4( albedo, 1 );
 #endif
 	return output;
+#endif
 }

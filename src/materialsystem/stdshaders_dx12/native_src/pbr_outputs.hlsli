@@ -6,7 +6,7 @@
 #define PBR_RTV_MASK 0xff
 #endif
 
-// A depth-only coverage entry returns void rather than using this colour signature.
+// Depth-only draws return void rather than using this colour signature.
 struct PBR_PSOut
 {
 	float4 color : SV_Target0;
