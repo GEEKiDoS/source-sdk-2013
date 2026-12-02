@@ -573,7 +573,7 @@ enum PostProcessMaterialId
 enum PostProcessVarId
 {
 	PPVAR_BASE, PPVAR_C0_X, PPVAR_C0_Y, PPVAR_C0_Z, PPVAR_BLOOM_AMOUNT,
-	PPVAR_VELOCITY_REGION, PPVAR_DISABLED, PPVAR_COUNT
+	PPVAR_VELOCITY_REGION, PPVAR_MOTION_BLUR_INTERNAL, PPVAR_DISABLED, PPVAR_COUNT
 };
 
 struct PostProcessMaterialEntry
@@ -601,7 +601,8 @@ static PostProcessMaterialEntry s_PostProcessMaterials[PPMAT_COUNT] =
 	{ "dev/blurfiltery_nohdr", PPVAR_BIT( PPVAR_BLOOM_AMOUNT ) },
 	{ "dev/floattoscreen_combine", PPVAR_BIT( PPVAR_BLOOM_AMOUNT ) },
 	{ "dev/motion_blur", PPVAR_BIT( PPVAR_BASE ) },
-	{ "dev/motion_blur_mv", PPVAR_BIT( PPVAR_BASE ) | PPVAR_BIT( PPVAR_VELOCITY_REGION ) },
+	{ "dev/motion_blur_mv",
+		PPVAR_BIT( PPVAR_BASE ) | PPVAR_BIT( PPVAR_VELOCITY_REGION ) | PPVAR_BIT( PPVAR_MOTION_BLUR_INTERNAL ) },
 #ifdef TF_CLIENT_DLL
 	{ "dev/pyro_vignette_border", 0 },
 	{ "dev/pyro_vignette", 0 },
@@ -614,7 +615,8 @@ static PostProcessMaterialEntry s_PostProcessMaterials[PPMAT_COUNT] =
 
 static const char *s_PostProcessVarNames[PPVAR_COUNT] =
 {
-	"$basetexture", "$C0_X", "$C0_Y", "$C0_Z", "$bloomamount", "$velocityregion", "$disabled"
+	"$basetexture", "$C0_X", "$C0_Y", "$C0_Z", "$bloomamount",
+	"$velocityregion", "$motionblurinternal", "$disabled"
 };
 
 static IMaterial *PostProcessMaterial( PostProcessMaterialId id )
@@ -3744,9 +3746,6 @@ void DoEnginePostProcessing( int x, int y, int w, int h, bool bFlashlightIsOn, b
 
 // Motion Blur Material Proxy =========================================================================================
 static float g_vMotionBlurValues[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-// Velocity blur can replay after the client starts preparing the next frame. Its proxy
-// reads the captured replay values, never the next frame's client-side legacy values.
-static thread_local const float *s_pMotionBlurReplayValues = NULL;
 class CMotionBlurMaterialProxy : public CEntityMaterialProxy
 {
 public:
@@ -3785,7 +3784,7 @@ void CMotionBlurMaterialProxy::OnBind( C_BaseEntity *pEnt )
 {
 	if ( m_pMaterialParam != NULL )
 	{
-		m_pMaterialParam->SetVecValue( s_pMotionBlurReplayValues ? s_pMotionBlurReplayValues : g_vMotionBlurValues, 4 );
+		m_pMaterialParam->SetVecValue( g_vMotionBlurValues, 4 );
 	}
 }
 
@@ -3948,10 +3947,10 @@ static void DrawVelocityMotionBlurDX12( MotionBlurReplayDX12 blur )
 	}
 	const float flVelocityRegion[4] = { static_cast<float>( blur.nVelocityWidth ), static_cast<float>( blur.nVelocityHeight ),
 		MAX( mat_motion_blur_viewmodel_strength.GetFloat(), 0.f ), 1.f };
-	const float *pSavedValues = s_pMotionBlurReplayValues;
-	s_pMotionBlurReplayValues = flValues;
+	// The ordered owner must publish both the blur scale and tile grid before drawing. Replay skips VMT proxies.
+	if ( IMaterialVar *pMotion = PostProcessVar( PPMAT_MOTION_BLUR_MV, PPVAR_MOTION_BLUR_INTERNAL ) )
+		pMotion->SetVecValue( flValues, 4 );
 	DrawMotionBlurQuad( PPMAT_MOTION_BLUR_MV, blur.x, blur.y, blur.w, blur.h, flVelocityRegion );
-	s_pMotionBlurReplayValues = pSavedValues;
 }
 
 void DoImageSpaceMotionBlur( const CViewSetup &viewBlur, int x, int y, int w, int h )

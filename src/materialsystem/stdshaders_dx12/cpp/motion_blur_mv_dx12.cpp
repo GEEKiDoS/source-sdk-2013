@@ -17,7 +17,7 @@ BEGIN_VS_SHADER_FLAGS( MotionBlurMV, "Motion-vector motion blur", SHADER_NOT_EDI
 		SHADER_PARAM_OVERRIDE( BASETEXTURE, SHADER_PARAM_TYPE_TEXTURE, "_rt_FullFrameFB", "Scene colour texture", 0 )
 		SHADER_PARAM( VELOCITYTEXTURE, SHADER_PARAM_TYPE_TEXTURE, "_rt_MotionVectors", "Per-pixel motion vectors" )
 		SHADER_PARAM( TILETEXTURE, SHADER_PARAM_TYPE_TEXTURE, "_rt_MotionBlurTiles", "Dilated per-tile maximum velocity length" )
-		SHADER_PARAM( MOTIONBLURINTERNAL, SHADER_PARAM_TYPE_VEC4, "[0 0 0 0]", "Internal motion-vector blur values set by proxy" )
+		SHADER_PARAM( MOTIONBLURINTERNAL, SHADER_PARAM_TYPE_VEC4, "[0 0 0 0]", "Velocity blur scale, clamp and tile grid" )
 		SHADER_PARAM( VELOCITYREGION, SHADER_PARAM_TYPE_VEC4, "[0 0 0 0]", "Valid velocity region in texels (xy) at the target's top-left; 0 = whole target" )
 	END_SHADER_PARAMS
 
