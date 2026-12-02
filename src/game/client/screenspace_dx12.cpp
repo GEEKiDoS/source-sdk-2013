@@ -16,7 +16,7 @@
 #include "../../materialsystem/mod_impl/imatgpu_dx12.h"
 #include "../../materialsystem/stdshaders_dx12/native_src/bend_sss_cpu.h"
 #include "materialsystem/imaterialvar.h"
-#include "materialsystem/MaterialSystemUtil.h"
+#include "materialsystem/imaterial.h"
 #include "materialsystem/imaterialsystem.h"
 #include "materialsystem/imaterialsystemhardwareconfig.h"
 #include "materialsystem/itexture.h"
@@ -183,7 +183,7 @@ bool ScreenSpaceDX12_BeginContacts( IMatRenderContext *context, bool hands, bool
 	auto &native = *ScreenSpaceDX12_NativeContext( context );
 	ClearContactInputs( native );
 	s_ContactOpen = false;
-	if ( s_MainCameraFrame != gpGlobals->framecount || !s_ContactMaterial.material.IsValid() )
+	if ( s_MainCameraFrame != gpGlobals->framecount || !s_ContactMaterial.material )
 		return false;
 
 	const auto &scene = native.GetSceneTargets();
@@ -267,13 +267,13 @@ void ScreenSpaceDX12_DrawBounce( IMatRenderContext *context, bool hands, bool de
 	const auto &scene = native.GetSceneTargets();
 	const auto &gBuffer = SceneDX12_GetGBufferTargets();
 	auto &apply = s_BounceApply[hands];
-	if ( !apply.material.IsValid() || !gBuffer.normal || !gBuffer.albedo )
+	if ( !apply.material || !gBuffer.normal || !gBuffer.albedo )
 		return;
 	const float exposure = MAX( 0.01f, context->GetToneMappingScaleLinear().x );
 	const float eyeExposure[]{ s_MainCamera.eye.x, s_MainCamera.eye.y, s_MainCamera.eye.z, exposure };
 	if ( !hands )
 	{
-		if ( s_BounceFrame == frame || !s_BounceMeasure.material.IsValid() )
+		if ( s_BounceFrame == frame || !s_BounceMeasure.material )
 			return;
 		s_BounceFrame = frame;
 		s_BounceCount = 0;
@@ -305,7 +305,7 @@ void ScreenSpaceDX12_DrawBounce( IMatRenderContext *context, bool hands, bool de
 				EnsureTarget( history.textures[j], CFmtStr( "_rt_FlashlightBounce%d_%d", s_BounceCount, j ), 16, 5,
 					IMAGE_FORMAT_RGBA32323232F, RenderTargetDescDX12::AllowUAV, MATERIAL_RT_DEPTH_NONE,
 					TEXTUREFLAGS_VERTEXTEXTURE );
-			if ( !history.textures[next].IsValid() || !history.textures[history.current].IsValid() )
+			if ( !history.textures[next] || !history.textures[history.current] )
 				continue;
 			const bool previous = history.identity == light.light.flags && history.frame + 1 == frame;
 			const float settings[]{ scale, previous ? 1.f : 0.f, 1.f, debug };
@@ -417,7 +417,7 @@ void ScreenSpaceDX12_DrawVolumetrics( IMatRenderContext *context )
 	if ( !s_bVolumetricScope || s_MainCameraFrame != frame || s_VolumeHistoryFrame == frame )
 		return;
 	for ( auto &pass : s_VolumePass )
-		if ( !pass.material.IsValid() )
+		if ( !pass.material )
 			return;
 	auto &native = *ScreenSpaceDX12_NativeContext( context );
 	const auto &scene = native.GetSceneTargets();
@@ -432,7 +432,7 @@ void ScreenSpaceDX12_DrawVolumetrics( IMatRenderContext *context )
 	auto &historyRead = s_VolumeHistory[s_VolumeIndex];
 	const auto &old = s_PreviousVolumeSettings;
 	const bool historyValid = s_VolumeHistoryFrame + 1 == frame &&
-		historyRead.IsValid() && historyRead->GetActualWidth() == width && historyRead->GetActualHeight() == height &&
+		historyRead && historyRead->GetActualWidth() == width && historyRead->GetActualHeight() == height &&
 		!memcmp( &settings, &old, sizeof( settings ) - sizeof( settings.control ) ) &&
 		settings.control[1] == old.control[1] &&
 		( camera.eye - previous.eye ).LengthSqr() <= 128.f * 128.f &&

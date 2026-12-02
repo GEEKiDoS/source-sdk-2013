@@ -4,27 +4,39 @@ constexpr int kLocalContacts = 4;
 const char *const kContactTextures[] = { "g_ScreenContactShadow", "g_ScreenLocalContact0", "g_ScreenLocalContact1",
 	"g_ScreenLocalContact2", "g_ScreenLocalContact3" };
 
+// The render-target owner lives past the client tier globals. Use the interface that registered the callback.
+IMaterialSystem *s_pEffectMaterialSystem = nullptr;
+
 template <int N> struct EffectMaterial
 {
-	CMaterialReference material;
+	IMaterial *material = nullptr;
 	IMaterialVar *vars[N]{};
 
 	void Init( IMaterialSystem &system, const char *name, KeyValues *values, const char *const ( &names )[N] )
 	{
-		IMaterial *created = system.CreateMaterial( name, values );
-		if ( !created )
+		material = system.CreateMaterial( name, values );
+		if ( !material )
 			return;
-		if ( !created->IsErrorMaterial() )
+		if ( material->IsErrorMaterial() )
 		{
-			material.Init( created );
-			for ( int i = 0; i < N; ++i )
-			{
-				bool found;
-				vars[i] = created->FindVar( names[i], &found );
-				Assert( found );
-			}
+			Release();
+			return;
 		}
-		created->DecrementReferenceCount();
+		for ( int i = 0; i < N; ++i )
+		{
+			bool found;
+			vars[i] = material->FindVar( names[i], &found );
+			Assert( found );
+		}
+	}
+
+	void Release()
+	{
+		if ( material )
+		{
+			material->DecrementReferenceCount();
+			material = nullptr;
+		}
 	}
 
 	void Vec( int i, const float *value ) const { vars[i]->SetVecValue( value, 4 ); }
@@ -78,14 +90,14 @@ bool s_ContactCopyHasHands = false, s_ContactOpen = false, s_ContactReplay = fal
 uint32 s_PublishedMaskBits = 0;
 float s_ContactRange[4];
 RenderPassStateDX12 s_ContactPreviousPass;
-CTextureReference s_ContactDepth, s_ContactMasks[ARRAYSIZE( kContactTextures )];
-CTextureReference s_VolumeScatter, s_VolumeDepth, s_VolumeHistory[2];
+ITexture *s_ContactDepth, *s_ContactMasks[ARRAYSIZE( kContactTextures )];
+ITexture *s_VolumeScatter, *s_VolumeDepth, *s_VolumeHistory[2];
 DX12VolumetricSettings s_PreviousVolumeSettings;
 int s_VolumeIndex = 0;
 
 struct BounceHistory
 {
-	CTextureReference textures[2];
+	ITexture *textures[2]{};
 	int frame = -1;
 	uint32 identity = 0;
 	int current = 0;
@@ -124,16 +136,32 @@ bool CaptureCamera( IMatRenderContext &context, const SceneTargets &scene, Effec
 	return MatrixInverseGeneral( camera.worldToClip, camera.clipToWorld );
 }
 
-bool EnsureTarget( CTextureReference &target, const char *name, int width, int height, ImageFormat format,
+void ReleaseEffectTarget( ITexture *&target )
+{
+	if ( target )
+	{
+		target->DecrementReferenceCount();
+		target = nullptr;
+	}
+}
+
+bool EnsureTarget( ITexture *&target, const char *name, int width, int height, ImageFormat format,
 	uint32 flags = 0, MaterialRenderTargetDepth_t depth = MATERIAL_RT_DEPTH_NONE, uint32 textureFlags = 0 )
 {
-	if ( target.IsValid() && target->GetActualWidth() == width && target->GetActualHeight() == height )
+	if ( target && target->GetActualWidth() == width && target->GetActualHeight() == height )
 		return true;
-	materials->BeginRenderTargetAllocation();
-	target.Init( s_pSceneSystem->CreateRenderTarget( { name, width, height, RT_SIZE_LITERAL, format, depth,
-		TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT | textureFlags, 0, flags } ) );
-	materials->EndRenderTargetAllocation();
-	return target.IsValid();
+	s_pEffectMaterialSystem->BeginRenderTargetAllocation();
+	ITexture *next = s_pSceneSystem->CreateRenderTarget( { name, width, height, RT_SIZE_LITERAL, format, depth,
+		TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT | textureFlags, 0, flags } );
+	if ( next != target )
+	{
+		if ( next )
+			next->IncrementReferenceCount();
+		ReleaseEffectTarget( target );
+		target = next;
+	}
+	s_pEffectMaterialSystem->EndRenderTargetAllocation();
+	return target != nullptr;
 }
 
 void InvalidateEffectHistory()
@@ -292,27 +320,30 @@ void InitEffectMaterials( IMaterialSystem &system )
 		values->SetInt( "$pass", i );
 		s_VolumePass[i].Init( system, CFmtStr( "dx12/volume%d", i ), values, kVolumeVars );
 	}
+	s_pEffectMaterialSystem = &system;
 	system.AddReleaseFunc( InvalidateEffectHistory );
 }
 
 void ReleaseEffectMaterials()
 {
-	materials->RemoveReleaseFunc( InvalidateEffectHistory );
-	s_ContactMaterial.material.Shutdown();
-	s_ContactDepth.Shutdown();
+	s_pEffectMaterialSystem->RemoveReleaseFunc( InvalidateEffectHistory );
+	s_pEffectMaterialSystem = nullptr;
+	// Materials may already be uncached. Release the owned references without accessing cached shader vars.
+	s_ContactMaterial.Release();
+	ReleaseEffectTarget( s_ContactDepth );
 	for ( auto &mask : s_ContactMasks )
-		mask.Shutdown();
-	s_BounceMeasure.material.Shutdown();
+		ReleaseEffectTarget( mask );
+	s_BounceMeasure.Release();
 	for ( auto &pass : s_BounceApply )
-		pass.material.Shutdown();
+		pass.Release();
 	for ( auto &history : s_BounceHistory )
 		for ( auto &target : history.textures )
-			target.Shutdown();
+			ReleaseEffectTarget( target );
 	for ( auto &pass : s_VolumePass )
-		pass.material.Shutdown();
-	s_VolumeScatter.Shutdown();
-	s_VolumeDepth.Shutdown();
+		pass.Release();
+	ReleaseEffectTarget( s_VolumeScatter );
+	ReleaseEffectTarget( s_VolumeDepth );
 	for ( auto &target : s_VolumeHistory )
-		target.Shutdown();
+		ReleaseEffectTarget( target );
 	InvalidateEffectHistory();
 }
