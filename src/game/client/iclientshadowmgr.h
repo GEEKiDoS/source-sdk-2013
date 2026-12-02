@@ -18,11 +18,18 @@
 #include "engine/ishadowmgr.h"
 #include "ivrenderview.h"
 #include "toolframework/itoolentity.h"
+#include "shaderapi/ishaderapidx12lighting.h"
 
 //-----------------------------------------------------------------------------
 // Forward decls
 //-----------------------------------------------------------------------------
 struct FlashlightState_t;
+struct ProjectedLightDX12
+{
+	DX12ProjectedLightDesc light;
+	ITexture *cookie, *depth;
+	int cookieFrame;
+};
 
 
 //-----------------------------------------------------------------------------
@@ -109,6 +116,8 @@ public:
 	// depthRenderedThisView: the caller's main-view && r_flashlightdepthtexture condition under which it ran
 	// ComputeShadowDepthTextures for this view; false publishes every light without a depth slot or volume bit.
 	virtual void PublishProjectedLights( const CViewSetup &pView, bool depthRenderedThisView ) = 0;
+	// Borrowed CPU records for the view's client effects; valid until the next publication.
+	virtual int GetProjectedLights( const ProjectedLightDX12 *&lights ) const = 0;
 
 	// Volumetric opt-in (DX12 raymarched volume, §8). Only shadowed projected lights with a current depth texture
 	// take effect; false on handle creation. Ordinary player flashlights stay unselected unless their owner calls this.

@@ -1,25 +1,13 @@
 //========= Copyright Valve Corporation, All rights reserved. ============//
 //
-// Purpose: Extension interface of shaderapidx12.dll for retained world-light
-//          and shadow-map state: private depth targets, per-view light packets
-//          with CPU tile lists, lightmap-visibility (R8) companion pages and
-//          map admission status. Obtained from the renderer's factory:
-//          Sys_GetFactory("shaderapidx12")(SHADERAPIDX12_LIGHTING_INTERFACE_VERSION, NULL).
-//
-//          Threading: ValidateMap, PrepareMap, GetStatus, GetSunVisibilityStats,
-//          Create/Retain/DestroyShadowDepthTarget, Set/ReceiverFeatureGeneration
-//          RejectUnsupportedLitShader, RegisterStaticPropReceiver,
-//          RegisterModelMeshMetadata, GetStaticPropVisibilityStats,
-//          GetStaticPropVisibilityDetails, RequestPbrOverride, PbrOverridePending,
-//          CommitPbrOverride, PbrOverride and Begin/EndMaterialTransaction (main thread)
-//          are synchronous and thread-safe.
+// Purpose: Resource admission, receiver-view lifetimes and statistics for
+// retained DX12 lighting. Obtained from shaderapidx12's factory.
 //          Every queued method is called DIRECTLY by the caller from any
 //          thread at the point of use: the implementation copies every array, acquires
-//          the Retain leases of every named depth target immediately, and then either
+//          the texture references of every named depth page immediately, and then either
 //          executes on the recording owner (when the caller is it) or QueueRefCalls its
 //          own refcounted packet through the current render context. Callers never wrap
-//          these methods in a second queue (a late replay could not legally acquire
-//          leases of targets destroyed in between). No caller pointer survives the call.
+//          these methods in a second queue. No caller-owned array survives the call.
 //
 //          Lighting resource ABI 6 retains the ABI 5 light/view layouts, adds
 //          immutable prop mesh directories at t1033, actual draw triangles at t1034,
@@ -39,11 +27,7 @@
 
 #include "tier0/platform.h"
 #include "tier1/interface.h"
-#include "tier1/refcount.h"
 #include "shaderapi/dx12staticpropvisibility.h"
-
-// Same typedef as shaderapi/ishaderapi.h (kept here so tools that include this header need no renderer headers).
-typedef intp ShaderAPITextureHandle_t;
 
 #define SHADERAPIDX12_LIGHTING_INTERFACE_VERSION "ShaderAPIDX12Lighting_020"
 
@@ -246,20 +230,7 @@ COMPILE_TIME_ASSERT( sizeof( DX12ProbeConstantsV1 ) == 64 );
 //-----------------------------------------------------------------------------
 // Control-plane descriptors
 //-----------------------------------------------------------------------------
-typedef uint64 DX12ShadowTarget_t;		// private generation/index id; 0 invalid; never an engine texture
-#define DX12_SHADOW_TARGET_INVALID		( (DX12ShadowTarget_t)0 )
-
-// Sky clip of one sun chart pass (BeginShadowPass). clipPositions holds vertexCount float4 clip-space positions
-// (3 per triangle, the receiver region's sky ENTRY faces transformed by the chart's light world-to-clip matrix);
-// the backend rasterizes them into target (which must be at least the pass rect's size) keeping the MAX depth, then
-// binds it for every caster draw of the pass. The arrays are copied by the call.
-struct DX12ShadowSkyClip
-{
-	DX12ShadowTarget_t target;
-	const float *clipPositions;
-	uint32	vertexCount;
-	float	depthBias;				// chart depth units
-};
+class ITexture;
 
 enum DX12LightingStatus
 {
@@ -356,9 +327,9 @@ struct DX12LightingViewPacket
 	float	styles[64];					// immutable public LightStyleValue snapshot, indexed by authored style
 	int		viewportX, viewportY, viewportWidth, viewportHeight;
 	DX12LightingViewConstantsV1 constants;
-	DX12ShadowTarget_t cascadeAtlasTarget;	// 0 when CSM invalid
-	DX12ShadowTarget_t staticSunTarget;		// 0 when no sun
-	const DX12ShadowTarget_t *localTargets;	// page index (RuntimeShadowLightGpu::faces[].page) -> target, each 4096x4096
+	ITexture *cascadeAtlasTarget;	// NULL when CSM invalid
+	ITexture *staticSunTarget;		// NULL when no sun
+	ITexture *const *localTargets;	// chart page index -> depth texture
 	uint32	localTargetCount;
 	const RuntimeShadowLightGpu *lights;	// the view's relevant local lights (tile indices address this array)
 	uint32	lightCount;
@@ -388,26 +359,6 @@ public:
 	// Queued. Begins a nested lighting scope; validates every target generation/dimension/rectangle and tile state on replay.
 	// A failed view suppresses its receiver draws and latches the error.
 	virtual void BeginView( const DX12LightingViewPacket &view ) = 0;
-	// Synchronous control-thread allocation of typeless R32 storage + DSV/SRV descriptors. 0 on failure.
-	virtual DX12ShadowTarget_t CreateShadowDepthTarget( const char *name, int width, int height ) = 0;
-	// Synchronous. Returns an AddRef'd lease (or NULL when the target is gone/destroying). Packets acquire before enqueue, release after replay.
-	virtual IRefCounted *RetainShadowDepthTarget( DX12ShadowTarget_t target ) = 0;
-	// Synchronous. Prevents new leases; storage retires only after every lease and GPU use completed.
-	virtual void DestroyShadowDepthTarget( DX12ShadowTarget_t target ) = 0;
-	// Queued. Saves backend state, binds zero color targets + the private DSV, sets viewport/scissor to the rect, clears only it when asked.
-	// skyClip (sun charts only) rasterizes the sky entry depth into its target first and discards caster fragments of the
-	// pass on the sun side of it (shadow_sky_clip.hlsli); SetShadowCasterSkyClipExempt disables that discard for
-	// playable-region model/detail casters, while NULL leaves caster depth unclipped (local charts).
-	virtual void BeginShadowPass( DX12ShadowTarget_t target, int x, int y, int width, int height, bool clear, const DX12ShadowSkyClip *skyClip ) = 0;
-	virtual void EndShadowPass() = 0;
-	// Queued; only inside Begin/EndShadowPass. Between the markers the backend defers every opaque rigid depthwrite
-	// caster draw (see CShaderAPIDX12::DrawBuffers eligibility) and emits them as instanced draws at
-	// EndShadowCasterBatch (or when its fixed capacity fills). Non-eligible draws inside the scope record immediately;
-	// depth-only output is order independent. EndShadowPass closes an open batch.
-	virtual void BeginShadowCasterBatch() = 0;
-	virtual void EndShadowCasterBatch() = 0;
-	// Queued. Depth-only fullscreen-triangle raster restore (point-sampled source, SV_Depth, depth test ALWAYS). src != dst.
-	virtual void CopyShadowDepthRect( DX12ShadowTarget_t dst, DX12ShadowTarget_t src, int dstX, int dstY, int srcX, int srcY, int width, int height ) = 0;
 	// Queued. Restores the parent packet (or none).
 	virtual void EndView() = 0;
 	// Queued. Releases every map-scoped resource (light buffers, cached tables) of the generation.
@@ -434,31 +385,6 @@ public:
 	// Unknown/nonstatic models and unmatched authored-model poses are not proof
 	// of a static-prop failure. REGISTERED_RECEIVER identifies proven scope/pose.
 	virtual void GetStaticPropVisibilityDetails( uint32 mapGeneration, IDX12StaticPropVisibilityDetailsSink &sink ) = 0;
-
-	// PBR adapter mode. Requested by the stdshader_dx12 cvar callback; committed by the client at FRAME_START
-	// inside a material transaction, immediately before refreshing loaded materials.
-	virtual void RequestPbrOverride( bool enabled ) = 0;		// relaxed atomic store
-	virtual bool PbrOverridePending() = 0;						// requested != committed
-	virtual bool CommitPbrOverride() = 0;						// committed = requested; returns true when it changed
-	virtual bool PbrOverride() = 0;								// committed value read by material snapshots/draws
-	// Material-thread quiescence for refreshing loaded materials on any map (no native domain needed).
-	virtual bool BeginMaterialTransaction() = 0;				// main thread; nests
-	virtual void EndMaterialTransaction() = 0;
-	// Queued, only inside Begin/EndShadowPass. Static/detail/model caster draws that belong to the
-	// receiver's playable sealed sky region set this around their draw; the backend keeps the draw
-	// in the sun chart but uploads cShadowSkyClip.w = 0. Instanced batches split on this state.
-	virtual void SetShadowCasterSkyClipExempt( bool exempt ) = 0;
-	// Queued, inside an open caster batch: shadow caster reuse within a frame. The draws between
-	// BeginShadowCasterCapture and EndShadowCasterCapture are batched as usual and recorded under `key` (one renderable
-	// in one depth-view kind; `frame` scopes the keys); ReplayShadowCaster adds that recording to the batch of the
-	// current pass instead of an engine draw, after this exact caster's capture completed.
-	virtual void BeginShadowCasterCapture( uint64 key, int frame ) = 0;
-	virtual void EndShadowCasterCapture() = 0;
-	virtual void ReplayShadowCaster( uint64 key ) = 0;
-	// Synchronous: 1 for a complete capture of this key and frame, 2 for an incomplete one, 0 when not yet ready.
-	virtual int ShadowCasterReplayState( uint64 key, int frame ) = 0;
-	// Synchronous: forgets every capture result before level teardown reuses model and renderable addresses.
-	virtual void ResetShadowCasterReplay() = 0;
 };
 
 #endif // ISHADERAPIDX12LIGHTING_H

@@ -43,7 +43,6 @@ enum class PacketTag : uint16
 	FlexWeights, PushDeformation, PopDeformation, MeshMarkDrawn, Print,
 	DispatchCompute, BeginSceneView, EndSceneView, ForwardInputs, PostSceneOutput,
 	PollQuery,
-	ProjectedLights,
 	BeginSceneContacts,
 	EndSceneContacts,
 	EndSceneViewModelContacts,

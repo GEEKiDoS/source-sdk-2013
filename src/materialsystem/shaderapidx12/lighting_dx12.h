@@ -16,7 +16,6 @@ struct LightingPacketDX12;
 struct LightingViewStateDX12;
 struct ShaderRecordDX12;
 bool ValidateLightingShaderDX12( const D3D12_SHADER_BYTECODE &bytecode, bool pixelStage, bool *lightingAbi, CUtlString &error, bool *sunVisibility = nullptr, bool *propVisibility = nullptr, bool *pbrSpots = nullptr, bool *probeAbi = nullptr );
-bool ValidateShadowDepthRestoreShaderDX12( const D3D12_SHADER_BYTECODE &bytecode, bool pixelStage );
 bool ValidateInstancedCasterShaderDX12( const D3D12_SHADER_BYTECODE &bytecode );
 bool RequiresStaticPropReceiverShaderDX12( const char *logical );
 
@@ -68,20 +67,6 @@ public:
 	DX12LightingStatus GetStatus( uint32 mapGeneration, uint32 viewGeneration, char *error, int errorBytes ) override;
 	void GetSunVisibilityStats( uint32 mapGeneration, DX12LightingSunVisibilityStats &stats ) override;
 	void BeginView( const DX12LightingViewPacket &view ) override;
-	DX12ShadowTarget_t CreateShadowDepthTarget( const char *name, int width, int height ) override;
-	IRefCounted *RetainShadowDepthTarget( DX12ShadowTarget_t target ) override;
-	void DestroyShadowDepthTarget( DX12ShadowTarget_t target ) override;
-	void BeginShadowPass( DX12ShadowTarget_t target, int x, int y, int width, int height, bool clear, const DX12ShadowSkyClip *skyClip ) override;
-	void EndShadowPass() override;
-	void BeginShadowCasterBatch() override;
-	void SetShadowCasterSkyClipExempt( bool exempt ) override;
-	void EndShadowCasterBatch() override;
-	void BeginShadowCasterCapture( uint64 key, int frame ) override;
-	void EndShadowCasterCapture() override;
-	void ReplayShadowCaster( uint64 key ) override;
-	int ShadowCasterReplayState( uint64 key, int frame ) override;
-	void ResetShadowCasterReplay() override;
-	void CopyShadowDepthRect( DX12ShadowTarget_t dst, DX12ShadowTarget_t src, int dstX, int dstY, int srcX, int srcY, int width, int height ) override;
 	void EndView() override;
 	void UnloadMap( uint32 mapGeneration ) override;
 	void RegisterStaticPropReceiver( uint64 renderableToken, const DX12StaticPropReceiver &receiver ) override;
@@ -91,14 +76,6 @@ public:
 	void SetReceiverFeatureGeneration( uint32 mapGeneration ) override;
 	uint32 ReceiverFeatureGeneration() override;
 	void RejectUnsupportedLitShader( const char *shaderName ) override;
-	void RequestPbrOverride( bool enabled ) override;
-	bool PbrOverridePending() override;
-	bool CommitPbrOverride() override;
-	bool PbrOverride() override;
-	bool BeginMaterialTransaction() override;
-	void EndMaterialTransaction() override;
-	void ApplyProjectedLights( const DX12ProjectedLightDesc *lights, uint32 count,
-	    const ShaderAPITextureHandle_t *cookies, const ShaderAPITextureHandle_t *depths );
 	bool GetSunContactDirection( float out[4] );
 	// Up to `limit` realtime-shadowed local lights of the current view for Bend contact masks, nearest relative to their
 	// radius first: world origin (w 1) and lightId. Returns the count.
@@ -116,19 +93,7 @@ public:
 	// is none (or r_dx12_prop_lighting_origin is 0).
 	bool StaticPropLightingOrigin( uint64 meshToken, const float modelToWorld[12], Vector &origin );
 
-	bool ShadowPassActive() const;
-	CResourceStateRefDX12 ShadowTargetState() const;
-	bool PrepareShadowDraw( RenderTargetBindingDX12 &target, D3D12_VIEWPORT &viewport, D3D12_RECT &scissor );
-	// Recording owner, inside a shadow pass. Sky-clipped sun passes: the pixel stage every opaque depth-only caster draw
-	// runs (shadow_sky_clip_ps51) and the space-6 sky map table / constants of the pass; NULL / neutral otherwise.
-	ShaderRecordDX12 *ShadowSkyClipPixelShader() const;
-	bool PrepareShadowSkyClipDraw( CPipelineCacheDX12::BindingInputDX12 &input );
-	// Recording-owner state used by DrawBuffers to split/correctly replay instanced caster groups.
-	bool ShadowCasterSkyClipExempt() const;
-	void SetShadowCasterSkyClipExemptForDraw( bool exempt );
 	bool PrepareReceiverDraw( bool lightingAbi, CPipelineCacheDX12::BindingInputDX12 &input, bool cheapAuxiliary = false );
-	// Recording owner, before PrepareBindings: the current projected-light descriptor table for a PS that reflects space 5.
-	bool PreparePbrSpots( CPipelineCacheDX12::BindingInputDX12 &input );
 	bool PresentationBlocked();
 	void FailRecording( const char *error );
 	void Reclaim();
@@ -143,9 +108,6 @@ public:
 	bool PrepareVolumetricDraw( CPipelineCacheDX12::BindingInputDX12 &input );
 	void EndVolumetrics();
 private:
-	enum class CasterControl : unsigned char { Begin, End, Replay, SkyClip, SkyExempt };
-	void SubmitCasterControl( CasterControl op, uint64 key, int frame );
-	void ExecuteCasterControl( CasterControl op, uint64 key, int frame );
 	LightingPacketDX12 *Packet( int operation );
 	void Enqueue( LightingPacketDX12 *packet );
 	bool PrepareViewTables( LightingViewStateDX12 &scope, bool receiverVisibility, bool cheapAuxiliary, CPipelineCacheDX12::BindingInputDX12 &input );

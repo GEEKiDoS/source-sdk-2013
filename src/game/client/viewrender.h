@@ -112,6 +112,18 @@ private:
 	uint32 m_ConservativeReasons;
 };
 
+class IMatCasterDX12;
+class IMaterialSystemDX12;
+class ITexture;
+
+struct DX12ShadowSkyClip
+{
+	ITexture *target;
+	const float *clipPositions;
+	uint32 vertexCount;
+	float depthBias;
+};
+
 struct ShadowMapDepthScene_t
 {
 	CViewSetup lightView, receiverView;
@@ -120,15 +132,16 @@ struct ShadowMapDepthScene_t
 	const CUtlVector<ShadowMapSceneCaster_t> *casters;
 	const CUtlVector<int> *candidateIndices;
 	int candidateFirst, candidateCount;
-	IShaderAPIDX12Lighting *lighting;
-	DX12ShadowTarget_t target;
+	IMaterialSystemDX12 *passMaterials;
+	IMatCasterDX12 *casterDraw;
+	ITexture *target;
 	int x, y, size;
 	bool clear, drawWorld, drawStatic, drawDynamic, drawDetail, orientedDetail, instanceCasters;
 	ShadowMapDynamicLayer_t dynamicLayer;
 	uint32 *overlayCasterDraws;
 	ShadowMapDepthFootprint_t *overlayFootprint;
 	CShadowMapRopeFootprint *overlayRopeFootprint;
-	const DX12ShadowSkyClip *skyClip; // sun charts: BeginShadowPass sky clip, NULL for local charts
+	const DX12ShadowSkyClip *skyClip; // null for unclipped charts
 	int skyRegion; // receiver's sealed region; only meaningful when skyClip is non-NULL
 };
 

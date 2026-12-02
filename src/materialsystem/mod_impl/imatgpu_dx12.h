@@ -6,8 +6,6 @@
 #define MATERIALSYSTEM_DX12_INTERFACE_VERSION "MaterialSystemDX12_001"
 #define MATRENDERCONTEXT_DX12_INTERFACE_VERSION "MatRenderContextDX12_006"
 
-struct ProjectedLightDX12;
-
 class IComputeShader : public IRefCounted
 {
 };
@@ -100,7 +98,6 @@ public:
 	virtual void EndSceneView() = 0;
 	virtual void SetForwardInputs( const ForwardInputsDX12 &inputs ) = 0;
 	virtual void SetPostSceneOutput( ITexture *texture ) = 0;
-	virtual void SetProjectedLights( const ProjectedLightDX12 *lights, uint32 count ) = 0;
 	virtual void BeginSceneContacts( bool viewModel, bool reuseDepth ) = 0;
 	virtual void EndSceneContacts() = 0;
 	virtual void EndSceneViewModelContacts() = 0;

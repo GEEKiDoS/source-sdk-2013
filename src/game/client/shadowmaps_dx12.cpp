@@ -14,6 +14,7 @@
 #include "deferred/deferred_lights.h"
 #include "shaderapi/ishaderapidx12highres.h"
 #include "shaderapi/ishaderapidx12.h"
+#include "shaderapi/ipbrmaterialmode_dx12.h"
 #include "shadowmap_scene.h"
 #include "viewrender.h"
 #include "view.h"
@@ -52,16 +53,17 @@
 #include "upscaler_dx12.h"
 #include "mapentities_shared.h"
 #include "beam_shared.h"
+#include "../../materialsystem/mod_impl/imatcaster_dx12.h"
+#include "../../materialsystem/mod_impl/imatgpu_dx12.h"
+#include "materialsystem/MaterialSystemUtil.h"
+#include "../../materialsystem/mod_impl/mod_dx12_host.h"
 #include "tier0/memdbgon.h"
 
 
 static void OnPbrNmsChanged( IConVar *, const char *, float )
 {
-	CreateInterfaceFn factory = Sys_GetFactory( "shaderapidx12" );
-	IShaderAPIDX12Lighting *lighting = factory ?
-		static_cast< IShaderAPIDX12Lighting * >( factory( SHADERAPIDX12_LIGHTING_INTERFACE_VERSION, NULL ) ) : NULL;
-	if ( lighting )
-		lighting->RequestPbrOverride( lighting->PbrOverride() );
+	if ( auto *mode = QueryPbrMaterialModeDX12() )
+		mode->Request( mode->Enabled() );
 }
 ConVar r_shadowmap_enable( "r_shadowmap_enable", "1", FCVAR_ARCHIVE, "Enable runtime shadow maps; 0 retains selected direct lighting and all baked visibility", true, 0, true, 1 );
 ConVar r_shadowmap_max_realtime_lights( "r_shadowmap_max_realtime_lights", "4", FCVAR_ARCHIVE, "Chart-resident local-light cap: lights whose emitter or traced spot aim is in front of the main camera first, then PVS-eligible lights behind it, nearest anchor first within each; 0 has no budget limit; invalid values use 4; sun excluded" );
@@ -97,6 +99,8 @@ extern ConVar building_cubemaps;
 
 namespace
 {
+using ShadowPage = ITexture *;
+
 struct ShadowMapResolution_t
 {
 	int csm, csmUseful, atlas;
@@ -213,7 +217,7 @@ struct ShadowCache_t
 	// Sun content is shared across pooled main frames; a viewmodel cascade (r_shadowmap_viewmodel_cascade) stays separate.
 	uint64 notifications, pendingNotifications, committedNotifications;
 	int committedFrame;
-	DX12ShadowTarget_t workTarget, pendingWorkTarget;
+	ShadowPage workTarget, pendingWorkTarget;
 	bool hadBillboards;
 	ShadowMapDetailOrientation_t detail, pendingDetail;
 	CUtlVector<ShadowChartCaster_t> dynamicCasters, pendingDynamicCasters;
@@ -223,13 +227,13 @@ struct ShadowCache_t
 	bool reusableContent;
 	bool rigidValid, pendingRigidReady, pendingRigidInputsInvalidated;
 	uint32 rigidInvalidReason;
-	DX12ShadowTarget_t rigidTarget, pendingRigidTarget;
+	ShadowPage rigidTarget, pendingRigidTarget;
 	bool pendingRigidCasters, pendingOverlayCasters;
 	bool footprintKnown, footprintCowInvalidated;
 	uint32 footprintReasons, pendingFootprintReasons;
 	ShadowTileRect_t footprint, pendingFootprint, footprintChart, pendingFootprintChart;
 	// Deliberately NOT migrated by exact atlas COW: its next overlay must restore fully.
-	DX12ShadowTarget_t footprintWorkTarget, footprintSource, pendingFootprintWorkTarget, pendingFootprintSource;
+	ShadowPage footprintWorkTarget, footprintSource, pendingFootprintWorkTarget, pendingFootprintSource;
 	CUtlVector<CSmartPtr<CShadowMapRopeFootprint> > ropeFootprintPool;
 	CSmartPtr<CShadowMapRopeFootprint> ropeFootprint, pendingRopeFootprint;
 };
@@ -264,13 +268,13 @@ struct LocalLight_t
 struct LocalPage_t
 {
 	LocalPage_t() : work(0), clean(0), rigid(0), width(0), height(0), requiredWidth(0), requiredHeight(0), generation(1), ownershipChanged(false) { for ( int i=0;i<kShadowPageSlots;++i ) owners[i]=-1; }
-	DX12ShadowTarget_t work, clean, rigid;
+	ShadowPage work, clean, rigid;
 	int width, height, requiredWidth, requiredHeight;
 	int owners[kShadowPageSlots];
 	uint32 generation;
 	bool ownershipChanged; // Detached rects need work COW before reuse if an old packet still leases the page.
 };
-struct SparePage_t { int page; DX12ShadowTarget_t target; };
+struct SparePage_t { int page; ShadowPage target; };
 struct SunCascadeFit_t
 {
 	bool valid = false;
@@ -281,7 +285,7 @@ struct SunCascadeFit_t
 struct SunCascadeTargets_t
 {
 	SunCascadeTargets_t() : clean(0), work(0), rigid(0), size(0) {}
-	DX12ShadowTarget_t clean, work, rigid;
+	ShadowPage clean, work, rigid;
 	int size; // Side of clean/work/rigid (and their spares); 0 until created.
 	ShadowCache_t caches[4];
 	ShadowCasterVolume_t volumes[4];
@@ -296,10 +300,10 @@ const char *const kCascadeTargetNames[2][3]={
 	{"shadow_cascade_static_main","shadow_cascade_work_main","shadow_cascade_rigid_main"},
 	{"shadow_cascade_static_viewmodel","shadow_cascade_work_viewmodel","shadow_cascade_rigid_viewmodel"}
 };
-DX12ShadowTarget_t g_StaticSunClean=0, g_StaticSunWork=0;
+ShadowPage g_StaticSunClean = nullptr, g_StaticSunWork = nullptr;
 // Per-frame private copy of the viewmodel's one self-shadow cascade, with the viewmodel drawn over it
 // (r_shadowmap_viewmodel_self); one csm square.
-DX12ShadowTarget_t g_ViewModelSelfSun=0;
+ShadowPage g_ViewModelSelfSun = nullptr;
 // Viewmodel charts of the local lights (r_shadowmap_viewmodel_self, AddViewModelSelfLocals), one square slot each in two
 // grids kViewModelLocalColumns wide: clean holds the world, static props and fixed detail and is kept across frames
 // while the viewmodel stays inside the slot's fitted sphere; work is clean plus this frame's moving casters and the
@@ -315,7 +319,7 @@ struct ViewModelLocalChart_t
 	CViewSetup view;
 	ShadowCasterVolume_t volume;
 };
-struct ViewModelLocalTargets_t { DX12ShadowTarget_t clean = 0, work = 0; int size = 0, rows = 0; };
+struct ViewModelLocalTargets_t { ShadowPage clean = nullptr, work = nullptr; int size = 0, rows = 0; };
 ViewModelLocalTargets_t g_ViewModelLocal;
 CUtlVector<ViewModelLocalChart_t> g_ViewModelLocalCharts;
 const int kViewModelLocalColumns=4;
@@ -324,17 +328,21 @@ const int kViewModelLocalColumns=4;
 struct MainSunCascades_t
 {
 	int frame;
-	DX12ShadowTarget_t target;	// 0: no valid cascade
+	ShadowPage target;	// null: no valid cascade
 	float farDepth, splits[4], blend[4];
 	float depth[DX12_SHADOW_CSM_CASCADES][4], worldToClip[DX12_SHADOW_CSM_CASCADES][16];
 	uint32 rects[DX12_SHADOW_CSM_CASCADES][4];
 };
 MainSunCascades_t g_MainSunCascades={-1};
 ShadowCache_t g_StaticSunCache;
-struct SpareSunTarget_t { int size; DX12ShadowTarget_t target; };
+struct SpareSunTarget_t { int size; ShadowPage target; };
 CUtlVector<SpareSunTarget_t> g_SunSpares;
 
 IShaderAPIDX12Lighting *g_Lighting = NULL;
+IMatCasterDX12 *g_CasterDraw = nullptr;
+IMaterialSystemDX12 *g_PassMaterials = nullptr;
+CMaterialReference g_DepthRestore, g_SkyDepth;
+IMaterialVar *g_RestoreSource = nullptr, *g_RestoreOffset = nullptr;
 IShaderAPIDX12HighresLightmaps *g_Highres = NULL;
 
 struct StaticPropReceiverPose
@@ -653,7 +661,7 @@ struct SunSkyMesh_t
 	}
 };
 SunSkyMesh_t g_SunSky;
-DX12ShadowTarget_t g_SunSkyTarget = 0;
+ShadowPage g_SunSkyTarget = nullptr;
 const float kSunSkyClipBiasUnits = 2.0f; // world units a caster may sit on the sun side of its sky entry before it is clipped
 const int kSunSkyClipOff = -2;			// sunSkyRegion while r_shadowmap_sky_clip is 0 (-1 = unknown region, every entry face)
 CUtlVector<float> g_FreeSlotSeconds;
@@ -805,6 +813,8 @@ void ResolveLightingInterface()
 	g_Lighting=factory?static_cast<IShaderAPIDX12Lighting *>(factory(SHADERAPIDX12_LIGHTING_INTERFACE_VERSION,NULL)):NULL;
 	g_Highres=factory?static_cast<IShaderAPIDX12HighresLightmaps *>(factory(SHADERAPIDX12_HIGHRES_INTERFACE_VERSION,NULL)):NULL;
 	g_ShaderAPIDX12=factory?static_cast<IShaderAPIDX12 *>(factory(SHADERAPIDX12_INTERFACE_VERSION,NULL)):NULL;
+	g_CasterDraw = static_cast<IMatCasterDX12 *>( materials->QueryInterface( MATCASTER_DX12_INTERFACE_VERSION ) );
+	g_PassMaterials = static_cast<IMaterialSystemDX12 *>( materials->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) );
 }
 
 // Re-snapshots every loaded material without touching VMT variables or native geometry (ReloadMaterials would release/restore).
@@ -1103,10 +1113,29 @@ bool ReadMapMetadata( const char *mapName, char *error, int errorBytes )
 	if ( !ReadSunSkyFaces(file,lumps) ) return Fail(SHADOWMAP_ERR_INVALID_METADATA ": malformed sky faces/areas",error,errorBytes);
 	return true;
 }
-void DestroyTarget( DX12ShadowTarget_t &target )
+ShadowPage CreateShadowDepthPage( const char *label, int width, int height )
 {
-	if ( target && g_Lighting ) g_Lighting->DestroyShadowDepthTarget( target );
-	target = 0;
+	// Distinct pages can outlive atlas repacking while an ordered view still leases them.
+	static uint64 serial = 0;
+	char name[128];
+	V_snprintf( name, sizeof( name ), "%s_%llu", label, static_cast<unsigned long long>( ++serial ) );
+	ITexture *page = materials->CreateNamedRenderTargetTextureEx( name, width, height, RT_SIZE_LITERAL,
+		IMAGE_FORMAT_R32F, MATERIAL_RT_DEPTH_ONLY, TEXTUREFLAGS_IMMEDIATE_CLEANUP, 0 );
+	if ( page )
+	{
+		CMatRenderContextPtr context( materials );
+		auto *native = g_PassMaterials->QueryRenderContext( context, MATRENDERCONTEXT_DX12_INTERFACE_VERSION );
+		context->PushRenderTargetAndViewport( page, page, 0, 0, width, height );
+		native->ClearDepthRect( { 0, 0, width, height }, 1.f );
+		context->PopRenderTargetAndViewport();
+	}
+	return page;
+}
+
+void DestroyTarget( ShadowPage &target )
+{
+	if ( target ) target->Release();
+	target = nullptr;
 }
 void CopyMatrix( const VMatrix &matrix, float out[16] ) { memcpy( out, &matrix[0][0], 16*sizeof(float) ); }
 inline void CopyVector3( const Vector &source, float *destination )
@@ -1201,20 +1230,18 @@ public:
 		ReleaseLeases();
 	}
 	bool Idle() const { return !active && GetRefCount()==1; }
-	bool Lease( DX12ShadowTarget_t target )
+	void Lease( ShadowPage target )
 	{
 		VPROF_BUDGET( "ShadowMapsDX12::LeaseTarget", "Shadowmaps" );
-		if ( !target ) return true;
-		for ( int i=0;i<leasedTargets.Count();++i ) if ( leasedTargets[i]==target ) return true;
-		IRefCounted *lease=g_Lighting->RetainShadowDepthTarget(target);
-		if ( !lease ) return false;
-		leasedTargets.AddToTail(target); leases.AddToTail(lease); return true;
+		if ( !target || leasedTargets.HasElement( target ) ) return;
+		target->AddRef();
+		leasedTargets.AddToTail( target );
 	}
 	void ReleaseLeases()
 	{
 		VPROF_BUDGET( "ShadowMapsDX12::ReleaseTargetLeases", "Shadowmaps" );
-		for ( int i=0;i<leases.Count();++i ) leases[i]->Release();
-		leases.RemoveAll(); leasedTargets.RemoveAll();
+		for ( ITexture *target : leasedTargets ) target->Release();
+		leasedTargets.RemoveAll();
 	}
 	void Prepare()
 	{
@@ -1243,8 +1270,7 @@ public:
 	DX12LightingViewPacket packet;
 	ShadowStats_t stats;
 	CUtlVector<RuntimeShadowLightGpu> lights;
-	CUtlVector<DX12ShadowTarget_t> targets, leasedTargets;
-	CUtlVector<IRefCounted *> leases;
+	CUtlVector<ShadowPage> targets, leasedTargets;
 	CUtlVector<uint32> ranges, indices, tileRunIndices, tileSpecular;
 	CUtlVector<ShadowTileRect_t> rects;
 	CUtlVector<ShadowMapSceneCaster_t> casters;
@@ -1547,18 +1573,39 @@ bool AbortView( CShadowViewData &data )
 	data.active=false;
 	return false;
 }
-void CopyDepthRectTo( CShadowViewData &data, DX12ShadowTarget_t dst, int dstX, int dstY, DX12ShadowTarget_t src, int srcX, int srcY, int width, int height )
+void DrawDepthRestore( ITexture *dst, int dstX, int dstY, ITexture *src, int srcX, int srcY, int width, int height )
+{
+	CMatRenderContextPtr context( materials );
+	PIXEVENT( context, "Depth restore" );
+	context->PushRenderTargetAndViewport( dst, dst, dstX, dstY, width, height );
+	g_RestoreSource->SetTextureValue( src );
+	g_RestoreOffset->SetVecValue( float( srcX - dstX ), float( srcY - dstY ), 0.f, 0.f );
+	IMesh *mesh = context->GetDynamicMesh( true, nullptr, nullptr, g_DepthRestore );
+	CMeshBuilder builder;
+	builder.Begin( mesh, MATERIAL_TRIANGLES, 1 );
+	builder.Position3f( -1.f, 1.f, 0.f );
+	builder.AdvanceVertex();
+	builder.Position3f( 3.f, 1.f, 0.f );
+	builder.AdvanceVertex();
+	builder.Position3f( -1.f, -3.f, 0.f );
+	builder.AdvanceVertex();
+	builder.End();
+	mesh->Draw();
+	g_RestoreSource->SetTextureValue( nullptr );
+	context->PopRenderTargetAndViewport();
+}
+
+void CopyDepthRectTo( CShadowViewData &data, ShadowPage dst, int dstX, int dstY, ShadowPage src, int srcX, int srcY, int width, int height )
 {
 	VPROF_BUDGET( "ShadowMapsDX12::CopyDepthRect", "Shadowmaps" );
-	if ( !data.Lease(dst) || !data.Lease(src) ) { Fail(SHADOWMAP_ERR_RESIDENCY); return; }
-	CMatRenderContextPtr pRenderContext( materials );
-	PIXEVENT( pRenderContext, "Depth restore" );
-	g_Lighting->CopyShadowDepthRect(dst,src,dstX,dstY,srcX,srcY,width,height);
+	data.Lease( dst );
+	data.Lease( src );
+	DrawDepthRestore( dst, dstX, dstY, src, srcX, srcY, width, height );
 	++data.stats.depthCopies;
 	data.stats.depthCopyPixels+=uint64(width)*height;
 	g_FrameDepthCopyPixels+=uint64(width)*height;
 }
-void CopyDepthRect( CShadowViewData &data, DX12ShadowTarget_t dst, DX12ShadowTarget_t src, int x, int y, int width, int height = 0 )
+void CopyDepthRect( CShadowViewData &data, ShadowPage dst, ShadowPage src, int x, int y, int width, int height = 0 )
 {
 	CopyDepthRectTo(data,dst,x,y,src,x,y,width,height ? height : width);
 }
@@ -2003,15 +2050,13 @@ bool DistributeCasters( CShadowViewData &data )
 	return true;
 }
 
-// Target shared-reference counts are a conservative idle test: registry + this
-// temporary lease is two; packet, parent-view and GPU leases make it larger.
-bool TargetIdle( DX12ShadowTarget_t target )
+// Producer leases cover active and queued receiver packets until terminal status.
+bool TargetIdle( ShadowPage target )
 {
 	if ( !target ) return true;
-	IRefCounted *lease=g_Lighting->RetainShadowDepthTarget(target);
-	if ( !lease ) return false;
-	int references=lease->AddRef(); lease->Release(); lease->Release();
-	return references==3;
+	for ( const CShadowViewData *view : g_ViewPool )
+		if ( view->leasedTargets.HasElement( target ) ) return false;
+	return true;
 }
 bool PageTargetsIdle( int index )
 {
@@ -2200,14 +2245,14 @@ bool CreatePage( CShadowViewData &data, int index )
 	// and a growing page each create their final dimensions only once per view.
 	while ( width<page.requiredWidth ) width*=2;
 	while ( height<page.requiredHeight ) height*=2;
-	const DX12ShadowTarget_t previous[3]={page.work,page.clean,page.rigid};
-	DX12ShadowTarget_t next[3]={0,0,0};
+	const ShadowPage previous[3]={page.work,page.clean,page.rigid};
+	ShadowPage next[3]={};
 	const char *suffix[3]={"work","static","rigid"};
 	for ( int t=0;t<3;++t )
 	{
 		if ( t==2 && !previous[t] ) continue;
 		char name[80]; V_snprintf(name,sizeof(name),"shadow_local_%u_%d_%s",g_MapGeneration,index,suffix[t]);
-		next[t]=g_Lighting->CreateShadowDepthTarget(name,width,height);
+		next[t]=CreateShadowDepthPage(name,width,height);
 		if ( !next[t] )
 		{
 			for ( int n=0;n<3;++n ) DestroyTarget(next[n]);
@@ -2244,7 +2289,7 @@ bool CreatePage( CShadowViewData &data, int index )
 	{
 		DestroyTarget(g_PageSpares[i].target); g_PageSpares.FastRemove(i);
 	}
-	DX12ShadowTarget_t oldWork=page.work, oldClean=page.clean, oldRigid=page.rigid;
+	ShadowPage oldWork=page.work, oldClean=page.clean, oldRigid=page.rigid;
 	page.work=next[0]; page.clean=next[1]; page.rigid=next[2];
 	page.width=width; page.height=height; page.ownershipChanged=false;
 	DestroyTarget(oldWork); DestroyTarget(oldClean); DestroyTarget(oldRigid);
@@ -2281,7 +2326,7 @@ bool AllocateSlot( int owner, int face )
 	int p=g_Pages.AddToTail();
 	AssignPageSlot(p,0,owner,face); return true;
 }
-bool ParentSamples( DX12ShadowTarget_t target )
+bool ParentSamples( ShadowPage target )
 {
 	for ( int v=0;v<g_ViewStack.Count();++v )
 	{
@@ -2298,8 +2343,8 @@ bool WritablePage( CShadowViewData &data, int pageIndex )
 	const bool parentSamples=ParentSamples(page.work);
 	const bool ownershipCopy=page.ownershipChanged && !TargetIdle(page.work);
 	if ( !parentSamples && !ownershipCopy ) { page.ownershipChanged=false; return true; }
-	DX12ShadowTarget_t previous=page.work;
-	DX12ShadowTarget_t next=0;
+	ShadowPage previous=page.work;
+	ShadowPage next=nullptr;
 	for ( int i=0;i<g_PageSpares.Count();++i ) if ( g_PageSpares[i].page==pageIndex && TargetIdle(g_PageSpares[i].target) )
 	{
 		next=g_PageSpares[i].target; g_PageSpares.FastRemove(i); break;
@@ -2307,11 +2352,11 @@ bool WritablePage( CShadowViewData &data, int pageIndex )
 	if ( !next )
 	{
 		char name[80]; V_snprintf(name,sizeof(name),"shadow_local_%u_%d_nested_%u",g_MapGeneration,pageIndex,data.packet.viewGeneration);
-		next=g_Lighting->CreateShadowDepthTarget(name,page.width,page.height);
+		next=CreateShadowDepthPage(name,page.width,page.height);
 		if ( !next )
 		{
 			for ( int p=0;p<g_Pages.Count();++p ) if ( p!=pageIndex && PageInactive(g_Pages[p]) && PageTargetsIdle(p) ) EvictPage(p);
-			next=g_Lighting->CreateShadowDepthTarget(name,page.width,page.height);
+			next=CreateShadowDepthPage(name,page.width,page.height);
 		}
 	}
 	if ( !next ) return false;
@@ -2467,7 +2512,7 @@ bool SameDetailOrientation( const ShadowMapDetailOrientation_t &a, const ShadowM
 	return a.m_nGeneration==b.m_nGeneration && a.m_vecViewOrigin==b.m_vecViewOrigin &&
 		a.m_vecViewForward==b.m_vecViewForward && a.m_vecViewRight==b.m_vecViewRight && a.m_vecViewUp==b.m_vecViewUp;
 }
-bool ReuseCommittedChart( const CShadowViewData &data, const ShadowCache_t &cache, DX12ShadowTarget_t work,
+bool ReuseCommittedChart( const CShadowViewData &data, const ShadowCache_t &cache, ShadowPage work,
 	uint32 slotGeneration, bool billboards, uint32 detailGeneration )
 {
 	VPROF_BUDGET( "ShadowMapsDX12::ReuseCommittedChart", "Shadowmaps" );
@@ -2508,7 +2553,7 @@ bool ReuseLocalChart( const CShadowViewData &data, const ShadowCache_t &cache, c
 	return cache.view.zNear==nearDepth && cache.view.zFar==farDepth &&
 		ReuseCommittedChart(data,cache,page.work,page.generation,billboards,detailGeneration);
 }
-void CaptureChartContent( CShadowViewData &data, ShadowCache_t &cache, DX12ShadowTarget_t work )
+void CaptureChartContent( CShadowViewData &data, ShadowCache_t &cache, ShadowPage work )
 {
 	cache.pendingDetail=data.detail; cache.pendingWorkTarget=work;
 	cache.pendingContentGeneration=data.casterContentGeneration;
@@ -2549,15 +2594,15 @@ void AddReportVolume( CShadowViewData &data, int id, const ShadowCasterVolume_t 
 	VPROF_BUDGET( "ShadowMapsDX12::AddReportVolume", "Shadowmaps" );
 	ShadowVolumeReport_t report; report.light=id; report.volume=volume; data.volumes.AddToTail(report);
 }
-bool CreateSunTarget( DX12ShadowTarget_t &target, const char *name, int size )
+bool CreateSunTarget( ShadowPage &target, const char *name, int size )
 {
-	if ( !target ) target=g_Lighting->CreateShadowDepthTarget(name,size,size);
+	if ( !target ) target=CreateShadowDepthPage(name,size,size);
 	return target!=0;
 }
-bool WritableSunTarget( CShadowViewData &data, DX12ShadowTarget_t &work, int size, ShadowCache_t *caches, int count )
+bool WritableSunTarget( CShadowViewData &data, ShadowPage &work, int size, ShadowCache_t *caches, int count )
 {
 	if ( !ParentSamples(work) ) return true;
-	DX12ShadowTarget_t next=0;
+	ShadowPage next=nullptr;
 	for ( int i=0;i<g_SunSpares.Count();++i ) if ( g_SunSpares[i].size==size && TargetIdle(g_SunSpares[i].target) )
 	{
 		next=g_SunSpares[i].target; g_SunSpares.FastRemove(i); break;
@@ -2565,10 +2610,10 @@ bool WritableSunTarget( CShadowViewData &data, DX12ShadowTarget_t &work, int siz
 	if ( !next )
 	{
 		char name[80]; V_snprintf(name,sizeof(name),"shadow_sun_nested_%u",data.packet.viewGeneration);
-		next=g_Lighting->CreateShadowDepthTarget(name,size,size);
+		next=CreateShadowDepthPage(name,size,size);
 	}
 	if ( !next ) return false;
-	const DX12ShadowTarget_t previous=work;
+	const ShadowPage previous=work;
 	// The single-cache caller is the whole static-sun target. A pending clean
 	// rebuild overwrites every texel in RenderChart: either RenderDepth clears
 	// work directly, or its rebuilt clean target is restored over all of work.
@@ -2621,23 +2666,24 @@ bool BuildSunSkyClip( CShadowViewData &data, const ShadowCache_t &cache, int cha
 		memcmp(mesh.matrix,cache.pendingMatrix,sizeof(mesh.matrix)) )
 		ProjectSunSkyMesh(mesh,cache.pendingMatrix,data.sunSkyRegion);
 	if ( !mesh.positions.Count() ) return false;
-	if ( !CreateSunTarget(g_SunSkyTarget,"shadow_sun_sky_clip",MAX(g_ShadowRes.csm,g_ShadowRes.sun)) || !data.Lease(g_SunSkyTarget) ) return Fail(SHADOWMAP_ERR_RESIDENCY);
+	if ( !CreateSunTarget(g_SunSkyTarget,"shadow_sun_sky_clip",MAX(g_ShadowRes.csm,g_ShadowRes.sun)) ) return Fail(SHADOWMAP_ERR_RESIDENCY);
+	data.Lease( g_SunSkyTarget );
 	skyClip.target=g_SunSkyTarget; skyClip.clipPositions=mesh.positions.Base(); skyClip.vertexCount=mesh.positions.Count()/4;
 	skyClip.depthBias=kSunSkyClipBiasUnits/(cache.pendingDepth[1]-cache.pendingDepth[0]);
 	return true;
 }
-bool RenderDepth( CShadowViewData &data, DX12ShadowTarget_t target, int x, int y, int size,
+bool RenderDepth( CShadowViewData &data, ShadowPage target, int x, int y, int size,
 	const CViewSetup &lightView, const ShadowCasterVolume_t &volume, bool clear, bool world, bool immutable, bool dynamic, bool detail,
 	bool orientedDetail = false, ShadowMapDynamicLayer_t dynamicLayer = SHADOWMAP_DYNAMIC_ALL,
 	ShadowMapDepthFootprint_t *footprint = NULL, CShadowMapRopeFootprint *ropeFootprint = NULL, const DX12ShadowSkyClip *skyClip = NULL )
 {
 	VPROF_BUDGET( "ShadowMapsDX12::RenderDepth", "Shadowmaps" );
-	if ( !data.Lease(target) ) return Fail(SHADOWMAP_ERR_RESIDENCY);
+	data.Lease( target );
 	++g_FrameDepthRenders;
 	++data.stats.depthRenders;
 	ShadowMapDepthScene_t scene;
 	scene.lightView=lightView; scene.receiverView=data.receiver; scene.volume=volume; scene.detail=data.detail; scene.detail.m_nShadowSkyRegion=skyClip ? data.sunSkyRegion : -1;
-	scene.casters=&data.casters; scene.lighting=g_Lighting; scene.target=target;
+	scene.casters=&data.casters; scene.passMaterials=g_PassMaterials; scene.casterDraw=g_CasterDraw; scene.target=target;
 	// Clean depth already retains the static world/props across frames. Don't
 	// distribute those props to every moving overlay; gather them on a clean
 	// miss only. All faces of a local share its ordered influence candidates.
@@ -2735,7 +2781,7 @@ uint32 RigidEntityChangedFields( const unsigned char *old, const unsigned char *
 	if ( memcmp(old+offsetof(ShadowRigidEntityKey_t,drawEntities),now+offsetof(ShadowRigidEntityKey_t,drawEntities),6*sizeof(int)) ) fields|=16;
 	return fields;
 }
-bool RigidLayerMatches( const ShadowCache_t &cache, DX12ShadowTarget_t rigid, ShadowRigidChange_t &change )
+bool RigidLayerMatches( const ShadowCache_t &cache, ShadowPage rigid, ShadowRigidChange_t &change )
 {
 	if ( !cache.rigidValid ) change.flags|=cache.rigidInvalidReason ? cache.rigidInvalidReason : RIGID_NO_LAYER;
 	if ( cache.rigidTarget!=rigid ) change.flags|=RIGID_TARGET_CHANGED;
@@ -2803,8 +2849,8 @@ CShadowMapRopeFootprint *AcquireRopeFootprint( ShadowCache_t &cache, int size )
 	return record;
 }
 
-bool RenderChart( CShadowViewData &data, ShadowCache_t &cache, DX12ShadowTarget_t clean, DX12ShadowTarget_t work,
-	int x, int y, int size, DX12ShadowTarget_t *rigid, int rigidWidth, int rigidHeight, const char *rigidName, int chartLight = -5, int chartFace = 0 )
+bool RenderChart( CShadowViewData &data, ShadowCache_t &cache, ShadowPage clean, ShadowPage work,
+	int x, int y, int size, ShadowPage *rigid, int rigidWidth, int rigidHeight, const char *rigidName, int chartLight = -5, int chartFace = 0 )
 {
 	VPROF_BUDGET( "ShadowMapsDX12::RenderChart", "Shadowmaps" );
 	if ( !cache.pending || cache.pendingReady ) return true;
@@ -2823,10 +2869,10 @@ bool RenderChart( CShadowViewData &data, ShadowCache_t &cache, DX12ShadowTarget_
 			DetailObjectSystem()->HasShadowCasters(cache.pendingVolume,false),false,SHADOWMAP_DYNAMIC_ALL,NULL,NULL,sunSkyClip) ) return false;
 		cache.pendingClean=true;
 	}
-	DX12ShadowTarget_t source=clean;
+	ShadowPage source=clean;
 	ShadowMapDynamicLayer_t overlayLayer=SHADOWMAP_DYNAMIC_ALL;
 	bool overlayDynamic=cache.pendingDynamic;
-	DX12ShadowTarget_t rigidTarget=rigid && *rigid ? *rigid : 0;
+	ShadowPage rigidTarget=rigid ? *rigid : nullptr;
 	cache.pendingRigidTarget=rigidTarget;
 	ShadowRigidChange_t change;
 	bool inputsUnchanged=rigid && PendingRigidInputsUnchanged(cache,&change);
@@ -2844,7 +2890,7 @@ bool RenderChart( CShadowViewData &data, ShadowCache_t &cache, DX12ShadowTarget_
 			VPROF_BUDGET( "ShadowMapsDX12::RenderChart.RigidDepth", "Shadowmaps" );
 			if ( !rigidTarget )
 			{
-				*rigid=g_Lighting->CreateShadowDepthTarget(rigidName,rigidWidth,rigidHeight);
+				*rigid=CreateShadowDepthPage(rigidName,rigidWidth,rigidHeight);
 				rigidTarget=*rigid;
 				if ( !rigidTarget ) return Fail(SHADOWMAP_ERR_RESIDENCY);
 			}
@@ -2912,12 +2958,9 @@ bool RenderChart( CShadowViewData &data, ShadowCache_t &cache, DX12ShadowTarget_
 	Assert(source!=work || (!overlayDynamic && !cache.pendingBillboards));
 	if ( width>0 && height>0 && source!=work )
 	{
-		if ( !data.Lease(work) || !data.Lease(source) ) return Fail(SHADOWMAP_ERR_RESIDENCY);
-		{
-			CMatRenderContextPtr pRenderContext( materials );
-			PIXEVENT( pRenderContext, "Depth restore" );
-			g_Lighting->CopyShadowDepthRect(work,source,x+restore.x0,y+restore.y0,x+restore.x0,y+restore.y0,width,height);
-		}
+		data.Lease( work );
+		data.Lease( source );
+		DrawDepthRestore( work, x + restore.x0, y + restore.y0, source, x + restore.x0, y + restore.y0, width, height );
 		++data.stats.depthCopies;
 		data.stats.footprintRestorePixels+=uint64(width)*height;
 		data.stats.depthCopyPixels+=uint64(width)*height;
@@ -3224,13 +3267,13 @@ void SunProjection( const Vector &boundsMins, const Vector &boundsMaxs, const Ve
 // (C_TerrorFirstPersonBody::ROLE_VIEWMODEL_SHADOW): their low-poly copies, posed by third-person animation, would cut
 // the viewmodel into facets. The rest of the body, other players, props and the viewmodel itself still shadow it.
 static bool s_bInViewModelDepthView=false;
-void DrawViewModelChart( CShadowViewData &data, DX12ShadowTarget_t target, int x, int y, int size, const CViewSetup &lightView,
+void DrawViewModelChart( CShadowViewData &data, ShadowPage target, int x, int y, int size, const CViewSetup &lightView,
 	const ShadowCasterVolume_t &volume )
 {
 	ShadowMapDepthScene_t scene;
 	scene.lightView=lightView; scene.receiverView=data.receiver; scene.volume=volume;
 	scene.detail=data.detail; scene.detail.m_nShadowSkyRegion=-1;
-	scene.lighting=g_Lighting; scene.target=target;
+	scene.passMaterials=g_PassMaterials; scene.casterDraw=g_CasterDraw; scene.target=target;
 	scene.x=x; scene.y=y; scene.size=size; scene.clear=false;
 	scene.drawWorld=false; scene.drawStatic=false; scene.drawDynamic=true; scene.orientedDetail=true;
 	scene.dynamicLayer=SHADOWMAP_DYNAMIC_ALL;
@@ -3255,13 +3298,13 @@ void DrawViewModelChart( CShadowViewData &data, DX12ShadowTarget_t target, int x
 }
 // Clean layer of a viewmodel chart of a local light (AddViewModelSelfLocals): the world, the static props in
 // data.viewModelCasters and fixed detail, in the viewmodel depth view.
-void DrawViewModelLocalClean( CShadowViewData &data, DX12ShadowTarget_t target, int x, int y, int size, const CViewSetup &lightView,
+void DrawViewModelLocalClean( CShadowViewData &data, ShadowPage target, int x, int y, int size, const CViewSetup &lightView,
 	const ShadowCasterVolume_t &volume )
 {
 	ShadowMapDepthScene_t scene;
 	scene.lightView=lightView; scene.receiverView=data.receiver; scene.volume=volume;
 	scene.detail=data.detail; scene.detail.m_nShadowSkyRegion=-1;
-	scene.lighting=g_Lighting; scene.target=target;
+	scene.passMaterials=g_PassMaterials; scene.casterDraw=g_CasterDraw; scene.target=target;
 	scene.x=x; scene.y=y; scene.size=size; scene.clear=true;
 	scene.drawWorld=true; scene.drawStatic=true; scene.drawDynamic=false;
 	scene.drawDetail=DetailObjectSystem()->HasShadowCasters(volume,false); scene.orientedDetail=false;
@@ -3286,7 +3329,7 @@ bool AddViewModelSelfShadow( CShadowViewData &data, const SunCascadeTargets_t &s
 	if ( !data.selfCasters.Count() || !r_shadowmap_viewmodel_self.GetBool() ||
 		!(constants.cShadowView1[3]&DX12_SHADOW_VIEW_CSM_VALID) || !data.packet.cascadeAtlasTarget ) return true;
 	if ( !CreateSunTarget(g_ViewModelSelfSun,"shadow_cascade_viewmodel_self",g_ShadowRes.csm) ) return Fail(SHADOWMAP_ERR_RESIDENCY);
-	const DX12ShadowTarget_t shared=data.packet.cascadeAtlasTarget;
+	const ShadowPage shared=data.packet.cascadeAtlasTarget;
 	const Vector basisX(constants.cSunBasisX[0],constants.cSunBasisX[1],constants.cSunBasisX[2]);
 	const Vector basisY(constants.cSunBasisY[0],constants.cSunBasisY[1],constants.cSunBasisY[2]);
 	const Vector receiverCenter=(data.selfReceiverMins+data.selfReceiverMaxs)*0.5f;
@@ -3332,7 +3375,7 @@ bool AddViewModelSelfShadow( CShadowViewData &data, const SunCascadeTargets_t &s
 		// moves back-facing triangles away from it at a smooth terminator.
 		constants.cShadowDepthRecords[i][3]=0.5f;
 	}
-	if ( !data.Lease(g_ViewModelSelfSun) ) return Fail(SHADOWMAP_ERR_RESIDENCY);
+	data.Lease( g_ViewModelSelfSun );
 	data.packet.cascadeAtlasTarget=g_ViewModelSelfSun;
 	return true;
 }
@@ -3426,14 +3469,14 @@ bool AddViewModelSelfLocals( CShadowViewData &data )
 		// Packets that still sample the old targets hold backend leases on them.
 		DestroyTarget(targets.clean); DestroyTarget(targets.work);
 		targets=ViewModelLocalTargets_t();
-		targets.clean=g_Lighting->CreateShadowDepthTarget("shadow_local_viewmodel_clean",kViewModelLocalColumns*size,rows*size);
-		targets.work=g_Lighting->CreateShadowDepthTarget("shadow_local_viewmodel_work",kViewModelLocalColumns*size,rows*size);
+		targets.clean=CreateShadowDepthPage("shadow_local_viewmodel_clean",kViewModelLocalColumns*size,rows*size);
+		targets.work=CreateShadowDepthPage("shadow_local_viewmodel_work",kViewModelLocalColumns*size,rows*size);
 		if ( !targets.clean || !targets.work ) return Fail(SHADOWMAP_ERR_RESIDENCY);
 		targets.size=size; targets.rows=rows;
 		g_ViewModelLocalCharts.RemoveAll();
 	}
 	g_ViewModelLocalCharts.SetCount(slots);
-	if ( !data.Lease(targets.work) ) return Fail(SHADOWMAP_ERR_RESIDENCY);
+	data.Lease( targets.work );
 	const int page=data.targets.AddToTail(targets.work);
 	const int frame=gpGlobals->framecount, useful=size-2*DX12_SHADOW_GUARD_TEXELS;
 	CMatRenderContextPtr pRenderContext( materials );
@@ -3471,7 +3514,7 @@ bool AddViewModelSelfLocals( CShadowViewData &data )
 				if ( caster.immutable && QuickBoxIntersectTest(caster.mins,caster.maxs,chart.volume.m_vecMins,chart.volume.m_vecMaxs) &&
 					!ShadowCasterHousesLight(caster,origin) ) data.viewModelCasters.AddToTail(c);
 			}
-			if ( !data.Lease(targets.clean) ) return Fail(SHADOWMAP_ERR_RESIDENCY);
+			data.Lease( targets.clean );
 			DrawViewModelLocalClean(data,targets.clean,px,py,size,chart.view,chart.volume);
 			if ( ShadowWorkFailed() ) return false;
 			chart.valid=true; chart.lightId=gpu.lightId; chart.mapGeneration=g_MapGeneration; chart.staticGeneration=g_StaticGeneration;
@@ -3576,7 +3619,7 @@ bool BuildSun( CShadowViewData &data, const VMatrix &receiverClip, const Vector 
 		memcpy(constants.cStaticSunWorldToClip,staticCache.matrix,sizeof(staticCache.matrix));
 		memcpy(constants.cShadowDepthRecords[4],staticCache.depth,sizeof(staticCache.depth));
 		constants.cStaticSunRect[2]=g_ShadowRes.sun;
-		if ( !data.Lease(g_StaticSunWork) ) return Fail(SHADOWMAP_ERR_RESIDENCY);
+		data.Lease( g_StaticSunWork );
 		data.packet.staticSunTarget=g_StaticSunWork; constants.cShadowView1[3]|=DX12_SHADOW_VIEW_STATIC_SUN_VALID;
 	}
 	if ( data.staticSunOnly ) return true;
@@ -3594,7 +3637,7 @@ bool BuildSun( CShadowViewData &data, const VMatrix &receiverClip, const Vector 
 		memcpy(constants.cCascadeSplits,main.splits,sizeof(main.splits)); memcpy(constants.cCascadeBlend,main.blend,sizeof(main.blend));
 		memcpy(constants.cShadowDepthRecords,main.depth,sizeof(main.depth));
 		memcpy(constants.cSunWorldToClip,main.worldToClip,sizeof(main.worldToClip)); memcpy(constants.cCascadeRects,main.rects,sizeof(main.rects));
-		if ( !data.Lease(main.target) ) return Fail(SHADOWMAP_ERR_RESIDENCY);
+		data.Lease( main.target );
 		data.packet.cascadeAtlasTarget=main.target; constants.cShadowView1[3]|=DX12_SHADOW_VIEW_CSM_VALID;
 		return true;
 	}
@@ -3777,7 +3820,7 @@ bool BuildSun( CShadowViewData &data, const VMatrix &receiverClip, const Vector 
 	}
 	if ( anyCascade )
 	{
-		if ( !data.Lease(cascade.work) ) return Fail(SHADOWMAP_ERR_RESIDENCY);
+		data.Lease( cascade.work );
 		data.packet.cascadeAtlasTarget=cascade.work; constants.cShadowView1[3]|=DX12_SHADOW_VIEW_CSM_VALID;
 	}
 	if ( data.kind==SHADOWMAP_VIEW_VIEWMODEL && !AddViewModelSelfShadow(data,cascade) ) return false;
@@ -4451,6 +4494,35 @@ void AppendDynamicLights( CShadowViewData &data, const ShadowCasterVolume_t &rec
 
 }
 
+void ShadowMapsDX12_RasterSkyClip( IMatRenderContext &context, IMatRenderContextDX12 &native,
+	const DX12ShadowSkyClip &clip, int size )
+{
+	context.PushRenderTargetAndViewport( clip.target, clip.target, 0, 0, size, size );
+	native.ClearDepthRect( { 0, 0, size, size }, 0.f );
+	const float *position = clip.clipPositions;
+	for ( int remaining = clip.vertexCount; remaining; )
+	{
+		IMesh *mesh = context.GetDynamicMesh( true, nullptr, nullptr, g_SkyDepth );
+		int vertices, indices;
+		context.GetMaxToRender( mesh, false, &vertices, &indices );
+		const int triangles = MIN( remaining, MIN( vertices, indices ) ) / 3;
+		Assert( triangles > 0 );
+		CMeshBuilder builder;
+		builder.Begin( mesh, MATERIAL_TRIANGLES, triangles );
+		const int count = triangles * 3;
+		for ( int i = 0; i < count; ++i, position += 4 )
+		{
+			builder.Position3fv( position );
+			builder.TexCoord1f( 0, position[3] );
+			builder.AdvanceVertex();
+		}
+		builder.End();
+		mesh->Draw();
+		remaining -= count;
+	}
+	context.PopRenderTargetAndViewport();
+}
+
 void ShadowMapsDX12_Init()
 {
 	ResolveLightingInterface(); ResetMapState();
@@ -4466,7 +4538,10 @@ void ShadowMapsDX12_Shutdown()
 	ShadowMapsDX12_LevelShutdown();
 	for ( int i=0;i<g_ViewPool.Count();++i ) g_ViewPool[i]->Release();
 	g_ViewPool.Purge(); g_ViewStack.Purge(); g_SpotlightBeams.Purge(); g_SpotlightPairs.Purge();
-	g_Lighting=NULL; g_Highres=NULL;
+	g_DepthRestore.Shutdown();
+	g_SkyDepth.Shutdown();
+	g_PassMaterials = nullptr;
+	g_Lighting=NULL; g_Highres=NULL; g_CasterDraw=nullptr;
 }
 struct MapLightSource_t { int sourceEntity, record; };
 int MapLightSourceCompare( const MapLightSource_t *a, const MapLightSource_t *b ) { return a->sourceEntity-b->sourceEntity; }
@@ -4520,7 +4595,16 @@ static bool AdmitMap( const char *mapName, char *error, int bytes )
 		return true;
 	}
 	if ( !g_Lighting || !g_Highres ) ResolveLightingInterface();
-	if ( !g_Lighting || !g_Highres ) return Fail(SHADOWMAP_ERR_REQUIRES_DX12,error,bytes);
+	if ( !g_Lighting || !g_Highres || !g_CasterDraw || !g_PassMaterials ) return Fail(SHADOWMAP_ERR_REQUIRES_DX12,error,bytes);
+	if ( !g_DepthRestore.IsValid() )
+	{
+		g_DepthRestore.Init( "dx12/shadow_depth_restore", new KeyValues( "ShadowDepthRestore" ) );
+		g_SkyDepth.Init( "dx12/shadow_sky_depth", new KeyValues( "ShadowSkyDepth" ) );
+		g_RestoreSource = g_DepthRestore->FindVar( "$srcdepth", nullptr );
+		g_RestoreOffset = g_DepthRestore->FindVar( "$texeloffset", nullptr );
+	}
+	if ( g_DepthRestore->IsErrorMaterial() || g_SkyDepth->IsErrorMaterial() )
+		return Fail( SHADOWMAP_ERR_SHADER_UNAVAILABLE, error, bytes );
 	DX12HighresMapStatus native={}; char nativeError[256]={0};
 	g_Highres->GetStatus(native,nativeError,sizeof(nativeError));
 	if ( native.state==DX12_HIGHRES_REJECTED ) return Fail(nativeError,error,bytes);
@@ -4624,7 +4708,7 @@ static bool AdmitMap( const char *mapName, char *error, int bytes )
 	// world meshes were built. A resource readmission only needs the new generation's snapshot contexts.
 	if ( g_ResourceResetInProgress )
 	{
-		g_Lighting->CommitPbrOverride();
+		QueryPbrMaterialModeDX12()->Commit();
 		RefreshAllPrecachedMaterials();
 	}
 	g_Lighting->PrepareMap(map);
@@ -4703,7 +4787,7 @@ void ShadowMapsDX12_LevelShutdown()
 	// separately retire destroyed GPU storage (also safe for resource reset).
 	if ( g_Lighting && g_MapGeneration ) g_Lighting->UnloadMap(g_MapGeneration);
 	// Caster replay keys name renderables that will be recycled at level teardown.
-	if ( g_Lighting ) g_Lighting->ResetShadowCasterReplay();
+	if ( g_CasterDraw ) g_CasterDraw->ResetCasterReplay();
 	g_MapGeneration=0; ShadowMapsDX12_InvalidateStatic(); g_Error[0]='\0'; ResetMapState();
 	g_MapName[0]='\0'; g_DeviceResetPending=false; g_DeviceRestoreComplete=false;
 }
@@ -4745,15 +4829,19 @@ void ShadowMapsDX12_OnDeviceReset()
 // Applies a pending mat_pbr_override request: committed and re-snapshotted at FRAME_START, before any view of the frame exists.
 void ShadowMapsDX12_CommitPbrOverride()
 {
-	if ( !g_Lighting || g_DeviceResetPending || !g_Lighting->PbrOverridePending() ) return;
-	if ( !g_Lighting->BeginMaterialTransaction() )
+	auto *mode = g_Lighting ? QueryPbrMaterialModeDX12() : nullptr;
+	if ( !mode || g_DeviceResetPending || !mode->Pending() ) return;
+	auto *host = static_cast<materialsystem_mod::IMaterialSystemDX12Host *>(
+		materials->QueryInterface( materialsystem_mod::kDX12HostVersion ) );
+	if ( !host )
 	{
 		static bool warned=false;
 		if ( !warned ) { warned=true; Warning("mat_pbr_override: native material transaction unavailable on this engine; the request stays pending\n"); }
 		return;
 	}
-	if ( g_Lighting->CommitPbrOverride() ) RefreshAllPrecachedMaterials();
-	g_Lighting->EndMaterialTransaction();
+	host->BeginMaterialTransaction();
+	if ( mode->Commit() ) RefreshAllPrecachedMaterials();
+	host->EndMaterialTransaction();
 }
 
 bool ShadowMapsDX12_ProjectedLightsAvailable()
@@ -5227,7 +5315,7 @@ static bool BuildReceiverView( const CViewSetup &setup, ShadowMapReceiverViewKin
 	{
 		VPROF_BUDGET( "ShadowMapsDX12::LeaseLocalTargets", "Shadowmaps" );
 		if ( data->shadowsEnabled ) data->targets.SetCount(g_Pages.Count());
-		if ( data->targets.Count() ) memset(data->targets.Base(),0,data->targets.Count()*sizeof(DX12ShadowTarget_t));
+		if ( data->targets.Count() ) memset(data->targets.Base(),0,data->targets.Count()*sizeof(ShadowPage));
 		for ( int l=0;data->shadowsEnabled && l<data->relevant.Count();++l )
 		{
 			LocalLight_t &light=LightByOwner(data->relevant[l]);
@@ -5236,7 +5324,7 @@ static bool BuildReceiverView( const CViewSetup &setup, ShadowMapReceiverViewKin
 				if ( !data->lights[l].faces[f][3] ) continue;
 				int p=light.page[f];
 				if ( !data->targets[p] ) { data->targets[p]=g_Pages[p].work; ++data->stats.pages; }
-				if ( !data->Lease(data->targets[p]) ) { Fail(SHADOWMAP_ERR_RESIDENCY); return AbortView(*data); }
+				data->Lease( data->targets[p] );
 			}
 		}
 		if ( !AddViewModelSelfLocals(*data) ) return AbortView(*data);
@@ -5315,6 +5403,10 @@ void ShadowMapsDX12_EndReceiverView()
 		const ShadowMapDetailOrientation_t &parent=g_ViewStack.Tail()->detail;
 		DetailObjectSystem()->SnapshotShadowOrientation(parent.m_vecViewOrigin,parent.m_vecViewForward,parent.m_vecViewRight,parent.m_vecViewUp);
 	}
+}
+const DX12LightingViewPacket *ShadowMapsDX12_CurrentLightingView()
+{
+	return g_ViewStack.Count() ? &g_ViewStack.Tail()->packet : nullptr;
 }
 void ShadowMapsDX12_OnCasterMoved( IClientRenderable *renderable, const Vector &oldMins, const Vector &oldMaxs, const Vector &newMins, const Vector &newMaxs )
 {
@@ -5441,7 +5533,7 @@ bool ShadowMapsDX12_IsSkyClipExemptAtPoint( int leaf, const Vector &point, int r
 }
 void ShadowMapsDX12_SetShadowCasterSkyClipExempt( bool exempt )
 {
-	if ( g_Lighting ) g_Lighting->SetShadowCasterSkyClipExempt( exempt );
+	if ( g_CasterDraw ) g_CasterDraw->SetCasterClipExempt( exempt );
 }
 
 namespace

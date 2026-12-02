@@ -9,6 +9,8 @@
 //
 //===========================================================================//
 #include "pbr_helper.h"
+#include "projected_lights_dx12.h"
+#include "shaderapi/ipbrmaterialmode_dx12.h"
 #include "commandbuilder.h"
 #include "convar.h"
 #include "mathlib/mathlib.h"
@@ -29,8 +31,8 @@
 // material, so draws and snapshots only ever see the committed value (DX12PbrOverride).
 static void OnPbrOverrideChanged( IConVar *pVar, const char *, float )
 {
-	if ( IShaderAPIDX12Lighting *lighting = DX12ShadowmapLighting() )
-		lighting->RequestPbrOverride( static_cast< ConVar * >( pVar )->GetBool() );
+	if ( auto *mode = QueryPbrMaterialModeDX12() )
+		mode->Request( static_cast<ConVar *>( pVar )->GetBool() );
 }
 
 ConVar mat_pbr_override( "mat_pbr_override", "1", FCVAR_ARCHIVE,
@@ -95,8 +97,8 @@ static float PbrNmsSteps()
 
 bool DX12PbrOverride()
 {
-	IShaderAPIDX12Lighting *lighting = DX12ShadowmapLighting();
-	return lighting && lighting->PbrOverride();
+	auto *mode = QueryPbrMaterialModeDX12();
+	return mode && mode->Enabled();
 }
 
 namespace
@@ -1410,6 +1412,7 @@ void DrawPBR( CBaseVSShaderDX12 *pShader, IMaterialVar **params, IShaderDynamicA
 	// The same condition LightPassesEligible applied when this modulation's snapshot was recorded.
 	if ( blended || ( pContextData->m_bModel && !bEnhanced ) )
 	{
+		BindDX12ProjectedLights( pShaderAPI );
 		pShader->Draw();
 		return;
 	}
@@ -1433,7 +1436,9 @@ void DrawPBR( CBaseVSShaderDX12 *pShader, IMaterialVar **params, IShaderDynamicA
 	const bool lightPasses = !singlePassLeaf && ( pContextData->m_bModel ? splitModel : ( mode == 1 || mode == 3 || mode == 4 ) && DX12HighresMap() ) &&
 		!( r_shadowmap_debug.IsValid() && r_shadowmap_debug.GetInt() != 0 ) &&
 		!( r_contactshadows_debug.IsValid() && r_contactshadows_debug.GetBool() );
+	if ( !lightPasses ) BindDX12ProjectedLights( pShaderAPI );
 	pShader->Draw( !lightPasses );
 	pShader->Draw( lightPasses );
+	if ( lightPasses ) BindDX12ProjectedLights( pShaderAPI );
 	pShader->Draw( lightPasses );
 }

@@ -19,11 +19,6 @@ namespace
 {
 using Tag = PacketTag;
 
-struct alignas( ProjectedLightDX12 ) ProjectedLightsHeader
-{
-	uint32 count;
-};
-
 template <typename T>
 const T &Read( const PacketHeader &header )
 {
@@ -191,8 +186,6 @@ public:
 	}
 	void DrawSceneVolumetrics() override { Queue( Tag::DrawSceneVolumetrics ); }
 
-	void SetProjectedLights( const ProjectedLightDX12 *lights, uint32 count ) override;
-
 	void BeginSceneContacts( bool viewModel, bool reuseDepth ) override
 	{
 		Queue( Tag::BeginSceneContacts, packet::SceneContacts{ viewModel, reuseDepth } );
@@ -335,22 +328,6 @@ private:
 	int m_Deformations = 0;
 	bool m_ComputingTone = false;
 };
-
-void CQueuedContext::SetProjectedLights( const ProjectedLightDX12 *lights, uint32 count )
-{
-	Assert( count <= DX12_PBR_MAX_PROJECTED_LIGHTS );
-	auto &slot = Frame();
-	for ( uint32 i = 0; i < count; ++i )
-	{
-		RetainPacketTexture( slot, lights[i].cookie );
-		RetainPacketTexture( slot, lights[i].depth );
-	}
-	const size_t bytes = count * sizeof( *lights );
-	auto *packet = new ( AppendPacket( slot, Tag::ProjectedLights, sizeof( ProjectedLightsHeader ) + bytes ) )
-	    ProjectedLightsHeader{ count };
-	if ( count )
-		memcpy( packet + 1, lights, bytes );
-}
 
 void CQueuedContext::Dispatch( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants,
 	GroupCount groups )

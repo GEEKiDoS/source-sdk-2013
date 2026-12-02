@@ -1,5 +1,5 @@
-// Projected lights (flashlight / env_projectedtexture) in the backend-owned register space 5: the one sampling
-// implementation shared by the PBR surface shaders (pbr_lighting.hlsli) and the volumetric pass (volumetric_ps51).
+// Projected lights (flashlight / env_projectedtexture). Materials bind the
+// client's scene table and texture slots in space 5; surface and volume share this sampler.
 // Stage-neutral: no BRDF, contact rays or shadow-attenuation blend live here.
 #ifndef PROJECTED_LIGHTING_HLSLI
 #define PROJECTED_LIGHTING_HLSLI
