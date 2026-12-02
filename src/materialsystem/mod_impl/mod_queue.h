@@ -41,7 +41,7 @@ enum class PacketTag : uint16
 	DisableLocalLights, NonInteractiveMode, RefreshNonInteractive, SyncToken,
 	ClearSelectionNames, LoadSelectionName, PushSelectionName, PopSelectionName,
 	FlexWeights, PushDeformation, PopDeformation, MeshMarkDrawn, Print,
-	DispatchCompute, BeginSceneView, EndSceneView,
+	BeginSceneView, EndSceneView,
 	PollQuery,
 	DispatchMaterial, PassState, DepthFuncOverride, DepthAttachment, ClearDepthRect, SceneTexture, SceneBuffer,
 	ExternalCommand, SceneConstants, NativeStencilOverride,
@@ -137,14 +137,6 @@ struct BatchBind { MeshRef mesh; IMaterial *material; };
 struct LookupWeight { ColorCorrectionHandle_t handle; float weight; };
 struct LookupResettable { ColorCorrectionHandle_t handle; bool resettable; };
 struct LookupUpload { ColorCorrectionHandle_t handle; FrameSpan colors; };
-struct DispatchCompute
-{
-	IComputeShader *shader;
-	GroupCount groups;
-	uint32 srvCount, uavCount, constantBytes;
-	// ComputeView[srvCount], ComputeView[uavCount], then constantBytes bytes.
-};
-static_assert( sizeof( DispatchCompute ) % alignof( ComputeView ) == 0 );
 struct DispatchMaterial { IMaterial *material; GroupCount groups; };
 struct DepthFuncOverride { bool enable; ShaderDepthFunc_t func; };
 struct DepthAttachment { ITexture *texture; DepthAccessDX12 access; };

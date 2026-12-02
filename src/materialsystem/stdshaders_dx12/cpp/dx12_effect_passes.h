@@ -35,13 +35,6 @@ inline Extent GtaoExtent( Extent full, float scale )
 		static_cast<uint32>( ceilf( static_cast<float>( full.height ) * scale ) ) };
 }
 
-struct Combo
-{
-	const char *name;
-	int staticIndex;
-	int dynamicIndex;
-};
-
 enum GtaoShader
 {
 	GtaoPrefilter = 0, GtaoViewDepth = 2, GtaoMain = 4, GtaoDenoise = 5, GtaoTemporal = 7, GtaoPassCount,
@@ -270,42 +263,5 @@ inline constexpr MotionTileLayout MakeMotionTileLayout( Extent velocity )
 {
 	const GroupCount reduce = Groups( velocity, 16, 16 );
 	return { reduce, Groups( { reduce.x, reduce.y }, 8, 8 ) };
-}
-
-inline constexpr ComputeView Texture( ITexture *texture, uint32 mip = 0, uint32 count = 1 )
-{
-	return texture ? ComputeView{ ComputeView::Kind::Texture, { { texture, mip, count, false } } } : ComputeView{};
-}
-
-template <class Constants, size_t NSrv, size_t NUav>
-inline void Dispatch( IMatRenderContextDX12 &context, IComputeShader *shader, const Constants &constants,
-	GroupCount groups, const ComputeView ( &srvs )[NSrv], const ComputeView ( &uavs )[NUav] )
-{
-	static_assert( NSrv <= ComputeBindings::kMaxSRVs && NUav <= ComputeBindings::kMaxUAVs, "effect bindings" );
-	context.Dispatch( shader, { srvs, uavs, NSrv, NUav }, { &constants, sizeof( constants ) }, groups );
-}
-
-template <size_t N>
-inline bool Load( IMaterialSystemDX12 &system, IComputeShader *( &shaders )[N], const Combo ( &combos )[N] )
-{
-	bool ready = true;
-	for ( size_t i = 0; i < N; ++i )
-	{
-		const Combo &combo = combos[i];
-		shaders[i] = system.LoadComputeShader( combo.name, combo.staticIndex, combo.dynamicIndex );
-		ready &= shaders[i] != nullptr;
-	}
-	return ready;
-}
-
-template <size_t N>
-inline void Release( IComputeShader *( &shaders )[N] )
-{
-	for ( IComputeShader *&shader : shaders )
-	{
-		if ( shader )
-			shader->Release();
-		shader = nullptr;
-	}
 }
 }

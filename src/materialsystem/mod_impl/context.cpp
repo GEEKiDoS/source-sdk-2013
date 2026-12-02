@@ -379,16 +379,6 @@ void CMatRenderContext::PublishFrameMotion( const FrameMotionDX12 &motion )
 	TextureBackend().PublishFrameMotion( TextureHandle( motion.vectors ), motion );
 }
 
-bool ContextAccess::ValidDispatch( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants )
-{
-	const bool valid = shader && bindings.srvCount <= ComputeBindings::kMaxSRVs &&
-		bindings.uavCount <= ComputeBindings::kMaxUAVs && ( !bindings.srvCount || bindings.srvs ) &&
-		( !bindings.uavCount || bindings.uavs ) && constants.size <= ConstantBytes::kMaxBytes &&
-		( !constants.size || constants.data );
-	Assert( valid );
-	return valid;
-}
-
 const SceneTargets &CMatRenderContext::GetSceneTargets() const
 {
 	return m_State->m_SceneTargets;
@@ -405,14 +395,6 @@ void CMatRenderContext::BeginSceneView()
 void CMatRenderContext::EndSceneView()
 {
 	m_State->m_SceneTargets = {};
-}
-
-
-void CMatRenderContext::Dispatch( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants,
-	GroupCount groups )
-{
-	g_pShaderAPI->FlushBufferedPrimitives();
-	DispatchSceneCompute( shader, bindings, constants, groups );
 }
 
 void ContextAccess::DispatchResolved( IMaterial *material, GroupCount groups )
@@ -591,75 +573,6 @@ bool ContextAccess::ResolveTextureView( ITexture *texture, const TextureViewDX12
 	if ( view.format != DXGI_FORMAT_UNKNOWN )
 		out.srv.Format = view.format;
 	return true;
-}
-
-bool CMatRenderContext::DispatchSceneCompute( IComputeShader *shader, const ComputeBindings &bindings,
-    ConstantBytes constants, GroupCount groups )
-{
-	if ( !ContextAccess::ValidDispatch( shader, bindings, constants ) )
-		return false;
-	using shaderapidx12::ResolvedComputeViewDX12;
-	using Views = shaderapidx12::SceneComputeViewsDX12;
-	auto &backend = TextureBackend();
-	ResolvedComputeViewDX12 srvs[ComputeBindings::kMaxSRVs], uavs[ComputeBindings::kMaxUAVs];
-	Views scene;
-	static constexpr ResolvedComputeViewDX12 Views::*members[SceneAttachmentCount] = {
-		&Views::color, &Views::depth, &Views::stencil, &Views::normal, &Views::specular,
-		&Views::albedo, &Views::environment, &Views::response, &Views::directSpecular, &Views::specularDistance
-	};
-	bool hasScene = false;
-	uint32 barriers = 0;
-	const auto lower = [&]( const ComputeView *views, uint32 count, ResolvedComputeViewDX12 *resolved, bool writable )
-	{
-		for ( uint32 i = 0; i < count; ++i )
-		{
-			const auto &view = views[i];
-			auto &out = resolved[i];
-			bool valid = true;
-			switch ( view.kind )
-			{
-			case ComputeView::Kind::Null:
-				break;
-			case ComputeView::Kind::Buffer:
-				valid = backend.ResolveComputeBuffer( view.buffer, writable, out );
-				break;
-			case ComputeView::Kind::Texture:
-			{
-				const auto &desc = view.texture;
-				const auto attachment = TextureAccess::Data( *desc.texture ).m_SceneAttachment;
-				if ( attachment == SceneAttachmentCount )
-				{
-					valid = backend.ResolveComputeTexture( TextureHandle( desc.texture, desc.frame ), desc.firstMip,
-					    desc.mipCount, desc.srgb, writable, out );
-					break;
-				}
-				valid = m_State->m_SceneTargets.color && !writable && !desc.firstMip && desc.mipCount <= 1 &&
-				    !desc.srgb && !desc.frame;
-				if ( !valid )
-					break;
-				if ( !hasScene )
-				{
-					scene = backend.ResolveSceneComputeViews();
-					hasScene = true;
-				}
-				out = scene.*members[attachment];
-				break;
-			}
-			}
-			Assert( valid );
-			if ( !valid )
-				return false;
-			if ( out.resource )
-				barriers += out.arrayCount * out.mipCount;
-		}
-		return true;
-	};
-	if ( !lower( bindings.srvs, bindings.srvCount, srvs, false ) ||
-		!lower( bindings.uavs, bindings.uavCount, uavs, true ) ||
-		!backend.ReserveMaterialComputeDispatch( constants.size ) )
-		return false;
-	backend.PrepareComputeRecorder( 1, barriers );
-	return backend.ExecuteDispatch( shader, { srvs, uavs, bindings.srvCount, bindings.uavCount }, constants, groups );
 }
 
 ContextState &ContextAccess::Logical( CMatRenderContext &context )

@@ -617,19 +617,6 @@ IMatRenderContextDX12 *CMaterialSystem::QueryRenderContext( IMatRenderContext *c
 		static_cast<CMatRenderContext *>( context ) : nullptr;
 }
 
-IComputeShader *CMaterialSystem::LoadComputeShader( const char *name, int staticIndex, int dynamicIndex )
-{
-	CMaterialTransaction transaction;
-	return TextureBackend().LoadComputeShader( name, staticIndex, dynamicIndex );
-}
-
-IComputeBuffer *CMaterialSystem::CreateComputeBuffer( uint64 byteSize, uint32 stride, bool allowUAV,
-	const void *initialBytes )
-{
-	CMaterialTransaction transaction;
-	return TextureBackend().CreateComputeBuffer( byteSize, stride, allowUAV, initialBytes );
-}
-
 InitReturnVal_t CMaterialSystem::Init()
 {
 	if ( !g_pShaderDeviceMgr || g_pShaderDeviceMgr->Init() != INIT_OK )

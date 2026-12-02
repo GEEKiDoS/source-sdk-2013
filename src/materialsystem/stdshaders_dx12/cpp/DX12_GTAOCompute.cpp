@@ -39,12 +39,17 @@ BEGIN_VS_SHADER( DX12_GTAOCompute, "GTAO compute passes" )
 		const int pass = params[PASS]->GetIntValue();
 		SHADOW_STATE
 		{
-			static constexpr Combo shaders[] = {
-				{ "gtao_prefilter_cs51", 0, 0 }, { "gtao_prefilter_cs51", 1, 0 },
-				{ "gtao_viewdepth_cs51", 0, 0 }, { "gtao_viewdepth_cs51", 1, 0 },
-				{ "gtao_main_cs51", 0, 0 },
-				{ "gtao_denoise_cs51", 0, 0 }, { "gtao_denoise_cs51", 1, 0 },
-				{ "gtao_temporal_cs51", 0, 0 },
+			struct Kernel
+			{
+				const char *name;
+				int staticIndex;
+			};
+			static constexpr Kernel shaders[] = {
+				{ "gtao_prefilter_cs51", 0 }, { "gtao_prefilter_cs51", 1 },
+				{ "gtao_viewdepth_cs51", 0 }, { "gtao_viewdepth_cs51", 1 },
+				{ "gtao_main_cs51", 0 },
+				{ "gtao_denoise_cs51", 0 }, { "gtao_denoise_cs51", 1 },
+				{ "gtao_temporal_cs51", 0 },
 			};
 			static_assert( ARRAYSIZE( shaders ) == GtaoPassCount );
 			const auto &shader = shaders[pass];

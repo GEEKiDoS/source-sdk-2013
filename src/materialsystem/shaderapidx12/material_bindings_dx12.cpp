@@ -103,12 +103,6 @@ bool CShaderAPIDX12::ResolvePixelBinding( const PixelBindingDX12 &input, const R
 			if ( out.resource == targets.colors[i] )
 				return false;
 
-	const auto fence = m_pDevice->NextFenceValue();
-	if ( out.bufferFence && *out.bufferFence != fence )
-	{
-		*out.bufferFence = fence;
-		out.states[0] = D3D12_RESOURCE_STATE_COMMON;
-	}
 	for ( UINT a = 0; a < out.arrayCount; ++a )
 		for ( UINT m = 0; m < out.mipCount; ++m )
 		{

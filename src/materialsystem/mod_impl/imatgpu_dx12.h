@@ -6,42 +6,8 @@
 #define MATERIALSYSTEM_DX12_INTERFACE_VERSION "MaterialSystemDX12_001"
 #define MATRENDERCONTEXT_DX12_INTERFACE_VERSION "MatRenderContextDX12_007"
 
-class IComputeShader : public IRefCounted
-{
-};
-
 class IComputeBuffer : public IRefCounted
 {
-};
-
-struct ComputeTextureView
-{
-	ITexture *texture;
-	uint32 firstMip;
-	uint32 mipCount; // SRV: zero means all remaining mips. UAV: exactly one.
-	bool srgb;
-	int frame;
-};
-
-
-struct ComputeView
-{
-	enum class Kind : uint8 { Null, Texture, Buffer };
-	Kind kind;
-	union
-	{
-		ComputeTextureView texture;
-		ComputeBufferView buffer;
-	};
-};
-
-struct ComputeBindings
-{
-	static constexpr uint32 kMaxSRVs = 16, kMaxUAVs = 8;
-	const ComputeView *srvs;
-	const ComputeView *uavs;
-	uint32 srvCount;
-	uint32 uavCount;
 };
 
 struct ConstantBytes
@@ -91,15 +57,12 @@ struct RenderTargetDescDX12
 class IMatRenderContextDX12
 {
 public:
-	// Entries and constants may live on the caller's stack. Groups count thread groups, not pixels.
-	virtual void Dispatch( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants,
-		GroupCount groups ) = 0;
 	// Borrowed snapshot of this context's current view, not the device's current attachments.
 	virtual const SceneTargets &GetSceneTargets() const = 0;
 	virtual void BeginSceneView() = 0;
 	virtual void EndSceneView() = 0;
 
-	// Like a material draw, captures the current material variables in queued mode.
+	// Captures the current material variables in queued mode. Groups count thread groups, not pixels.
 	virtual void Dispatch( IMaterial *material, uint32 x, uint32 y, uint32 z ) = 0;
 	virtual void SetPassState( const RenderPassStateDX12 &state ) = 0;
 	virtual RenderPassStateDX12 GetPassState() const = 0;
@@ -129,10 +92,6 @@ public:
 	// The returned extension is borrowed from the supplied context.
 	virtual IMatRenderContextDX12 *QueryRenderContext( IMatRenderContext *context, const char *version ) = 0;
 	virtual ITexture *CreateRenderTarget( const RenderTargetDescDX12 &desc ) = 0;
-	virtual IComputeShader *LoadComputeShader( const char *logicalName, int staticIndex, int dynamicIndex ) = 0;
-	// Stride zero means raw (four-byte elements). If supplied, initialBytes points to byteSize bytes.
-	virtual IComputeBuffer *CreateComputeBuffer( uint64 byteSize, uint32 stride, bool allowUAV,
-		const void *initialBytes ) = 0;
 	// Producer-thread epoch for caches of IMaterialVar pointers on retained materials.
 	virtual uint64 GetMaterialVarGeneration() const = 0;
 };

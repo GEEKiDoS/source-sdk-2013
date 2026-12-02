@@ -20,9 +20,6 @@ public:
 
 	IMatRenderContextDX12 *QueryRenderContext( IMatRenderContext *context, const char *version ) override;
 	ITexture *CreateRenderTarget( const RenderTargetDescDX12 &desc ) override;
-	IComputeShader *LoadComputeShader( const char *name, int staticIndex, int dynamicIndex ) override;
-	IComputeBuffer *CreateComputeBuffer( uint64 byteSize, uint32 stride, bool allowUAV,
-		const void *initialBytes ) override;
 	uint64 GetMaterialVarGeneration() const override;
 
 	bool Connect( CreateInterfaceFn factory ) override;
@@ -190,8 +187,6 @@ public:
 	~CMatRenderContext();
 	MaterialContextType_t GetContextType() const;
 
-	void Dispatch( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants,
-		GroupCount groups ) override;
 	const SceneTargets &GetSceneTargets() const override;
 	void SetGeometryReplay( const GeometryReplayDX12 &replay ) override;
 	void SetGeometryReplayObject( uint32 object ) override;
@@ -211,10 +206,6 @@ public:
 	void SetSceneTextureView( CUtlStringToken name, ITexture *texture, const TextureViewDX12 &view ) override;
 	void SetSceneConstants( CUtlStringToken name, const void *data, uint32 size ) override;
 	void OverrideStencil( const StencilStateDX12 *state ) override;
-
-	// Ordered scene executors publish a mask/history only when its dispatch was recorded.
-	bool DispatchSceneCompute( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants,
-	    GroupCount groups );
 
 	int AddRef() override;
 	int Release() override;

@@ -26,15 +26,6 @@ void ReplayPacket( const PacketHeader &header, void *immediate )
 	case Tag::FrameMotion: context.PublishFrameMotion( Read<FrameMotionDX12>( header ) ); break;
 	case Tag::BeginSceneView: context.BeginSceneView(); break;
 	case Tag::EndSceneView: context.EndSceneView(); break;
-	case Tag::DispatchCompute:
-	{
-		const auto &packet = Read<packet::DispatchCompute>( header );
-		const auto *srvs = reinterpret_cast<const ComputeView *>( &packet + 1 );
-		const auto *uavs = srvs + packet.srvCount;
-		context.Dispatch( packet.shader, { srvs, uavs, packet.srvCount, packet.uavCount },
-			{ uavs + packet.uavCount, packet.constantBytes }, packet.groups );
-		break;
-	}
 	case Tag::DispatchMaterial:
 	{
 		const auto &p = Read<packet::DispatchMaterial>( header );

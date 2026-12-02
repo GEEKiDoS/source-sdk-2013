@@ -182,15 +182,7 @@ public:
 	void FinishPreparedModelRange();
 	ShaderAPITextureHandle_t CreateMaterialRenderTarget( int width, int height, ImageFormat format, int mipLevels,
 		int flags, bool allowUAV, const char *name, const char *group ) override;
-	IComputeShader *LoadComputeShader( const char *name, int staticIndex, int dynamicIndex ) override;
-	IComputeBuffer *CreateComputeBuffer( uint64 byteSize, uint32 stride, bool allowUAV, const void *initialBytes ) override;
-	bool ResolveComputeTexture( ShaderAPITextureHandle_t handle, uint32 firstMip, uint32 mipCount, bool srgb,
-		bool writable, ResolvedComputeViewDX12 &out ) override;
 	SceneComputeViewsDX12 ResolveSceneComputeViews() override;
-	bool ResolveComputeBuffer( const ComputeBufferView &view, bool writable, ResolvedComputeViewDX12 &out ) override;
-	void PrepareComputeRecorder( uint32 dispatchCount, uint32 barrierUpperBound ) override;
-	bool ExecuteDispatch( IComputeShader *shader, const ResolvedComputeBindingsDX12 &bindings,
-		ConstantBytes constants, GroupCount groups ) override;
 	void GetSceneSampling( uint32 &samples, uint32 &quality ) const override;
 	bool ReserveMaterialComputeDispatch( uint32 uploadBytes ) override;
 	bool IsComputeSnapshot( StateSnapshot_t snapshot ) const override;
@@ -1500,31 +1492,26 @@ private:
 	Microsoft::WRL::ComPtr<ID3D12Resource> m_pUpscalerOutput;
 	D3D12_RESOURCE_STATES m_UpscalerOutputState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> m_pComputeRoot;
-	struct NativeComputeShaderDX12 final : IComputeShader
+	struct NativeComputeShaderDX12
 	{
-		int AddRef() override { return ++refs; }
-		int Release() override
-		{
-			const int count = --refs;
-			if ( !count )
-				delete this;
-			return count;
-		}
-		CInterlockedInt refs{ 1 };
 		InternedNameDX12 name;
 		int staticIndex = 0, dynamicIndex = 0;
-		int effectIndex = -1;
 		uint32 constantBytes = 0;
-		D3D12_SHADER_INPUT_BIND_DESC srv[ComputeBindings::kMaxSRVs]{}, uav[ComputeBindings::kMaxUAVs]{};
+		D3D12_SHADER_INPUT_BIND_DESC srv[ResolvedComputeBindingsDX12::kMaxSRVs]{},
+			uav[ResolvedComputeBindingsDX12::kMaxUAVs]{};
 		Microsoft::WRL::ComPtr<ID3D12RootSignature> root;
 		Microsoft::WRL::ComPtr<ID3D12PipelineState> pso;
 		Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> nullViews;
 	};
 	CUtlVector<NativeComputeShaderDX12 *> m_NativeComputeShaders; // recording owner / device initialization
 	NativeComputeShaderDX12 *FindOrCreateComputePipeline( InternedNameDX12 name, int staticIndex, int dynamicIndex );
+	void PrepareComputeRecorder( uint32 barrierUpperBound );
+	bool ExecuteDispatch( const NativeComputeShaderDX12 *combo, const ResolvedComputeBindingsDX12 &bindings,
+		ConstantBytes constants, GroupCount groups );
+	bool ResolveComputeBuffer( const ComputeBufferView &view, bool writable, ResolvedComputeViewDX12 &out );
 	struct MaterialComputeStateDX12
 	{
-		ResolvedComputeViewDX12 srvs[ComputeBindings::kMaxSRVs], uavs[ComputeBindings::kMaxUAVs];
+		ResolvedComputeViewDX12 srvs[ResolvedComputeBindingsDX12::kMaxSRVs], uavs[ResolvedComputeBindingsDX12::kMaxUAVs];
 		unsigned char constants[ConstantBytes::kMaxBytes];
 		uint32 srvCount = 0, uavCount = 0, constantBytes = 0;
 		int dynamicIndex = 0;
@@ -1596,7 +1583,6 @@ private:
 		int retainIndex = 0;
 	} m_ComputeRecording; // recording owner
 	uint64 m_nNativeComputeDispatches = 0, m_nNativeComputeGrowth = 0;
-	uint64 m_NativeEffectDispatches[5]{};
 	void ReleaseNativeCompute();
 	// DLSS-NR: the failed key suppresses per-frame re-creation until the tuning, layer count or output changes.
 	bool m_bUpscalerNrFailed = false, m_bUpscalerNrUnavailableLogged = false;

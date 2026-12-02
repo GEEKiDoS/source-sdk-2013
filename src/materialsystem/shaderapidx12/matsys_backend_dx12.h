@@ -17,7 +17,6 @@ struct ResolvedComputeViewDX12
 {
 	ID3D12Resource *resource = nullptr;
 	D3D12_RESOURCE_STATES *states = nullptr;
-	uint64 *bufferFence = nullptr; // buffers decay to COMMON between ExecuteCommandLists calls
 	D3D12_RESOURCE_STATES readState =
 		D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 	bool *sampledStateValid = nullptr;
@@ -30,6 +29,7 @@ struct ResolvedComputeViewDX12
 
 struct ResolvedComputeBindingsDX12
 {
+	static constexpr uint32 kMaxSRVs = 16, kMaxUAVs = 8;
 	const ResolvedComputeViewDX12 *srvs;
 	const ResolvedComputeViewDX12 *uavs;
 	uint32 srvCount;
@@ -57,23 +57,12 @@ public:
 	// Physical size is already resolved by the material system. Flags are ordinary TEXTURE_CREATE_* flags.
 	virtual ShaderAPITextureHandle_t CreateMaterialRenderTarget( int width, int height, ImageFormat format,
 		int mipLevels, int flags, bool allowUAV, const char *name, const char *group ) = 0;
-	virtual IComputeShader *LoadComputeShader( const char *name, int staticIndex, int dynamicIndex ) = 0;
-	virtual IComputeBuffer *CreateComputeBuffer( uint64 byteSize, uint32 stride, bool allowUAV,
-		const void *initialBytes ) = 0;
 	virtual void SetGeometryReplay( const GeometryReplayDX12 &replay, StateSnapshot_t snapshot ) = 0;
 	virtual void SetGeometryReplayObject( uint32 object ) = 0;
 	virtual void PublishFrameMotion( ShaderAPITextureHandle_t vectors, const FrameMotionDX12 &motion ) = 0;
 
-	// Resolve on the recording owner after preceding uploads. Scene views refer to the actual existing attachments.
-	virtual bool ResolveComputeTexture( ShaderAPITextureHandle_t handle, uint32 firstMip, uint32 mipCount,
-		bool srgb, bool writable, ResolvedComputeViewDX12 &out ) = 0;
+	// Scene views refer to the existing attachments on the recording owner.
 	virtual SceneComputeViewsDX12 ResolveSceneComputeViews() = 0;
-	virtual bool ResolveComputeBuffer( const ComputeBufferView &view, bool writable, ResolvedComputeViewDX12 &out ) = 0;
-
-	// Reserve recorder bytes before each contiguous dispatch span; the barrier bound includes touched subresources.
-	virtual void PrepareComputeRecorder( uint32 dispatchCount, uint32 barrierUpperBound ) = 0;
-	virtual bool ExecuteDispatch( IComputeShader *shader, const ResolvedComputeBindingsDX12 &bindings,
-		ConstantBytes constants, GroupCount groups ) = 0;
 
 	// Sampling is mode-owned, stable on the producer until the queue drains for a mode change.
 	virtual void GetSceneSampling( uint32 &samples, uint32 &quality ) const = 0;

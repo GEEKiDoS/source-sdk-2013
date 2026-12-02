@@ -126,7 +126,6 @@ struct ContextAccess
 	static ComputeBufferView GetSceneBuffer( CUtlStringToken name );
 	static ConstantBytes GetSceneConstants( CUtlStringToken name );
 	static void PublishSceneView( CMatRenderContext &context, int width, int height );
-	static bool ValidDispatch( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants );
 	static int CachedOcclusionQueryResult( OcclusionQueryObjectHandle_t query );
 };
 

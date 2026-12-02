@@ -369,7 +369,7 @@ void ShutdownTextureUpload()
 void ReadNativeTextureExtent( TextureState &state )
 {
 	shaderapidx12::ResolvedComputeViewDX12 view;
-	if ( TextureBackend().ResolveComputeTexture( state.m_Handles[0], 0, 1, false, false, view ) )
+	if ( TextureBackend().ResolveTextureView( state.m_Handles[0], { 0, 1 }, false, view ) )
 	{
 		// Existing DX12 low-memory policy can drop authored top mips or shorten legacy bloom targets.
 		const auto desc = view.resource->GetDesc();

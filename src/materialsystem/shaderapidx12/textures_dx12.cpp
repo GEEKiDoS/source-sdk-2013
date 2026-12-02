@@ -2057,12 +2057,6 @@ bool CShaderAPIDX12::PrepareSampledTexture( ShaderAPITextureHandle_t hTexture, b
 	return PrepareSampledTextureDX12( *this, hTexture, bSRGB, ppResource, srv, sampler, pSource, bComparison, nFirstMip, nMipCount );
 }
 
-bool CShaderAPIDX12::ResolveComputeTexture( ShaderAPITextureHandle_t handle, uint32 firstMip, uint32 mipCount,
-	bool srgb, bool writable, ResolvedComputeViewDX12 &out )
-{
-	return ResolveTextureView( handle, { firstMip, mipCount, DXGI_FORMAT_UNKNOWN, 0, srgb }, writable, out );
-}
-
 bool CShaderAPIDX12::ResolveTextureView( ShaderAPITextureHandle_t handle, const TextureViewDX12 &view, bool writable,
 	ResolvedComputeViewDX12 &out )
 {

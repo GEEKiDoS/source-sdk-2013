@@ -6475,15 +6475,6 @@ void CShaderAPIDX12::EndFrame()
 				Msg( "ShaderAPIDX12 compute: %llu native dispatches, %llu arena growths\n",
 				    static_cast<unsigned long long>( m_nNativeComputeDispatches ),
 				    static_cast<unsigned long long>( m_nNativeComputeGrowth ) );
-				Msg( "ShaderAPIDX12 native effects: GTAO=%llu PostFX=%llu motion tiles=%llu\n",
-					static_cast<unsigned long long>( m_NativeEffectDispatches[0] ),
-					static_cast<unsigned long long>( m_NativeEffectDispatches[1] ),
-					static_cast<unsigned long long>( m_NativeEffectDispatches[2] ) );
-				Msg( "ShaderAPIDX12 scene effects: native contacts=%llu bounce=%llu\n",
-				    static_cast<unsigned long long>( m_NativeEffectDispatches[3] ),
-				    static_cast<unsigned long long>( m_NativeEffectDispatches[4] ) );
-				for ( auto &count : m_NativeEffectDispatches )
-					count = 0;
 				m_nNativeComputeDispatches = m_nNativeComputeGrowth = 0;
 			}
 			Msg( "ShaderAPIDX12 stats/frame: draws %.1f memoHits %.1f srvTableHits %.1f srvTableCopies %.1f constHits %.1f constUploads %.1f transientConst %.1f rootCbvSets %.1f rootTableSets %.1f rootSrvSets %.1f shadowDraws %.1f casterInstances %.1f casterInstancedDraws %.1f (continued %.1f)\n",

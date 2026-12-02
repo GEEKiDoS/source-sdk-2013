@@ -19,18 +19,23 @@ EFFECTS = {
 }
 DOF_CVARS = {'mat_dof_enabled': 1, 'mat_dof_override': 1}
 COUNTERS = re.compile(r'ShaderAPIDX12 compute: (\d+) native dispatches, (\d+) arena growths')
-NATIVE_EFFECTS = re.compile(r'ShaderAPIDX12 native effects: GTAO=(\d+) PostFX=(\d+) motion tiles=(\d+)')
+GPU_EFFECT = re.compile(r'GPU event (.+): [\d.]+ ms/frame \(([\d.]+)/frame\)')
+TILE_EVENTS = {'Motion blur tile reduce', 'Motion blur tile dilate'}
+
+
+def timed_effects(text):
+	return {name for name, count in GPU_EFFECT.findall(text) if float(count) > 0}
 
 
 def check_dispatches(text):
 	counts = [tuple(map(int, row)) for row in COUNTERS.findall(text)]
-	if not counts:
+	if not any(dispatches for dispatches, _ in counts):
 		raise RuntimeError('missing DX12 effect dispatch counters')
 	if any(growth for _, growth in counts):
 		raise RuntimeError(f'compute recording arena grew: {counts}')
-	effects = [tuple(map(int, row)) for row in NATIVE_EFFECTS.findall(text)]
-	if not effects or not all(max(effect) for effect in zip(*effects)):
-		raise RuntimeError(f'missing native GTAO, PostFX or motion tile dispatches: {effects}')
+	missing = {'GTAO compute', 'Bloom downsample', *TILE_EVENTS} - timed_effects(text)
+	if missing:
+		raise RuntimeError(f'missing GPU effect scopes: {sorted(missing)}')
 	return counts
 
 
@@ -58,8 +63,7 @@ def moving_capture(game):
 	mark = game.r.mark('game')
 	snap(game, 'moving', submit=playback)
 	text = game.text()[mark:].split(profile_demo.MARKERS[0], 1)[1]
-	tile_counts = re.findall(r'GPU event Motion blur tile reduce: [\d.]+ ms/frame \(([\d.]+)/frame\)', text)
-	if not any(float(count) > 0 for count in tile_counts):
+	if not TILE_EVENTS <= timed_effects(text):
 		raise RuntimeError('missing motion tile GPU events in the moving replay')
 	return dict(demo_sha256=profile_demo.DEMO, tick=profile_demo.TICKS[1], cvars=controls, dof=0)
 
