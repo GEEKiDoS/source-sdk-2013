@@ -99,7 +99,7 @@ BEGIN_VS_SHADER( WorldVertexTransition_DX9, "Help for WorldVertexTransition" )
 		info.m_nBaseTexture2TransformVar = BASETEXTURETRANSFORM; // FIXME!!!!
 	}
 
-	void SetupVars( LightmappedGeneric_DX9_Vars_t& info )
+	void SetupVars( LightmappedGeneric_DX9_Vars_t &info ) const
 	{
 		info.m_nBaseTexture = BASETEXTURE;
 		info.m_nBaseTextureFrame = FRAME;
@@ -150,7 +150,7 @@ BEGIN_VS_SHADER( WorldVertexTransition_DX9, "Help for WorldVertexTransition" )
 		info.m_nAlphaTestReference = ALPHATESTREFERENCE;
 	}
 
-	const PBR_Vars_t &PbrVars()
+	const PBR_Vars_t &PbrVars() const
 	{
 		static const PBR_Vars_t s_vars = [this]
 		{

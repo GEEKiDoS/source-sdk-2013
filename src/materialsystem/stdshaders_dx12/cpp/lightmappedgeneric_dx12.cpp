@@ -89,7 +89,7 @@ BEGIN_VS_SHADER( LightmappedGeneric,
 		PBR_LEGACY_ADAPTER_PARAMS
 END_SHADER_PARAMS
 
-	void SetupVars( LightmappedGeneric_DX9_Vars_t& info )
+	void SetupVars( LightmappedGeneric_DX9_Vars_t &info ) const
 	{
 		info.m_nBaseTexture = BASETEXTURE;
 		info.m_nBaseTextureFrame = FRAME;
@@ -153,7 +153,7 @@ END_SHADER_PARAMS
 		info.m_nOutlineEnd1 = OUTLINEEND1;
 	}
 
-	const PBR_Vars_t &PbrVars()
+	const PBR_Vars_t &PbrVars() const
 	{
 		static const PBR_Vars_t s_vars = [this]
 		{

@@ -168,7 +168,6 @@ BEGIN_VS_SHADER( VertexLitGeneric, "Help for VertexLitGeneric" )
 
 		SHADER_PARAM( ALLOWFENCERENDERSTATEHACK, SHADER_PARAM_TYPE_BOOL, "0", "" )
 		SHADER_PARAM( SHADERSRGBREAD360, SHADER_PARAM_TYPE_BOOL, "0", "Console sRGB control" )
-		SHADER_PARAM( AMBIENTOCCLUSION, SHADER_PARAM_TYPE_FLOAT, "0.0", "Ambient occlusion strength" )
 		SHADER_PARAM( DISPLACEMENTMAP, SHADER_PARAM_TYPE_TEXTURE, "shadertest/BaseTexture", "Displacement map" )
 		SHADER_PARAM( MAXFOGDENSITYSCALAR, SHADER_PARAM_TYPE_FLOAT, "1.0", "Scale max fog density" )
 		SHADER_PARAM( VERTEXFOG, SHADER_PARAM_TYPE_BOOL, "0", "Evaluate fog per vertex" )
@@ -185,7 +184,7 @@ BEGIN_VS_SHADER( VertexLitGeneric, "Help for VertexLitGeneric" )
 
 	END_SHADER_PARAMS
 
-	void SetupVars( VertexLitGeneric_DX9_Vars_t& info )
+	void SetupVars( VertexLitGeneric_DX9_Vars_t &info ) const
 	{
 		info.m_nBaseTexture = BASETEXTURE;
 		info.m_nWrinkle = COMPRESS;
@@ -291,7 +290,7 @@ BEGIN_VS_SHADER( VertexLitGeneric, "Help for VertexLitGeneric" )
 		info.m_nShaderSRGBRead360 = SHADERSRGBREAD360;
 	}
 
-	const PBR_Vars_t &PbrVars()
+	const PBR_Vars_t &PbrVars() const
 	{
 		static const PBR_Vars_t s_vars = [this]
 		{
