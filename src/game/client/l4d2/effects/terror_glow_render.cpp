@@ -11,6 +11,7 @@
 #include "l4d2/effects/terror_glow_policy.h"
 #include "l4d2/clientmode_terror.h"
 #include "postprocess_dx12.h"
+#include "../../../../materialsystem/mod_impl/imatgpu_dx12.h"
 #include "view_shared.h"
 #include "materialsystem/imaterial.h"
 #include "materialsystem/imaterialvar.h"
@@ -179,7 +180,7 @@ public:
 		if ( !m_GlowCoverage.IsValid() )
 			m_GlowCoverage.Init( pMaterialSystem->CreateNamedRenderTargetTextureEx2( "_rt_L4D2GlowCoverage",
 				1, 1, RT_SIZE_FULL_FRAME_BUFFER, IMAGE_FORMAT_I8, MATERIAL_RT_DEPTH_SHARED,
-				TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT | TEXTUREFLAGS_POINTSAMPLE, 0 ) );
+				TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT | TEXTUREFLAGS_POINTSAMPLE, kRenderTargetClearWhiteDX12 ) );
 	}
 	void ShutdownRenderTargets()
 	{

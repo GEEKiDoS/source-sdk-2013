@@ -64,6 +64,9 @@ struct SceneTargets
 	int width, height;
 };
 
+// Allocation hint for a stable white color clear, including targets created through the stock context.
+constexpr uint32 kRenderTargetClearWhiteDX12 = 1u << 29;
+
 struct RenderTargetDescDX12
 {
 	enum Flag : uint32

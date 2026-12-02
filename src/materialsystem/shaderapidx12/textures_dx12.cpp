@@ -890,8 +890,15 @@ bool CShaderAPIDX12::RefreshTextureStaging( TextureRecord &texture, int nFace, i
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: (Re)creates every copy of a texture's native resource and its RTV/DSV heaps
-//-----------------------------------------------------------------------------
+static const float *OptimizedColorClear( int flags )
+{
+	static constexpr float white[] = { 1, 1, 1, 1 };
+	static constexpr float transparent[] = { 0, 0, 0, 0 };
+	static constexpr float opaque[] = { 0, 0, 0, 1 };
+	return flags & kTextureCreateClearWhite ? white : flags & kTextureCreateClearAlphaZero ? transparent : opaque;
+}
+
+// (Re)creates every copy of a texture's native resource and its RTV/DSV heaps.
 bool CShaderAPIDX12::AllocateNativeTexture( TextureRecord &texture )
 {
 	const bool bDepth = ( texture.flags & TEXTURE_CREATE_DEPTHBUFFER ) != 0;
@@ -930,8 +937,8 @@ bool CShaderAPIDX12::AllocateNativeTexture( TextureRecord &texture )
 		clear.DepthStencil.Depth = ( texture.flags & kTextureCreateClearDepthZero ) ? 0.0f : 1.0f;
 		clear.DepthStencil.Stencil = 0;
 	}
-	else if ( !( texture.flags & kTextureCreateClearAlphaZero ) )
-		clear.Color[3] = 1.0f;
+	else
+		memcpy( clear.Color, OptimizedColorClear( texture.flags ), sizeof( clear.Color ) );
 	D3D12_HEAP_PROPERTIES heap{};
 	heap.Type = D3D12_HEAP_TYPE_DEFAULT;
 	const D3D12_RESOURCE_STATES initial = bDepth ? D3D12_RESOURCE_STATE_DEPTH_WRITE : ( texture.flags & TEXTURE_CREATE_RENDERTARGET ) ? D3D12_RESOURCE_STATE_RENDER_TARGET :
@@ -2566,13 +2573,29 @@ void CShaderAPIDX12::DrawMaskedClear( bool bRGB, bool bAlpha, bool bDepth, bool 
 		return;
 	if ( bStencilOnly && ( !m_bStencilEnabled || !target.depth || target.depthFormat != DXGI_FORMAT_D24_UNORM_S8_UINT ) )
 		return;
+	const D3D12_RECT rect{ 0, 0, target.width, target.height };
+	const UINT8 mask = ( bRGB ? 7 : 0 ) | ( bAlpha ? 8 : 0 );
+	DrawMaskedClear( target, rect, mask, bDepth, bStencilOnly );
+}
+
+void CShaderAPIDX12::DrawMaskedClear( const RenderTargetBindingDX12 &target, const D3D12_RECT &rect,
+	UINT8 nMask, bool bDepth, bool bStencilOnly, int colorSlot )
+{
+	const bool colorOnly = colorSlot >= 0;
+	const int first = colorOnly ? colorSlot : 0;
+	const int colorCount = colorOnly ? 1 : target.colorCount;
+	const auto *colorFormats = target.colorFormats + first;
+	const auto *rtvs = target.rtvs + first;
+	const auto *dsv = !colorOnly && target.depth ? &target.dsv : nullptr;
+	const auto depthFormat = dsv ? target.depthFormat : DXGI_FORMAT_UNKNOWN;
+	const bool stencil = depthFormat == DXGI_FORMAT_D24_UNORM_S8_UINT && m_bStencilEnabled;
+	const UINT8 stencilReadMask = stencil ? StencilReadMask() : 0;
 	const UINT8 nStencilWriteMask = bStencilOnly ? m_nStencilWriteMask : 0;
 	const D3D12_STENCIL_OP stencilPass = bStencilOnly ? StencilOperationDX12( m_StencilPassOp ) : D3D12_STENCIL_OP_KEEP;
 	const D3D12_STENCIL_OP stencilFail = bStencilOnly ? StencilOperationDX12( m_StencilFailOp ) : D3D12_STENCIL_OP_KEEP;
 	ID3D12Device *pNative = m_pDevice->NativeDevice();
 	CCommandRecorderDX12 *pList = m_pDevice->CommandList();
-	const UINT8 nMask = ( bRGB ? 7 : 0 ) | ( bAlpha ? 8 : 0 );
-	const D3D12_COMPARISON_FUNC compare = m_bStencilEnabled && target.depth && target.depthFormat == DXGI_FORMAT_D24_UNORM_S8_UINT ? static_cast<D3D12_COMPARISON_FUNC>( StencilCompare() ) : D3D12_COMPARISON_FUNC_ALWAYS;
+	const auto compare = stencil ? static_cast<D3D12_COMPARISON_FUNC>( StencilCompare() ) : D3D12_COMPARISON_FUNC_ALWAYS;
 	if ( !m_pClearRoot )
 	{
 		D3D12_ROOT_PARAMETER parameter{};
@@ -2593,10 +2616,10 @@ void CShaderAPIDX12::DrawMaskedClear( bool bRGB, bool bAlpha, bool bDepth, bool 
 	for ( int i = 0; i < m_ClearPasses.Count(); ++i )
 	{
 		const ClearPassDX12 &pass = m_ClearPasses[i];
-		if ( !memcmp( pass.colors, target.colorFormats, sizeof( pass.colors ) ) && pass.colorCount == target.colorCount &&
-			pass.depth == target.depthFormat && pass.samples == static_cast<UINT>( target.sampleCount ) &&
-			pass.quality == static_cast<UINT>( target.sampleQuality ) && pass.mask == nMask &&
-			pass.stencilCompare == compare && pass.stencilReadMask == StencilReadMask() &&
+		if ( pass.colorCount == colorCount && !memcmp( pass.colors, colorFormats, colorCount * sizeof( *colorFormats ) ) &&
+			pass.depth == depthFormat && pass.samples == static_cast<UINT>( target.sampleCount ) &&
+			pass.quality == static_cast<UINT>( target.sampleQuality ) && pass.mask == nMask && pass.stencil == stencil &&
+			pass.stencilCompare == compare && pass.stencilReadMask == stencilReadMask &&
 			pass.depthWrite == bDepth && pass.stencilOnly == bStencilOnly && pass.stencilWriteMask == nStencilWriteMask &&
 			pass.stencilPass == stencilPass && pass.stencilFail == stencilFail )
 		{
@@ -2607,9 +2630,8 @@ void CShaderAPIDX12::DrawMaskedClear( bool bRGB, bool bAlpha, bool bDepth, bool 
 	if ( !pPipeline )
 	{
 		const auto *vs = ResolveNamedShader( "masked_clear_vs51", false, 0, 0 );
-		const auto *ps = target.colorCount
-			? ResolveNamedShader( "masked_clear_ps51", true, target.colorCount - 1, 0 ) : nullptr;
-		if ( !vs || ( target.colorCount && !ps ) )
+		const auto *ps = colorCount ? ResolveNamedShader( "masked_clear_ps51", true, colorCount - 1, 0 ) : nullptr;
+		if ( !vs || ( colorCount && !ps ) )
 			return;
 		D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
 		desc.pRootSignature = m_pClearRoot.Get();
@@ -2618,13 +2640,13 @@ void CShaderAPIDX12::DrawMaskedClear( bool bRGB, bool bAlpha, bool bDepth, bool 
 			desc.PS = ps->Bytecode();
 		desc.SampleMask = UINT_MAX;
 		desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-		desc.NumRenderTargets = target.colorCount;
-		for ( int i = 0; i < target.colorCount; ++i )
+		desc.NumRenderTargets = colorCount;
+		for ( int i = 0; i < colorCount; ++i )
 		{
-			desc.RTVFormats[i] = target.colorFormats[i];
-			desc.BlendState.RenderTarget[i].RenderTargetWriteMask = target.colors[i] ? nMask : 0;
+			desc.RTVFormats[i] = colorFormats[i];
+			desc.BlendState.RenderTarget[i].RenderTargetWriteMask = colorFormats[i] != DXGI_FORMAT_UNKNOWN ? nMask : 0;
 		}
-		desc.DSVFormat = target.depth ? target.depthFormat : DXGI_FORMAT_UNKNOWN;
+		desc.DSVFormat = depthFormat;
 		desc.SampleDesc.Count = target.sampleCount;
 		desc.SampleDesc.Quality = target.sampleQuality;
 		desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
@@ -2634,8 +2656,8 @@ void CShaderAPIDX12::DrawMaskedClear( bool bRGB, bool bAlpha, bool bDepth, bool 
 		desc.DepthStencilState.DepthEnable = bDepth;
 		desc.DepthStencilState.DepthWriteMask = bDepth ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
 		desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
-		desc.DepthStencilState.StencilEnable = target.depth && target.depthFormat == DXGI_FORMAT_D24_UNORM_S8_UINT && m_bStencilEnabled;
-		desc.DepthStencilState.StencilReadMask = StencilReadMask();
+		desc.DepthStencilState.StencilEnable = stencil;
+		desc.DepthStencilState.StencilReadMask = stencilReadMask;
 		desc.DepthStencilState.StencilWriteMask = nStencilWriteMask;
 		desc.DepthStencilState.FrontFace.StencilFunc = compare;
 		desc.DepthStencilState.FrontFace.StencilFailOp = stencilFail;
@@ -2643,15 +2665,15 @@ void CShaderAPIDX12::DrawMaskedClear( bool bRGB, bool bAlpha, bool bDepth, bool 
 		desc.DepthStencilState.FrontFace.StencilPassOp = stencilPass;
 		desc.DepthStencilState.BackFace = desc.DepthStencilState.FrontFace;
 		ClearPassDX12 pass{};
-		pass.color = target.colorFormat;
-		memcpy( pass.colors, target.colorFormats, sizeof( pass.colors ) );
-		pass.colorCount = target.colorCount;
-		pass.depth = target.depthFormat;
+		memcpy( pass.colors, colorFormats, colorCount * sizeof( *colorFormats ) );
+		pass.colorCount = colorCount;
+		pass.depth = depthFormat;
 		pass.samples = target.sampleCount;
 		pass.quality = target.sampleQuality;
 		pass.mask = nMask;
 		pass.stencilCompare = compare;
-		pass.stencilReadMask = StencilReadMask();
+		pass.stencilReadMask = stencilReadMask;
+		pass.stencil = stencil;
 		pass.depthWrite = bDepth;
 		pass.stencilOnly = bStencilOnly;
 		pass.stencilWriteMask = nStencilWriteMask;
@@ -2663,11 +2685,11 @@ void CShaderAPIDX12::DrawMaskedClear( bool bRGB, bool bAlpha, bool bDepth, bool 
 		m_ClearPasses.AddToTail( pass );
 	}
 	D3D12_VIEWPORT viewport{ 0, 0, static_cast<float>( target.width ), static_cast<float>( target.height ), 0, 1 };
-	const D3D12_RECT scissor{ 0, 0, target.width, target.height };
 	pList->RSSetViewports( 1, &viewport );
-	pList->RSSetScissorRects( 1, &scissor );
-	pList->OMSetRenderTargets( target.colorCount, target.colorCount ? target.rtvs : nullptr, FALSE, target.depth ? &target.dsv : nullptr );
-	pList->OMSetStencilRef( StencilReference() );
+	pList->RSSetScissorRects( 1, &rect );
+	pList->OMSetRenderTargets( colorCount, colorCount ? rtvs : nullptr, FALSE, dsv );
+	if ( stencil )
+		pList->OMSetStencilRef( StencilReference() );
 	pList->SetGraphicsRootSignature( m_pClearRoot.Get() );
 	pList->SetGraphicsRoot32BitConstants( 0, 4, m_ClearColor, 0 );
 	pList->SetPipelineState( pPipeline );
@@ -2692,8 +2714,16 @@ void CShaderAPIDX12::ClearBuffers( bool color, bool depth, bool stencil, int wid
 	if ( color )
 	{
 		for ( int index = 0; index < binding.colorCount; ++index )
-			if ( binding.colors[index] )
+		{
+			if ( !binding.colors[index] )
+				continue;
+			const TextureRecord *texture = m_RenderTargetCache.records[index];
+			const float *optimized = OptimizedColorClear( texture ? texture->flags : 0 );
+			if ( !memcmp( m_ClearColor, optimized, sizeof( m_ClearColor ) ) )
 				m_pDevice->CommandList()->ClearRenderTargetView( binding.rtvs[index], m_ClearColor, 1, &rect );
+			else
+				DrawMaskedClear( binding, rect, D3D12_COLOR_WRITE_ENABLE_ALL, false, false, index );
+		}
 	}
 	if ( binding.depth )
 	{

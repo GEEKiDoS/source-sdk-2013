@@ -1214,7 +1214,7 @@ private:
 
 	struct ClearPassDX12
 	{
-		DXGI_FORMAT color = DXGI_FORMAT_UNKNOWN, depth = DXGI_FORMAT_UNKNOWN;
+		DXGI_FORMAT depth = DXGI_FORMAT_UNKNOWN;
 		DXGI_FORMAT colors[RenderTargetBindingDX12::kMaxColorTargets]{};
 		int colorCount = 0;
 		UINT samples = 1;
@@ -1225,6 +1225,7 @@ private:
 		UINT8 stencilWriteMask = 0;
 		D3D12_STENCIL_OP stencilPass = D3D12_STENCIL_OP_KEEP, stencilFail = D3D12_STENCIL_OP_KEEP;
 		bool stencilOnly = false;
+		bool stencil = false;
 		bool depthWrite = false;
 		Microsoft::WRL::ComPtr<ID3D12PipelineState> pipeline;
 	};
@@ -1233,6 +1234,8 @@ private:
 	bool EnsureClearPrograms( int colorCount );
 	CUtlVector<ClearPassDX12> m_ClearPasses;
 	void DrawMaskedClear( bool color, bool alpha, bool depth, bool stencilOnly = false );
+	void DrawMaskedClear( const RenderTargetBindingDX12 &target, const D3D12_RECT &rect, UINT8 colorMask,
+		bool depth, bool stencilOnly, int colorSlot = -1 );
 
 	struct BlitPassDX12
 	{

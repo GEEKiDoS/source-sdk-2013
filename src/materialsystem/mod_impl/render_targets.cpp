@@ -162,9 +162,9 @@ ITexture *CreateTarget( const char *name, const TargetRequest &request, bool add
 
 TargetRequest EngineTargetRequest( const char *name, TargetRequest request )
 {
-	// The engine owns this named frame copy. DOF writes it in compute before its ordinary raster use.
+	// DOF writes the engine-owned frame copy in compute; glow clears it to transparent black.
 	if ( name && !V_stricmp( name, "_rt_FullFrameFB" ) )
-		request.gpuFlags = RenderTargetDescDX12::AllowUAV;
+		request.gpuFlags = RenderTargetDescDX12::AllowUAV | RenderTargetDescDX12::ClearAlphaZero;
 	return request;
 }
 } // namespace
@@ -242,6 +242,8 @@ bool AllocateTargetStorage( CTexture &texture, bool allocate )
 		flags |= shaderapidx12::kTextureCreateClearAlphaZero;
 	if ( request.gpuFlags & RenderTargetDescDX12::ClearDepthZero )
 		flags |= shaderapidx12::kTextureCreateClearDepthZero;
+	if ( request.targetFlags & kRenderTargetClearWhiteDX12 )
+		flags |= shaderapidx12::kTextureCreateClearWhite;
 	if ( state.m_DepthOnly || request.explicitRT || request.gpuFlags )
 		handle = TextureBackend().CreateMaterialRenderTarget( size.width, size.height, format, state.m_Mips, flags,
 		    ( request.gpuFlags & RenderTargetDescDX12::AllowUAV ) != 0, name, group );
