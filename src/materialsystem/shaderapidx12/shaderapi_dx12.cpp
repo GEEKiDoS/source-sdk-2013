@@ -2213,6 +2213,20 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 			else if ( relight )
 				target.colorCount = target.colors[6] ? 7 : 6;
 		}
+		// The PBR pixel signature always declares eight outputs. Bind typed nulls for outputs
+		// this phase discards; set the PSO write masks from the absent formats.
+		if ( psRecord && psRecord->gbuffer && !shadowPass && !prepassNullPS &&
+			target.colorCount < RenderTargetBindingDX12::kMaxColorTargets )
+		{
+			const auto nullRtv = m_pDevice->NullColorRTV( target.sampleCount );
+			for ( int i = target.colorCount; i < RenderTargetBindingDX12::kMaxColorTargets; ++i )
+			{
+				target.colors[i] = nullptr;
+				target.rtvs[i] = nullRtv;
+				target.colorFormats[i] = DXGI_FORMAT_UNKNOWN;
+			}
+			target.colorCount = RenderTargetBindingDX12::kMaxColorTargets;
+		}
 		// Start a new list only at a real scene draw. Rebind every native
 		// graphics argument and never split a native occlusion query.
 		if ( !shadowPass && !motionActive && m_ActiveOcclusionQueries.IsEmpty() &&

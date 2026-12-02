@@ -335,7 +335,7 @@ public:
 	D3D12_CPU_DESCRIPTOR_HANDLE CurrentBackBufferRTV() const;
 	ID3D12Resource *SceneColor() const;
 	D3D12_CPU_DESCRIPTOR_HANDLE SceneRTV( bool bSRGB = false ) const;
-	D3D12_CPU_DESCRIPTOR_HANDLE NullColorRTV() const;
+	D3D12_CPU_DESCRIPTOR_HANDLE NullColorRTV( int samples ) const;
 	ID3D12Resource *SceneDepth() const;
 	D3D12_CPU_DESCRIPTOR_HANDLE SceneDSV( DepthAccessDX12 access = DepthAccessDX12::ReadWrite ) const;
 	D3D12_CPU_DESCRIPTOR_HANDLE SceneReadOnlyDSV() const;

@@ -204,8 +204,7 @@ bool SceneDX12_BeginGBuffer( IMatRenderContext *context, IMatRenderContextDX12 *
 		context->PopRenderTargetAndViewport();
 	}
 	for ( int i = 1; i < count; ++i )
-		if ( slots[i] )
-			context->SetRenderTargetEx( i, slots[i] );
+		context->SetRenderTargetEx( i, slots[i] );
 	auto pass = native->GetPassState();
 	pass.gbufferTargetCount = count;
 	native->SetPassState( pass );

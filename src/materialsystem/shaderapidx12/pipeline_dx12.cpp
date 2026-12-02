@@ -6,6 +6,7 @@
 
 #include "pipeline_dx12.h"
 #include "shader_reflect_dx12.h"
+#include "textures_dx12.h"
 #include "shaderapi/ishadershadow.h"
 #include "shaderapi/ishaderapidx12lighting.h"
 #include "shaderapi/scene_constants_dx12.h"
@@ -1672,7 +1673,8 @@ void CPipelineCacheDX12::DescribePipeline( const PipelineKeyDX12 &key, const Gra
 	desc.PrimitiveTopologyType = static_cast<D3D12_PRIMITIVE_TOPOLOGY_TYPE>( key.topology );
 	desc.NumRenderTargets = key.colorCount;
 	for ( UINT i = 0; i < key.colorCount && i < ARRAYSIZE( key.colorFormats ); ++i )
-		desc.RTVFormats[i] = key.colorFormats[i];
+		desc.RTVFormats[i] = key.colorFormats[i] == DXGI_FORMAT_UNKNOWN ?
+			RenderTargetBindingDX12::kNullColorFormat : key.colorFormats[i];
 	desc.DSVFormat = key.depth;
 	desc.SampleDesc.Count = key.samples;
 	desc.SampleDesc.Quality = key.sampleQuality;
@@ -1699,9 +1701,10 @@ void CPipelineCacheDX12::DescribePipeline( const PipelineKeyDX12 &key, const Gra
 		// RTV3/5/6.
 		if ( nonEnvmapSsrPayload && ( i == 3 || i == 5 || i == 6 ) )
 			target.RenderTargetWriteMask = 0;
-		if ( key.gbuffer && i >= 3 && i <= 6 && key.colorFormats[i] == DXGI_FORMAT_R8G8B8A8_UNORM )
+		const bool nullRtv = key.colorFormats[i] == DXGI_FORMAT_UNKNOWN;
+		if ( nullRtv )
 			target.RenderTargetWriteMask = 0;
-		target.BlendEnable = key.blend != 0 && !gbufferTarget;
+		target.BlendEnable = key.blend != 0 && !gbufferTarget && !nullRtv;
 		target.SrcBlend = BlendFactorDX12( key.blendSource );
 		target.DestBlend = BlendFactorDX12( key.blendDestination );
 		target.BlendOp = key.blendOperation < 5 ? blendOps[key.blendOperation] : D3D12_BLEND_OP_ADD;

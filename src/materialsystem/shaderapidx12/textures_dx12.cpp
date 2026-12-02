@@ -2008,7 +2008,7 @@ void CShaderAPIDX12::SetRenderTarget( ShaderAPITextureHandle_t color, ShaderAPIT
 //-----------------------------------------------------------------------------
 void CShaderAPIDX12::SetRenderTargetEx( int index, ShaderAPITextureHandle_t color, ShaderAPITextureHandle_t depth )
 {
-	if ( index < 0 || index >= RenderTargetBindingDX12::kMaxEngineRenderTargets )
+	if ( index < 0 || index >= RenderTargetBindingDX12::kMaxColorTargets )
 		return;
 	if ( index == 0 )
 	{
@@ -2318,7 +2318,7 @@ bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &bin
 			const ShaderAPITextureHandle_t hTarget = api.m_RenderTargets[index];
 			if ( hTarget == SHADER_RENDERTARGET_NONE )
 			{
-				binding.rtvs[index] = api.m_pDevice->NullColorRTV();
+				binding.rtvs[index] = api.m_pDevice->NullColorRTV( binding.sampleCount );
 				++binding.colorCount;
 				continue;
 			}
@@ -2617,8 +2617,8 @@ void CShaderAPIDX12::DrawMaskedClear( bool bRGB, bool bAlpha, bool bDepth, bool 
 		desc.NumRenderTargets = target.colorCount;
 		for ( int i = 0; i < target.colorCount; ++i )
 		{
-			desc.RTVFormats[i] = target.colorFormats[i];
-			desc.BlendState.RenderTarget[i].RenderTargetWriteMask = nMask;
+			desc.RTVFormats[i] = target.colors[i] ? target.colorFormats[i] : RenderTargetBindingDX12::kNullColorFormat;
+			desc.BlendState.RenderTarget[i].RenderTargetWriteMask = target.colors[i] ? nMask : 0;
 		}
 		desc.DSVFormat = target.depth ? target.depthFormat : DXGI_FORMAT_UNKNOWN;
 		desc.SampleDesc.Count = target.sampleCount;
@@ -3341,13 +3341,13 @@ void CShaderAPIDX12::CopyTextureRegionDX12( ShaderAPITextureHandle_t hSource, Sh
 //-----------------------------------------------------------------------------
 void CShaderAPIDX12::CopyRenderTargetToTextureEx( ShaderAPITextureHandle_t destination, int targetID, Rect_t *sourceRect, Rect_t *destinationRect )
 {
-	if ( targetID >= 0 && targetID < RenderTargetBindingDX12::kMaxEngineRenderTargets )
+	if ( targetID >= 0 && targetID < RenderTargetBindingDX12::kMaxColorTargets )
 		CopyTextureRegionDX12( m_RenderTargets[targetID], destination, sourceRect, destinationRect );
 }
 
 void CShaderAPIDX12::CopyTextureToRenderTargetEx( int targetID, ShaderAPITextureHandle_t source, Rect_t *sourceRect, Rect_t *destinationRect )
 {
-	if ( targetID >= 0 && targetID < RenderTargetBindingDX12::kMaxEngineRenderTargets )
+	if ( targetID >= 0 && targetID < RenderTargetBindingDX12::kMaxColorTargets )
 		CopyTextureRegionDX12( source, m_RenderTargets[targetID], sourceRect, destinationRect );
 }
 

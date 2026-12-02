@@ -899,9 +899,9 @@ D3D12_CPU_DESCRIPTOR_HANDLE CShaderDeviceDX12::SceneRTV( bool bSRGB ) const
 	return handle;
 }
 
-D3D12_CPU_DESCRIPTOR_HANDLE CShaderDeviceDX12::NullColorRTV() const
+D3D12_CPU_DESCRIPTOR_HANDLE CShaderDeviceDX12::NullColorRTV( int samples ) const
 {
-	return { m_pCurrentView->sceneRTVStart.ptr + 2 * m_nRtvStride };
+	return { m_pCurrentView->sceneRTVStart.ptr + ( samples > 1 ? 3u : 2u ) * m_nRtvStride };
 }
 
 D3D12_CPU_DESCRIPTOR_HANDLE CShaderDeviceDX12::SceneDSV( DepthAccessDX12 access ) const
@@ -998,7 +998,7 @@ bool CShaderDeviceDX12::CreateViewTargets( View &view )
 	heap.NumDescriptors = kBackBufferCount;
 	if ( FAILED( m_pDevice->CreateDescriptorHeap( &heap, IID_PPV_ARGS( &view.rtvHeap ) ) ) )
 		return false;
-	heap.NumDescriptors = 3;
+	heap.NumDescriptors = 4;
 	if ( FAILED( m_pDevice->CreateDescriptorHeap( &heap, IID_PPV_ARGS( &view.sceneRTVHeap ) ) ) )
 		return false;
 	heap.NumDescriptors = 4;
@@ -1051,7 +1051,11 @@ bool CShaderDeviceDX12::CreateViewTargets( View &view )
 	m_pDevice->CreateRenderTargetView( view.sceneColor.Get(), &colorView, sceneViewStart );
 	D3D12_CPU_DESCRIPTOR_HANDLE gammaView{ sceneViewStart.ptr + m_nRtvStride };
 	m_pDevice->CreateRenderTargetView( view.sceneColor.Get(), &colorView, gammaView );
+	colorView.Format = RenderTargetBindingDX12::kNullColorFormat;
+	colorView.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
 	m_pDevice->CreateRenderTargetView( nullptr, &colorView, { gammaView.ptr + m_nRtvStride } );
+	colorView.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DMS;
+	m_pDevice->CreateRenderTargetView( nullptr, &colorView, { gammaView.ptr + 2 * m_nRtvStride } );
 	resource.Format = DXGI_FORMAT_R24G8_TYPELESS;
 	resource.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
 	D3D12_CLEAR_VALUE depth{};
