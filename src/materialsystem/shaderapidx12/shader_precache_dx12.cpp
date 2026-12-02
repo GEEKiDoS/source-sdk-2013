@@ -6,6 +6,7 @@
 #include "lighting_dx12.h"
 #include "shader_reflect_dx12.h"
 #include "native_engine_cbuffers_dx12.h"
+#include "shaderapi/scene_constants_dx12.h"
 #include "tier1/strtools.h"
 #include "tier1/utlstring.h"
 #include <wrl/client.h>
@@ -176,7 +177,7 @@ static bool ValidateScreenSpaceBinding( ID3D12ShaderReflection *reflection, cons
 		auto *buffer = reflection->GetConstantBufferByName( binding.Name );
 		D3D12_SHADER_BUFFER_DESC desc{};
 		if ( !buffer || FAILED( buffer->GetDesc( &desc ) ) || desc.Type != D3D_CT_CBUFFER || !desc.Size ||
-			desc.Size > ( binding.BindPoint < 2 ? ConstantBytes::kMaxBytes : 256u ) )
+			desc.Size > SceneConstantLimitDX12( binding.BindPoint ) )
 			return false;
 		mask = 1u << binding.BindPoint;
 	}

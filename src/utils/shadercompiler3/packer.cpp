@@ -1,6 +1,7 @@
 #include "shader_vcs_dx12.h"
 #include "native_engine_cbuffers_dx12.h"
 #include "shader_reflect_dx12.h"
+#include "shaderapi/scene_constants_dx12.h"
 #include <d3dcompiler.h>
 #include <d3d12shader.h>
 #include <wrl/client.h>
@@ -728,7 +729,7 @@ void validateProbePbrResources(ID3D12ShaderReflection *reflection, const D3D12_S
 constexpr unsigned kScreenSpaceRegisterSpace = 6;
 void validateScreenSpaceBlock(const Block &b) {
 	if (b.stage != dx12native::kStagePixel || b.reg >= 4 || b.space != kScreenSpaceRegisterSpace ||
-	    !b.size || b.size > (b.reg < 2 ? 512u : 256u))
+	    !b.size || b.size > SceneConstantLimitDX12(b.reg))
 		throw std::runtime_error("Scene cbuffer outside its register/size contract: " + b.name);
 }
 void validateScreenSpaceResources(ID3D12ShaderReflection *reflection, const D3D12_SHADER_DESC &desc, VcsStage stage, const std::string &logical) {
@@ -743,7 +744,7 @@ void validateScreenSpaceResources(ID3D12ShaderReflection *reflection, const D3D1
 			auto *buffer = reflection->GetConstantBufferByName(b.Name);
 			D3D12_SHADER_BUFFER_DESC bd{};
 			if (buffer && SUCCEEDED(buffer->GetDesc(&bd)) && bd.Type == D3D_CT_CBUFFER && bd.Size &&
-			    bd.Size <= (b.BindPoint < 2 ? 512u : 256u))
+			    bd.Size <= SceneConstantLimitDX12(b.BindPoint))
 				mask = 1u << b.BindPoint;
 		} else if (stage == VcsStage::Pixel && b.BindPoint < 12 && b.BindCount && b.BindCount <= 12 - b.BindPoint &&
 		           (b.Type == D3D_SIT_STRUCTURED || b.Type == D3D_SIT_BYTEADDRESS ||

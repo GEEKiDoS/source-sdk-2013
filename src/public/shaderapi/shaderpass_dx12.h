@@ -3,6 +3,7 @@
 
 #include "materialsystem/imaterialsystem.h"
 #include "shaderapi/ishadershadow.h"
+#include "shaderapi/scene_constants_dx12.h"
 #include "tier1/utlstringtoken.h"
 #include <dxgiformat.h>
 

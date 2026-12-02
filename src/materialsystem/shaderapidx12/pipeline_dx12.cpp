@@ -8,6 +8,7 @@
 #include "shader_reflect_dx12.h"
 #include "shaderapi/ishadershadow.h"
 #include "shaderapi/ishaderapidx12lighting.h"
+#include "shaderapi/scene_constants_dx12.h"
 #include "tier0/dbg.h"
 #include "tier0/icommandline.h"
 #include "tier1/convar.h"
@@ -965,7 +966,7 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 		if ( table.count != 2 )
 			return false;
 		D3D12_CONSTANT_BUFFER_VIEW_DESC desc{ input.shadowSkyClipConstants ? input.shadowSkyClipConstants :
-			m_nZeroConstantAddress, 256 };
+			m_nZeroConstantAddress, kSceneConstantDescriptorBytesDX12 };
 		m_pDevice->CreateConstantBufferView( &desc, table.cpu );
 		desc.BufferLocation = input.sceneConstants ? input.sceneConstants : m_nZeroConstantAddress;
 		m_pDevice->CreateConstantBufferView( &desc, { table.cpu.ptr + m_nResourceStride } );

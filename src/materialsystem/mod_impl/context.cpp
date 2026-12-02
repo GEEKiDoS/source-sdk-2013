@@ -331,7 +331,7 @@ struct CMatRenderContext::State
 	CTexture m_SceneAliases[SceneAttachmentCount];
 	SceneTargets m_SceneTargets{};
 	struct SceneTexture { ITexture *texture; TextureViewDX12 view; };
-	struct SceneConstants { uint32 size; unsigned char bytes[ConstantBytes::kMaxBytes]; };
+	struct SceneConstants { uint32 size; unsigned char bytes[kMaxSceneConstantBytesDX12]; };
 	// Published references and their views belong to the immediate recording owner.
 	CUtlMap<uint32, SceneTexture> m_NamedTextures{ 0, 96, DefLessFunc( uint32 ) };
 	CUtlMap<uint32, ComputeBufferView> m_NamedBuffers{ 0, 16, DefLessFunc( uint32 ) };
@@ -514,7 +514,7 @@ void CMatRenderContext::SetSceneBuffer( CUtlStringToken name, const ComputeBuffe
 
 void CMatRenderContext::SetSceneConstants( CUtlStringToken name, const void *data, uint32 size )
 {
-	if ( size > ConstantBytes::kMaxBytes || ( size && !data ) )
+	if ( size > kMaxSceneConstantBytesDX12 || ( size && !data ) )
 	{
 		Assert( false );
 		return;

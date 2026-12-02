@@ -218,7 +218,7 @@ public:
 	}
 	void SetSceneConstants( CUtlStringToken name, const void *data, uint32 size ) override
 	{
-		if ( size > ConstantBytes::kMaxBytes || ( size && !data ) )
+		if ( size > kMaxSceneConstantBytesDX12 || ( size && !data ) )
 		{
 			Assert( false );
 			return;
