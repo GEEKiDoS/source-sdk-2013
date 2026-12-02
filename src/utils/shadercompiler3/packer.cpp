@@ -1266,8 +1266,8 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
             }
         }
         std::string inc = tokenRename(sh.inc, sh.generatedBase, sh.logical);
-        if (!LegacyVcsStageDX12(stage)) {
-            // These stages do not use BaseVSShaderDX12's generated legacy-register bridge.
+        if (!LegacyVcsStageDX12(stage) || sh.logical == "fixed_function_vs51" || fixedFunctionPixel(sh)) {
+            // Backend programs and non-graphics stages do not use the material shader's legacy-register bridge.
             output["inc/" + sh.logical + ".inc"] = inc;
         } else {
             // <logical>_Block names the shader's material block type. Constructing <logical>_Dynamic_Index (every
