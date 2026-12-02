@@ -21,8 +21,10 @@
 #include "detailobjectsystem.h"
 #include "materialsystem/imaterial.h"
 #include "materialsystem/imaterialvar.h"
+#include "materialsystem/imesh.h"
 #include "materialsystem/itexture.h"
 #include "materialsystem/imaterialsystemhardwareconfig.h"
+#include "tier1/KeyValues.h"
 #include "tier1/utlbuffer.h"
 #include "tier1/smartptr.h"
 #include "engine/ivdebugoverlay.h"
@@ -1134,7 +1136,10 @@ ShadowPage CreateShadowDepthPage( const char *label, int width, int height )
 
 void DestroyTarget( ShadowPage &target )
 {
-	if ( target ) target->Release();
+	if ( !target ) return;
+	if ( g_RestoreSource && g_RestoreSource->IsTexture() && g_RestoreSource->GetTextureValue() == target )
+		g_RestoreSource->SetTextureValue( nullptr );
+	target->Release();
 	target = nullptr;
 }
 void CopyMatrix( const VMatrix &matrix, float out[16] ) { memcpy( out, &matrix[0][0], 16*sizeof(float) ); }
@@ -1591,7 +1596,6 @@ void DrawDepthRestore( ITexture *dst, int dstX, int dstY, ITexture *src, int src
 	builder.AdvanceVertex();
 	builder.End();
 	mesh->Draw();
-	g_RestoreSource->SetTextureValue( nullptr );
 	context->PopRenderTargetAndViewport();
 }
 
@@ -4540,6 +4544,7 @@ void ShadowMapsDX12_Shutdown()
 	g_ViewPool.Purge(); g_ViewStack.Purge(); g_SpotlightBeams.Purge(); g_SpotlightPairs.Purge();
 	g_DepthRestore.Shutdown();
 	g_SkyDepth.Shutdown();
+	g_RestoreSource = g_RestoreOffset = nullptr;
 	g_PassMaterials = nullptr;
 	g_Lighting=NULL; g_Highres=NULL; g_CasterDraw=nullptr;
 }

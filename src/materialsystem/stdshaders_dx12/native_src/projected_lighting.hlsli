@@ -14,6 +14,11 @@ struct PBRSpotGpu // 128 bytes, mirrors DX12ProjectedLightDesc
 	float4 attnShadow;                 // linear, quadratic, shadowAtten, filterTexels (1 / depth width)
 	int4 slotsFlags;                   // cookieSlot, depthSlot (-1 unshadowed), flags (1 world, 2 model), DX12_VOLUMETRIC_LIGHT_ENABLED or 0
 };
+// Reflection binds these names to the client publication. A named texture
+// array uses the numeric element suffix (ProjectedLightCookie0, ...).
+#define g_ProjectedLights ProjectedLightTable
+#define g_ProjectedCookies ProjectedLightCookie
+#define g_ProjectedDepth ProjectedLightDepth
 StructuredBuffer<PBRSpotGpu> g_ProjectedLights : register( t0, space5 );
 Texture2D<float4> g_ProjectedCookies[DX12_PBR_MAX_PROJECTED_LIGHTS] : register( t1, space5 );
 Texture2D<float> g_ProjectedDepth[DX12_PBR_MAX_PROJECTED_LIGHTS] : register( DX12_PBR_DEPTH_REGISTER, space5 );

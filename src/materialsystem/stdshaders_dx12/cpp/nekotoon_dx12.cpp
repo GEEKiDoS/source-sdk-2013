@@ -1,7 +1,6 @@
 // Draw the NekoToon model surface and its optional skinned outline. Both passes
 // use the same frozen receiver generation as the native lit model materials.
 #include "BaseVSShaderDX12.h"
-#include "projected_lights_dx12.h"
 #include "lightmappedgeneric_dx9_helper.h"
 #include "nekotoon_model_vs51.inc"
 #include "nekotoon_model_ps51.inc"
@@ -342,7 +341,6 @@ BEGIN_VS_SHADER( NekoToon, "Stylized model with probe and shadow-map lighting" )
 				SET_DYNAMIC_PIXEL_SHADER_COMBO( PIXELFOGTYPE, pShaderAPI->GetPixelFogCombo1( true ) );
 				SET_DYNAMIC_PIXEL_SHADER_COMBO( SHADOWQUALITY, enhanced ? r_shadowmap_filter_quality.GetInt() : 0 );
 				SET_DYNAMIC_PIXEL_SHADER( nekotoon_model_ps51 );
-				BindDX12ProjectedLights( pShaderAPI );
 				g_DX12Constants.shadowmapPassAdmitted = enhanced;
 			}
 			Draw();

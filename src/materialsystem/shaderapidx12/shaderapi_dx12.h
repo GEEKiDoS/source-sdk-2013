@@ -1770,7 +1770,7 @@ private:
 	{
 		const ShaderRecordDX12 *shader = nullptr;
 		uint64 revision = 0, textureEpoch = 0, drawEpoch = 0, fence = 0, base = 0;
-		uint32 mask = 0;
+		uint64 masks = 0;
 		DescriptorRangeDX12 table{};
 	};
 	struct SceneConstantCacheDX12

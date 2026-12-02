@@ -9,7 +9,6 @@
 //
 //===========================================================================//
 #include "pbr_helper.h"
-#include "projected_lights_dx12.h"
 #include "shaderapi/ipbrmaterialmode_dx12.h"
 #include "commandbuilder.h"
 #include "convar.h"
@@ -1412,7 +1411,6 @@ void DrawPBR( CBaseVSShaderDX12 *pShader, IMaterialVar **params, IShaderDynamicA
 	// The same condition LightPassesEligible applied when this modulation's snapshot was recorded.
 	if ( blended || ( pContextData->m_bModel && !bEnhanced ) )
 	{
-		BindDX12ProjectedLights( pShaderAPI );
 		pShader->Draw();
 		return;
 	}
@@ -1436,9 +1434,7 @@ void DrawPBR( CBaseVSShaderDX12 *pShader, IMaterialVar **params, IShaderDynamicA
 	const bool lightPasses = !singlePassLeaf && ( pContextData->m_bModel ? splitModel : ( mode == 1 || mode == 3 || mode == 4 ) && DX12HighresMap() ) &&
 		!( r_shadowmap_debug.IsValid() && r_shadowmap_debug.GetInt() != 0 ) &&
 		!( r_contactshadows_debug.IsValid() && r_contactshadows_debug.GetBool() );
-	if ( !lightPasses ) BindDX12ProjectedLights( pShaderAPI );
 	pShader->Draw( !lightPasses );
 	pShader->Draw( lightPasses );
-	if ( lightPasses ) BindDX12ProjectedLights( pShaderAPI );
 	pShader->Draw( lightPasses );
 }

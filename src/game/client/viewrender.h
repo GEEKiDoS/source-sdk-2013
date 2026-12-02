@@ -17,7 +17,6 @@
 #include "replay/ireplayscreenshotsystem.h"
 #include "clientleafsystem.h"
 #include "detailobjectsystem.h"
-#include "shaderapi/ishaderapidx12lighting.h"
 #include "tier1/refcount.h"
 #include <atomic>
 

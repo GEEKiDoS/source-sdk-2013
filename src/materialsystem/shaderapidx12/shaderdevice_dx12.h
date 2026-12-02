@@ -86,10 +86,11 @@ struct ShaderRecordDX12
 	struct SceneResourceBinding
 	{
 		CUtlStringToken name;
-		uint32 slot, byteSize; // byteSize nonzero denotes a cbuffer.
+		uint32 space, slot, byteSize; // byteSize nonzero denotes a cbuffer.
 		bool buffer;
 	};
 	CUtlVector<SceneResourceBinding> sceneResources;
+	uint32 projectedSceneMask = 0; // Space 5's validated scene SRV slots.
 	uint64_t nativeAbiHash = 0;
 	bool nativeReflectionReady = false;
 	uint8_t nativeCBufferMask = 0;

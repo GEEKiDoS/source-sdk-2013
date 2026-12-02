@@ -310,6 +310,7 @@ bool shaderapidx12::ReflectNativeCBuffersDX12( ShaderRecordDX12 *record )
 		record->lightmapSamplerMask = 0; // Published alpha-only/replay combo, no RGB participation.
 	record->nativeCBuffers.RemoveAll();
 	record->sceneResources.RemoveAll();
+	record->projectedSceneMask = 0;
 	record->nativeAbiHash = dx12native::kFnvOffset;
 	record->nativeSamplerMask = 0;
 	record->nativeCBufferMask = 0;
@@ -330,8 +331,26 @@ bool shaderapidx12::ReflectNativeCBuffersDX12( ShaderRecordDX12 *record )
 					return false;
 				size = desc.Size;
 			}
-			record->sceneResources.AddToTail( { MakeStringToken( binding.Name ), binding.BindPoint, size,
+			record->sceneResources.AddToTail( { MakeStringToken( binding.Name ), binding.Space, binding.BindPoint, size,
 				binding.Type == D3D_SIT_STRUCTURED || binding.Type == D3D_SIT_BYTEADDRESS } );
+		}
+		else if ( binding.Space == DX12_PBR_REGISTER_SPACE && binding.Type != D3D_SIT_SAMPLER )
+		{
+			// The fixed space-5 ranges are validated above. An array binds named
+			// slots by appending its zero-based element index.
+			for ( UINT element = 0; element < binding.BindCount; ++element )
+			{
+				const UINT slot = binding.BindPoint + element;
+				char elementName[64];
+				const char *name = binding.Name;
+				if ( binding.BindCount > 1 )
+				{
+					V_snprintf( elementName, sizeof( elementName ), "%s%u", name, element );
+					name = elementName;
+				}
+				record->sceneResources.AddToTail( { MakeStringToken( name ), binding.Space, slot, 0, binding.Type == D3D_SIT_STRUCTURED } );
+				record->projectedSceneMask |= 1u << slot;
+			}
 		}
 		// Spaces 3 (highres), 4 (ambient probes), 5 (PBR projected lights) and 6 (screen-space view/volumetric blocks) are
 		// owned draw ABIs, not material constant blocks; ValidateLightingShaderDX12 above admitted only their named layouts.
@@ -3037,10 +3056,11 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	// its scene copy and view depth (translucent reflections); every other draw (shadow, motion, sky, the replay itself,
 	// off-scene targets, brackets with neither effect) keeps the neutral bindings.
 	bindingInput.screenSpaceTable = {};
+	bindingInput.pbrSpotsTable = {};
 	bindingInput.screenSpaceView = bindingInput.volumetricConstants = bindingInput.shadowSkyClipConstants =
 		bindingInput.sceneConstants = 0;
 	if ( ( m_PixelBindingMasks[1] || m_PixelBindingMasks[2] ||
-		( m_nSceneInputRevision && psRecord && !psRecord->sceneResources.IsEmpty() ) ) &&
+		( psRecord && ( psRecord->projectedSceneMask || ( m_nSceneInputRevision && !psRecord->sceneResources.IsEmpty() ) ) ) &&
 		!m_Pipeline.ReserveResourceDescriptors( DX12_LIGHTING_RESOURCE_TABLE_COUNT + 2 * DX12_PBR_TABLE_COUNT +
 			3 * DX12_SCREENSPACE_TABLE_COUNT + DX12_PROBE_TABLE_COUNT + 8 + 32 + 16 + 3, retireFence ) )
 		return;
