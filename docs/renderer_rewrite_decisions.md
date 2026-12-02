@@ -73,3 +73,18 @@ The final warmed four-light replay on the i5-9400F / GTX 1050 measured 17.71 vs 
 for mode 0 vs 1, with recording-owner CPU at 13.46 vs 14.70 ms/Present. Mode 1 moved about
 36.5% of draws to workers, versus about 33% in mode 0; about 63% still ran in order on the
 owner. Keep Stage 6 recording. The unmerged experiment is on `perf/S7Owner` (`63ee073f15`).
+
+## Compare Stage 8 with motion blur off in both arms
+
+Keep velocity motion blur enabled by default. In `457d6458`, the moving replay selected
+the copy-only shader variant with a zero blur multiplier even when the quality setting
+requested a gather. Stage 8 runs the gather. Do not restore the broken behavior or
+lower the default quality to recover the old frame time.
+
+For the Stage 8 throughput gate, set `mat_motion_blur_enabled 0` in both builds and
+compare adjacent warmed A/B/B/A recordings at 4 lights, 16 lights, and shadows off.
+Record the default-settings result separately. With the shipped defaults at `3b7b9d41`,
+frame time changed by +3.44%, +4.15%, and −1.61% at those caps, respectively. A
+four-light GPU scope trace measured about 1.75 ms per full-screen gather versus
+0.17 ms for the old copy-only draw. Those default-setting results include the cost of
+working motion blur; gather optimization belongs to the paused GPU rewrite.
