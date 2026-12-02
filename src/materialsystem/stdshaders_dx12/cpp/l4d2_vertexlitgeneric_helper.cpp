@@ -320,6 +320,7 @@ void DrawL4D2VertexLitGeneric( CBaseVSShaderDX12 *pShader, IMaterialVar **params
 			SET_STATIC_VERTEX_SHADER_COMBO( USE_STATIC_CONTROL_FLOW, g_pHardwareConfig->SupportsStaticControlFlow() );
 			SET_STATIC_VERTEX_SHADER( l4d2_vertexlit_and_unlit_generic_bump_vs51 );
 			DECLARE_STATIC_PIXEL_SHADER( l4d2_vertexlit_and_unlit_generic_bump_ps51 );
+			SET_STATIC_PIXEL_SHADER_COMBO( ALPHATEST, alphaTest );
 			SET_STATIC_PIXEL_SHADER_COMBO( CUBEMAP, envmap );
 			SET_STATIC_PIXEL_SHADER_COMBO( DIFFUSELIGHTING, bVertexLitGeneric );
 			SET_STATIC_PIXEL_SHADER_COMBO( LIGHTWARPTEXTURE, warp );
@@ -349,6 +350,7 @@ void DrawL4D2VertexLitGeneric( CBaseVSShaderDX12 *pShader, IMaterialVar **params
 			SET_STATIC_VERTEX_SHADER_COMBO( PIXELFOG, pixelFog );
 			SET_STATIC_VERTEX_SHADER( l4d2_vertexlit_and_unlit_generic_vs51 );
 			DECLARE_STATIC_PIXEL_SHADER( l4d2_vertexlit_and_unlit_generic_ps51 );
+			SET_STATIC_PIXEL_SHADER_COMBO( ALPHATEST, alphaTest );
 			SET_STATIC_PIXEL_SHADER_COMBO( DETAILTEXTURE, detail );
 			SET_STATIC_PIXEL_SHADER_COMBO( CUBEMAP, envmap );
 			SET_STATIC_PIXEL_SHADER_COMBO( DIFFUSELIGHTING, bVertexLitGeneric );

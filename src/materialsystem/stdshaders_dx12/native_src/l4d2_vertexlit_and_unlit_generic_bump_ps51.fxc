@@ -2,6 +2,9 @@
 // ported to native input/output and constant buffers. Combo directives are the ps20b set.
 #define DX12_LEGACY_PS20B 1
 #define DX12_COMBO_FOLD 1
+#if !ALPHATEST
+#define DX12_EARLY_DEPTH 1
+#endif
 #include "dx12_preamble.h"
 //========= Copyright Valve Corporation, All rights reserved. ============//
 // STATIC: "CUBEMAP" "0..1"
@@ -15,6 +18,7 @@
 // STATIC: "DETAILTEXTURE" "0..1"
 // FOLD: "DETAIL_BLEND_MODE" "0..6" STATIC slot=0
 // STATIC: "FLASHLIGHTDEPTHFILTERMODE" "0..2"
+// STATIC: "ALPHATEST" "0..1"
 // FOLD: "BLENDTINTBYBASEALPHA" "0..1" STATIC slot=1
 // FOLD: "WRITEWATERFOGTODESTALPHA" "0..1" DYNAMIC slot=2
 // FOLD: "NUM_LIGHTS" "0..4" DYNAMIC slot=3

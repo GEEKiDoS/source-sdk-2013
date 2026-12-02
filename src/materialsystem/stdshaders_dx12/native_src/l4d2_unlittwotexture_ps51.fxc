@@ -1,6 +1,7 @@
 // Native SM5.1 rewrite of materialsystem/stdshaders/l4d2_unlittwotexture_ps2x.fxc for logical l4d2_unlittwotexture_ps20b (legacy profile ps20b);
 // ported to native input/output and constant buffers. Combo directives are the ps20b set.
 #define DX12_LEGACY_PS20B 1
+#define DX12_EARLY_DEPTH 1
 #include "dx12_preamble.h"
 // STATIC: "TRANSLUCENT"              "0..1"
 // DYNAMIC: "PIXELFOGTYPE"				"0..1"

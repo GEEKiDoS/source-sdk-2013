@@ -2,6 +2,9 @@
 // ported to native input/output and constant buffers. Combo directives are the ps20b set.
 #define DX12_LEGACY_PS20B 1
 #define DX12_COMBO_FOLD 1
+#if !ALPHATEST
+#define DX12_EARLY_DEPTH 1
+#endif
 #include "dx12_preamble.h"
 //========= Copyright Valve Corporation, All rights reserved. ============//
 // Native PC content-used VS20/PS20b generic path. Editor/SM3-only paths elided.
@@ -21,6 +24,7 @@
 // FOLD: "BLENDTINTBYBASEALPHA" "0..1" STATIC slot=4
 // FOLD: "ENVMAPFRESNEL" "0..1" STATIC slot=5
 // STATIC: "PIXELFOG" "0..1"
+// STATIC: "ALPHATEST" "0..1"
 // FOLD: "WRITEWATERFOGTODESTALPHA" "0..1" DYNAMIC slot=6
 // FOLD: "FLASHLIGHTSHADOWS" "0..1" DYNAMIC slot=7
 // SKIP: !$DETAILTEXTURE && $SEAMLESS_DETAIL

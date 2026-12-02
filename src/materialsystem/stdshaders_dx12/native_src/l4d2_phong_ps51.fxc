@@ -1,8 +1,10 @@
 // Native SM5.1 rewrite of materialsystem/stdshaders/l4d2_phong_ps20b.fxc for logical l4d2_phong_ps20b (legacy profile ps20b);
 // ported to native input/output and constant buffers. Combo directives are the ps20b set.
 #define DX12_LEGACY_PS20B 1
+#if !ALPHATEST
+#define DX12_EARLY_DEPTH 1
+#endif
 #include "dx12_preamble.h"
-//========= Copyright Valve Corporation, All rights reserved. ============//
 // Native retail static layout, stdshader_dx9 10024010. No original programs
 // are loaded by the target. Singleton tools/SM3 dimensions preserve the stride.
 // STATIC: "HALFLAMBERT" "0..1"
@@ -21,6 +23,7 @@
 // STATIC: "SHADER_SRGB_READ" "0..0"
 // STATIC: "BLENDTINTBYBASEALPHA" "0..1"
 // STATIC: "SHINYBLOOD" "0..1"
+// STATIC: "ALPHATEST" "0..1"
 // STATIC: "WORLD_NORMAL" "0..0"
 // DYNAMIC: "WRITEWATERFOGTODESTALPHA" "0..1"
 // DYNAMIC: "NUM_LIGHTS" "0..4"
@@ -29,6 +32,7 @@
 // SKIP: (!$FLASHLIGHT) && ($FLASHLIGHTSHADOWS || $FLASHLIGHTDEPTHFILTERMODE)
 // SKIP: (!$SELFILLUM) && $SELFILLUMFRESNEL
 // SKIP: $FLASHLIGHT && ($SELFILLUM || $CUBEMAP || $NUM_LIGHTS || $LIGHTWARPTEXTURE || $WRITEWATERFOGTODESTALPHA)
+// SKIP: $FLASHLIGHT && $ALPHATEST
 // SKIP: $BLENDTINTBYBASEALPHA && $SELFILLUM
 #include "l4d2_model_flashlight.hlsli"
 
