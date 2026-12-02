@@ -796,11 +796,11 @@ void validateDepthRestoreBlock(const Block &b, const Shader &shader, const D3D12
     }
 }
 
-// Match the declaration on the same line as its @legacy annotation.  Includes
-// are searched as well because material blocks are shared across shaders.
+// Legacy register annotations belong to a cbuffer member, not to the field name alone.
+// Distinct material blocks can use the same field name at different registers.
 std::map<std::string, std::string> annotations(const fs::path &hlsl) {
     std::map<std::string, std::string> result;
-    const std::regex declaration(R"(\bcbuffer\s+([A-Za-z_]\w*)\b)");
+    const std::regex declaration(R"(^\s*cbuffer\s+([A-Za-z_]\w*)\b)");
     const std::regex member(R"(^\s*(?:(?:row_major|column_major|const|static)\s+)*[A-Za-z_]\w*(?:\s*<[^;>]+>)?\s+([A-Za-z_]\w*)(?:\s*\[\s*\d+\s*\])?\s*;\s*//\s*@legacy\s+(none|(?:vs|ps):[cib]\d+(?:\.[xyzw])?)\s*$)");
     for (const auto &entry : fs::recursive_directory_iterator(hlsl)) {
         if (!entry.is_regular_file() || (entry.path().extension() != ".h" && entry.path().extension() != ".fxc")) continue;
@@ -809,12 +809,11 @@ std::map<std::string, std::string> annotations(const fs::path &hlsl) {
             std::smatch block;
             if (std::regex_search(line, block, declaration)) current = block[1];
             std::smatch match;
-            if (std::regex_match(line, match, member)) {
+            if (!current.empty() && std::regex_match(line, match, member)) {
                 const std::string name = match[1], tag = match[2];
-                const std::string key = current.empty() ? name : current + "." + name;
+                const std::string key = current + "." + name;
                 if (result.count(key) && result.at(key) != tag) throw std::runtime_error("Conflicting @legacy annotation for " + key);
                 result[key] = tag;
-                if (!current.empty() && !result.count(name)) result[name] = tag;
             }
             if (!current.empty() && trim(line).rfind("};", 0) == 0) current.clear();
         }
@@ -859,8 +858,7 @@ void annotate(Block &b, const std::map<std::string, std::string> &tags) {
     if (!b.engine && (b.reg < (b.stage == 0 ? 2u : 1u) || b.reg > 7))
         throw std::runtime_error("Material cbuffer out of slot range: " + b.name);
     for (auto &m : b.members) {
-        auto found = tags.find(b.name + "." + m.name);
-        if (found == tags.end()) found = tags.find(m.name);
+        const auto found = tags.find(b.name + "." + m.name);
         if (found == tags.end()) throw std::runtime_error("Missing @legacy annotation: " + b.name + "." + m.name);
         m.annotation = found->second;
         if (b.engine) {
