@@ -926,7 +926,7 @@ bool CShaderAPIDX12::AllocateNativeTexture( TextureRecord &texture )
 		return false;
 	if ( bDepth )
 	{
-		clear.DepthStencil.Depth = 1.0f;
+		clear.DepthStencil.Depth = ( texture.flags & kTextureCreateClearDepthZero ) ? 0.0f : 1.0f;
 		clear.DepthStencil.Stencil = 0;
 	}
 	else if ( !( texture.flags & kTextureCreateClearAlphaZero ) )

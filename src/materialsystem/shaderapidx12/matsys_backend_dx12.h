@@ -49,6 +49,7 @@ struct SceneComputeViewsDX12
 constexpr int kTextureCreateSceneSamples = 1 << 16;
 constexpr int kTextureCreateSRGBRenderTarget = 1 << 17;
 constexpr int kTextureCreateClearAlphaZero = 1 << 18;
+constexpr int kTextureCreateClearDepthZero = 1 << 19;
 
 class IMatSysBackendDX12
 {

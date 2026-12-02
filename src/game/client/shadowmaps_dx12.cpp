@@ -2670,7 +2670,17 @@ bool BuildSunSkyClip( CShadowViewData &data, const ShadowCache_t &cache, int cha
 		memcmp(mesh.matrix,cache.pendingMatrix,sizeof(mesh.matrix)) )
 		ProjectSunSkyMesh(mesh,cache.pendingMatrix,data.sunSkyRegion);
 	if ( !mesh.positions.Count() ) return false;
-	if ( !CreateSunTarget(g_SunSkyTarget,"shadow_sun_sky_clip",MAX(g_ShadowRes.csm,g_ShadowRes.sun)) ) return Fail(SHADOWMAP_ERR_RESIDENCY);
+	if ( !g_SunSkyTarget )
+	{
+		const int size = MAX( g_ShadowRes.csm, g_ShadowRes.sun );
+		materials->BeginRenderTargetAllocation();
+		g_SunSkyTarget = g_PassMaterials->CreateRenderTarget( { "shadow_sun_sky_clip", size, size,
+			RT_SIZE_LITERAL, IMAGE_FORMAT_R32F, MATERIAL_RT_DEPTH_ONLY, TEXTUREFLAGS_IMMEDIATE_CLEANUP,
+			0, RenderTargetDescDX12::ClearDepthZero } );
+		if ( g_SunSkyTarget ) g_SunSkyTarget->AddRef();
+		materials->EndRenderTargetAllocation();
+		if ( !g_SunSkyTarget ) return Fail( SHADOWMAP_ERR_RESIDENCY );
+	}
 	data.Lease( g_SunSkyTarget );
 	skyClip.target=g_SunSkyTarget; skyClip.clipPositions=mesh.positions.Base(); skyClip.vertexCount=mesh.positions.Count()/4;
 	skyClip.depthBias=kSunSkyClipBiasUnits/(cache.pendingDepth[1]-cache.pendingDepth[0]);

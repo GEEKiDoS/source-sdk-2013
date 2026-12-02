@@ -240,6 +240,8 @@ bool AllocateTargetStorage( CTexture &texture, bool allocate )
 		flags |= shaderapidx12::kTextureCreateSRGBRenderTarget;
 	if ( request.gpuFlags & RenderTargetDescDX12::ClearAlphaZero )
 		flags |= shaderapidx12::kTextureCreateClearAlphaZero;
+	if ( request.gpuFlags & RenderTargetDescDX12::ClearDepthZero )
+		flags |= shaderapidx12::kTextureCreateClearDepthZero;
 	if ( state.m_DepthOnly || request.explicitRT || request.gpuFlags )
 		handle = TextureBackend().CreateMaterialRenderTarget( size.width, size.height, format, state.m_Mips, flags,
 		    ( request.gpuFlags & RenderTargetDescDX12::AllowUAV ) != 0, name, group );

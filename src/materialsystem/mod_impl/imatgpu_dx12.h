@@ -73,6 +73,7 @@ struct RenderTargetDescDX12
 		MatchSceneSamples = 4,
 		SRGBWrite = 8,
 		ClearAlphaZero = 16,
+		ClearDepthZero = 32, // Optimized clear value for depth targets cleared to zero.
 	};
 	const char *name;
 	int width, height;
