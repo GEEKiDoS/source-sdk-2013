@@ -130,4 +130,6 @@ public:
 	// Stride zero means raw (four-byte elements). If supplied, initialBytes points to byteSize bytes.
 	virtual IComputeBuffer *CreateComputeBuffer( uint64 byteSize, uint32 stride, bool allowUAV,
 		const void *initialBytes ) = 0;
+	// Producer-thread epoch for caches of IMaterialVar pointers on retained materials.
+	virtual uint64 GetMaterialVarGeneration() const = 0;
 };

@@ -73,8 +73,12 @@ struct ComputeMaterial
 		kv->SetInt( "$pass", pass );
 		const auto &desc = kPasses[pass];
 		material = system.CreateMaterial( desc.material, kv );
-		if ( !material || material->IsErrorMaterial() )
-			return false;
+		return material && !material->IsErrorMaterial();
+	}
+
+	void CacheVars( Pass pass )
+	{
+		const auto &desc = kPasses[pass];
 		frame = material->FindVar( "$ssrframe", nullptr );
 		scale = material->FindVar( "$scale", nullptr );
 #define SSR_CACHE( name, member ) member = material->FindVar( "$" #name, nullptr );
@@ -85,7 +89,6 @@ struct ComputeMaterial
 			input[i] = material->FindVar( CFmtStr( "$input%d", i ), nullptr );
 		for ( int i = 0; i < desc.outputs; ++i )
 			output[i] = material->FindVar( CFmtStr( "$output%d", i ), nullptr );
-		return true;
 	}
 
 	void ClearTextures( Pass pass )
@@ -136,6 +139,7 @@ ITexture *s_ForwardDepth;
 Rect_t s_PreviousRect;
 float s_PreviousWorldToClip[16];
 int s_IdleFrames = kIdleFrames, s_Next, s_PreviousFrame = -1;
+uint64 s_MaterialVarGeneration;
 bool s_Ready, s_HasRaw, s_ForwardPublished, s_CapturePublished;
 
 const CUtlStringToken kForwardBlock = MakeStringToken( "DX12SSRForward" );
@@ -149,6 +153,15 @@ void InvalidateHistory()
 {
 	s_PreviousFrame = -1;
 	s_Next = 0;
+}
+
+void CacheMaterialVars()
+{
+	for ( int i = 0; i < PassCount; ++i )
+		s_Passes[i].CacheVars( static_cast<Pass>( i ) );
+	s_ApplyDelta = s_Apply->FindVar( "$delta", nullptr );
+	s_ApplyOrigin = s_Apply->FindVar( "$origin", nullptr );
+	s_MaterialVarGeneration = s_System->GetMaterialVarGeneration();
 }
 
 void ReleaseMaterial( IMaterial *&material )
@@ -319,8 +332,7 @@ void SSRDX12_Init( IMaterialSystem *pMaterials, IMaterialSystemHardwareConfig *h
 	s_Apply = pMaterials->CreateMaterial( "dx12/ssr_apply", new KeyValues( "DX12_SSRApply" ) );
 	if ( !s_Apply || s_Apply->IsErrorMaterial() )
 		return;
-	s_ApplyDelta = s_Apply->FindVar( "$delta", nullptr );
-	s_ApplyOrigin = s_Apply->FindVar( "$origin", nullptr );
+	CacheMaterialVars();
 	s_Materials->AddReleaseFunc( InvalidateHistory );
 	s_Ready = true;
 }
@@ -355,6 +367,8 @@ bool SSRDX12_WaterEnabled()
 
 void SSRDX12_BeginFrame( IMatRenderContextDX12 &native )
 {
+	if ( s_Ready && s_MaterialVarGeneration != s_System->GetMaterialVarGeneration() )
+		CacheMaterialVars();
 	if ( s_HasRaw )
 		native.SetSceneTexture( kRawToken, nullptr );
 	s_HasRaw = false;

@@ -30,6 +30,8 @@ constexpr int kMaxFallbacks = 32;
 constexpr int kDefaultMappingSize = 64;
 
 // Registration, invalidation and loading run on the main thread with replay drained.
+uint64 s_MaterialVarGeneration;
+
 class CMaterialEdit
 {
 public:
@@ -203,6 +205,8 @@ struct CMaterial::State
 		representative = nullptr;
 		ReleaseMaterial( page );
 		page = nullptr;
+		if ( references > 0 && !producer.IsEmpty() )
+			++s_MaterialVarGeneration;
 		ClearVars( producer );
 		ClearVars( replay );
 		passes.shader = nullptr;
@@ -1584,6 +1588,11 @@ void CMaterialSystem::ReloadMaterials( const char *filter )
 				WarnMaterialOnce( state.name, "vertex format changed after reload; rebuild map geometry" );
 		}
 	}
+}
+
+uint64 CMaterialSystem::GetMaterialVarGeneration() const
+{
+	return s_MaterialVarGeneration;
 }
 
 IMaterial *CMaterialSystem::CreateMaterial( const char *name, KeyValues *keys )

@@ -23,6 +23,7 @@ public:
 	IComputeShader *LoadComputeShader( const char *name, int staticIndex, int dynamicIndex ) override;
 	IComputeBuffer *CreateComputeBuffer( uint64 byteSize, uint32 stride, bool allowUAV,
 		const void *initialBytes ) override;
+	uint64 GetMaterialVarGeneration() const override;
 
 	bool Connect( CreateInterfaceFn factory ) override;
 	void Disconnect() override;
