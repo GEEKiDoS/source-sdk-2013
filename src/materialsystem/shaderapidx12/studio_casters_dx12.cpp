@@ -1,6 +1,7 @@
 // Recording-owner submission of studio shadow casters.
 #include "shaderapi_dx12.h"
 #include "shaderdevice_dx12.h"
+#include "render_alloc_stats_dx12.h"
 #include "../materialsystem_global.h"
 #include "materialsystem/imaterialvar.h"
 #include "materialsystem/mod_impl/mod_dx12_host.h"
@@ -115,6 +116,7 @@ bool CShaderAPIDX12::SubmitCaster( const CStudioCasterStrip &strip, const matrix
 	auto *mesh = static_cast<CMeshDX12 *>( strip.m_pMesh );
 	if ( mesh->IsDynamic() || mesh->ColorMesh() || mesh->FlexMesh() )
 		return false;
+	const COwnerRenderAllocScopeDX12 allocationScope( RenderAllocDrawDX12 );
 	const int vsDynamic = int( strip.m_Compressed ) + ( strip.m_BoneWeights ? 2 : 0 );
 	const CasterDrawDX12 draw{
 	    uint64( reinterpret_cast<uintptr_t>( strip.m_pMesh ) ), mesh, &mesh->DrawVertices(), &mesh->DrawIndices(),
@@ -296,6 +298,7 @@ void CShaderAPIDX12::ReplayTaggedCaster( uint64 key )
 		++m_DrawStats.casterReplayMisses;
 		return;
 	}
+	const COwnerRenderAllocScopeDX12 allocationScope( RenderAllocDrawDX12 );
 	const TaggedCasterDX12 &caster = tagged.casters[handle];
 	for ( uint32 i = 0; i < caster.count; ++i )
 	{
@@ -578,6 +581,7 @@ void CShaderAPIDX12::FlushShadowCasterBatch( bool close )
 			batch.active = false;
 		return;
 	}
+	const COwnerRenderAllocScopeDX12 allocationScope( RenderAllocDrawDX12 );
 	constexpr unsigned rigidStride = sizeof( batch.staging[0] ), paletteStride = kCasterPaletteFloats * sizeof( float );
 	const unsigned rigidBytes = ( batch.instanceCount - batch.paletteCount ) * rigidStride;
 	const unsigned skinnedBytes = batch.paletteCount * paletteStride;

@@ -1389,6 +1389,7 @@ ShaderRecordDX12 *CShaderAPIDX12::ResolveRtvPixelVariant( ShaderRecordDX12 *base
 //-----------------------------------------------------------------------------
 void CShaderAPIDX12::DrawMaterialMesh( CMeshDX12 *pMesh, int nFirstIndex, int nIndexCount, const CPrimList *pMore, int nMore )
 {
+	const COwnerRenderAllocScopeDX12 allocationScope( RenderAllocDrawDX12 );
 	ZoneNamedN( ___tracy_scoped_zone, "DX12 MaterialDraw", DX12_DRAW_ZONES_ACTIVE );
 	{
 		ZoneNamedN( materialSync, "DX12 MaterialSyncMatrices", DX12_DRAW_ZONES_ACTIVE );
@@ -1573,6 +1574,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	m_ReplayRun.valid = false; // only a draw that completes below can be continued (ReplayRunDraw)
 	if ( !m_pDevice || m_bDisallowAccess || !m_pDevice->CommandList() || !m_pDevice->NativeDevice() || !bindings[0].buffer || firstIndex < 0 || indexCount <= 0 )
 		return;
+	const COwnerRenderAllocScopeDX12 allocationScope( RenderAllocDrawDX12 );
 	if ( !m_ActiveSnapshot.extraStagesValid )
 		return;
 	const ExtraShaderDX12 *geometryShader = m_ActiveSnapshot.geometryShader;
@@ -3689,6 +3691,7 @@ bool CShaderAPIDX12::EmitDraw( const VertexBindingDX12 ( &bindings )[16], const 
 		}
 		m_pDevice->GpuBreadcrumbEnd( nBreadcrumb );
 	}
+	CountOwnerAllocPacketDX12( RenderAllocDrawDX12 );
 	return true;
 }
 
@@ -3853,6 +3856,7 @@ bool CShaderAPIDX12::ReplayRunDraw( const VertexBindingDX12 ( &bindings )[16], C
 		m_pDevice->Highres().Rejected() ||
 		m_pDevice->Lighting().PresentationBlocked() )
 		return false;
+	const COwnerRenderAllocScopeDX12 allocationScope( RenderAllocDrawDX12 );
 	const size_t indexBytes = static_cast<size_t>( indices->WrittenCount() ) * indices->IndexSize();
 	if ( indexBytes > UINT_MAX || !RangeFitsDX12( static_cast<uint32_t>( firstIndex ), static_cast<uint32_t>( indexCount ), indices->IndexSize(), indexBytes ) )
 		return false;

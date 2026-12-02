@@ -7,6 +7,7 @@
 #include "shader_reflect_dx12.h"
 #include "shaderdevice_dx12.h"
 #include "command_recorder_dx12.h"
+#include "render_alloc_stats_dx12.h"
 #include "../mod_impl/mod_dx12_host.h"
 #include "tier0/dbg.h"
 #include <cstring>
@@ -456,6 +457,7 @@ void CShaderAPIDX12::DispatchMaterialPass( GroupCount groups )
 	auto &compute = m_MaterialCompute;
 	if ( !compute.valid || !m_pDevice->CommandList() )
 		return;
+	const COwnerRenderAllocScopeDX12 allocationScope( RenderAllocDispatchDX12 );
 	auto *shader = FindOrCreateComputePipeline( m_ActiveSnapshot.computeShaderName,
 		m_ActiveSnapshot.staticComputeIndex, compute.dynamicIndex );
 	if ( !shader )
@@ -614,6 +616,7 @@ bool CShaderAPIDX12::ExecuteDispatch( IComputeShader *shader, const ResolvedComp
 		AssertMsg( false, "Invalid native compute dispatch" );
 		return false;
 	}
+	const COwnerRenderAllocScopeDX12 allocationScope( RenderAllocDispatchDX12 );
 	auto &recording = m_ComputeRecording;
 	const uint64 fence = m_pDevice->NextFenceValue();
 	const uint32 cbvBytes = ( constants.size + kComputeAlignment - 1 ) & ~( kComputeAlignment - 1 );
@@ -779,6 +782,7 @@ bool CShaderAPIDX12::ExecuteDispatch( IComputeShader *shader, const ResolvedComp
 	--recording.dispatches;
 	m_Pipeline.InvalidateGraphicsBindings();
 	++m_nNativeComputeDispatches;
+	CountOwnerAllocPacketDX12( RenderAllocDispatchDX12 );
 	if ( combo->effectIndex >= 0 )
 		++m_NativeEffectDispatches[combo->effectIndex];
 	m_nNativeComputeGrowth += ( m_pDevice->RecordingChunkCount() - chunksBefore ) +

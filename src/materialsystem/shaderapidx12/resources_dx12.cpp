@@ -7,6 +7,7 @@
 #include "resources_dx12.h"
 #include "shaderdevice_dx12.h"
 #include "shaderapi_dx12.h"
+#include "render_alloc_stats_dx12.h"
 #include "materialsystem/mod_impl/mod_dx12_host.h"
 #include "../materialsystem_global.h"
 #include "tier1/convar.h"
@@ -1125,6 +1126,7 @@ void CMeshDX12::Draw( CPrimList *pLists, int nLists )
 		return;
 	if ( !pLists || nLists <= 0 || !m_pfnDraw )
 		return;
+	const COwnerRenderAllocScopeDX12 allocationScope( RenderAllocDrawDX12 );
 	static thread_local std::vector<CPrimList> ranges;
 	ranges.assign( pLists, pLists + nLists );
 	DrawPreparedRanges( ranges.data(), nLists );
@@ -1132,6 +1134,7 @@ void CMeshDX12::Draw( CPrimList *pLists, int nLists )
 
 void CMeshDX12::DrawPreparedRanges( CPrimList *ranges, int nLists )
 {
+	const COwnerRenderAllocScopeDX12 allocationScope( RenderAllocDrawDX12 );
 	const int written = DrawIndices().WrittenCount();
 	int count = 0;
 	for ( int i = 0; i < nLists; ++i )

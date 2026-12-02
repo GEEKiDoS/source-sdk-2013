@@ -8,6 +8,7 @@
 #include "materialsystem/shaderapidx12/shaderapi_dx12.h"
 #include "renderparm.h"
 #include "materialsystem/shaderapidx12/shaderdevice_dx12.h"
+#include "render_alloc_stats_dx12.h"
 #include "hardwareconfig_dx12.h"
 #include "lighting_dx12.h"
 #include "highres_lightmaps_dx12.h"
@@ -2559,6 +2560,7 @@ void CShaderAPIDX12::DrawMaskedClear( bool bRGB, bool bAlpha, bool bDepth, bool 
 {
 	if ( !m_pDevice || !m_pDevice->CommandList() || ( !bRGB && !bAlpha && !bDepth && !bStencilOnly ) )
 		return;
+	const COwnerRenderAllocScopeDX12 allocationScope( RenderAllocDrawDX12 );
 	RenderTargetBindingDX12 target{};
 	if ( !PrepareRenderTargets( target, false ) || ( bDepth && !target.depth ) )
 		return;
@@ -2672,6 +2674,7 @@ void CShaderAPIDX12::DrawMaskedClear( bool bRGB, bool bAlpha, bool bDepth, bool 
 	pList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
 	m_pDevice->GpuReceiverDraw( false );
 	pList->DrawInstanced( 3, 1, 0, 0 );
+	CountOwnerAllocPacketDX12( RenderAllocDrawDX12 );
 	m_Pipeline.InvalidateGraphicsBindings();
 }
 
@@ -2970,6 +2973,7 @@ bool CShaderAPIDX12::BlitTexture( ID3D12Resource *pSource, D3D12_RESOURCE_STATES
 	const D3D12_RESOURCE_DESC sourceDesc = pSource->GetDesc(), destinationDesc = pDestination->GetDesc();
 	if ( sourceRect.x < 0 || sourceRect.y < 0 || sourceRect.x + sourceRect.width > static_cast<int>( sourceDesc.Width ) || sourceRect.y + sourceRect.height > static_cast<int>( sourceDesc.Height ) || destinationRect.x < 0 || destinationRect.y < 0 || destinationRect.x + destinationRect.width > static_cast<int>( destinationDesc.Width ) || destinationRect.y + destinationRect.height > static_cast<int>( destinationDesc.Height ) )
 		return false;
+	const COwnerRenderAllocScopeDX12 allocationScope( RenderAllocDrawDX12 );
 	auto transition = [&]( ID3D12Resource *pResource, D3D12_RESOURCE_STATES &state, bool bScene, D3D12_RESOURCE_STATES desired, bool bIsSource )
 	{
 		if ( bScene )
@@ -3214,6 +3218,7 @@ bool CShaderAPIDX12::BlitTexture( ID3D12Resource *pSource, D3D12_RESOURCE_STATES
 	pList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
 	m_pDevice->GpuReceiverDraw( false );
 	pList->DrawInstanced( 3, 1, 0, 0 );
+	CountOwnerAllocPacketDX12( RenderAllocDrawDX12 );
 	m_Pipeline.InvalidateGraphicsBindings();
 	if ( pScratch )
 	{
