@@ -981,8 +981,6 @@ private:
 		return m_bNativeStencilOverride && m_NativeStencilOverride.enable &&
 			m_NativeStencilOverride.testMask == kSkyboxStencilBit && !m_NativeStencilOverride.writeMask;
 	}
-	// PBR G-buffer targets (gbuffer_dx12.cpp).
-	void ReleaseGBufferResources();
 	// Temporal AA / render-resolution upscaler (upscaler_dx12.cpp); contract U1-U4 of the upscaler plan.
 	void ProbeUpscalerCapabilities();
 	void ProbeUpscalerNrCapability();
@@ -1450,27 +1448,6 @@ private:
 	// Bits the renderer owns (G-buffer validity, skybox hidden-pixel mask). Engine/material stencil masks never see them, so
 	// game stencil tests (e.g. L4D2's glow composite, EQUAL 0 under mask 0xFA) and clears behave as on DX9.
 	static constexpr uint8_t kGameStencilMask = uint8_t( ~( kGBufferStencilBit | kSkyboxStencilBit ) );
-	// Targets 0/1 base (normal, F0 + roughness); 2-4 the SSR payload (E, K, S); 5 the payload's light distance D, which
-	// exists only at r_color_precision 1, where 2-4 are R11G11B10_FLOAT and E has no alpha to carry it.
-	static constexpr UINT kGBufferBaseTargets = 2, kGBufferSsrTargets = 5, kGBufferDistanceTarget = 5, kGBufferAlbedoTarget = 6, kGBufferTargets = 7;
-	static constexpr D3D12_RESOURCE_STATES kGBufferReadState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-	Microsoft::WRL::ComPtr<ID3D12Resource> m_pGBufferNormal, m_pGBufferSpec, m_pGBufferEnvironment, m_pGBufferResponse, m_pGBufferSpecular, m_pGBufferDistance;
-	Microsoft::WRL::ComPtr<ID3D12Resource> m_pGBufferAlbedo;
-	D3D12_CPU_DESCRIPTOR_HANDLE m_GBufferNullRtv{};
-	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_pGBufferRtvHeap;
-	D3D12_CPU_DESCRIPTOR_HANDLE m_GBufferRtv[kGBufferTargets]{};
-	D3D12_RESOURCE_STATES m_GBufferState[kGBufferTargets] = { D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET };
-	UINT m_nGBufferWidth = 0, m_nGBufferHeight = 0, m_nGBufferSamples = 0, m_nGBufferQuality = 0;
-	bool m_bGBufferPass = false, m_bGBufferWarned = false, m_bGBufferSsrWarned = false;
-	// The SSR payload was created reduced (R11G11B10 E/K/S + R16F D).
-	bool m_bGBufferReducedPayload = false;
-	// The last frame a pass captured the SSR payload.
-	uint64_t m_nGBufferSsrFrame = 0;
-	ID3D12Resource *GBufferTarget( UINT nTarget ) const;
-	DXGI_FORMAT GBufferFormat( UINT nTarget ) const;
-	ResolvedComputeViewDX12 ResolveGBufferComputeView( UINT target, bool distance );
-	// Targets a capturing pass binds: the base two, E/K/S, and D when reduced.
-	UINT GBufferPayloadTargets() const { return m_bGBufferReducedPayload ? kGBufferDistanceTarget + 1 : kGBufferSsrTargets; }
 	// SDK handles are owned by the recording thread and drained before feature changes.
 	friend class CUpscalerDX12;
 	CUpscalerDX12 m_Upscaler;

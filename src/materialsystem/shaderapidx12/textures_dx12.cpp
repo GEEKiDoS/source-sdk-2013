@@ -765,7 +765,6 @@ void CShaderAPIDX12::ReleaseTextureDeviceResources()
 	ReleaseUpscalerResources();
 	m_hMotionResolvedHandle = 0;
 	m_nMotionResolvedFrame = ~0ull;
-	ReleaseGBufferResources();
 	m_bDepthPrepassResolved = false;
 	for ( int i = 0; i < ARRAYSIZE( m_PreparedTextureSlots ); ++i )
 		m_PreparedTextureSlots[i].valid = false;
@@ -2055,6 +2054,47 @@ ITexture *CShaderAPIDX12::GetRenderTargetEx( int index )
 bool CShaderAPIDX12::PrepareSampledTexture( ShaderAPITextureHandle_t hTexture, bool bSRGB, ID3D12Resource **ppResource, D3D12_SHADER_RESOURCE_VIEW_DESC &srv, D3D12_SAMPLER_DESC &sampler, D3D12_CPU_DESCRIPTOR_HANDLE *pSource, bool bComparison, int nFirstMip, int nMipCount )
 {
 	return PrepareSampledTextureDX12( *this, hTexture, bSRGB, ppResource, srv, sampler, pSource, bComparison, nFirstMip, nMipCount );
+}
+
+void CShaderAPIDX12::GetSceneSampling( uint32 &samples, uint32 &quality ) const
+{
+	samples = m_pDevice->SceneSampleCount();
+	quality = m_pDevice->SceneSampleQuality();
+}
+
+SceneComputeViewsDX12 CShaderAPIDX12::ResolveSceneComputeViews()
+{
+	const UINT samples = m_pDevice->SceneSampleCount();
+	const auto view = [samples]( ID3D12Resource *resource, D3D12_RESOURCE_STATES *states,
+		DXGI_FORMAT format, bool depth = false, UINT plane = 0 )
+	{
+		ResolvedComputeViewDX12 out;
+		out.resource = resource;
+		out.states = states;
+		out.wholeResource = !depth;
+		out.firstSubresource = plane;
+		out.srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+		out.srv.Format = format;
+		out.srv.ViewDimension = samples > 1 ? D3D12_SRV_DIMENSION_TEXTURE2DMS : D3D12_SRV_DIMENSION_TEXTURE2D;
+		if ( samples == 1 )
+		{
+			out.srv.Texture2D.MipLevels = 1;
+			out.srv.Texture2D.PlaneSlice = plane;
+		}
+		if ( depth )
+			out.readState |= D3D12_RESOURCE_STATE_DEPTH_READ;
+		return out;
+	};
+	SceneComputeViewsDX12 views{};
+	if ( ID3D12Resource *resource = m_pDevice->SceneColor() )
+		views.color = view( resource, &m_pDevice->SceneColorBackingState(), m_pDevice->SceneColorFormat() );
+	if ( ID3D12Resource *resource = m_pDevice->SceneDepth() )
+	{
+		auto *states = m_pDevice->SceneDepthBackingStates();
+		views.depth = view( resource, states, DXGI_FORMAT_R24_UNORM_X8_TYPELESS, true );
+		views.stencil = view( resource, states, DXGI_FORMAT_X24_TYPELESS_G8_UINT, true, 1 );
+	}
+	return views;
 }
 
 bool CShaderAPIDX12::ResolveTextureView( ShaderAPITextureHandle_t handle, const TextureViewDX12 &view, bool writable,

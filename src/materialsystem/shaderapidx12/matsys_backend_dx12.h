@@ -39,9 +39,6 @@ struct ResolvedComputeBindingsDX12
 struct SceneComputeViewsDX12
 {
 	ResolvedComputeViewDX12 color, depth, stencil;
-	ResolvedComputeViewDX12 normal, specular, albedo, environment, response, directSpecular, specularDistance;
-	uint32 sampleCount, sampleQuality;
-	int width, height;
 };
 
 // Private texture creation flags for explicit DX12 render targets.

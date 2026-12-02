@@ -297,10 +297,7 @@ struct CMatRenderContext::State
 {
 	explicit State( MaterialContextType_t type ) : m_Type( type )
 	{
-		static constexpr const char *names[SceneAttachmentCount] = {
-			"scene color", "scene depth", "scene stencil", "G-buffer normal", "G-buffer specular",
-			"G-buffer albedo", "SSR environment", "SSR response", "SSR direct specular", "SSR specular distance"
-		};
+		static constexpr const char *names[SceneAttachmentCount] = { "scene color", "scene depth", "scene stencil" };
 		for ( uint32 i = 0; i < SceneAttachmentCount; ++i )
 		{
 			auto &alias = m_SceneAliases[i];
@@ -344,9 +341,7 @@ void ContextAccess::PublishSceneView( CMatRenderContext &context, int width, int
 	auto &state = *context.m_State;
 	auto &alias = state.m_SceneAliases;
 	auto &scene = state.m_SceneTargets;
-	scene = { &alias[SceneColor], &alias[SceneDepth], &alias[SceneStencil],
-		&alias[SceneNormal], &alias[SceneSpecular], &alias[SceneAlbedo], &alias[SceneEnvironment],
-		&alias[SceneResponse], &alias[SceneDirectSpecular], &alias[SceneSpecularDistance], 0, 0, width, height };
+	scene = { &alias[SceneColor], &alias[SceneDepth], &alias[SceneStencil], 0, 0, width, height };
 	TextureBackend().GetSceneSampling( scene.sampleCount, scene.sampleQuality );
 	for ( auto &texture : alias )
 	{
@@ -565,8 +560,7 @@ bool ContextAccess::ResolveTextureView( ITexture *texture, const TextureViewDX12
 	using Views = shaderapidx12::SceneComputeViewsDX12;
 	using View = shaderapidx12::ResolvedComputeViewDX12;
 	static constexpr View Views::*members[SceneAttachmentCount] = {
-		&Views::color, &Views::depth, &Views::stencil, &Views::normal, &Views::specular,
-		&Views::albedo, &Views::environment, &Views::response, &Views::directSpecular, &Views::specularDistance
+		&Views::color, &Views::depth, &Views::stencil
 	};
 	const auto plane = attachment == SceneDepth && view.plane == 1 ? SceneStencil : attachment;
 	out = backend.ResolveSceneComputeViews().*members[plane];

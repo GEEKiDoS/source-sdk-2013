@@ -8,6 +8,7 @@
 #include "motionvectors_dx12.h"
 #include "framegen_dx12.h"
 #include "screenspace_dx12.h"
+#include "scene_passes_dx12.h"
 #include "postprocess_dx12.h"
 #include "igamesystem.h"
 #include "materialsystem/imaterialsystem.h"
@@ -365,8 +366,9 @@ bool RunRrGuides( IMatRenderContextDX12 &context, const SceneTargets &scene, SDK
 		constants[2][axis] = 2.f * dy / proj[1][1] * view[1][axis];
 		constants[3][axis] = x * view[0][axis] + y * view[1][axis] + view[2][axis];
 	}
+	const auto &guides = SceneDX12_GetGBufferTargets();
 	return RunPass( context, Pass::RrGuides, w, h,
-		{ scene.albedo, scene.normal, scene.specular, scene.depth, scene.depth },
+		{ guides.albedo, guides.normal, guides.specular, scene.depth, scene.depth },
 		{ s_Targets[RrDiffuse], s_Targets[RrSpecular], s_Targets[RrNormal], s_Targets[RrHit] }, constants );
 }
 

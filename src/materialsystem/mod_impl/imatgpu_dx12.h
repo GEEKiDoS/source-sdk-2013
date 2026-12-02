@@ -25,7 +25,6 @@ struct GroupCount
 struct SceneTargets
 {
 	ITexture *color, *depth, *stencil;
-	ITexture *normal, *specular, *albedo, *environment, *response, *directSpecular, *specularDistance;
 	uint32 sampleCount, sampleQuality;
 	int width, height;
 };
