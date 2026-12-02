@@ -40,15 +40,17 @@ struct GtaoComputeMaterial
 		KeyValues *values = new KeyValues( "DX12_GTAOCompute" );
 		values->SetInt( "$pass", pass );
 		material = system.CreateMaterial( CFmtStr( "dx12/gtao_compute_%d", pass ), values );
-		if ( material->IsErrorMaterial() )
-			return false;
+		return !material->IsErrorMaterial();
+	}
+
+	void CacheVars()
+	{
 		for ( int i = 0; i < ARRAYSIZE( inputs ); ++i )
 			inputs[i] = material->FindVar( CFmtStr( "$input%d", i ), nullptr );
 		for ( int i = 0; i < ARRAYSIZE( outputs ); ++i )
 			outputs[i] = material->FindVar( CFmtStr( "$output%d", i ), nullptr );
 		for ( int i = 0; i < ARRAYSIZE( constants ); ++i )
 			constants[i] = material->FindVar( CFmtStr( "$c%d", i ), nullptr );
-		return true;
 	}
 
 	template <size_t N, size_t M, size_t R>
@@ -98,15 +100,17 @@ struct GtaoApplyMaterial
 		KeyValues *values = new KeyValues( "DX12_GTAOApply" );
 		values->SetInt( "$debugview", debug );
 		material = system.CreateMaterial( name, values );
-		if ( material->IsErrorMaterial() )
-			return false;
+		return !material->IsErrorMaterial();
+	}
+
+	void CacheVars()
+	{
 		static const char *const names[Count] = {
 			"$aoin", "$viewdepth", "$depthmips", "$sceneorigin", "$fullsize", "$aosize", "$fullres", "$restorescale",
 			"$fogclipz", "$fogeye", "$fogworld0", "$fogworld1", "$fogworld2", "$fogworld3",
 		};
 		for ( int i = 0; i < Count; ++i )
 			vars[i] = material->FindVar( names[i], nullptr );
-		return true;
 	}
 };
 static GtaoApplyMaterial s_Apply, s_ApplyDebug;
@@ -126,6 +130,17 @@ static Vector s_vecTemporalPreviousForward( 0, 0, 1 );
 static VMatrix s_TemporalPreviousWorldToClip;
 static char s_TemporalLevel[256] = {};
 static int s_nTemporalPreviousFrame = -1;
+
+static uint64 s_nGtaoMaterialVarGeneration;
+
+static void CacheGtaoMaterialVars()
+{
+	for ( auto &pass : s_GtaoMaterials )
+		pass.CacheVars();
+	s_Apply.CacheVars();
+	s_ApplyDebug.CacheVars();
+	s_nGtaoMaterialVarGeneration = s_pGtaoSystem->GetMaterialVarGeneration();
+}
 
 
 static void ReleaseMaterial( IMaterial *&material )
@@ -275,6 +290,8 @@ void GTAODX12_CreateRenderTargets( IMaterialSystem *pMaterialSystem, IMaterialSy
 	s_bMaterialsReady &= s_ApplyDebug.Init( *pMaterialSystem, "dx12/gtao_apply_debug", true );
 	for ( int i = 0; i < GtaoPassCount; ++i )
 		s_bMaterialsReady &= s_GtaoMaterials[i].Init( *pMaterialSystem, i );
+	if ( s_bMaterialsReady )
+		CacheGtaoMaterialVars();
 }
 
 void GTAODX12_Shutdown()
@@ -404,6 +421,8 @@ void GTAODX12_Compute( IMatRenderContext *pRenderContext, const CViewSetup *pVie
 	Assert( native );
 	if ( !native )
 		return;
+	if ( s_nGtaoMaterialVarGeneration != s_pGtaoSystem->GetMaterialVarGeneration() )
+		CacheGtaoMaterialVars();
 	ITexture *ao = bTemporalAccumulation ? s_GtaoHistory[nHistoryOut] :
 	                                       ( denoisePasses & 1 ? s_GtaoTerm1 : s_GtaoTerm0 );
 	const auto &apply = r_gtao_debug.GetBool() ? s_ApplyDebug : s_Apply;
