@@ -2,12 +2,12 @@
 cbuffer SmaaParams : register(b0, space1)
 {
     float4 gMetrics;
-#if UPSCALE_TEMPORAL_CONSTANTS
+#ifdef UPSCALE_TEMPORAL_CONSTANTS
     float2 gJitter;
     float gCameraNear, gCameraFar;
     float gReset, gSubsample, gDepthInverted;
     float gRenderWidth;
-#if UPSCALE_RENDER_SIZE
+#ifdef UPSCALE_RENDER_SIZE
     float4 gRender;
 #define gRenderHeight gRender.x
 #endif

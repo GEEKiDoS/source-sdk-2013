@@ -5,10 +5,12 @@
 //=============================================================================//
 
 #include "fixed_function_dx12.h"
+#include "hardwareconfig_dx12.h"
 #include "tier0/threadtools.h"
 #include "tier1/utlbuffer.h"
 #include "tier1/strtools.h"
 #include <d3d12.h>
+#include <d3dcompiler.h>
 #include "shader_reflect_dx12.h"
 #include <wrl/client.h>
 #include "../stdshaders_dx12/generated/inc/highres_lightmaps_hlsl.inc"
@@ -438,17 +440,28 @@ void PixelSource( CUtlBuffer &buf, const FixedFunctionStateDX12 &state, const CU
 // Purpose: Compiles HLSL source into a native shader record; vertex records also
 //          reflect their output linkage for pixel-shader matching
 //-----------------------------------------------------------------------------
-ShaderRecordDX12 *CompileNativeShaderRecordDX12( CShaderDeviceDX12 *pDevice, const char *pszSource, bool bPixel, const char *pszProfile )
+ShaderRecordDX12 *CompileNativeShaderRecordDX12( CShaderDeviceDX12 *, const char *pszSource, bool bPixel, const char *pszProfile )
 {
-	IShaderBuffer *pBuffer = pDevice->CompileShader( pszSource, V_strlen( pszSource ), pszProfile );
-	if ( !pBuffer )
+	Microsoft::WRL::ComPtr<ID3DBlob> code, errors;
+	const UINT flags = D3DCOMPILE_ENABLE_STRICTNESS |
+		( g_pHardwareConfigDX12 && g_pHardwareConfigDX12->DisableShaderOptimizations() ? D3DCOMPILE_SKIP_OPTIMIZATION : 0 );
+	const HRESULT hr = D3DCompile( pszSource, V_strlen( pszSource ), "shaderapidx12", nullptr, nullptr, "main",
+		pszProfile, flags, 0, &code, &errors );
+	if ( FAILED( hr ) )
+	{
+		if ( errors )
+			Warning( "ShaderAPIDX12: fixed-function shader compile failed: %s\n",
+				static_cast<const char *>( errors->GetBufferPointer() ) );
+		else
+			Warning( "ShaderAPIDX12: fixed-function shader compile failed (0x%08x)\n", static_cast<unsigned>( hr ) );
 		return nullptr;
+	}
 	ShaderRecordDX12 *pRecord = new ShaderRecordDX12;
 	static CInterlockedIntT<uint64> s_nNextIdentity( 0x100000000ull );
 	pRecord->identity = s_nNextIdentity.AtomicAdd( 1 );
 	pRecord->stagePixel = bPixel;
-	pRecord->bytecode.CopyArray( static_cast<const unsigned char *>( pBuffer->GetBits() ), static_cast<int>( pBuffer->GetSize() ) );
-	pBuffer->Release();
+	pRecord->bytecode.CopyArray( static_cast<const unsigned char *>( code->GetBufferPointer() ),
+		static_cast<int>( code->GetBufferSize() ) );
 	if ( !bPixel )
 	{
 		Microsoft::WRL::ComPtr<ID3D12ShaderReflection> pReflection;

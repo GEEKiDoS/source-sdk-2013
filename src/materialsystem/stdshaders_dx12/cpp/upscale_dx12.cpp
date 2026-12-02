@@ -57,15 +57,21 @@ BEGIN_VS_SHADER_FLAGS( DX12_Upscale, "DX12 temporal reconstruction passes", SHAD
 				view.srgb = pass == RrGuides && i == 0;
 				api->BindComputeTexture( i, false, params[src[i]]->GetTextureValue(), view );
 			}
-			if ( pass == RrGuides )
-				api->BindComputeSceneTexture( 5, CUtlStringToken( "DX12.SSR.RawDelta" ) );
 			for ( int i = 0; i < layout.outputs; ++i )
 				api->BindComputeTexture( i, true, params[dst[i]]->GetTextureValue() );
 			float constants[4][4];
 			for ( int i = 0; i < layout.constants; ++i )
 				params[regs[i]]->GetVecValue( constants[i], 4 );
+			if ( pass == RrGuides )
+			{
+				const CUtlStringToken rawDelta( "DX12.SSR.RawDelta" );
+				const bool hasTrace = api->HasSceneTexture( rawDelta );
+				constants[0][2] = hasTrace ? 1.f : 0.f;
+				if ( hasTrace )
+					api->BindComputeSceneTexture( 5, rawDelta );
+			}
 			api->SetComputeShaderIndex( 0 );
-			api->SetComputeShaderConstants( constants, layout.constants * sizeof( constants[0] ) );
+			api->SetComputeShaderConstants( constants, uint32( layout.constants * sizeof( constants[0] ) ) );
 		}
 		Draw();
 	}

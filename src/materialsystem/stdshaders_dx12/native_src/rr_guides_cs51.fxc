@@ -4,7 +4,7 @@
 #include "viewmodel_depth.hlsli"
 cbuffer RRGuides : register( b0, space1 )
 {
-	float4 gDimensions; // width, height, unused, hardware depth clear
+	float4 gDimensions; // width, height, current raw trace available, hardware depth clear
 	float4 gRayX, gRayY, gRayCenter; // world direction toward the eye: center + pixel.x * X + pixel.y * Y
 };
 Texture2D<float4> gAlbedo : register( t0 ); // sRGB SRV decodes RGB to linear; alpha encodes the diffuse workflow split
@@ -36,11 +36,8 @@ void main( uint3 id : SV_DispatchThreadID )
 		diffuse = base.rgb * ( ( base.a * 255.0 - 1.0 ) / 254.0 ) * ( 1.0 - max( max( spec.r, spec.g ), spec.b ) );
 		specular = saturate( PBR_EnvBRDF( spec.rgb, spec.a, saturate( dot( N, V ) ) ) );
 		normalRoughness = float4( N, spec.a );
-		if ( depth >= DX12_VIEWMODEL_DEPTH_MAX )
-		{
-			float traceDistance = gRawTrace.Load( p ).a;
-			if ( traceDistance > 0.0 ) hitDistance = traceDistance;
-		}
+		if ( gDimensions.z && depth >= DX12_VIEWMODEL_DEPTH_MAX )
+			hitDistance = gRawTrace.Load( p ).a;
 	}
 	gDiffuseOut[id.xy] = float4( diffuse, 1.0 );
 	gSpecularOut[id.xy] = float4( specular, 1.0 );

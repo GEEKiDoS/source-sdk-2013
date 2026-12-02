@@ -26,7 +26,6 @@
 #include "tier1/utlstring.h"
 #include "tier2/tier2.h"
 #include <windows.h>
-#include <d3dcompiler.h>
 #include <d3d12sdklayers.h>
 #include <math.h>
 #include <atomic>
@@ -3909,30 +3908,13 @@ void CShaderDeviceDX12::ReleaseRecordingOwnership()
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: Wraps DXBC directly; compiles HLSL source with D3DCompile
+// Purpose: Wraps offline shader bytecode. Only the fixed-function generator accepts source.
 //-----------------------------------------------------------------------------
-IShaderBuffer *CShaderDeviceDX12::CompileShader( const char *pProgram, size_t nBufLen, const char *pShaderVersion )
+IShaderBuffer *CShaderDeviceDX12::CompileShader( const char *pProgram, size_t nBufLen, const char * )
 {
-	if ( !pProgram || !nBufLen )
+	if ( !pProgram || nBufLen < 4 || memcmp( pProgram, "DXBC", 4 ) != 0 )
 		return nullptr;
-	if ( nBufLen >= 4 && memcmp( pProgram, "DXBC", 4 ) == 0 )
-		return new CShaderBufferDX12( pProgram, nBufLen );
-	if ( !pShaderVersion || !*pShaderVersion )
-		return nullptr;
-	Microsoft::WRL::ComPtr<ID3DBlob> code, errors;
-	const bool bLegacy = V_strlen( pShaderVersion ) > 3 && pShaderVersion[3] < '4';
-	const UINT nFlags = ( bLegacy ? D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY : D3DCOMPILE_ENABLE_STRICTNESS ) | ( ( g_pHardwareConfigDX12 && g_pHardwareConfigDX12->DisableShaderOptimizations() ) ? D3DCOMPILE_SKIP_OPTIMIZATION : 0 );
-	HRESULT hr = D3DCompile( pProgram, nBufLen, "shaderapidx12", nullptr, nullptr, "main", pShaderVersion,
-	    nFlags, 0, &code, &errors );
-	if ( FAILED( hr ) )
-	{
-		if ( errors )
-			Warning( "ShaderAPIDX12: shader compile failed: %s\n", static_cast<const char *>( errors->GetBufferPointer() ) );
-		else
-			Warning( "ShaderAPIDX12: shader compile failed (0x%08x)\n", static_cast<unsigned>( hr ) );
-		return nullptr;
-	}
-	return new CShaderBufferDX12( code->GetBufferPointer(), code->GetBufferSize() );
+	return new CShaderBufferDX12( pProgram, nBufLen );
 }
 
 //-----------------------------------------------------------------------------
