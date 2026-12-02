@@ -5,7 +5,13 @@ class IMaterial;
 class IMaterialSystem;
 class IMatRenderContext;
 class IMatRenderContextDX12;
-struct SceneTargets;
+class ITexture;
+
+struct GBufferTargetsDX12
+{
+	ITexture *normal, *specular, *albedo;
+	ITexture *environment, *response, *directSpecular, *specularDistance;
+};
 
 void SceneDX12_Init( IMaterialSystem *system );
 void SceneDX12_Shutdown();
@@ -16,9 +22,9 @@ bool SceneDX12_DepthPrepassEnabled();
 void SceneDX12_DrawFullscreen( IMatRenderContext *context, IMaterial *material );
 void SceneDX12_BeginSkybox( IMatRenderContext *context, IMatRenderContextDX12 *native );
 void SceneDX12_EndSkybox( IMatRenderContext *context, IMatRenderContextDX12 *native );
-
-const SceneTargets &SceneDX12_GetGBufferTargets();
+void SceneDX12_ResetGBuffer();
+const GBufferTargetsDX12 &SceneDX12_GetGBufferTargets();
 bool SceneDX12_BeginGBuffer( IMatRenderContext *context, IMatRenderContextDX12 *native,
-	bool ssr, bool albedo, bool preserveAlbedo );
+	bool ssr, bool albedo, bool preserveAlbedo, bool viewModel = false );
 void SceneDX12_EndGBuffer( IMatRenderContext *context, IMatRenderContextDX12 *native );
 void SceneDX12_SetGBufferStencil( IMatRenderContextDX12 *native, bool enable, bool valid );

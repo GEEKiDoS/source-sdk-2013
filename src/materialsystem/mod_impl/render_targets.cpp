@@ -216,8 +216,7 @@ bool AllocateTargetStorage( CTexture &texture, bool allocate )
 	MaterialSystem().GetBackBufferDimensions( screenWidth, screenHeight );
 	const bool separate = request.depth == MATERIAL_RT_DEPTH_SEPARATE ||
 	    ( request.depth == MATERIAL_RT_DEPTH_SHARED &&
-			( ( !( request.gpuFlags & RenderTargetDescDX12::MatchSceneSamples ) &&
-			    g_pShaderAPI->DoRenderTargetsNeedSeparateDepthBuffer() ) ||
+			( ( !request.explicitRT && g_pShaderAPI->DoRenderTargetsNeedSeparateDepthBuffer() ) ||
 			state.m_Actual.width > screenWidth || state.m_Actual.height > screenHeight ) );
 	state.m_Flags = request.textureFlags | TEXTUREFLAGS_RENDERTARGET | TextureAlphaFlags( format );
 	if ( fullChain )

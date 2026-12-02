@@ -1762,7 +1762,7 @@ void CViewRender::DrawViewModels( const CViewSetup &viewRender, bool drawViewmod
 			IMatRenderContextDX12 *pGuideContext = SceneDX12_Context( pRenderContext );
 			const bool captureViewModel = pGuideContext && pRenderContext->GetRenderTarget() == nullptr &&
 				SceneDX12_GetGBufferTargets().albedo && ( bViewModelBounce || rayReconstruction ) &&
-				SceneDX12_BeginGBuffer( pRenderContext, pGuideContext, false, true, rayReconstruction );
+				SceneDX12_BeginGBuffer( pRenderContext, pGuideContext, false, true, rayReconstruction, true );
 			{
 				PIXEVENT( pRenderContext, "Viewmodel opaque lighting" );
 				DrawRenderablesInList( opaqueViewModelList );
@@ -3048,6 +3048,7 @@ void CViewRender::RenderView( const CViewSetup &viewRender, int nClearFlags, int
 			native->BeginSceneView();
 			SSRDX12_BeginFrame( *native );
 		}
+		SceneDX12_ResetGBuffer();
 		// The native integer-HDR capture sets an exposure bracket before each view and divides by it
 		// when merging the readbacks. Don't replace it with the player camera's exposure.
 		const bool bDX12HDRCubemap = building_cubemaps.GetBool() && ScreenSpaceDX12_Available() &&

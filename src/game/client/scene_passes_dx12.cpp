@@ -24,7 +24,7 @@ IMaterialSystemDX12 *s_pSceneSystem;
 IMaterial *s_pSkyDepth[2];
 CTextureReference s_Normal, s_Specular, s_Albedo, s_Distance;
 CTextureReference s_Payload[2][3];
-SceneTargets s_Guides;
+GBufferTargetsDX12 s_Guides;
 
 void DrawSkyDepth( IMatRenderContext *context, IMatRenderContextDX12 *native, bool restore )
 {
@@ -136,7 +136,12 @@ void SceneDX12_EndSkybox( IMatRenderContext *context, IMatRenderContextDX12 *nat
 	native->OverrideStencil( nullptr );
 }
 
-const SceneTargets &SceneDX12_GetGBufferTargets()
+void SceneDX12_ResetGBuffer()
+{
+	s_Guides = {};
+}
+
+const GBufferTargetsDX12 &SceneDX12_GetGBufferTargets()
 {
 	return s_Guides;
 }
@@ -152,20 +157,17 @@ void SceneDX12_SetGBufferStencil( IMatRenderContextDX12 *native, bool enable, bo
 }
 
 bool SceneDX12_BeginGBuffer( IMatRenderContext *context, IMatRenderContextDX12 *native,
-	bool ssr, bool albedo, bool preserveAlbedo )
+	bool ssr, bool albedo, bool preserveAlbedo, bool viewModel )
 {
 	if ( !s_Normal.IsValid() || !s_Specular.IsValid() )
 		return false;
 	const auto &scene = native->GetSceneTargets();
 	const bool compact = r_color_precision.GetBool();
 	ssr = ssr && scene.sampleCount == 1;
-	s_Guides = {};
+	if ( !viewModel )
+		SceneDX12_ResetGBuffer();
 	s_Guides.normal = s_Normal;
 	s_Guides.specular = s_Specular;
-	s_Guides.sampleCount = scene.sampleCount;
-	s_Guides.sampleQuality = scene.sampleQuality;
-	s_Guides.width = scene.width;
-	s_Guides.height = scene.height;
 	ITexture *slots[8] = { nullptr, s_Normal, s_Specular };
 	uint8 count = 3;
 	if ( ssr )
