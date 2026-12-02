@@ -199,6 +199,8 @@ public:
 	void DispatchSceneSSR() override;
 	void BeginSceneVolumetrics( const DX12VolumetricSettings &settings ) override;
 	void DrawSceneVolumetrics() override;
+	void BeginSceneWaterSSR( ITexture *opaqueColor ) override;
+	void EndSceneWaterSSR() override;
 	void SetProjectedLights( const ProjectedLightDX12 *lights, uint32 count ) override;
 	void BeginSceneContacts( bool viewModel, bool reuseDepth ) override;
 	void EndSceneContacts() override;

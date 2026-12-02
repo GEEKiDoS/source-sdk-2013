@@ -11,7 +11,7 @@ struct ContactMasksDX12;
 struct ContactViewDX12;
 struct DX12ProjectedLightDesc;
 
-#define MATSYS_BACKEND_DX12_INTERFACE_VERSION "MatSysBackendDX12_005"
+#define MATSYS_BACKEND_DX12_INTERFACE_VERSION "MatSysBackendDX12_006"
 
 namespace shaderapidx12
 {
@@ -118,5 +118,7 @@ public:
 	virtual bool RecordVolume( const VolumetricTargetsDX12 &targets, const DX12ScreenSpaceViewConstants &historyCamera,
 		bool historyValid ) = 0;
 	virtual void EndVolumeScope() = 0;
+	virtual void SetWaterSSR( bool drawing, ShaderAPITextureHandle_t color, ShaderAPITextureHandle_t depth,
+		uint32 refinements ) = 0;
 };
 } // namespace shaderapidx12

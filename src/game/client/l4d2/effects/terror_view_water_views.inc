@@ -107,7 +107,7 @@ void CAboveWaterSkyboxView::CSkyboxReflectionView::Draw()
 // Native uses the opaque main framebuffer, not an underwater-clipped view.
 // This does not mark later screen-effect copies current: their consumers still
 // refresh FB0 after water and translucents through the normal SDK paths.
-static void CopyL4D2WaterRefractionTexture( IMatRenderContext *pRenderContext, const CViewSetup &view )
+static ITexture *CopyL4D2WaterRefractionTexture( IMatRenderContext *pRenderContext, const CViewSetup &view )
 {
 	Rect_t rect;
 	rect.x = view.x;
@@ -117,6 +117,8 @@ static void CopyL4D2WaterRefractionTexture( IMatRenderContext *pRenderContext, c
 	static bool bTools = CommandLine()->FindParm( "-tools" ) != 0;
 	ITexture *pTexture = bTools ? GetPowerOfTwoFrameBufferTexture() : GetFullFrameFrameBufferTexture( 0 );
 	pRenderContext->CopyRenderTargetToTextureEx( pTexture, 0, &rect, bTools ? NULL : &rect );
+	// Tools downsample into a different rectangle; only the full-size copy aligns one-to-one with depth.
+	return bTools ? nullptr : pTexture;
 }
 
 // Native C1CED80 fills the clipped underwater background at the authored fog

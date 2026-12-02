@@ -14,6 +14,7 @@
 #ifndef WATER_PBR_HLSLI
 #define WATER_PBR_HLSLI
 #include "envmap_filter.hlsli"	// cheap water's cubemap (the generator only adds it for retail envmap lookups)
+#include "water_ssr.hlsli"
 
 static const float WATER_IOR = 1.333;
 static const float WATER_F0 = 0.0204;			// ((1 - 1.333) / (1 + 1.333))^2
@@ -22,10 +23,6 @@ static const float WATER_ROUGHNESS = 0.08;
 // Optical depth at the authored fog end (normalized water depth 1): transmittance there is renormalized to
 // zero, so $fogend keeps meaning "fully opaque" while the falloff in between is exponential.
 static const float WATER_EXTINCTION = 3.0;
-// The planar reflection follows the normal map's slope times this many $reflectamount: retail offset the
-// reflection by normal.xy * $reflectamount in screen UV, which a reflected ray only matches looking straight
-// down at 0.5. Grazing views then stretch reflections along the view as real ripples do.
-static const float WATER_SLOPE_PER_REFLECTAMOUNT = 2.0;
 
 // Unpolarized dielectric Fresnel; eta = n(incident side) / n(transmitted side). Total internal reflection is 1.
 float WaterPBR_Fresnel( float cosI, float eta )
@@ -162,7 +159,7 @@ float4 WaterPBR_Main( DX12_PS_INPUT dx12In )
 
 #if CHEAP
 	// Cubemap water (no reflection/refraction targets): the envmap stands in for the reflected scene.
-	float3 reflection = Envmap_SampleLegacy( EnvmapSampler.tex, EnvmapSampler.smp, reflect( -V, N ) ).rgb * ENV_MAP_SCALE * g_ReflectTint.rgb;
+	float3 reflection = Envmap_SampleLegacy( EnvmapSampler.tex, EnvmapSampler.smp, reflect( -V, N ) ).rgb;
 	float3 fogColor = g_WaterFogColor.rgb;
 #if HDRENABLED
 	fogColor = pow( fogColor, 2.2f );
@@ -172,6 +169,10 @@ float4 WaterPBR_Main( DX12_PS_INPUT dx12In )
 #else
 	float reflectance = g_ReflectTint.a;	// $nofresnel: the authored $reflectblendfactor
 #endif
+	[branch] if ( reflectance > WATER_SSR_MIN_WEIGHT && !fromBelow && PBR_ForwardSSREnabled() )
+		reflection = Water_SSRBlend( reflection, dx12In.highresPosition, N, V, facing,
+			rcp( ENV_MAP_SCALE * LINEAR_LIGHT_SCALE ) );
+	reflection *= ENV_MAP_SCALE * g_ReflectTint.rgb;
 	ShadowMapDirect direct = ShadowMap_GatherDirect( hls, WaterPBR_Shading( N, V, alpha2 ) );
 	result = lerp( fogColor, reflection, reflectance ) * LINEAR_LIGHT_SCALE + WaterPBR_LimitGlint( direct.specular );
 #else
@@ -220,7 +221,13 @@ float4 WaterPBR_Main( DX12_PS_INPUT dx12In )
 #if !FLASHLIGHT
 #if REFLECT
 	float3 Nr = normalize( facing * dot( N, facing ) + ( N - facing * dot( N, facing ) ) * ( WATER_SLOPE_PER_REFLECTAMOUNT * g_ReflectRefractScale.x * normal.a ) );
-	float3 reflected = WaterPBR_Reflection( Nr, facing, V, WaterPBR_Alpha2( Nr ), dx12In.waterClipX, dx12In.waterClipY, dx12In.waterClipZ ) * g_ReflectTint.rgb;
+	float3 reflected = WaterPBR_Reflection( Nr, facing, V, WaterPBR_Alpha2( Nr ), dx12In.waterClipX, dx12In.waterClipY,
+		dx12In.waterClipZ );
+#if ABOVEWATER
+	[branch] if ( F * edge > WATER_SSR_MIN_WEIGHT && !fromBelow && PBR_ForwardSSREnabled() )
+		reflected = Water_SSRBlend( reflected, dx12In.highresPosition, Nr, V, facing, 1.0 );
+#endif
+	reflected *= g_ReflectTint.rgb;
 #else
 	// No reflection target: from below, total internal reflection shows the water body; from above nothing
 	// is reflected that the material can sample, so the surface keeps its transmitted light.

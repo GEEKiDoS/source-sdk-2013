@@ -179,6 +179,12 @@ public:
 		Queue( Tag::PostSceneOutput, texture );
 	}
 	void DispatchSceneSSR() override { Queue( Tag::SceneSSR ); }
+	void BeginSceneWaterSSR( ITexture *opaqueColor ) override
+	{
+		RetainPacketTexture( Frame(), opaqueColor );
+		Queue( Tag::BeginSceneWaterSSR, opaqueColor );
+	}
+	void EndSceneWaterSSR() override { Queue( Tag::EndSceneWaterSSR ); }
 	void BeginSceneVolumetrics( const DX12VolumetricSettings &settings ) override
 	{
 		Queue( Tag::BeginSceneVolumetrics, settings );

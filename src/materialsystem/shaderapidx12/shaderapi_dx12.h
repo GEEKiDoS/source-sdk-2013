@@ -188,6 +188,8 @@ public:
 	bool RecordVolume( const VolumetricTargetsDX12 &targets, const DX12ScreenSpaceViewConstants &historyCamera,
 		bool historyValid ) override;
 	void EndVolumeScope() override;
+	void SetWaterSSR( bool drawing, ShaderAPITextureHandle_t color, ShaderAPITextureHandle_t depth,
+		uint32 refinements ) override;
 
 	void SetSceneProjectedLights( const DX12ProjectedLightDesc *lights, const ShaderAPITextureHandle_t *cookies,
 	    const ShaderAPITextureHandle_t *depths, uint32 count ) override;
@@ -1050,6 +1052,7 @@ private:
 		bool contactsEnabled = false; // the current receiver scope has a completed contact mask (sun and/or local lights)
 		uint32 contactLocalMax = 0;   // DX12ScreenSpaceViewDesc::contactLocalLights of the bracket
 		bool ssrCapture = false;      // control.w: fresh PBR writers attach G-buffer targets 3/4/5 in this bracket
+		bool waterDraw = false;       // water-only scope after G-buffer END; depth writers invalidate stale receivers
 		uint64_t viewFrame = ~0ull, contactFrame = ~0ull;
 		bool contactHasViewModelDepth = false;
 		bool viewModelContacts = false;

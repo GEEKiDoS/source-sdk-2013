@@ -107,6 +107,49 @@ void CSceneSSR::BeginFrame()
 		ReleaseTargets();
 }
 
+void CSceneSSR::BeginWater( ITexture *opaqueColor )
+{
+	auto &backend = TextureBackend();
+	shaderapidx12::SSRSceneViewDX12 view;
+	const auto color = TextureHandle( opaqueColor );
+	ShaderAPITextureHandle_t depth = 0;
+	uint32 refinements = 0;
+	if ( color != INVALID_SHADERAPI_TEXTURE_HANDLE && m_Shaders[Depth] && backend.SnapshotSSR( view ) &&
+	    view.settings.forwardSteps )
+	{
+		CGpuEvent event( "Water SSR depth" );
+		const auto &rect = view.rect;
+		// The opaque pass will overwrite this frame's depth after water, not last frame's history.
+		const int current = view.raw ? 0 : m_Next;
+		auto &target = m_Depth[current];
+		if ( target.Resize( rect.width, rect.height, IMAGE_FORMAT_R32F, RenderTargetDescDX12::AllowUAV,
+		         current == 0 ? "DX12_SSRDepth0" : "DX12_SSRDepth1" ) )
+		{
+			const auto &camera = view.camera;
+			SSRConstants c{};
+			memcpy( c.clipToWorld, camera.clipToWorld, sizeof( c.clipToWorld ) );
+			memcpy( c.eye, camera.eyeLength, 3 * sizeof( float ) );
+			memcpy( c.forward, camera.forwardThickness, 3 * sizeof( float ) );
+			memcpy( c.viewport, camera.viewport, sizeof( c.viewport ) );
+			c.limits[0] = camera.depth[0];
+			const shaderapidx12::ResolvedComputeViewDX12 srvs[] = { backend.ResolveSceneComputeViews().depth };
+			shaderapidx12::ResolvedComputeViewDX12 uavs[1];
+			if ( backend.ResolveComputeTexture( target.Handle(), 0, 1, false, true, uavs[0] ) &&
+			    backend.ReserveMaterialComputeDispatch( sizeof( c ) ) )
+			{
+				backend.PrepareComputeRecorder( 1, 2 );
+				if ( backend.ExecuteDispatch( m_Shaders[Depth], { srvs, uavs, 1, 1 }, { &c, sizeof( c ) },
+				         { uint32( rect.width + 7 ) / 8, uint32( rect.height + 7 ) / 8, 1 } ) )
+				{
+					depth = target.Handle();
+					refinements = kProfiles[MIN( view.settings.quality, 2u )].refinements;
+				}
+			}
+		}
+	}
+	backend.SetWaterSSR( true, color, depth, refinements );
+}
+
 void CSceneSSR::Draw( const ForwardInputsDX12 &ao )
 {
 	using shaderapidx12::ResolvedComputeViewDX12;

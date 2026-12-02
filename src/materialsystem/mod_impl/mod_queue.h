@@ -49,6 +49,7 @@ enum class PacketTag : uint16
 	EndSceneViewModelContacts,
 	DrawSceneBounce,
 	SceneSSR, BeginSceneVolumetrics, DrawSceneVolumetrics,
+	BeginSceneWaterSSR, EndSceneWaterSSR,
 };
 
 struct alignas( kPacketAlignment ) PacketHeader

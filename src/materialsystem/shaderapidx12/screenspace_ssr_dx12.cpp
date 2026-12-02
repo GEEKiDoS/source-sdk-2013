@@ -150,6 +150,34 @@ void CShaderAPIDX12::PublishSSR( ShaderAPITextureHandle_t scene, int mips, Shade
 	m_ScreenSpace.forwardConstantsFence[0] = m_ScreenSpace.forwardConstantsFence[1] = 0;
 }
 
+void CShaderAPIDX12::SetWaterSSR( bool drawing, ShaderAPITextureHandle_t color, ShaderAPITextureHandle_t depth,
+    uint32 refinements )
+{
+	auto &state = m_ScreenSpace;
+	const bool previousWaterSSR = state.waterDraw && state.forwardSSR;
+	state.waterDraw = drawing && state.active && state.ssrCapture && m_pDevice->SceneSampleCount() == 1;
+	state.forwardSSR = state.waterDraw && depth;
+	if ( previousWaterSSR || state.forwardSSR )
+	{
+		m_bNamedPixelShaderDirty |= !m_ActiveSnapshot.pixelShaderName.empty();
+		m_bNamedVertexShaderDirty |= !m_ActiveSnapshot.vertexShaderName.empty();
+	}
+	state.forwardTableFence = 0;
+	if ( !state.forwardSSR )
+		return;
+	m_SSR.forwardScene = color;
+	m_SSR.forwardMipLevels = 1;
+	m_SSR.forwardDepth = depth;
+	auto &forward = state.forwardConstants;
+	forward = state.constants;
+	forward.control[0] = forward.control[1] = forward.control[3] = 0;
+	// Use the same budget controls as forward SSR, with a full-resolution color copy at mip zero.
+	forward.control[2] = DX12_SCREENSPACE_FORWARD_SSR | ( ( refinements + 3u ) << 8 ) | state.ssr.forwardSteps;
+	forward.eyeLength[3] = state.ssr.maxDistance;
+	forward.forwardThickness[3] = state.ssr.thickness;
+	state.forwardSSRFrame = m_nFrameCounter;
+}
+
 //-----------------------------------------------------------------------------
 // Purpose: Retire the G-buffer's SSR payload when reflections have been idle.
 //-----------------------------------------------------------------------------
