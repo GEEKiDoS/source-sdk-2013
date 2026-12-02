@@ -52,6 +52,7 @@ enum class PacketTag : uint16
 	BeginSceneWaterSSR, EndSceneWaterSSR,
 	DispatchMaterial, PassState, DepthFuncOverride, DepthAttachment, ClearDepthRect, SceneTexture, SceneBuffer,
 	ExternalCommand, SceneConstants, NativeStencilOverride,
+	GeometryReplay, GeometryReplayObject, FrameMotion,
 };
 
 struct alignas( kPacketAlignment ) PacketHeader

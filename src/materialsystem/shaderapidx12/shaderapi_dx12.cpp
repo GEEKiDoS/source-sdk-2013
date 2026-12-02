@@ -283,7 +283,7 @@ bool shaderapidx12::ValidateHighresShaderResourcesDX12( ID3D12ShaderReflection *
 // Purpose: Reflects every register-space-1 cbuffer of a native record once: name, binding, size, member
 //          table and the canonical FNV-1a layout hash shared with the packer and generated C++ blocks.
 //-----------------------------------------------------------------------------
-bool shaderapidx12::ReflectNativeCBuffersDX12( ShaderRecordDX12 *record )
+bool ReflectNativeCBuffersDX12( ShaderRecordDX12 *record )
 {
 	if ( !record->legacyBytecode.IsEmpty() || record->nativeReflectionReady )
 		return true;
@@ -1514,8 +1514,62 @@ static bool ReflectRecordInputsDX12( ShaderRecordDX12 *pRecord )
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: Validates the stream/index ranges, resolves translation, input layout, PSO, bindings and
-//          constants for the current state and records one draw
+// Purpose: Selects the client-supplied material's native replay variants once per ordered scope.
+void CShaderAPIDX12::SetGeometryReplay( const GeometryReplayDX12 &replay, StateSnapshot_t snapshot )
+{
+	m_GeometryReplay = replay;
+	m_nGeometryReplayObject = 0;
+	if ( !replay.transform )
+		return;
+
+	const Snapshot &material = m_Snapshots[snapshot];
+	m_ReplayVS[0] = ResolveNamedShader( material.vertexShaderName.c_str(), false, material.staticVertexIndex, 0 );
+	m_ReplayVS[1] = ResolveNamedShader( material.vertexShaderName.c_str(), false, material.staticVertexIndex, 1 );
+	m_pReplayPS = ResolveNamedShader( material.pixelShaderName.c_str(), true, material.staticPixelIndex, 0 );
+	replay.begin( replay.frame, replay.generation );
+	memcpy( m_MotionBlock.cPrevViewProj, replay.previousViewProjection, sizeof( m_MotionBlock.cPrevViewProj ) );
+}
+
+void CShaderAPIDX12::PublishFrameMotion( ShaderAPITextureHandle_t vectors, const FrameMotionDX12 &motion )
+{
+	m_hMotionResolvedHandle = vectors;
+	m_nMotionResolvedFrame = m_nFrameCounter;
+	m_FrameMotion = motion;
+	m_FrameMotion.vectors = nullptr;
+}
+
+bool CShaderAPIDX12::FillMotionBlock( const VertexBindingDX12 &vertices, CIndexBufferDX12 *indices,
+	size_t indexOffset, int firstIndex, int indexCount )
+{
+	const GeometryReplayDrawDX12 draw{
+		indices && !indices->IsDynamic() ? indices : nullptr,
+		m_hBoundVS == VERTEX_SHADER_HANDLE_INVALID ? 0 :
+			reinterpret_cast<ShaderRecordDX12 *>( m_hBoundVS )->identity, indexOffset,
+		static_cast<uint32>( firstIndex ), static_cast<uint32>( indexCount ), vertices.vertexCount,
+		static_cast<uint32>( Clamp( m_nMotionBoneRows, 1, NUM_MODEL_TRANSFORMS ) ),
+		m_VsFloat[VERTEX_SHADER_MODEL], m_VsFloat[VERTEX_SHADER_VIEWPROJ],
+	};
+	const auto &replay = m_GeometryReplay;
+	if ( replay.transform( replay.frame, m_nGeometryReplayObject, draw,
+		replay.previousViewProjection, m_MotionBlock.cPrevModel[0] ) )
+		return true;
+
+	const char *shader = m_ActiveSnapshot.vertexShaderName.c_str();
+	const bool texTransform = m_ActiveSnapshot.alphaTest &&
+		( !V_strncmp( shader, "vertexlit_and_unlit_generic", 27 ) || !V_strncmp( shader, "lightmappedgeneric", 18 ) ||
+		  !V_strncmp( shader, "pbr_world_vs51", 14 ) || !V_strncmp( shader, "pbr_model_vs51", 14 ) );
+	m_MotionBlock.cMotionParams[0] = m_nBoneCount > 0 ? 1.f : 0.f;
+	m_MotionBlock.cMotionParams[1] = texTransform ? 1.f : 0.f;
+	if ( texTransform )
+		memcpy( m_MotionBlock.cBaseTexTransform, m_VsFloat[VERTEX_SHADER_SHADER_SPECIFIC_CONST_0],
+			sizeof( m_MotionBlock.cBaseTexTransform ) );
+	++m_nMotionBlockVersion;
+	return false;
+}
+
+//-----------------------------------------------------------------------------
+// Validates the streams, resolves the shaders and PSO, and records one draw.
+//-----------------------------------------------------------------------------
 void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIndexBufferDX12 *indices,
     size_t indexOffset, MaterialPrimitiveType_t primitive, int firstIndex, int indexCount, bool meshStreams, uint64 meshToken, const CMeshDX12 *mesh )
 {
@@ -1571,7 +1625,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		m_bEarlyDepthNamedRoute = earlyDepthNamedRoute;
 		m_bNamedPixelShaderDirty = !m_ActiveSnapshot.pixelShaderName.empty();
 	}
-	if ( !shadowPass && ( m_MotionPassState == MotionPassStateDX12::Suppressed || m_pDevice->Lighting().PresentationBlocked() ) )
+	if ( !shadowPass && m_pDevice->Lighting().PresentationBlocked() )
 		return;
 	++m_nFrameDrawCount;
 	++m_DrawStats.draws;
@@ -1773,8 +1827,12 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	}
 	if ( !sourceLayout.valid )
 		return;
-	ShaderRecordDX12 *vsRecord = motionActive ? MotionVertexShader( format ) : ( m_hBoundVS == VERTEX_SHADER_HANDLE_INVALID ? nullptr : reinterpret_cast<ShaderRecordDX12 *>( m_hBoundVS ) );
-	ShaderRecordDX12 *psRecord = opaqueCaster ? nullptr : motionActive ? m_pMotionPS : ( m_hBoundPS == PIXEL_SHADER_HANDLE_INVALID ? nullptr : reinterpret_cast<ShaderRecordDX12 *>( m_hBoundPS ) );
+	ShaderRecordDX12 *vsRecord = motionActive ? m_ReplayVS[( format & VERTEX_FORMAT_COMPRESSED ) != 0] :
+		( m_hBoundVS == VERTEX_SHADER_HANDLE_INVALID ? nullptr : reinterpret_cast<ShaderRecordDX12 *>( m_hBoundVS ) );
+	ShaderRecordDX12 *psRecord = opaqueCaster ? nullptr : motionActive ? m_pReplayPS :
+		( m_hBoundPS == PIXEL_SHADER_HANDLE_INVALID ? nullptr : reinterpret_cast<ShaderRecordDX12 *>( m_hBoundPS ) );
+	if ( motionActive && ( !vsRecord || !psRecord ) )
+		return;
 	const bool modelPixelShader = psRecord && !V_strcmp( m_ActiveSnapshot.pixelShaderName.c_str(), "pbr_model_ps51" );
 	// Coverage that depends on the pixel shader: the alpha test, A2C, and the INFECTED wound cutout clip().
 	const bool coverageKill = m_ActiveSnapshot.alphaTest || m_ActiveSnapshot.alphaToCoverage || m_bAlphaToCoverage ||
@@ -2163,7 +2221,8 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	bool gbufferTargets = false, ssrPayloadTargets = false;
 	{
 		ZoneNamedN( drawTargets, "DX12 DrawTargets", DX12_DRAW_ZONES_ACTIVE );
-		if ( !( shadowPass ? m_pDevice->Lighting().PrepareShadowDraw( target, m_PrivateShadowViewport, m_PrivateShadowScissor ) : motionActive ? PrepareMotionBinding( target ) : PrepareRenderTargets( target ) ) || ( !target.colorCount && !target.depth ) )
+		if ( !( shadowPass ? m_pDevice->Lighting().PrepareShadowDraw( target, m_PrivateShadowViewport, m_PrivateShadowScissor ) :
+			PrepareRenderTargets( target ) ) || ( !target.colorCount && !target.depth ) )
 		{
 			static unsigned invalidTarget = 0;
 			if ( invalidTarget++ < 6 )
@@ -3435,7 +3494,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 			key.stencil = false;
 			key.raster = 0;
 			key.slopeScaledDepthBias = 0.f;
-			key.depthBiasValue = reverseDepth ? -kMotionDepthBias : kMotionDepthBias;
+			key.depthBiasValue = 0;
 		}
 		if ( gbufferStencil )
 		{
@@ -3878,7 +3937,7 @@ bool CShaderAPIDX12::ReplayRunDraw( const VertexBindingDX12 ( &bindings )[16], C
 	CPipelineCacheDX12::BindingInputDX12 &input = m_DrawBindingInput;
 	if ( !run.valid || !indices || firstIndex < 0 || indexCount <= 0 || run.fence != m_pDevice->NextFenceValue() || run.heapGeneration != m_Pipeline.ResourceHeapGeneration() ||
 		run.memoEpoch != m_nPipelineMemoEpoch || run.psoEpoch != m_Pipeline.PipelineEpoch() || run.textureEpoch != m_nTextureStateEpoch || run.resolveEpoch != m_nNamedResolveEpoch ||
-		m_MotionPassState == MotionPassStateDX12::Suppressed || m_pDevice->Highres().Rejected() ||
+		m_pDevice->Highres().Rejected() ||
 		m_pDevice->Lighting().PresentationBlocked() )
 		return false;
 	const size_t indexBytes = static_cast<size_t>( indices->WrittenCount() ) * indices->IndexSize();
@@ -5184,8 +5243,6 @@ void CShaderAPIDX12::PerspectiveOffCenterX( double fovx, double aspect, double z
 
 void CShaderAPIDX12::SetFloatRenderingParameter( int parm_number, float value )
 {
-	if ( parm_number == FLOAT_RENDERPARM_DX12_MOTION_STATIC_BOUND )
-		return;
 	if ( parm_number >= 0 && parm_number < (int)ARRAYSIZE( m_RenderingFloats ) )
 		m_RenderingFloats[parm_number] = value;
 }
@@ -7171,22 +7228,17 @@ void CShaderAPIDX12::SetIntRenderingParameter( int parm_number, int value )
 		return;
 	}
 	if ( m_pDevice && m_pDevice->Lighting().ShadowPassActive() &&
-		( parm_number == INT_RENDERPARM_DX12_MOTION_PASS || parm_number == INT_RENDERPARM_DX12_MOTION_OBJECT ||
-		  parm_number == INT_RENDERPARM_DX12_UPSCALE_MODE || parm_number == INT_RENDERPARM_DX12_UPSCALE_DISPATCH ||
+		( parm_number == INT_RENDERPARM_DX12_UPSCALE_MODE || parm_number == INT_RENDERPARM_DX12_UPSCALE_DISPATCH ||
 		  parm_number == INT_RENDERPARM_DX12_FRAMEGEN_VIEW || parm_number == INT_RENDERPARM_DX12_FRAMEGEN_DISPATCH ||
 		  parm_number == INT_RENDERPARM_DX12_FRAMEGEN_FRAME || parm_number == INT_RENDERPARM_DX12_PBR_GBUFFER_PASS ) )
 		return;
-	if ( parm_number == INT_RENDERPARM_DX12_MOTION_STATUS || parm_number == INT_RENDERPARM_DX12_UPSCALE_STATUS || parm_number == INT_RENDERPARM_DX12_UPSCALE_CAPS || parm_number == INT_RENDERPARM_DX12_NR_STATUS ||
-	     parm_number == INT_RENDERPARM_DX12_MOTION_BLUR_STATIC || parm_number == INT_RENDERPARM_DX12_FRAME_EPOCH )
+	if ( parm_number == INT_RENDERPARM_DX12_UPSCALE_STATUS || parm_number == INT_RENDERPARM_DX12_UPSCALE_CAPS ||
+		parm_number == INT_RENDERPARM_DX12_NR_STATUS || parm_number == INT_RENDERPARM_DX12_FRAME_EPOCH )
 		return;
 	if ( parm_number >= 0 && parm_number < (int)ARRAYSIZE( m_RenderingInts ) )
 		m_RenderingInts[parm_number] = value;
-	if ( parm_number == INT_RENDERPARM_DX12_MOTION_PASS )
-		SetMotionPass( value );
-	else if ( parm_number == INT_RENDERPARM_DX12_PBR_GBUFFER_PASS )
+	if ( parm_number == INT_RENDERPARM_DX12_PBR_GBUFFER_PASS )
 		SetGBufferPass( value );
-	else if ( parm_number == INT_RENDERPARM_DX12_MOTION_OBJECT )
-		m_nMotionObjectKey = value;
 	else if ( parm_number == INT_RENDERPARM_DX12_UPSCALE_MODE )
 		SetUpscalerMode( value );
 	else if ( parm_number == INT_RENDERPARM_DX12_UPSCALE_DISPATCH )
@@ -7210,8 +7262,6 @@ void CShaderAPIDX12::SetVectorRenderingParameter( int parm_number, Vector const 
 
 float CShaderAPIDX12::GetFloatRenderingParameter( int parm_number ) const
 {
-	if ( parm_number == FLOAT_RENDERPARM_DX12_MOTION_STATIC_BOUND )
-		return MotionQuiet() ? m_flMotionQuietBound : 0.f;
 	return parm_number >= 0 && parm_number < (int)ARRAYSIZE( m_RenderingFloats ) ? m_RenderingFloats[parm_number] : 0.0f;
 }
 
@@ -7219,8 +7269,6 @@ int CShaderAPIDX12::GetIntRenderingParameter( int parm_number ) const
 {
 	if ( parm_number == INT_RENDERPARM_DX12_UPSCALE_CAPS )
 		return m_UpscalerCapabilities;
-	if ( parm_number == INT_RENDERPARM_DX12_MOTION_BLUR_STATIC )
-		return MotionQuiet() ? 1 : 0;
 	if ( parm_number == INT_RENDERPARM_DX12_FRAME_EPOCH )
 		return m_pDevice && m_pDevice->IsRecordingOwner() ? static_cast<int>( m_nFrameCounter & 0x7FFFFFFFull ) : -1;
 	return parm_number >= 0 && parm_number < (int)ARRAYSIZE( m_RenderingInts ) ? m_RenderingInts[parm_number] : 0;

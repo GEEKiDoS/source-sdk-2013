@@ -155,6 +155,19 @@ public:
 #undef Q_ARG
 #undef Q_VALUE
 
+	void SetGeometryReplay( const GeometryReplayDX12 &replay ) override
+	{
+		if ( replay.material )
+			RetainPacketMaterial( Frame(), replay.material );
+		Queue( Tag::GeometryReplay, replay );
+	}
+	void SetGeometryReplayObject( uint32 object ) override { Queue( Tag::GeometryReplayObject, object ); }
+	void PublishFrameMotion( const FrameMotionDX12 &motion ) override
+	{
+		RetainPacketTexture( Frame(), motion.vectors );
+		Queue( Tag::FrameMotion, motion );
+	}
+
 	void Dispatch( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants,
 		GroupCount groups ) override;
 	void BeginSceneView() override

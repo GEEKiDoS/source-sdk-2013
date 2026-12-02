@@ -68,7 +68,14 @@ struct SceneTargets
 
 struct RenderTargetDescDX12
 {
-	enum Flag : uint32 { AllowUAV = 1, FullMipChain = 2 };
+	enum Flag : uint32
+	{
+		AllowUAV = 1,
+		FullMipChain = 2,
+		MatchSceneSamples = 4,
+		SRGBWrite = 8,
+		ClearAlphaZero = 16,
+	};
 	const char *name;
 	int width, height;
 	RenderTargetSizeMode_t sizeMode;

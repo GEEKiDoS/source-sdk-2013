@@ -1,0 +1,24 @@
+// Client-owned attachments and state for the opaque and deferred sky passes.
+#pragma once
+
+class IMaterial;
+class IMaterialSystem;
+class IMatRenderContext;
+class IMatRenderContextDX12;
+struct SceneTargets;
+
+void SceneDX12_Init( IMaterialSystem *system );
+void SceneDX12_Shutdown();
+IMatRenderContextDX12 *SceneDX12_Context( IMatRenderContext *context );
+bool SceneDX12_DepthPrepassEnabled();
+
+// Native fullscreen triangle in the current viewport. Materials supply clip-space positions.
+void SceneDX12_DrawFullscreen( IMatRenderContext *context, IMaterial *material );
+void SceneDX12_BeginSkybox( IMatRenderContext *context, IMatRenderContextDX12 *native );
+void SceneDX12_EndSkybox( IMatRenderContext *context, IMatRenderContextDX12 *native );
+
+const SceneTargets &SceneDX12_GetGBufferTargets();
+bool SceneDX12_BeginGBuffer( IMatRenderContext *context, IMatRenderContextDX12 *native,
+	bool ssr, bool albedo, bool preserveAlbedo );
+void SceneDX12_EndGBuffer( IMatRenderContext *context, IMatRenderContextDX12 *native );
+void SceneDX12_SetGBufferStencil( IMatRenderContextDX12 *native, bool enable, bool valid );

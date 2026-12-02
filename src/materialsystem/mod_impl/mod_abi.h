@@ -8,7 +8,7 @@
 #include "materialsystem/ishaderapi.h"
 #include "materialsystem/itexture.h"
 #include "shaderapi/ishaderutil.h"
-#include "imatgpu_dx12.h"
+#include "imatgeometryreplay_dx12.h"
 
 namespace materialsystem_mod
 {
@@ -182,7 +182,7 @@ public:
 	void ResumeTextureStreaming() override;
 };
 
-class CMatRenderContext : public IMatRenderContext, public IMatRenderContextDX12
+class CMatRenderContext : public IMatRenderContext, public IMatRenderContextDX12GeometryReplay
 {
 public:
 	explicit CMatRenderContext( MaterialContextType_t type );
@@ -192,6 +192,9 @@ public:
 	void Dispatch( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants,
 		GroupCount groups ) override;
 	const SceneTargets &GetSceneTargets() const override;
+	void SetGeometryReplay( const GeometryReplayDX12 &replay ) override;
+	void SetGeometryReplayObject( uint32 object ) override;
+	void PublishFrameMotion( const FrameMotionDX12 &motion ) override;
 	void BeginSceneView() override;
 	void EndSceneView() override;
 	void SetForwardInputs( const ForwardInputsDX12 &inputs ) override;

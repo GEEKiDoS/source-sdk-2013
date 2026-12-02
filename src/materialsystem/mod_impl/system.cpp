@@ -616,7 +616,8 @@ void *CMaterialSystem::QueryInterface( const char *name )
 
 IMatRenderContextDX12 *CMaterialSystem::QueryRenderContext( IMatRenderContext *context, const char *version )
 {
-	return context && !V_strcmp( version, MATRENDERCONTEXT_DX12_INTERFACE_VERSION ) ?
+	return context && ( !V_strcmp( version, MATRENDERCONTEXT_DX12_INTERFACE_VERSION ) ||
+		!V_strcmp( version, MATRENDERCONTEXT_GEOMETRY_REPLAY_DX12_VERSION ) ) ?
 		static_cast<CMatRenderContext *>( context ) : nullptr;
 }
 

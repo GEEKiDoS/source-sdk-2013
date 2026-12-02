@@ -10,6 +10,8 @@ struct BounceViewDX12;
 struct ContactMasksDX12;
 struct ContactViewDX12;
 struct DX12ProjectedLightDesc;
+struct FrameMotionDX12;
+struct GeometryReplayDX12;
 
 #define MATSYS_BACKEND_DX12_INTERFACE_VERSION "MatSysBackendDX12_007"
 
@@ -71,6 +73,11 @@ struct VolumetricTargetsDX12
 	ShaderAPITextureHandle_t scatter, depth, historyRead, historyWrite;
 };
 
+// Private texture creation flags for explicit DX12 render targets.
+constexpr int kTextureCreateSceneSamples = 1 << 16;
+constexpr int kTextureCreateSRGBRenderTarget = 1 << 17;
+constexpr int kTextureCreateClearAlphaZero = 1 << 18;
+
 class IMatSysBackendDX12
 {
 public:
@@ -80,6 +87,9 @@ public:
 	virtual IComputeShader *LoadComputeShader( const char *name, int staticIndex, int dynamicIndex ) = 0;
 	virtual IComputeBuffer *CreateComputeBuffer( uint64 byteSize, uint32 stride, bool allowUAV,
 		const void *initialBytes ) = 0;
+	virtual void SetGeometryReplay( const GeometryReplayDX12 &replay, StateSnapshot_t snapshot ) = 0;
+	virtual void SetGeometryReplayObject( uint32 object ) = 0;
+	virtual void PublishFrameMotion( ShaderAPITextureHandle_t vectors, const FrameMotionDX12 &motion ) = 0;
 
 	// Resolve on the recording owner after preceding uploads. Scene views refer to the actual existing attachments.
 	virtual bool ResolveComputeTexture( ShaderAPITextureHandle_t handle, uint32 firstMip, uint32 mipCount,

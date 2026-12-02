@@ -23,8 +23,6 @@ void ScreenSpaceDX12_Shutdown();
 IMatRenderContextDX12 *ScreenSpaceDX12_NativeContext( IMatRenderContext *pRenderContext );
 bool ScreenSpaceDX12_Available();
 bool ScreenSpaceDX12_NativeEffectsAvailable();
-IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_GetAPI();
-IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_DepthPrepass();
 bool ScreenSpaceDX12_ViewModelContacts();
 bool ScreenSpaceDX12_ViewModelBounce();
 bool ScreenSpaceDX12_ContactDebug();

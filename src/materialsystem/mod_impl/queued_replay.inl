@@ -21,6 +21,9 @@ void ReplayPacket( const PacketHeader &header, void *immediate )
 	case Tag::BeginRender: context.BeginRender(); break;
 	case Tag::EndRender: context.EndRender(); break;
 	case Tag::Flush: context.Flush( Read<bool>( header ) ); break;
+	case Tag::GeometryReplay: context.SetGeometryReplay( Read<GeometryReplayDX12>( header ) ); break;
+	case Tag::GeometryReplayObject: context.SetGeometryReplayObject( Read<uint32>( header ) ); break;
+	case Tag::FrameMotion: context.PublishFrameMotion( Read<FrameMotionDX12>( header ) ); break;
 	case Tag::BeginSceneView: context.BeginSceneView(); break;
 	case Tag::EndSceneView: context.EndSceneView(); break;
 	case Tag::ForwardInputs: context.SetForwardInputs( Read<ForwardInputsDX12>( header ) ); break;

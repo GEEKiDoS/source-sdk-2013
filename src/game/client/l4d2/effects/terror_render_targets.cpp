@@ -10,6 +10,7 @@
 #include "gtao_dx12.h"
 #include "pbr_debug_dx12.h"
 #include "screenspace_dx12.h"
+#include "scene_passes_dx12.h"
 #include "postprocess_dx12.h"
 #include "framegen_dx12.h"
 #include "l4d2/effects/terror_glow_render.h"
@@ -80,6 +81,7 @@ public:
 		PBRDebugDX12_Init( pHardwareConfig );
 		PBRDebugDX12_CreateRenderTargets( pMaterialSystem, pHardwareConfig );
 		ScreenSpaceDX12_Init( pMaterialSystem, pHardwareConfig );
+		SceneDX12_Init( pMaterialSystem );
 		PostProcessDX12_Init( pHardwareConfig );
 		PostProcessDX12_CreateRenderTargets( pMaterialSystem, pHardwareConfig );
 		TerrorGlow_CreateRenderTargets( pMaterialSystem, pHardwareConfig );
@@ -100,6 +102,7 @@ public:
 		TerrorGlow_ShutdownRenderTargets();
 		PostProcessDX12_Shutdown();
 		ScreenSpaceDX12_Shutdown();
+		SceneDX12_Shutdown();
 		PBRDebugDX12_Shutdown();
 		GTAODX12_Shutdown();
 		FrameGenDX12_Shutdown();

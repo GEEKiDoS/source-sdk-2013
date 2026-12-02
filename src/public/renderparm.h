@@ -69,14 +69,9 @@ enum RenderParamFloat_t
 	// Material sampler mip bias requested for the current temporal-AA view. The shader API applies it only to
 	// eligible mipmapped material textures, and only after a provider has been selected.
 	FLOAT_RENDERPARM_DX12_UPSCALE_LOD_BIAS,
-	// Backend-written (shaderapidx12 only, read through IShaderAPI after the frame's main motion pass resolved): conservative
-	// upper bound of the motion target's velocity length in UV units (1 = full target extent) while
-	// INT_RENDERPARM_DX12_MOTION_BLUR_STATIC is 1; it covers the camera reprojection's float residual and the RGBA16F
-	// quantisation. Meaningless (0) otherwise.
-	FLOAT_RENDERPARM_DX12_MOTION_STATIC_BOUND,
 	// Frame-stable shader clock published by the L4D2 client at FRAME_RENDER_START (tree sway, water, engine post).
 	// It follows the DX12 slots so neither backend reinterprets the other's values.
-	FLOAT_RENDERPARM_L4D2_CURRENT_TIME,
+	FLOAT_RENDERPARM_L4D2_CURRENT_TIME = FLOAT_RENDERPARM_DX12_UPSCALE_LOD_BIAS + 2,
 };
 
 enum RenderParamInt_t
@@ -98,23 +93,13 @@ enum RenderParamInt_t
 	INT_RENDERPARM_BACK_BUFFER_INDEX,
 	INT_RENDERPARM_L4D2_WRITE_WATER_FOG_TO_DESTALPHA = 12,
 
-	// DX12 motion-vector pass (shaderapidx12 only; other backends store and ignore).
-	// PASS: 0 = end pass (resolve into render target 0), 1 = begin main pass (clear, camera reprojection, VP slot 0),
-	//       2 = append to main pass (VP slot 0), 3 = begin viewmodel append pass (VP slot 1),
-	//       4 = advance empty viewmodel VP history only (no draws/resolve; END is a no-op on success).
-	INT_RENDERPARM_DX12_MOTION_PASS,
-	// Object identity for bone history: CBaseHandle::ToInt() of the renderable; 0 = static (no history).
-	INT_RENDERPARM_DX12_MOTION_OBJECT,
 	// DX12 PBR G-buffer pass (shaderapidx12 only; other backends store and ignore): 1 = begin (PBR draws that write
 	// three SV_Targets append the normal / F0+roughness targets; no clear - validity is stencil bit 0x80), 0 = end
 	// (targets become readable).
-	INT_RENDERPARM_DX12_PBR_GBUFFER_PASS,
-	// Backend-written status (read by the client through IShaderAPI, never through a render context):
-	// 0 = not evaluated, 1 = available, -1 = private shaders unavailable (sticky), -2 = unavailable for the current MSAA mode.
-	INT_RENDERPARM_DX12_MOTION_STATUS,
+	INT_RENDERPARM_DX12_PBR_GBUFFER_PASS = 15,
 
 	// DX12 temporal upscaler (native AA or a reduced render size, see FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_*); other backends store and ignore these values.
-	INT_RENDERPARM_DX12_UPSCALE_MODE,     // 0 off, 1 auto, 2 DLSS/DLAA, 3 FSR, 4 XeSS, 5 native SMAA T2x, 6 TAAU, 7 DLSS-RR.
+	INT_RENDERPARM_DX12_UPSCALE_MODE = 17, // 0 off, 1 auto, 2 DLSS/DLAA, 3 FSR, 4 XeSS, 5 SMAA T2x, 6 TAAU, 7 DLSS-RR.
 	INT_RENDERPARM_DX12_UPSCALE_DISPATCH, // bit 0 run, bit 1 reset.
 	INT_RENDERPARM_DX12_UPSCALE_STATUS,   // backend-owned: 0 off/unevaluated, 1|(kind<<8) active (DLSS 1, FSR 2, XeSS 3, SMAA T2x 4, TAAU 5, RR 6),
 	                                      // -1 no provider, -2 feature creation failed, -3 MSAA, -4 wrong target/owner,
@@ -130,13 +115,8 @@ enum RenderParamInt_t
 	                                        // a frame without it presents in pass-through, the provider stays selected.
 	INT_RENDERPARM_DX12_FRAMEGEN_DISPATCH,  // bit 0 run, bit 1 reset; sent once per main view after the last post-processing pass, before the HUD.
 	INT_RENDERPARM_DX12_FRAMEGEN_FRAME,     // client frame id (28 bits, the one the latency markers use) for the frame being rendered; queued before DISPATCH.
-	// Backend-written (shaderapidx12 only): 1 while this frame's resolved motion target is a stationary candidate, i.e. the
-	// main pass's effective previous and current view-projection are bit-identical and every motion draw's previous
-	// transforms (view-projection and model rows) were bit-identical to its current ones (history misses and static
-	// objects reuse the current transforms). 0 for stale, failed, suppressed or moving frames.
-	INT_RENDERPARM_DX12_MOTION_BLUR_STATIC,
 	// Backend-written (shaderapidx12 only): current recording frame epoch.
-	INT_RENDERPARM_DX12_FRAME_EPOCH,
+	INT_RENDERPARM_DX12_FRAME_EPOCH = 26,
 	// Auxiliary scene view classification. The client sets this before a reflection
 	// or refraction view is submitted; shaderapidx12 consumes it instead of
 	// inferring quality from a camera or target.
@@ -169,11 +149,6 @@ enum DX12ViewFlags_t
 // for INT_RENDERPARM_BACK_BUFFER_INDEX
 #define BACK_BUFFER_INDEX_DEFAULT	0
 #define BACK_BUFFER_INDEX_HDR		1
-#define DX12_MOTION_PASS_END            0
-#define DX12_MOTION_PASS_BEGIN_MAIN     1
-#define DX12_MOTION_PASS_APPEND_MAIN    2
-#define DX12_MOTION_PASS_BEGIN_VIEWMODEL 3
-#define DX12_MOTION_PASS_HISTORY_VIEWMODEL 4
 #define DX12_GBUFFER_PASS_END           0
 #define DX12_GBUFFER_PASS_BEGIN         1
 #define DX12_GBUFFER_PASS_BOUNCE        2

@@ -5,6 +5,7 @@
 //===========================================================================//
 #include "cbase.h"
 #include "pbr_debug_dx12.h"
+#include "scene_passes_dx12.h"
 #include "materialsystem/imaterialsystem.h"
 #include "materialsystem/imaterialsystemhardwareconfig.h"
 #include "materialsystem/imaterial.h"
@@ -125,6 +126,7 @@ void PBRDebugDX12_Dispatch()
 	PIXEVENT( pRenderContext, "PBR G-buffer debug" );
 	auto *context = s_pNativeSystem->QueryRenderContext( pRenderContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION );
 	const auto &scene = context->GetSceneTargets();
+	const auto &guides = SceneDX12_GetGBufferTargets();
 	auto *shader = s_pShaders[scene.sampleCount > 1];
 	if ( !scene.stencil || !shader )
 		return;
@@ -134,8 +136,9 @@ void PBRDebugDX12_Dispatch()
 	};
 	const uint32 constants[] = { uint32( nChannel - 1 ), uint32( s_DebugTarget->GetActualWidth() ),
 	    uint32( s_DebugTarget->GetActualHeight() ), 0 };
-	const ComputeView srvs[] = { view( scene.normal ), view( scene.specular ), {}, view( scene.stencil ),
-	    nChannel == 4 ? view( scene.albedo ) : ComputeView{} };
+	const ComputeView srvs[] = { view( guides.normal ), view( guides.specular ), {}, view( scene.stencil ),
+		nChannel == 4 && guides.albedo ? ComputeView{ ComputeView::Kind::Texture, { guides.albedo, 0, 1, true, 0 } } :
+			ComputeView{} };
 	const auto uav = view( s_DebugTarget );
 	context->Dispatch( shader, { srvs, &uav, ARRAYSIZE( srvs ), 1 }, { constants, sizeof( constants ) },
 	    { ( constants[1] + 7 ) / 8, ( constants[2] + 7 ) / 8, 1 } );

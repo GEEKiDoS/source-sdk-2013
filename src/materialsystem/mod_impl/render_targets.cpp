@@ -215,7 +215,10 @@ bool AllocateTargetStorage( CTexture &texture, bool allocate )
 	int screenWidth, screenHeight;
 	MaterialSystem().GetBackBufferDimensions( screenWidth, screenHeight );
 	const bool separate = request.depth == MATERIAL_RT_DEPTH_SEPARATE ||
-	    ( request.depth == MATERIAL_RT_DEPTH_SHARED && ( g_pShaderAPI->DoRenderTargetsNeedSeparateDepthBuffer() || state.m_Actual.width > screenWidth || state.m_Actual.height > screenHeight ) );
+	    ( request.depth == MATERIAL_RT_DEPTH_SHARED &&
+			( ( !( request.gpuFlags & RenderTargetDescDX12::MatchSceneSamples ) &&
+			    g_pShaderAPI->DoRenderTargetsNeedSeparateDepthBuffer() ) ||
+			state.m_Actual.width > screenWidth || state.m_Actual.height > screenHeight ) );
 	state.m_Flags = request.textureFlags | TEXTUREFLAGS_RENDERTARGET | TextureAlphaFlags( format );
 	if ( fullChain )
 		state.m_Flags &= ~TEXTUREFLAGS_NOMIP;
@@ -232,6 +235,12 @@ bool AllocateTargetStorage( CTexture &texture, bool allocate )
 	const auto size = state.m_Actual;
 	const char *name = state.m_Name.Get(), *group = state.m_Group.Get();
 	ShaderAPITextureHandle_t handle;
+	if ( request.gpuFlags & RenderTargetDescDX12::MatchSceneSamples )
+		flags |= shaderapidx12::kTextureCreateSceneSamples;
+	if ( request.gpuFlags & RenderTargetDescDX12::SRGBWrite )
+		flags |= shaderapidx12::kTextureCreateSRGBRenderTarget;
+	if ( request.gpuFlags & RenderTargetDescDX12::ClearAlphaZero )
+		flags |= shaderapidx12::kTextureCreateClearAlphaZero;
 	if ( state.m_DepthOnly || request.explicitRT || request.gpuFlags )
 		handle = TextureBackend().CreateMaterialRenderTarget( size.width, size.height, format, state.m_Mips, flags,
 		    ( request.gpuFlags & RenderTargetDescDX12::AllowUAV ) != 0, name, group );

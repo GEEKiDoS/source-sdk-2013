@@ -27,7 +27,8 @@
 #include "materialsystem/shaderapidx12/textures_dx12.h"
 #include "materialsystem/shaderapidx12/shader_vcs_dx12.h"
 #include "materialsystem/shaderapidx12/fixed_function_dx12.h"
-#include "materialsystem/shaderapidx12/motion_vectors_dx12.h"
+#include "materialsystem/shaderapidx12/native_engine_cbuffers_dx12.h"
+#include "materialsystem/mod_impl/imatgeometryreplay_dx12.h"
 #include "materialsystem/shaderapidx12/upscaler_dx12.h"
 #include "materialsystem/shaderapidx12/mesh_dx12.h"
 #include "materialsystem/shaderapidx12/pipeline_dx12.h"
@@ -957,17 +958,11 @@ private:
 	void BeginTaggedCaster( uint64 key, int frame );
 	bool EndTaggedCaster();                   // true when every shadow draw of the caster went into the batch
 	void ReplayTaggedCaster( uint64 key );
-	void SetMotionPass( int nMode );
-	bool EnsureMotionShaders();
-	bool EnsureMotionResources( int nMode );
-	bool PrepareMotionBinding( RenderTargetBindingDX12 &binding );
-	void DrawMotionReprojection();
-	void ResolveMotionTarget();
-	ShaderRecordDX12 *MotionVertexShader( VertexFormat_t vertexFormat );
-	// Fills m_MotionBlock (previous transform rows from the history) and records this draw's rows; true when the
-	// previous rows equal the current ones, i.e. the draw would only rewrite the camera reprojection.
-	bool FillMotionBlock( const VertexBindingDX12 &vertexBinding, CIndexBufferDX12 *pIndexBuffer, size_t nIndexOffset, int nFirstIndex, int nIndexCount );
-	void MarkMotionTargetStale();
+	void SetGeometryReplay( const GeometryReplayDX12 &replay, StateSnapshot_t snapshot ) override;
+	void SetGeometryReplayObject( uint32 object ) override { m_nGeometryReplayObject = object; }
+	void PublishFrameMotion( ShaderAPITextureHandle_t vectors, const FrameMotionDX12 &motion ) override;
+	bool FillMotionBlock( const VertexBindingDX12 &vertexBinding, CIndexBufferDX12 *indexBuffer, size_t indexOffset,
+		int firstIndex, int indexCount );
 
 	// An additive EQUAL-depth relight pass (pbr_helper.cpp's two-pass PBR lighting, Source's flashlight pass) adds light
 	// to a surface an earlier pass of the same material already drew, writing no depth.
@@ -976,17 +971,7 @@ private:
 		return m_ActiveSnapshot.translucent && !m_ActiveSnapshot.depthWrite && m_ActiveSnapshot.depthFunction == SHADER_DEPTHFUNC_EQUAL &&
 			m_ActiveSnapshot.blendSource == SHADER_BLEND_ONE && m_ActiveSnapshot.blendDestination == SHADER_BLEND_ONE;
 	}
-	bool MotionPassActive() const { return m_MotionPassState == MotionPassStateDX12::Active; }
-	// The frame's resolved motion target is a stationary candidate (INT_RENDERPARM_DX12_MOTION_BLUR_STATIC). Only the
-	// recording owner with a closed pass may read it: a queued client frame would otherwise certify the previous frame.
-	bool MotionQuiet() const
-	{
-		return m_bMotionQuietCandidate && m_MotionPassState == MotionPassStateDX12::None && m_pDevice && m_pDevice->IsRecordingOwner() &&
-		    m_hMotionResolvedHandle && m_nMotionResolvedFrame == m_nFrameCounter;
-	}
-
-	void ReleaseMotionResources();
-	void TransitionMotionTarget( D3D12_RESOURCE_STATES desiredState );
+	bool MotionPassActive() const { return m_GeometryReplay.transform != nullptr; }
 	// PBR G-buffer targets (gbuffer_dx12.cpp).
 	void SetGBufferPass( int nMode );
 	bool EnsureGBufferResources();
@@ -1590,36 +1575,13 @@ private:
 	// Stream-2 flex deltas (studiorender writes position, wrinkle and normal deltas); never handed out as a dynamic mesh.
 	CMeshDX12 *m_pFlexMesh = nullptr;
 	uint64_t m_nFrameCounter = 0;
-	// Motion-vector pass (motion_vectors_dx12.cpp); contracts C2/C4/C7.
-	MotionPassStateDX12 m_MotionPassState = MotionPassStateDX12::None;
-	int m_nMotionPassSlot = 0;
-	bool m_bMotionUnavailable = false;
-	uint64_t m_nMotionMainFrame = ~0ull;
-	uint8_t m_nMotionWarned = 0;
-	ShaderAPITextureHandle_t m_hMotionResolveTarget = 0;
-	Microsoft::WRL::ComPtr<ID3D12Resource> m_pMotionTarget;
-	ShaderAPITextureHandle_t m_hMotionSharedTarget = 0;
-	D3D12_RESOURCE_STATES m_MotionTargetState = D3D12_RESOURCE_STATE_RENDER_TARGET;
-	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_pMotionRtvHeap;
-	D3D12_CPU_DESCRIPTOR_HANDLE m_MotionRtv{};
-	UINT m_nMotionTargetWidth = 0, m_nMotionTargetHeight = 0, m_nMotionTargetSamples = 0, m_nMotionTargetQuality = 0;
-	ShaderRecordDX12 *m_MotionVS[2]{};
-	ShaderRecordDX12 *m_pMotionPS = nullptr;
-	Microsoft::WRL::ComPtr<ID3D12RootSignature> m_pMotionReprojectRoot;
-	Microsoft::WRL::ComPtr<ID3D12PipelineState> m_pMotionReprojectPso;
-	UINT m_nMotionReprojectSamples = 0;
-	float m_MotionCurViewProj[2][16]{}, m_MotionPrevViewProj[2][16]{};
-	// Main-pass view/projection (VMatrix layout) captured at DX12_MOTION_PASS_BEGIN_MAIN for the frame generator's camera.
-	float m_MotionMainView[16]{}, m_MotionMainProj[16]{};
-	bool m_MotionCurViewProjValid[2]{}, m_MotionPrevViewProjValid[2]{};
+	// Borrowed replay descriptor and material variants for the client-scoped geometry replay.
+	GeometryReplayDX12 m_GeometryReplay{};
+	ShaderRecordDX12 *m_ReplayVS[2]{};
+	ShaderRecordDX12 *m_pReplayPS = nullptr;
+	uint32 m_nGeometryReplayObject = 0;
 	dx12native::DX12MotionVS m_MotionBlock{};
 	uint64_t m_nMotionBlockVersion = 0;
-	int m_nMotionObjectKey = 0, m_nMotionLastObjectKey = INT_MIN;
-	uint32_t m_nMotionObjectOrdinal = 0;
-	MotionHistoryTableDX12 m_MotionHistory[2];
-	int m_nMotionHistoryCurrent = 0;
-	uint32_t m_nMotionPassDraws = 0, m_nMotionPassObjects = 0, m_nMotionSuppressedPasses = 0;
-	uint64_t m_nMotionLogFrame = 0;
 	// PBR G-buffer targets (target layout: gbuffer_dx12.cpp). DrawBuffers appends them to PBR draws while m_bGBufferPass is set;
 	// validity is stencil bit kGBufferStencilBit. Compute reads the targets in kGBufferReadState. Targets 0/1 (normal,
 	// F0 + roughness) always exist with the pass; 2/3/4 (environment contribution E + specular light distance D, SSR
@@ -1782,16 +1744,10 @@ private:
 	DlssNrTuningDX12 m_UpscalerNrFailedTuning{};
 	uint32_t m_nUpscalerNrFailedLayers = 0, m_nUpscalerNrLastReversible = 0;
 	ID3D12Resource *m_pUpscalerNrFailedSource = nullptr;
-	// Set only by a successful ResolveMotionTarget, never by stale marking.
+	// Ordered provider inputs, supplied after the client resolves its velocity target.
 	ShaderAPITextureHandle_t m_hMotionResolvedHandle = 0;
 	uint64_t m_nMotionResolvedFrame = ~0ull;
-	// Stationary candidate for the frame's motion target (motion_vectors_dx12.cpp): armed by the camera reprojection when its
-	// effective previous and current view-projection are bit-identical, cleared by any motion draw whose previous transforms
-	// differ from its current ones. Only meaningful together with a current m_nMotionResolvedFrame; the bound is the
-	// velocity-length upper bound in motion-target UV units (INT/FLOAT_RENDERPARM_DX12_MOTION_BLUR_STATIC/_STATIC_BOUND).
-	bool m_bMotionQuietCandidate = false;
-	float m_flMotionQuietBound = 0.f;
-	static constexpr int kMotionDepthBias = 0;
+	FrameMotionDX12 m_FrameMotion{};
 	// Frame generation. Every field is owned by the recording thread; replay results arrive through m_FrameGenReplay.
 	static constexpr uint64_t kFrameGenReplaySlots = 4;
 	int m_nFrameGenRequest = 0; // last (mode | multiplier << 8 | hudless) request

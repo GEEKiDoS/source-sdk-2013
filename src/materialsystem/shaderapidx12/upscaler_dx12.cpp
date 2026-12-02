@@ -2370,7 +2370,7 @@ void CShaderAPIDX12::DispatchUpscaler( int nFlags )
 		return reject( -3, "MSAA is active" );
 	if ( !m_pDevice->IsRecordingOwner() || !m_pDevice->CommandList() || m_RenderTargets[0] != SHADER_RENDERTARGET_BACKBUFFER || !m_pDevice->SceneColor() || !m_pDevice->SceneDepth() )
 		return reject( -4, "render target 0 is not the scene or the caller does not own recording" );
-	if ( RayReconstructionView() && m_nMotionMainFrame != m_nFrameCounter )
+	if ( RayReconstructionView() && m_nMotionResolvedFrame != m_nFrameCounter )
 		return reject( -5, "RR has no matching main-view camera" );
 	TextureRecord *pMotion = m_nMotionResolvedFrame == m_nFrameCounter ? FindTexture( m_hMotionResolvedHandle ) : nullptr;
 	if ( !pMotion || !( pMotion->flags & TEXTURE_CREATE_RENDERTARGET ) || pMotion->format != IMAGE_FORMAT_RGBA16161616F || pMotion->width != static_cast<int>( nWidth ) ||
@@ -2969,10 +2969,10 @@ void CShaderAPIDX12::DispatchFrameGen( int nFlags )
 	if ( m_nFrameGenQueuedFrame == m_nFrameCounter )
 		return; // one dispatch per frame
 	CFrameGenDX12 &frameGen = m_pDevice->FrameGen();
-	// Camera of the main pass (captured at DX12_MOTION_PASS_BEGIN_MAIN, the pass the motion resolve came from).
+	// Camera from the client pass that produced the velocity texture.
 	VMatrix view, proj;
-	memcpy( view.Base(), m_MotionMainView, sizeof( m_MotionMainView ) );
-	memcpy( proj.Base(), m_MotionMainProj, sizeof( m_MotionMainProj ) );
+	memcpy( view.Base(), m_FrameMotion.view, sizeof( m_FrameMotion.view ) );
+	memcpy( proj.Base(), m_FrameMotion.projection, sizeof( m_FrameMotion.projection ) );
 	// Depth range/FOV come from the projection; the client's camera floats take precedence below and cover
 	// projections the derivation rejects.
 	float flDerivedNear = 0.f, flDerivedFar = 0.f, flDerivedFov = 0.f;
@@ -3047,7 +3047,7 @@ void CShaderAPIDX12::DispatchFrameGen( int nFlags )
 	d.motionScale[1] = -static_cast<float>( nHeight );
 	const double flNow = Plat_FloatTime();
 	d.frameTimeMs = m_flFrameGenLastDispatchTime > 0.0 ? static_cast<float>( Clamp( ( flNow - m_flFrameGenLastDispatchTime ) * 1000.0, 1.0, 100.0 ) ) : 16.6667f;
-	d.reset = ( nFlags & DX12_FRAMEGEN_DISPATCH_RESET ) != 0 || m_bFrameGenHistoryGap || !m_MotionPrevViewProjValid[0];
+	d.reset = ( nFlags & DX12_FRAMEGEN_DISPATCH_RESET ) != 0 || m_bFrameGenHistoryGap || !m_FrameMotion.previousCameraValid;
 	FrameGenCameraDX12 &camera = d.camera;
 	camera.nearPlane = pCamera[FLOAT_RENDERPARM_DX12_UPSCALE_NEAR] > 0.f ? pCamera[FLOAT_RENDERPARM_DX12_UPSCALE_NEAR] : flDerivedNear;
 	camera.farPlane = pCamera[FLOAT_RENDERPARM_DX12_UPSCALE_FAR] > 0.f ? pCamera[FLOAT_RENDERPARM_DX12_UPSCALE_FAR] : flDerivedFar;
@@ -3060,10 +3060,7 @@ void CShaderAPIDX12::DispatchFrameGen( int nFlags )
 	if ( !MatrixInverseGeneral( view, cameraToWorld ) || !MatrixInverseGeneral( proj, invProj ) )
 		return reject( -4, "the main pass view/projection is singular" );
 	curVP = proj * view;
-	if ( m_MotionPrevViewProjValid[0] )
-		memcpy( prevVP.Base(), m_MotionPrevViewProj[0], sizeof( float ) * 16 );
-	else
-		prevVP = curVP;
+	memcpy( prevVP.Base(), m_FrameMotion.previousViewProjection, sizeof( m_FrameMotion.previousViewProjection ) );
 	if ( !MatrixInverseGeneral( curVP, invCurVP ) || !MatrixInverseGeneral( prevVP, invPrevVP ) )
 		return reject( -4, "the main pass view-projection is singular" );
 	TransposeTo( view, camera.view );

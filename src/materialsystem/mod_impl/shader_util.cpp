@@ -18,6 +18,8 @@ constexpr ImageFormatInfo_t kNativeFormats[] = {
     { "RG1616F", 4, 16, 16, 0, 0, false },
     { "R16F", 2, 16, 0, 0, 0, false },
     { "RGBA1010102", 4, 10, 10, 10, 2, false },
+    { "RG1616", 4, 16, 16, 0, 0, false },
+    { "R11G11B10F", 4, 11, 11, 10, 0, false },
 };
 static_assert( _countof( kNativeFormats ) == NUM_IMAGE_FORMATS - IMAGE_FORMAT_R8 );
 

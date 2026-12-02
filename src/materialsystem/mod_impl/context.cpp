@@ -360,6 +360,30 @@ void ContextAccess::PublishSceneView( CMatRenderContext &context, int width, int
 	}
 }
 
+void CMatRenderContext::SetGeometryReplay( const GeometryReplayDX12 &replay )
+{
+	StateSnapshot_t snapshot = -1;
+	if ( replay.material )
+	{
+		const auto &passes = ReplayMaterialPasses( *BackingMaterial( replay.material ) );
+		Assert( passes.variants.Count() && passes.variants[0].snapshots.Count() == 1 );
+		snapshot = passes.variants[0].snapshots[0];
+	}
+	g_pShaderAPI->FlushBufferedPrimitives();
+	TextureBackend().SetGeometryReplay( replay, snapshot );
+}
+
+void CMatRenderContext::SetGeometryReplayObject( uint32 object )
+{
+	g_pShaderAPI->FlushBufferedPrimitives();
+	TextureBackend().SetGeometryReplayObject( object );
+}
+
+void CMatRenderContext::PublishFrameMotion( const FrameMotionDX12 &motion )
+{
+	TextureBackend().PublishFrameMotion( TextureHandle( motion.vectors ), motion );
+}
+
 bool ContextAccess::ValidDispatch( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants )
 {
 	const bool valid = shader && bindings.srvCount <= ComputeBindings::kMaxSRVs &&

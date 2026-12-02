@@ -41,7 +41,6 @@ static ConVar r_contactshadows_edge_threshold( "r_contactshadows_edge_threshold"
 // after the config has run (first screen-space view), only when the stored value is still that old default.
 static ConVar r_contactshadows_edge_threshold_migrated( "r_contactshadows_edge_threshold_migrated", "0", FCVAR_ARCHIVE | FCVAR_HIDDEN, "Internal: r_contactshadows_edge_threshold moved from the old 0.02 default" );
 static ConVar r_contactshadows_contrast( "r_contactshadows_contrast", "4", FCVAR_ARCHIVE, "Bend contact-shadow contrast", true, 1.f, true, 8.f );
-static ConVar r_depth_prepass( "r_depth_prepass", "1", FCVAR_ARCHIVE, "DX12: replay normal main-view opaque geometry into depth before shading (same LOD and alpha coverage)", true, 0, true, 1 );
 
 static ConVar r_flashlight_bounce( "r_flashlight_bounce", "1", FCVAR_ARCHIVE, "Screen-space flashlight bounce lighting", true, 0, true, 1 );
 static ConVar r_flashlight_bounce_scale( "r_flashlight_bounce_scale", "0.12", FCVAR_ARCHIVE, "Reflected flashlight radiance multiplier", true, 0.f, true, 4.f );
@@ -113,15 +112,6 @@ bool ScreenSpaceDX12_NativeEffectsAvailable()
 	return s_pScreenSpace && s_pSceneSystem;
 }
 
-IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_GetAPI()
-{
-	return s_pScreenSpace;
-}
-
-IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_DepthPrepass()
-{
-	return r_depth_prepass.GetBool() ? s_pScreenSpace : nullptr;
-}
 
 bool ScreenSpaceDX12_ViewModelContacts()
 {

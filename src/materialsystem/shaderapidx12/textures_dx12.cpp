@@ -368,7 +368,11 @@ D3D12_SHADER_RESOURCE_VIEW_DESC DescribeTextureSRV( const CShaderAPIDX12::Textur
 	D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
 	srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 	srv.Format = SRVFormat( texture.resource->GetDesc().Format, srgb, ( texture.flags & TEXTURE_CREATE_DEPTHBUFFER ) != 0 );
-	if ( texture.flags & TEXTURE_CREATE_CUBEMAP )
+	if ( texture.flags & kTextureCreateSceneSamples && texture.resource->GetDesc().SampleDesc.Count > 1 )
+	{
+		srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DMS;
+	}
+	else if ( texture.flags & TEXTURE_CREATE_CUBEMAP )
 	{
 		srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
 		srv.TextureCube.MostDetailedMip = firstMip;
@@ -490,6 +494,10 @@ DXGI_FORMAT ImageFormatToDXGI12( ImageFormat format, int nFlags, bool bDepth )
 		return DXGI_FORMAT_R16G16B16A16_UNORM;
 	case IMAGE_FORMAT_RG1616F:
 		return DXGI_FORMAT_R16G16_FLOAT;
+	case IMAGE_FORMAT_RG1616:
+		return DXGI_FORMAT_R16G16_UNORM;
+	case IMAGE_FORMAT_R11G11B10F:
+		return DXGI_FORMAT_R11G11B10_FLOAT;
 	case IMAGE_FORMAT_R16F:
 		return DXGI_FORMAT_R16_FLOAT;
 	case IMAGE_FORMAT_RGBA1010102:
@@ -554,6 +562,10 @@ ImageFormat DXGI12ToImageFormat( DXGI_FORMAT format )
 		return IMAGE_FORMAT_BC6H_UF16;
 	case DXGI_FORMAT_R16G16_FLOAT:
 		return IMAGE_FORMAT_RG1616F;
+	case DXGI_FORMAT_R16G16_UNORM:
+		return IMAGE_FORMAT_RG1616;
+	case DXGI_FORMAT_R11G11B10_FLOAT:
+		return IMAGE_FORMAT_R11G11B10F;
 	case DXGI_FORMAT_R16_FLOAT:
 		return IMAGE_FORMAT_R16F;
 	case DXGI_FORMAT_R10G10B10A2_UNORM:
@@ -742,62 +754,6 @@ CShaderAPIDX12::ResolveTextureRecord *CShaderAPIDX12::AcquireResolveTexture( con
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: Finalizes the engine motion texture, copying/resolving a separate target when needed
-//-----------------------------------------------------------------------------
-void CShaderAPIDX12::ResolveMotionTarget()
-{
-	if ( !m_hMotionResolveTarget || !m_pMotionTarget || !m_pDevice || !m_pDevice->CommandList() )
-		return;
-	TextureRecord *pRecord = FindTexture( m_hMotionResolveTarget );
-	if ( !pRecord || !( pRecord->flags & TEXTURE_CREATE_RENDERTARGET ) || !EnsureTextureResident( *pRecord ) )
-		return;
-	const int nSub = pRecord->currentCopy * Faces( *pRecord ) * pRecord->mipLevels;
-	const CResourceStateRefDX12 destination( pRecord->resource.Get(), 0,
-		pRecord->subresourceStates[pRecord->StateBase( Faces( *pRecord ) )] );
-	CCommandRecorderDX12 *pList = m_pDevice->CommandList();
-	if ( m_nMotionTargetSamples > 1 )
-	{
-		destination.Transition( *pList, D3D12_RESOURCE_STATE_RESOLVE_DEST );
-		TransitionMotionTarget( D3D12_RESOURCE_STATE_RESOLVE_SOURCE );
-		pList->ResolveSubresource( pRecord->resource.Get(), 0, m_pMotionTarget.Get(), 0, DXGI_FORMAT_R16G16B16A16_FLOAT );
-	}
-	else if ( pRecord->resource.Get() != m_pMotionTarget.Get() )
-	{
-		destination.Transition( *pList, D3D12_RESOURCE_STATE_COPY_DEST );
-		TransitionMotionTarget( D3D12_RESOURCE_STATE_COPY_SOURCE );
-		pList->CopyResource( pRecord->resource.Get(), m_pMotionTarget.Get() );
-	}
-	if ( destination.Transition( *pList, D3D12_RESOURCE_STATE_RENDER_TARGET ) )
-	{
-		pRecord->sampledStateValid = false;
-		++m_nTextureStateEpoch;
-	}
-	pRecord->dirtySubresources[nSub] = 0;
-	pRecord->initializedSubresources[nSub] = 0;
-	pRecord->gpuAuthoritativeSubresources[nSub] = 1;
-	pRecord->gpuDirty = HasDirtySubresource( *pRecord );
-	TransitionMotionTarget( D3D12_RESOURCE_STATE_RENDER_TARGET );
-	m_pDevice->TransitionSceneDepth( D3D12_RESOURCE_STATE_DEPTH_WRITE );
-	m_hMotionResolvedHandle = m_hMotionResolveTarget;
-	m_nMotionResolvedFrame = m_nFrameCounter;
-}
-
-//-----------------------------------------------------------------------------
-// Purpose: Clears the primary target when the motion pass was suppressed this frame
-//-----------------------------------------------------------------------------
-void CShaderAPIDX12::MarkMotionTargetStale()
-{
-	TextureRecord *pRecord = FindTexture( m_RenderTargets[0] );
-	if ( !pRecord || !( pRecord->flags & TEXTURE_CREATE_RENDERTARGET ) )
-		return;
-	RenderTargetBindingDX12 binding{};
-	if ( !PrepareRenderTargets( binding, false ) || binding.colorCount < 1 )
-		return;
-	const float flZero[4]{};
-	m_pDevice->CommandList()->ClearRenderTargetView( binding.rtvs[0], flZero, 0, nullptr );
-}
-
-//-----------------------------------------------------------------------------
 // Purpose: Drops every native texture resource and cache; CPU staging data is kept
 //          so the textures can be re-created on the next device
 //-----------------------------------------------------------------------------
@@ -807,7 +763,8 @@ void CShaderAPIDX12::ReleaseTextureDeviceResources()
 	// Provider/queue support remains device-owned until ShutdownDevice.
 	ReleaseFrameGenResources();
 	ReleaseUpscalerResources();
-	ReleaseMotionResources();
+	m_hMotionResolvedHandle = 0;
+	m_nMotionResolvedFrame = ~0ull;
 	ReleaseGBufferResources();
 	ReleaseScreenSpaceResources();
 	m_SSR = {};
@@ -952,6 +909,11 @@ bool CShaderAPIDX12::AllocateNativeTexture( TextureRecord &texture )
 	desc.MipLevels = static_cast<UINT16>( texture.mipLevels );
 	desc.Format = format;
 	desc.SampleDesc.Count = 1;
+	if ( texture.flags & kTextureCreateSceneSamples )
+	{
+		desc.SampleDesc.Count = m_pDevice->SceneSampleCount();
+		desc.SampleDesc.Quality = m_pDevice->SceneSampleQuality();
+	}
 	desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
 	if ( texture.flags & TEXTURE_CREATE_RENDERTARGET )
 		desc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
@@ -962,13 +924,16 @@ bool CShaderAPIDX12::AllocateNativeTexture( TextureRecord &texture )
 	D3D12_CLEAR_VALUE clear{};
 	clear.Format = bDepth ? ( format == DXGI_FORMAT_R32_TYPELESS ? DXGI_FORMAT_D32_FLOAT : format == DXGI_FORMAT_R16_TYPELESS ? DXGI_FORMAT_D16_UNORM :
 	                                                                                                                            DXGI_FORMAT_D24_UNORM_S8_UINT ) :
-	                        SRVFormat( format, false, false );
+	                        SRVFormat( format, ( texture.flags & kTextureCreateSRGBRenderTarget ) != 0, false );
+	if ( desc.SampleDesc.Count > 1 &&
+		!m_pDevice->SupportsMSAAFormat( clear.Format, desc.SampleDesc.Count, desc.SampleDesc.Quality ) )
+		return false;
 	if ( bDepth )
 	{
 		clear.DepthStencil.Depth = 1.0f;
 		clear.DepthStencil.Stencil = 0;
 	}
-	else
+	else if ( !( texture.flags & kTextureCreateClearAlphaZero ) )
 		clear.Color[3] = 1.0f;
 	D3D12_HEAP_PROPERTIES heap{};
 	heap.Type = D3D12_HEAP_TYPE_DEFAULT;
@@ -1020,7 +985,8 @@ bool CShaderAPIDX12::AllocateNativeTexture( TextureRecord &texture )
 		const D3D12_CPU_DESCRIPTOR_HANDLE start = texture.rtvHeap->GetCPUDescriptorHandleForHeapStart();
 		const UINT nIncrement = m_pDevice->NativeDevice()->GetDescriptorHandleIncrementSize( D3D12_DESCRIPTOR_HEAP_TYPE_RTV );
 		D3D12_RENDER_TARGET_VIEW_DESC view{};
-		view.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+		view.ViewDimension = desc.SampleDesc.Count > 1 ? D3D12_RTV_DIMENSION_TEXTURE2DMS :
+			D3D12_RTV_DIMENSION_TEXTURE2D;
 		for ( int nCopy = 0; nCopy < texture.copies; ++nCopy )
 		{
 			for ( int nEncoding = 0; nEncoding < 2; ++nEncoding )
@@ -1044,7 +1010,8 @@ bool CShaderAPIDX12::AllocateNativeTexture( TextureRecord &texture )
 		const UINT nIncrement = m_pDevice->NativeDevice()->GetDescriptorHandleIncrementSize( D3D12_DESCRIPTOR_HEAP_TYPE_DSV );
 		D3D12_DEPTH_STENCIL_VIEW_DESC view{};
 		view.Format = clear.Format;
-		view.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+		view.ViewDimension = desc.SampleDesc.Count > 1 ? D3D12_DSV_DIMENSION_TEXTURE2DMS :
+			D3D12_DSV_DIMENSION_TEXTURE2D;
 		for ( int nCopy = 0; nCopy < texture.copies; ++nCopy )
 		{
 			for ( UINT access = 0; access < 4; ++access )
@@ -1417,23 +1384,6 @@ void CShaderAPIDX12::DeleteTexture( ShaderAPITextureHandle_t handle )
 	TextureRecord *pRecord = FindTexture( handle );
 	if ( pRecord == nullptr )
 		return;
-	if ( m_hMotionSharedTarget == handle && m_pMotionTarget && pRecord->resource )
-	{
-		// Keep accumulated motion and its final canonical state after the owner
-		// disappears, including a replacement made by render-target promotion.
-		m_MotionTargetState = pRecord->subresourceStates[0];
-		if ( m_pMotionTarget.Get() != pRecord->resource.Get() && m_pDevice && m_pDevice->NativeDevice() )
-		{
-			m_pDevice->DrainRecording();
-			m_pDevice->RetainResource( m_pMotionTarget.Get() );
-			m_pMotionTarget = pRecord->resource;
-			D3D12_RENDER_TARGET_VIEW_DESC view{};
-			view.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-			view.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
-			m_pDevice->NativeDevice()->CreateRenderTargetView( m_pMotionTarget.Get(), &view, m_MotionRtv );
-		}
-		// Leave the shared owner handle set: a deleted alias is not a private cache.
-	}
 	if ( handle == m_hInverseColorCorrection )
 	{
 		m_hInverseColorCorrection = INVALID_SHADERAPI_TEXTURE_HANDLE;
@@ -2397,13 +2347,16 @@ bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &bin
 				}
 				records[index] = pRecord;
 				binding.colors[index] = records[index]->resource.Get();
-				binding.rtvs[index] = bSRGB ? records[index]->rtvSRGB : records[index]->rtv;
+				const bool srgb = index == 0 ? ( bSRGB || ( pRecord->flags & kTextureCreateSRGBRenderTarget ) ) :
+					( pRecord->flags & kTextureCreateSRGBRenderTarget ) != 0;
+				binding.rtvs[index] = srgb ? pRecord->rtvSRGB : pRecord->rtv;
 			}
 			if ( !binding.colors[index] )
 				return false;
 			const D3D12_RESOURCE_DESC &desc = api.m_TargetDescs[index].Get( binding.colors[index] );
 			if ( records[index] )
-				binding.colorFormats[index] = SRVFormat( desc.Format, bSRGB, false );
+				binding.colorFormats[index] = SRVFormat( desc.Format,
+					binding.rtvs[index].ptr == records[index]->rtvSRGB.ptr, false );
 			if ( !index )
 			{
 				binding.width = static_cast<int>( desc.Width );
@@ -3054,6 +3007,19 @@ bool CShaderAPIDX12::BlitTexture( ID3D12Resource *pSource, D3D12_RESOURCE_STATES
 	};
 	ResolveTextureRecord *pResolvedRecord = nullptr;
 	D3D12_RESOURCE_STATES *pActiveSourceState = &sourceState;
+	if ( sourceDesc.SampleDesc.Count > 1 && destinationDesc.SampleDesc.Count == 1 &&
+		sourceDesc.Format == destinationDesc.Format && sourceDesc.Width == destinationDesc.Width &&
+		sourceDesc.Height == destinationDesc.Height && !sourceRect.x && !sourceRect.y &&
+		!destinationRect.x && !destinationRect.y && sourceRect.width == static_cast<int>( sourceDesc.Width ) &&
+		sourceRect.height == static_cast<int>( sourceDesc.Height ) &&
+		sourceRect.width == destinationRect.width && sourceRect.height == destinationRect.height &&
+		bSourceSRGB == bDestinationSRGB && encode == BlitEncodeDX12::None && !bAdditive )
+	{
+		transition( pSource, sourceState, bSourceIsScene, D3D12_RESOURCE_STATE_RESOLVE_SOURCE, true );
+		transition( pDestination, destinationState, bDestinationIsScene, D3D12_RESOURCE_STATE_RESOLVE_DEST, false );
+		pList->ResolveSubresource( pDestination, 0, pSource, 0, SRVFormat( sourceDesc.Format, false, false ) );
+		return true;
+	}
 	if ( sourceDesc.SampleDesc.Count > 1 )
 	{
 		ZoneNamedN( ___tracy_scoped_zone, "DX12 BlitResolve", DX12_ZONES_ACTIVE );
