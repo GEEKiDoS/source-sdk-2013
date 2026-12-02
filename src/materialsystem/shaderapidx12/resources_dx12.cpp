@@ -11,6 +11,7 @@
 #include "tier1/convar.h"
 #include "shaderapi/ishaderutil.h"
 #include "tier0/dbg.h"
+#include "tier0/threadtools.h"
 #include <algorithm>
 #include <atomic>
 #include <new>
@@ -21,10 +22,17 @@ namespace shaderapidx12
 {
 static std::atomic<uint64_t> s_NextGeometryIdentity{ 1 };
 
+// The filesystem worker owns its CPU color mesh until publication. Only main can produce queue work.
+static IShaderUtil *GeometryProducerHost()
+{
+	return ThreadInMainThread() && g_pShaderDeviceMgrDX12 ? g_pShaderDeviceMgrDX12->HostShaderUtil() : nullptr;
+}
+
 void CGeometryTransactionDX12::Begin()
 {
 	Assert( !m_Host );
-	if ( g_pShaderDeviceMgrDX12 && !g_pShaderDeviceMgrDX12->HostShaderUtil()->IsRenderThreadSafe() )
+	auto *host = GeometryProducerHost();
+	if ( host && !host->IsRenderThreadSafe() )
 	{
 		m_Host = g_pShaderDeviceMgrDX12->OwnedMaterialHost();
 		m_Host->BeginMaterialTransaction();
@@ -976,7 +984,8 @@ bool CMeshDX12::IsDynamic() const
 //-----------------------------------------------------------------------------
 void CMeshDX12::SetPrimitiveType( MaterialPrimitiveType_t type )
 {
-	if ( g_pShaderDeviceMgrDX12 && g_pShaderDeviceMgrDX12->HostShaderUtil() && !g_pShaderDeviceMgrDX12->HostShaderUtil()->OnSetPrimitiveType( this, type ) )
+	auto *host = GeometryProducerHost();
+	if ( host && !host->OnSetPrimitiveType( this, type ) )
 		return;
 	m_Primitive = type;
 }
