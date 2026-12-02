@@ -766,7 +766,7 @@ struct FixedFunctionBlock {
 const FixedFunctionBlock *fixedFunctionBlock(const std::string &name) {
     static constexpr FixedFunctionBlock blocks[] = {
         {"FixedFunctionVSFloat", 0, 4096, false},
-        {"FixedFunctionVSTexture", 1, 644, false},
+        {"FixedFunctionVSTexture", 1, 656, false},
         {"FixedFunctionVSBools", 2, 64, false},
         {"FixedFunctionVSClip", 3, 160, false},
         {"FixedFunctionPSFloat", 0, 480, true},
