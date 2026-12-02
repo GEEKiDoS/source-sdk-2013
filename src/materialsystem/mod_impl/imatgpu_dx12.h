@@ -1,10 +1,10 @@
 // Versioned GPU extensions for the mod material system; the stock interfaces are unchanged.
 #pragma once
 
-#include "materialsystem/imaterialsystem.h"
+#include "shaderapi/shaderpass_dx12.h"
 
 #define MATERIALSYSTEM_DX12_INTERFACE_VERSION "MaterialSystemDX12_001"
-#define MATRENDERCONTEXT_DX12_INTERFACE_VERSION "MatRenderContextDX12_005"
+#define MATRENDERCONTEXT_DX12_INTERFACE_VERSION "MatRenderContextDX12_006"
 
 struct ProjectedLightDX12;
 
@@ -25,12 +25,6 @@ struct ComputeTextureView
 	int frame;
 };
 
-struct ComputeBufferView
-{
-	IComputeBuffer *buffer;
-	uint32 firstElement;
-	uint32 elementCount;
-};
 
 struct ComputeView
 {
@@ -116,6 +110,24 @@ public:
 	virtual void DrawSceneVolumetrics() = 0;
 	virtual void BeginSceneWaterSSR( ITexture *opaqueColor ) = 0;
 	virtual void EndSceneWaterSSR() = 0;
+
+	// Like a material draw, captures the current material variables in queued mode.
+	virtual void Dispatch( IMaterial *material, uint32 x, uint32 y, uint32 z ) = 0;
+	virtual void SetPassState( const RenderPassStateDX12 &state ) = 0;
+	virtual RenderPassStateDX12 GetPassState() const = 0;
+	// Overrides the material depth comparison until disabled. Does not enable depth testing/writes.
+	virtual void OverrideDepthFunc( bool enable, ShaderDepthFunc_t func = SHADER_DEPTHFUNC_EQUAL ) = 0;
+	// Each atlas page is an ordinary MATERIAL_RT_DEPTH_ONLY ITexture. Null uses the stock attachment.
+	// Access applies until reset, including when the attachment is inherited from the stock RT stack.
+	virtual void SetDepthAttachment( ITexture *page, DepthAccessDX12 access = DepthAccessDX12::ReadWrite ) = 0;
+	// Clears depth, not stencil, on the current DSV. The rectangle is in target texels, not viewport space.
+	virtual void ClearDepthRect( const Rect_t &rect, float depth ) = 0;
+	// Name tokens are case-insensitive. Null removes the entry. Bind at the ordered draw/dispatch position.
+	virtual void SetSceneTexture( CUtlStringToken name, ITexture *texture ) = 0;
+	virtual void SetSceneBuffer( CUtlStringToken name, const ComputeBufferView &view ) = 0;
+	// Textures are retained and arrays/payload copied before return. The callback executes on native submission.
+	virtual void ExternalCommand( ExternalCommandFnDX12 callback, const ExternalTextureDX12 *textures,
+		uint32 textureCount, const void *payload, uint32 payloadSize ) = 0;
 };
 
 class IMaterialSystemDX12
