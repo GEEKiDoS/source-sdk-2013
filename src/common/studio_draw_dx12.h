@@ -5,6 +5,7 @@
 #include "mathlib/mathlib.h"
 
 class IMaterial;
+class IMaterialVar;
 class IIndexBuffer;
 class IMesh;
 class ITexture;
@@ -44,6 +45,40 @@ inline constexpr CStudioSwayParam kStudioSwayParams[] = {
 	{ "$treeswayspeedlerpstart", &CStudioTreeSway::m_SpeedLerpStart, 3.f },
 	{ "$treeswayspeedlerpend", &CStudioTreeSway::m_SpeedLerpEnd, 6.f },
 };
+
+enum StudioDepthVarDX12
+{
+	StudioDepthBaseTexture,
+	StudioDepthFrame,
+	StudioDepthAlphaRef,
+	StudioDepthSway,
+	StudioDepthSwayStatic,
+	StudioDepthSwayFirst,
+	StudioDepthVarCount = StudioDepthSwayFirst + ARRAYSIZE( kStudioSwayParams )
+};
+
+inline const char *StudioDepthVarName( int slot )
+{
+	static constexpr const char *names[StudioDepthSwayFirst]{
+		"$basetexture", "$frame", "$alphatestreference", "$treesway", "$treeswaystatic"
+	};
+	return slot < StudioDepthSwayFirst ? names[slot] : kStudioSwayParams[slot - StudioDepthSwayFirst].m_pName;
+}
+
+struct CStudioDepthVarViewDX12
+{
+	IMaterialVar *const *m_pVars;
+	const int *m_pSlots;
+};
+
+class IStudioDepthMaterialVarsDX12
+{
+public:
+	// Borrow live values from the caller's bank for one depth resolution.
+	// An empty view leaves page/error lookup to IMaterial.
+	virtual CStudioDepthVarViewDX12 Get( IMaterial &material ) const = 0;
+};
+inline constexpr char kStudioDepthMaterialVarsVersion[] = "StudioDepthMaterialVarsDX12_001";
 
 struct CStudioCasterStrip
 {

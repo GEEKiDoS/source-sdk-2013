@@ -8,6 +8,7 @@
 class IMaterialProxy;
 class IMaterialProxyFactory;
 class KeyValues;
+class IStudioDepthMaterialVarsDX12;
 
 namespace materialsystem_mod
 {
@@ -69,5 +70,6 @@ public:
 void SetVmtVar( IMaterialVar &var, const char *value, int declaredType = -1 );
 void ClearMaterialVarSymbols();
 void EnsureMaterialTextures( IMaterial *material );
+IStudioDepthMaterialVarsDX12 &StudioDepthMaterialVars();
 IMaterialVar **ReplayLocalMaterialParams( IMaterial &material );
 } // namespace materialsystem_mod

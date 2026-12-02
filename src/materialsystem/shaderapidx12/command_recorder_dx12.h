@@ -130,6 +130,14 @@ public:
 		for ( unsigned i = 0; missing; ++i )
 			if ( missing & ( 1u << i ) ) { *descs++ = views[i]; missing &= ~( 1u << i ); }
 	}
+
+	struct DrawBindings
+	{
+		ID3D12RootSignature *root;
+		ID3D12DescriptorHeap *heaps[2];
+		uint64_t used, tables, srvs, uavs, values[38];
+		void Set( unsigned slot, uint64_t value ) { used |= uint64_t( 1 ) << slot; values[slot] = value; }
+	};
 	struct ConstantState
 	{
 		unsigned char *mapped = nullptr;
@@ -139,14 +147,11 @@ public:
 		SrvEntry entries[128]{};
 		D3D12_GPU_DESCRIPTOR_HANDLE srv{};
 		UINT stride = 0;
-	};
-
-	struct DrawBindings
-	{
-		ID3D12RootSignature *root;
-		ID3D12DescriptorHeap *heaps[2];
-		uint64_t used, tables, srvs, uavs, values[38];
-		void Set( unsigned slot, uint64_t value ) { used |= uint64_t( 1 ) << slot; values[slot] = value; }
+		// Owned by the native list's replay thread. State survives byte chunks, but not list resets.
+		ID3D12GraphicsCommandList *nativeList = nullptr;
+		DrawBindings bound{};
+		ID3D12PipelineState *drawPipeline = nullptr;
+		UINT drawStencil = UINT_MAX;
 	};
 	DrawBindings &CaptureBindings()
 	{
@@ -636,6 +641,7 @@ public:
 		m_Constants.cursor = 0;
 		m_Constants.srv = {};
 		m_Constants.stride = 0;
+		m_Constants.nativeList = nullptr;
 		memset( m_Constants.addresses, 0, sizeof( m_Constants.addresses ) );
 		memset( m_Constants.sizes, 0, sizeof( m_Constants.sizes ) );
 		for ( auto &entry : m_Constants.entries )
