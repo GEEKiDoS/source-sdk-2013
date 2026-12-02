@@ -1156,6 +1156,8 @@ void DestroyTarget( ShadowPage &target )
 			g_RestoreSource->SetTextureValue( nullptr );
 	}
 	target->Release();
+	if ( g_ClientLevelShutdown )
+		target->DeleteIfUnreferenced();
 	target = nullptr;
 }
 void CopyMatrix( const VMatrix &matrix, float out[16] ) { memcpy( out, &matrix[0][0], 16*sizeof(float) ); }
@@ -4793,6 +4795,14 @@ void ShadowMapsDX12_EndClientLevelShutdown()
 void ShadowMapsDX12_LevelShutdown()
 {
 	g_Admitted=false; CloseReceiverScopes();
+	// Receiver packets hold their own ordered texture refs. Don't leave the
+	// producer leases in reusable view objects after their map has ended.
+	for ( CShadowViewData *data : g_PendingViews )
+	{
+		data->ReleaseLeases();
+		data->Release();
+	}
+	g_PendingViews.RemoveAll();
 	g_ShadowModelImmutability.Purge(); // model_t pointers do not survive the map.
 	g_CasterSnapshot.frame=-1;
 	g_CasterSnapshot.casters.RemoveAll(); g_CasterSnapshot.keys.RemoveAll(); g_CasterSnapshot.content.RemoveAll();
@@ -4811,8 +4821,6 @@ void ShadowMapsDX12_LevelShutdown()
 	memset(&g_LastStats,0,sizeof(g_LastStats));
 	g_FrameRigidLayerRebuilds=0; memset(g_FrameViewStats,0,sizeof(g_FrameViewStats)); g_FrameRigidEvents.RemoveAll();
 	ResetSunTargets();
-	for ( int i=0;i<g_PendingViews.Count();++i ) g_PendingViews[i]->Release();
-	g_PendingViews.RemoveAll(); g_ViewStack.RemoveAll();
 	ViewRender_ClearShadowMapScenes();
 	// CPU queues drain at the early CHLClient boundary; backend leases/fences
 	// separately retire destroyed GPU storage (also safe for resource reset).
