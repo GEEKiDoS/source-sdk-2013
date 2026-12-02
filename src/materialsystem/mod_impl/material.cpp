@@ -493,7 +493,7 @@ bool LoadSubrect( IMaterial &material, KeyValues &keys, const VmtCaps &caps )
 	return true;
 }
 
-bool LoadShaderVars( IMaterial &material, KeyValues *keys, const VmtCaps &caps )
+const char *LoadShaderVars( IMaterial &material, KeyValues *keys, const VmtCaps &caps )
 {
 	auto &state = CMaterialRegistry::Get( material );
 	CUtlVectorFixedGrowable<IShader *, 8> visitedShaders;
@@ -511,7 +511,7 @@ bool LoadShaderVars( IMaterial &material, KeyValues *keys, const VmtCaps &caps )
 		{
 			const bool ok = LoadSubrect( material, *keys, caps );
 			keys->deleteThis();
-			return ok;
+			return ok ? nullptr : "could not resolve subrect";
 		}
 		IShader *shader = FindShader( shaderName );
 		if ( !overrides && !selectedBuiltin )
@@ -532,7 +532,7 @@ bool LoadShaderVars( IMaterial &material, KeyValues *keys, const VmtCaps &caps )
 					proxies = FindVmtBlock( *keys, "Proxies" );
 				state.proxyKeys = proxies ? proxies->MakeCopy() : nullptr;
 				keys->deleteThis();
-				return true;
+				return nullptr;
 			}
 			shaderName = fallback;
 			model = state.Flags( state.flags ) & MATERIAL_VAR_MODEL;
@@ -565,7 +565,7 @@ bool LoadShaderVars( IMaterial &material, KeyValues *keys, const VmtCaps &caps )
 	}
 
 	DeleteKeys( keys );
-	return false;
+	return "could not resolve shader fallback";
 }
 
 ITexture *RepresentativeTexture( CMaterialRegistry::Entry &state )
@@ -643,10 +643,11 @@ bool CMaterialRegistry::EnsureVars( IMaterial &material )
 	KeyValues *keys = LoadVmt( *g_pFullFileSystem, state.name, state.files, state.definition );
 	if ( !keys )
 		state.loadFailure = "could not resolve VMT or include";
-	else if ( !LoadShaderVars( material, keys, CurrentVmtCaps() ) )
+	else
 	{
-		state.loadFailure = "could not resolve subrect or shader fallback";
-		ClearVars( state.producer );
+		state.loadFailure = LoadShaderVars( material, keys, CurrentVmtCaps() );
+		if ( state.loadFailure )
+			ClearVars( state.producer );
 	}
 	state.failed = state.loadFailure != nullptr;
 
