@@ -111,6 +111,7 @@ uint32 s_nHistoryGeneration;
 float s_flQuietBound;
 IMaterial *s_pObjectMaterial, *s_pReprojectMaterial;
 IMaterialVar *s_pDepth, *s_pClipToPrevious, *s_pViewport, *s_pMultisampled;
+uint64 s_nReprojectVarGeneration;
 CTextureReference s_MultisampledMotion;
 IMatRenderContextDX12GeometryReplay *s_pActivePass;
 RenderPassStateDX12 s_SavedPass;
@@ -119,6 +120,20 @@ bool s_bResolvePass, s_bPublishPass;
 HistoryTable s_Objects[2];
 int s_nObjectFrame = -1, s_nChangedFrame = -1;
 uint32 s_nObjectGeneration, s_nLastObject, s_nObjectOrdinal;
+
+void RefreshReprojectMaterialVars()
+{
+	const uint64 generation = s_pTileSystem->GetMaterialVarGeneration();
+	if ( s_pDepth && generation == s_nReprojectVarGeneration )
+		return;
+
+	// ReloadMaterials replaces the procedural material's variable banks, not its IMaterial identity.
+	s_pDepth = s_pReprojectMaterial->FindVar( "$depth", nullptr );
+	s_pClipToPrevious = s_pReprojectMaterial->FindVar( "$cliptoprevious", nullptr );
+	s_pViewport = s_pReprojectMaterial->FindVar( "$viewport", nullptr );
+	s_pMultisampled = s_pReprojectMaterial->FindVar( "$multisampled", nullptr );
+	s_nReprojectVarGeneration = generation;
+}
 
 uint64 HashDraw( const uint64 *values, int count )
 {
@@ -361,10 +376,6 @@ void MotionVectorsDX12_CreateRenderTarget( IMaterialSystem *pMaterialSystem, IMa
 		RenderTargetDescDX12::MatchSceneSamples } ) );
 	s_pObjectMaterial = pMaterialSystem->CreateMaterial( "dx12/motion_object", new KeyValues( "MotionObjectDX12" ) );
 	s_pReprojectMaterial = pMaterialSystem->CreateMaterial( "dx12/motion_reproject", new KeyValues( "MotionReprojectDX12" ) );
-	s_pDepth = s_pReprojectMaterial->FindVar( "$depth", nullptr );
-	s_pClipToPrevious = s_pReprojectMaterial->FindVar( "$cliptoprevious", nullptr );
-	s_pViewport = s_pReprojectMaterial->FindVar( "$viewport", nullptr );
-	s_pMultisampled = s_pReprojectMaterial->FindVar( "$multisampled", nullptr );
 	if ( !s_MotionVectorTexture.IsValid() )
 		return;
 	s_TileVelocityExtent = { static_cast<uint32>( s_MotionVectorTexture->GetActualWidth() ),
@@ -413,6 +424,7 @@ void MotionVectorsDX12_ShutdownRenderTarget()
 	if ( s_pReprojectMaterial )
 		s_pReprojectMaterial->DecrementReferenceCount();
 	s_pObjectMaterial = s_pReprojectMaterial = nullptr;
+	s_pDepth = s_pClipToPrevious = s_pViewport = s_pMultisampled = nullptr;
 	s_Camera[0].frame = s_Camera[1].frame = -1;
 	++s_nHistoryGeneration;
 	s_TileRaw.Shutdown();
@@ -507,6 +519,8 @@ void MotionVectorsDX12_BeginFrame( bool bVelocityBlurEligible )
 	s_bFrameHasConsumer = s_bDX12 && r_motionvectors.GetBool() && s_MotionVectorTexture.IsValid() &&
 		( r_motionvectors.GetInt() >= 2 || UpscalerDX12_RequiresMotionVectors() || FrameGenDX12_RequiresMotionVectors() ||
 		  bVelocityBlurEligible || HasCustomMotionVectorReader() );
+	if ( s_bFrameHasConsumer && !s_pReprojectMaterial->IsErrorMaterial() )
+		RefreshReprojectMaterialVars();
 	if ( !s_bFrameHasConsumer )
 	{
 		s_nMotionVectorFrame = -1;
