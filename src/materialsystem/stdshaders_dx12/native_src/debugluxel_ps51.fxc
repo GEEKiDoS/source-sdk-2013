@@ -1,0 +1,13 @@
+// Display the debug grid texture without fog or tone-map scaling.
+#define DX12_LEGACY_PS20B 1
+#include "dx12_preamble.h"
+#include "common_ps_fxc.h"
+
+Texture2D<float4> GridTexture : register( t0 );
+SamplerState GridSampler : register( s0 );
+
+float4 main( float2 uv : TEXCOORD0 ) : SV_Target0
+{
+	const float4 color = GridTexture.Sample( GridSampler, uv );
+	return DX12FinishPixel( FinalOutput( color, 0, PIXEL_FOG_TYPE_NONE, TONEMAP_SCALE_NONE ), 0 );
+}

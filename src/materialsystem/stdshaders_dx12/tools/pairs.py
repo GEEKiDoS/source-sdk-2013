@@ -136,6 +136,8 @@ EFFECTS = [
 ]
 
 NATIVE_ONLY = [
+    native_only('screenspace', 'debugluxel_vs51.fxc', 'vs', 'debugluxel_vs51'),
+    native_only('screenspace', 'debugluxel_ps51.fxc', 'ps', 'debugluxel_ps51'),
     native_only('upscale', 'upscale_smaa_edges_cs51.fxc', 'cs', 'upscale_smaa_edges_cs51'),
     native_only('upscale', 'upscale_smaa_weights_cs51.fxc', 'cs', 'upscale_smaa_weights_cs51'),
     native_only('upscale', 'upscale_smaa_neighborhood_cs51.fxc', 'cs', 'upscale_smaa_neighborhood_cs51'),

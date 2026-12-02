@@ -57,6 +57,10 @@ sample4x4delog_ps51.fxc ps sample4x4delog_ps51 20b sample4x4delog_ps2x.fxc
 # pair screenspaceeffect_vs51 sample4x4delog_ps51
 sample4x4log_ps51.fxc ps sample4x4log_ps51 20b sample4x4log_ps2x.fxc
 # pair screenspaceeffect_vs51 sample4x4log_ps51
+debugluxel_vs51.fxc vs debugluxel_vs51 native -
+# noparity debugluxel_vs51 - native-only
+debugluxel_ps51.fxc ps debugluxel_ps51 native -
+# noparity debugluxel_ps51 - native-only
 motion_object_vs51.fxc vs motion_object_vs51 native -
 motion_object_ps51.fxc ps motion_object_ps51 native -
 scene_fullscreen_vs51.fxc vs scene_fullscreen_vs51 native -

@@ -1,0 +1,27 @@
+// Project world geometry and scale its lightmap UVs to a repeating luxel grid.
+#define DX12_LEGACY_VS20 1
+#include "dx12_preamble.h"
+#include "common_vs_fxc.h"
+
+cbuffer DebugLuxelScale : register( b2, space1 )
+{
+	float2 luxelScale; // @legacy vs:c48
+};
+
+struct VS_OUTPUT
+{
+	float4 position : SV_Position;
+	float2 uv : TEXCOORD0;
+	DX12ClipDistances clip;
+};
+
+VS_OUTPUT main( float3 position : POSITION, float2 lightmapUV : TEXCOORD1 )
+{
+	const float3 world = mul4x3( float4( position, 1 ), cModel[0] );
+	const float4 projection = mul( float4( world, 1 ), cViewProj );
+	VS_OUTPUT output;
+	output.position = DX12Position( projection );
+	output.uv = lightmapUV * luxelScale;
+	output.clip = DX12UserClipDistances( projection );
+	return output;
+}
