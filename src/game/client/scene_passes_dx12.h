@@ -23,6 +23,7 @@ void SceneDX12_DrawFullscreen( IMatRenderContext *context, IMaterial *material )
 void SceneDX12_BeginSkybox( IMatRenderContext *context, IMatRenderContextDX12 *native );
 void SceneDX12_EndSkybox( IMatRenderContext *context, IMatRenderContextDX12 *native );
 void SceneDX12_ResetGBuffer();
+void SceneDX12_ReleaseSSRTargets();
 const GBufferTargetsDX12 &SceneDX12_GetGBufferTargets();
 bool SceneDX12_BeginGBuffer( IMatRenderContext *context, IMatRenderContextDX12 *native,
 	bool ssr, bool albedo, bool preserveAlbedo, bool viewModel = false );

@@ -9,6 +9,7 @@ class ITexture;
 
 void SSRDX12_Init( IMaterialSystem *materials, IMaterialSystemHardwareConfig *hardware );
 void SSRDX12_Shutdown();
+void SSRDX12_LevelShutdown();
 bool SSRDX12_Enabled();
 bool SSRDX12_WaterEnabled();
 void SSRDX12_BeginFrame( IMatRenderContextDX12 &native );

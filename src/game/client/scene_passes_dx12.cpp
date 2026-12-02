@@ -27,6 +27,38 @@ CTextureReference s_Normal, s_Specular, s_Albedo, s_Distance;
 CTextureReference s_Payload[2][3];
 GBufferTargetsDX12 s_Guides;
 
+ITexture *CreateGuideTarget( const char *name, ImageFormat format, uint32 flags = 0, bool deferred = false )
+{
+	return s_pSceneSystem->CreateRenderTarget( { name, 1, 1, RT_SIZE_FULL_FRAME_BUFFER, format,
+		MATERIAL_RT_DEPTH_NONE, TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT | TEXTUREFLAGS_POINTSAMPLE,
+		deferred ? CREATERENDERTARGETFLAGS_TEMP : 0u, kGuideFlags | flags } );
+}
+
+bool EnsureSSRTargets( bool compact )
+{
+	auto &payload = s_Payload[compact];
+	if ( payload[0].IsValid() && payload[1].IsValid() && payload[2].IsValid() &&
+		( !compact || s_Distance.IsValid() ) )
+		return true;
+
+	static constexpr const char *kNames[2][3] = {
+		{ "_rt_PbrSsrEnvironment", "_rt_PbrSsrResponse", "_rt_PbrSsrSpecular" },
+		{ "_rt_PbrSsrEnvironmentCompact", "_rt_PbrSsrResponseCompact", "_rt_PbrSsrSpecularCompact" },
+	};
+	const MaterialLock_t lock = materials->Lock();
+	materials->OverrideRenderTargetAllocation( true );
+	const auto format = compact ? IMAGE_FORMAT_R11G11B10F : IMAGE_FORMAT_RGBA16161616F;
+	for ( int i = 0; i < ARRAYSIZE( payload ); ++i )
+		if ( !payload[i].IsValid() )
+			payload[i].Init( CreateGuideTarget( kNames[compact][i], format, 0, true ) );
+	if ( compact && !s_Distance.IsValid() )
+		s_Distance.Init( CreateGuideTarget( "_rt_PbrSsrDistance", IMAGE_FORMAT_R16F, 0, true ) );
+	materials->OverrideRenderTargetAllocation( false );
+	materials->Unlock( lock );
+	return payload[0].IsValid() && payload[1].IsValid() && payload[2].IsValid() &&
+		( !compact || s_Distance.IsValid() );
+}
+
 void DrawSkyDepth( IMatRenderContext *context, IMatRenderContextDX12 *native, bool restore )
 {
 	StencilStateDX12 stencil;
@@ -56,24 +88,9 @@ void SceneDX12_Init( IMaterialSystem *system )
 		definition->SetInt( "$restore", i );
 		s_pSkyDepth[i] = system->CreateMaterial( i ? "dx12/sky_restore" : "dx12/sky_admit", definition );
 	}
-	const auto create = []( const char *name, ImageFormat format, uint32 flags = 0, bool deferred = false )
-	{
-		return s_pSceneSystem->CreateRenderTarget( { name, 1, 1, RT_SIZE_FULL_FRAME_BUFFER, format,
-			MATERIAL_RT_DEPTH_NONE, TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT | TEXTUREFLAGS_POINTSAMPLE,
-			deferred ? CREATERENDERTARGETFLAGS_TEMP : 0u, kGuideFlags | flags } );
-	};
-	s_Normal.Init( create( "_rt_PbrNormal", IMAGE_FORMAT_RG1616 ) );
-	s_Specular.Init( create( "_rt_PbrSpecular", IMAGE_FORMAT_RGBA8888 ) );
-	s_Albedo.Init( create( "_rt_PbrAlbedo", IMAGE_FORMAT_RGBA8888, RenderTargetDescDX12::SRGBWrite, true ) );
-	s_Distance.Init( create( "_rt_PbrSsrDistance", IMAGE_FORMAT_R16F, 0, true ) );
-	const char *const names[2][3] = {
-		{ "_rt_PbrSsrEnvironment", "_rt_PbrSsrResponse", "_rt_PbrSsrSpecular" },
-		{ "_rt_PbrSsrEnvironmentCompact", "_rt_PbrSsrResponseCompact", "_rt_PbrSsrSpecularCompact" },
-	};
-	for ( int precision = 0; precision < 2; ++precision )
-		for ( int i = 0; i < 3; ++i )
-			s_Payload[precision][i].Init( create( names[precision][i],
-				precision ? IMAGE_FORMAT_R11G11B10F : IMAGE_FORMAT_RGBA16161616F, 0, true ) );
+	s_Normal.Init( CreateGuideTarget( "_rt_PbrNormal", IMAGE_FORMAT_RG1616 ) );
+	s_Specular.Init( CreateGuideTarget( "_rt_PbrSpecular", IMAGE_FORMAT_RGBA8888 ) );
+	s_Albedo.Init( CreateGuideTarget( "_rt_PbrAlbedo", IMAGE_FORMAT_RGBA8888, RenderTargetDescDX12::SRGBWrite, true ) );
 }
 
 void SceneDX12_Shutdown()
@@ -87,10 +104,7 @@ void SceneDX12_Shutdown()
 	s_Normal.Shutdown();
 	s_Specular.Shutdown();
 	s_Albedo.Shutdown();
-	s_Distance.Shutdown();
-	for ( auto &payload : s_Payload )
-		for ( auto &texture : payload )
-			texture.Shutdown();
+	SceneDX12_ReleaseSSRTargets();
 	s_Guides = {};
 	s_pSceneSystem = nullptr;
 }
@@ -142,6 +156,15 @@ void SceneDX12_ResetGBuffer()
 	s_Guides = {};
 }
 
+void SceneDX12_ReleaseSSRTargets()
+{
+	s_Guides.environment = s_Guides.response = s_Guides.directSpecular = s_Guides.specularDistance = nullptr;
+	s_Distance.Shutdown( true );
+	for ( auto &payload : s_Payload )
+		for ( auto &texture : payload )
+			texture.Shutdown( true );
+}
+
 const GBufferTargetsDX12 &SceneDX12_GetGBufferTargets()
 {
 	return s_Guides;
@@ -164,7 +187,7 @@ bool SceneDX12_BeginGBuffer( IMatRenderContext *context, IMatRenderContextDX12 *
 		return false;
 	const auto &scene = native->GetSceneTargets();
 	const bool compact = r_color_precision.GetBool();
-	ssr = ssr && scene.sampleCount == 1;
+	ssr = ssr && scene.sampleCount == 1 && EnsureSSRTargets( compact );
 	if ( !viewModel )
 		SceneDX12_ResetGBuffer();
 	s_Guides.normal = s_Normal;

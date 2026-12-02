@@ -199,6 +199,14 @@ void ReleaseTargets()
 	InvalidateHistory();
 }
 
+void RetireRuntimeTargets()
+{
+	ClearMaterialTextures();
+	ReleaseTargets();
+	SceneDX12_ReleaseSSRTargets();
+	s_IdleFrames = kIdleFrames;
+}
+
 bool Resize( Target &target, int w, int h, ImageFormat format, const char *name, bool mips = false )
 {
 	if ( target.Matches( w, h ) )
@@ -355,6 +363,31 @@ void SSRDX12_Shutdown()
 	s_Ready = s_HasRaw = s_ForwardPublished = s_CapturePublished = false;
 }
 
+void SSRDX12_LevelShutdown()
+{
+	if ( !s_Ready )
+		return;
+
+	const MaterialLock_t lock = s_Materials->Lock();
+	{
+		CMatRenderContextPtr context( s_Materials );
+		if ( s_HasRaw )
+		{
+			auto *native = s_System->QueryRenderContext( context, MATRENDERCONTEXT_DX12_INTERFACE_VERSION );
+			native->SetSceneTexture( kRawToken, nullptr );
+		}
+		s_HasRaw = false;
+		s_ForwardDepth = nullptr;
+		s_AO = {};
+		if ( s_MaterialVarGeneration != s_System->GetMaterialVarGeneration() )
+			CacheMaterialVars();
+		RetireRuntimeTargets();
+		// Submit the fence retaining the retired backing before the next map admits its probe grid.
+		context->Flush( true );
+	}
+	s_Materials->Unlock( lock );
+}
+
 bool SSRDX12_Enabled()
 {
 	return s_Ready && r_ssr.GetBool() && !ScreenSpaceDX12_ContactDebug();
@@ -375,10 +408,7 @@ void SSRDX12_BeginFrame( IMatRenderContextDX12 &native )
 	s_ForwardDepth = nullptr;
 	s_AO = {};
 	if ( s_IdleFrames < kIdleFrames && ++s_IdleFrames == kIdleFrames )
-	{
-		ClearMaterialTextures();
-		ReleaseTargets();
-	}
+		RetireRuntimeTargets();
 }
 
 void SSRDX12_SetCapture( IMatRenderContextDX12 &native, bool enable )

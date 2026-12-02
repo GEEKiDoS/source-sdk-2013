@@ -1306,6 +1306,7 @@ CViewRender::CViewRender()
 //-----------------------------------------------------------------------------
 void CViewRender::LevelShutdown( void )
 {
+	SSRDX12_LevelShutdown();
 	g_pScreenSpaceEffects->ShutdownScreenSpaceEffects();
 	g_CurrentViewID = VIEW_NONE;
 
