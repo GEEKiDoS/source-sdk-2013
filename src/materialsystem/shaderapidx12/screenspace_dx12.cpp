@@ -28,10 +28,6 @@ enum ScreenSpaceOpDX12
 {
 	ScreenSpaceBeginView,
 	ScreenSpaceEndView,
-	ScreenSpaceBeginDepthPrepass,
-	ScreenSpaceEndDepthPrepass,
-	ScreenSpaceBeginSkybox,
-	ScreenSpaceEndSkybox,
 };
 
 } // namespace
@@ -123,10 +119,6 @@ void CShaderAPIDX12::ExecuteScreenSpacePacket( ScreenSpacePacketDX12 *pPacket )
 	{
 	case ScreenSpaceBeginView: ReplayScreenSpaceBeginView( pPacket->view ); break;
 	case ScreenSpaceEndView: ReplayScreenSpaceEndView(); break;
-	case ScreenSpaceBeginDepthPrepass: ReplayDepthPrepass( true ); break;
-	case ScreenSpaceEndDepthPrepass: ReplayDepthPrepass( false ); break;
-	case ScreenSpaceBeginSkybox: ReplaySkybox( true ); break;
-	case ScreenSpaceEndSkybox: ReplaySkybox( false ); break;
 	default: break;
 	}
 }
@@ -144,75 +136,6 @@ void CShaderAPIDX12::BeginView( const DX12ScreenSpaceViewDesc &view )
 void CShaderAPIDX12::EndView()
 {
 	EnqueueScreenSpacePacket( ScreenSpacePacket( ScreenSpaceEndView ) );
-}
-
-void CShaderAPIDX12::BeginDepthPrepass()
-{
-	EnqueueScreenSpacePacket( ScreenSpacePacket( ScreenSpaceBeginDepthPrepass ) );
-}
-
-void CShaderAPIDX12::EndDepthPrepass()
-{
-	EnqueueScreenSpacePacket( ScreenSpacePacket( ScreenSpaceEndDepthPrepass ) );
-}
-
-void CShaderAPIDX12::ReplayDepthPrepass( bool bBegin )
-{
-	// The preceding buffered draws belong to the old pass, including at END.
-	FlushBufferedPrimitives();
-	m_bDepthPrepass = bBegin;
-	m_bDepthPrepassResolved = !bBegin;
-	if ( m_pDevice ) m_pDevice->RequestSceneRecordingBoundary();
-	// Coverage twins use a different native material block binding; restore ordinary PS metadata on the
-	// first draw of the next pass even when the last material/dynamic index happens to be unchanged.
-	m_bNamedPixelShaderDirty = !m_ActiveSnapshot.pixelShaderName.empty();
-}
-
-void CShaderAPIDX12::BeginSkybox()
-{
-	EnqueueScreenSpacePacket( ScreenSpacePacket( ScreenSpaceBeginSkybox ) );
-}
-
-void CShaderAPIDX12::EndSkybox()
-{
-	EnqueueScreenSpacePacket( ScreenSpacePacket( ScreenSpaceEndSkybox ) );
-}
-
-void CShaderAPIDX12::ReplaySkybox( bool bBegin )
-{
-	// Buffered geometry belongs to the preceding pass, including the final sky draws at END.
-	FlushBufferedPrimitives();
-	const bool stencilEnabled = m_bStencilEnabled;
-	const int stencilReference = m_nStencilRef;
-	const uint8_t stencilReadMask = m_nStencilReadMask, stencilWriteMask = m_nStencilWriteMask;
-	const StencilComparisonFunction_t stencilCompare = m_StencilCompare;
-	const StencilOperation_t stencilFail = m_StencilFailOp, stencilDepthFail = m_StencilDepthFailOp, stencilPass = m_StencilPassOp;
-	m_bStencilEnabled = true;
-	m_nStencilRef = kSkyboxStencilBit;
-	m_nStencilReadMask = m_nStencilWriteMask = kSkyboxStencilBit;
-	m_StencilCompare = bBegin ? STENCILCOMPARISONFUNCTION_ALWAYS : STENCILCOMPARISONFUNCTION_EQUAL;
-	m_StencilFailOp = STENCILOPERATION_KEEP;
-	m_StencilDepthFailOp = bBegin ? STENCILOPERATION_ZERO : STENCILOPERATION_KEEP;
-	m_StencilPassOp = bBegin ? STENCILOPERATION_REPLACE : STENCILOPERATION_ZERO;
-	if ( bBegin )
-	{
-		// z=1 passes only clear depth; depth failure explicitly removes any stale sky bit on covered pixels.
-		DrawMaskedClear( false, false, false, nullptr, true, true );
-	}
-	else
-	{
-		// Restore far depth only where sky was admitted, and remove just its reserved stencil bit.
-		DrawMaskedClear( false, false, true, nullptr, true );
-	}
-	m_bStencilEnabled = stencilEnabled;
-	m_nStencilRef = stencilReference;
-	m_nStencilReadMask = stencilReadMask;
-	m_nStencilWriteMask = stencilWriteMask;
-	m_StencilCompare = stencilCompare;
-	m_StencilFailOp = stencilFail;
-	m_StencilDepthFailOp = stencilDepthFail;
-	m_StencilPassOp = stencilPass;
-	m_bSkyboxPass = bBegin;
 }
 
 //-----------------------------------------------------------------------------
@@ -241,8 +164,6 @@ void CShaderAPIDX12::ReplayScreenSpaceEndView()
 void CShaderAPIDX12::ReleaseScreenSpaceResources()
 {
 	m_ScreenSpace = ScreenSpaceViewStateDX12{};
-	m_bDepthPrepass = false;
 	m_bDepthPrepassResolved = false;
-	m_bSkyboxPass = false;
 }
 } // namespace shaderapidx12

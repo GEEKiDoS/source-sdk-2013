@@ -939,9 +939,7 @@ void CShaderAPIDX12::WarmLevelShaderCombos()
 	ConVarRef upscaleMode( "r_upscaler", true );
 	if ( upscaleMode.IsValid() && upscaleMode.GetInt() && m_pDevice->SceneSampleCount() == 1 )
 		ProbeUpscalerCapabilities();
-	ConVarRef motion( "r_motionvectors", true );
-	if ( motion.IsValid() && motion.GetBool() )
-		EnsureMotionShaders();
+
 	EnsureClearPrograms( 1 );
 	EnsureBlitPrograms( BlitEncodeDX12::None );
 	std::map<ShaderVcsFile *, std::vector<uint32_t>> statics;
@@ -1237,7 +1235,7 @@ ShaderRecordDX12 *CShaderAPIDX12::ResolveActiveNamedShader( bool bPixel, int nDy
 	const char *pszName = ( bPixel ? m_ActiveSnapshot.pixelShaderName : m_ActiveSnapshot.vertexShaderName ).c_str();
 	const int nStaticIndex = bPixel ? m_ActiveSnapshot.staticPixelIndex : m_ActiveSnapshot.staticVertexIndex;
 	if ( m_pDevice && m_pDevice->Highres().EnhancedMap() && !ShadowCasterPassActive() &&
-		!( m_RenderingInts[INT_RENDERPARM_DX12_VIEW_FLAGS] & DX12_VIEW_FLAG_REFLECTION ) )
+		m_PassState.view != RenderViewDX12::Reflection )
 	{
 		// The snapshot fixes shader names, static combos and cutout state. The
 		// only additional routing input is early depth (PS) or receiver ABI (VS).
@@ -1569,8 +1567,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	const bool shadowPass = ShadowCasterPassActive();
 	if ( m_PreparedRange && ( !shadowPass || !m_CasterEmit.active || m_PreparedRange->count == PreparedModelRangeDX12::kCapacity ) )
 		FinishPreparedModelRange();
-	const bool typedDepthOnly = m_PassState.pass == RenderPassDX12::DepthOnly;
-	const bool depthPrepass = !shadowPass && ( m_bDepthPrepass || typedDepthOnly );
+	const bool depthPrepass = !shadowPass && m_PassState.pass == RenderPassDX12::DepthOnly;
 	// Normal opaque submission also emits decals/overlays and ancillary model passes. They do not occlude the
 	// color pass; admit only its actual opaque depth writers and leave all original vertex/raster state intact.
 	if ( depthPrepass && ( m_ActiveSnapshot.translucent || !m_ActiveSnapshot.depthTest || !m_ActiveSnapshot.depthWrite ||
@@ -1585,9 +1582,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	if ( extraStages && !shadowPass && MotionPassActive() )
 		return;
 	const bool opaqueCaster = shadowPass && !m_ActiveSnapshot.alphaTest;
-	const int nViewFlags = m_RenderingInts[INT_RENDERPARM_DX12_VIEW_FLAGS];
-	const bool cheapAuxiliary = m_PassState.view == RenderViewDX12::Reflection ||
-		( nViewFlags & DX12_VIEW_FLAG_REFLECTION ) != 0;
+	const bool cheapAuxiliary = m_PassState.view == RenderViewDX12::Reflection;
 	// Auxiliary water views deliberately use the original BSP lightmap route.
 	// Their native highres receiver would pay for the full baked/probe/shadow
 	// path a second time and would not improve the reflection image.
@@ -1738,7 +1733,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		m_bUpscalerLodBiasDrawEligible = bDrawLodBiasEligible;
 		++m_nTextureStateEpoch;
 	}
-	const bool skyboxDraw = m_bSkyboxPass && !shadowPass && !motionActive;
+	const bool skyboxDraw = !shadowPass && !motionActive && SkyStencilActive();
 	VertexLayoutDX12 explicitLayout;
 	// Mesh layouts depend only on (format, stream flags); a small direct-mapped cache covers alternating formats.
 	// The stream-2 declaration follows the flex mesh's own format (28-byte position/wrinkle/normal from GetFlexMesh).
@@ -1821,9 +1816,12 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	// would force a late depth test, so pbr_model_ps51 is bound in its ALPHATEST=0 combo (kill compiled away): under
 	// EQUAL the prepass already decided coverage. The wound clip stays, but with depth writes off it no longer blocks
 	// early depth. Fixed-coverage opaque draws keep early depth as they are and are left alone.
-	const bool prepassReadOnly = m_bDepthPrepassResolved && !depthPrepass && !shadowPass && !motionActive &&
-		!skyboxDraw && !m_bSkyboxPass && !m_ActiveSnapshot.translucent && m_ActiveSnapshot.depthTest && m_ActiveSnapshot.depthWrite &&
-		coverageKill && m_RenderTargets[0] == SHADER_RENDERTARGET_BACKBUFFER && m_hDepthTarget == SHADER_RENDERTARGET_DEPTHBUFFER;
+	const bool scenePrepassEqual = m_bDepthPrepassResolved && m_bOverrideDepthFunc &&
+		m_OverrideDepthFunc == SHADER_DEPTHFUNC_EQUAL;
+	const bool prepassReadOnly = scenePrepassEqual && !depthPrepass && !shadowPass && !motionActive &&
+		!skyboxDraw && !m_ActiveSnapshot.translucent && m_ActiveSnapshot.depthTest &&
+		m_ActiveSnapshot.depthWrite && coverageKill && m_RenderTargets[0] == SHADER_RENDERTARGET_BACKBUFFER &&
+		m_hDepthTarget == SHADER_RENDERTARGET_DEPTHBUFFER && m_hDepthAttachment <= 0;
 	if ( prepassReadOnly )
 	{
 		++m_DrawStats.prepassReadOnlyDraws;
@@ -2206,57 +2204,16 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 				Warning( "ShaderAPIDX12: draw target unavailable colorCount=%u depth=%p\n", target.colorCount, target.depth );
 			return;
 		}
-		// Main-view attachments can be named engine render targets, not only the logical back buffer.
-		// Match the physical scene depth; reflection, refraction and private passes were excluded above.
-		if ( depthPrepass && !typedDepthOnly &&
-			( target.depth != m_pDevice->SceneDepth() || m_RenderTargets[0] != SHADER_RENDERTARGET_BACKBUFFER ) )
-			return;
-		// PBR G-buffer: only an opaque main-view draw whose native PS declares eight SV_Targets gets the extra targets;
-		// every other draw (and every PSO) keeps its single render target. Legacy draws never write them (see gbuffer_dx12.cpp).
-		// Targets 3/4/5 (environment + specular distance, SSR response, direct specular; plus 6, the distance, when the
-		// payload is R11G11B10) attach only while the bracket captures SSR. Unbound PS outputs are discarded.
-		// The additive realtime pass owns direct specular S and distance D while SSR captures.
-		const bool relightPayload = AdditiveRelightSnapshot() && m_ScreenSpace.ssrCapture && m_pGBufferEnvironment;
-		if ( m_bGBufferPass && psRecord && psRecord->gbuffer && !shadowPass && !motionActive && !depthPrepass &&
-			target.colorCount == 1 &&
-		     m_RenderTargets[0] == SHADER_RENDERTARGET_BACKBUFFER && ( !m_ActiveSnapshot.translucent || relightPayload ) )
-		{
-			const bool ssrPayload = m_ScreenSpace.ssrCapture && m_pGBufferEnvironment;
-			const int gbufferCount = static_cast<int>( ssrPayload ? GBufferPayloadTargets() : kGBufferBaseTargets );
-			for ( int i = 0; i < gbufferCount; ++i )
-			{
-				target.colors[1 + i] = GBufferTarget( i );
-				target.rtvs[1 + i] = m_GBufferRtv[i];
-				target.colorFormats[1 + i] = GBufferFormat( i );
-			}
-			target.colorCount = 1 + gbufferCount;
-			// The split additive relight owns only SSR specular/distance, never material colour.
-			if ( m_pGBufferAlbedo && !relightPayload )
-			{
-				for ( UINT i = target.colorCount; i <= kGBufferAlbedoTarget; ++i )
-				{
-					target.rtvs[i] = m_GBufferNullRtv;
-					target.colors[i] = nullptr;
-					// The descriptor is typed, but no resource backs this output slot.
-					target.colorFormats[i] = DXGI_FORMAT_UNKNOWN;
-				}
-				target.rtvs[7] = m_GBufferRtv[kGBufferAlbedoTarget];
-				target.colors[7] = m_pGBufferAlbedo.Get();
-				target.colorFormats[7] = GBufferFormat( kGBufferAlbedoTarget );
-				target.colorCount = 8;
-			}
-			const uint32 mask = ( ( 1u << gbufferCount ) - 1 ) |
-				( target.colorCount == 8 ? 1u << kGBufferAlbedoTarget : 0 );
-			TransitionGBufferTargets( mask, D3D12_RESOURCE_STATE_RENDER_TARGET );
-			gbufferTargets = true;
-			ssrPayloadTargets = ssrPayload;
-		}
 		if ( m_PassState.gbufferTargetCount && !depthPrepass && !shadowPass && !motionActive )
 		{
-			gbufferTargets = psRecord && psRecord->gbuffer && !m_ActiveSnapshot.translucent;
-			ssrPayloadTargets = gbufferTargets && m_PassState.gbufferTargetCount > 3;
+			const bool hasSsrPayload = target.colors[3] != nullptr;
+			const bool relight = hasSsrPayload && AdditiveRelightSnapshot();
+			gbufferTargets = psRecord && psRecord->gbuffer && ( !m_ActiveSnapshot.translucent || relight );
+			ssrPayloadTargets = gbufferTargets && hasSsrPayload;
 			if ( !gbufferTargets )
 				target.colorCount = 1;
+			else if ( relight )
+				target.colorCount = target.colors[6] ? 7 : 6;
 		}
 		// Start a new list only at a real scene draw. Rebind every native
 		// graphics argument and never split a native occlusion query.
@@ -2375,9 +2332,11 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	const bool gbufferColorWrite = m_bColorWriteOverride ? m_bColorWriteOverrideValue : m_ActiveSnapshot.colorWrites;
 	const bool gbufferAlphaWrite = m_bAlphaWriteOverride ? m_bAlphaWriteOverrideValue : m_ActiveSnapshot.alphaWrites;
 	const bool gbufferDepthOnly = !motionActive && target.depth && ( shadowPass || prepassNullPS || ( !gbufferColorWrite && !gbufferAlphaWrite ) ) && !m_ActiveSnapshot.alphaTest;
-	const bool gbufferStencil = m_bGBufferPass && m_ActiveSnapshot.depthWrite &&
-		!gbufferDepthOnly && !shadowPass && !motionActive && !depthPrepass && !skyboxDraw &&
-		!m_bNativeStencilOverride && !m_bStencilEnabled && !m_ActiveSnapshot.stencil;
+	const bool gbufferStencilScope = m_bNativeStencilOverride && m_NativeStencilOverride.enable &&
+		m_NativeStencilOverride.writeMask == kGBufferStencilBit;
+	const bool gbufferStencil = gbufferStencilScope && m_ActiveSnapshot.depthWrite && !gbufferDepthOnly &&
+		!shadowPass && !motionActive && !depthPrepass && !m_bStencilEnabled && !m_ActiveSnapshot.stencil;
+	const bool nativeStencil = m_bNativeStencilOverride && !shadowPass && ( !gbufferStencilScope || gbufferStencil );
 	PipelineSignatureDX12 signature;
 	memset( &signature, 0, sizeof( signature ) );
 	const bool memoEligible = meshStreams && m_hActiveSnapshotId >= 0;
@@ -2417,13 +2376,13 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		signature.fogMode = m_FogMode;
 		signature.pixelFog = ShouldUsePixelFog();
 		signature.cullMode = m_CullMode;
-		signature.stencilEnabled = skyboxDraw || m_bStencilEnabled;
-		signature.stencilCompare = skyboxDraw ? STENCILCOMPARISONFUNCTION_EQUAL : m_StencilCompare;
-		signature.stencilFail = skyboxDraw ? STENCILOPERATION_KEEP : m_StencilFailOp;
-		signature.stencilDepthFail = skyboxDraw ? STENCILOPERATION_KEEP : m_StencilDepthFailOp;
-		signature.stencilPass = skyboxDraw ? STENCILOPERATION_KEEP : m_StencilPassOp;
-		signature.stencilReadMask = skyboxDraw ? kSkyboxStencilBit : m_nStencilReadMask;
-		signature.stencilWriteMask = skyboxDraw ? 0 : m_nStencilWriteMask;
+		signature.stencilEnabled = nativeStencil ? m_NativeStencilOverride.enable : m_bStencilEnabled;
+		signature.stencilCompare = nativeStencil ? static_cast<uint8>( m_NativeStencilOverride.comparison ) + 1 : m_StencilCompare;
+		signature.stencilFail = nativeStencil ? static_cast<uint8>( m_NativeStencilOverride.fail ) + 1 : m_StencilFailOp;
+		signature.stencilDepthFail = nativeStencil ? static_cast<uint8>( m_NativeStencilOverride.depthFail ) + 1 : m_StencilDepthFailOp;
+		signature.stencilPass = nativeStencil ? static_cast<uint8>( m_NativeStencilOverride.pass ) + 1 : m_StencilPassOp;
+		signature.stencilReadMask = nativeStencil ? m_NativeStencilOverride.testMask : m_nStencilReadMask;
+		signature.stencilWriteMask = nativeStencil ? m_NativeStencilOverride.writeMask : m_nStencilWriteMask;
 		signature.gbufferPass = gbufferStencil ? 1u : 0u;
 		signature.nonEnvmapSsrPayload = nonEnvmapSsrPayload ? 1u : 0u;
 		signature.skyboxDraw = skyboxDraw ? 1u : 0u;
@@ -3121,9 +3080,8 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		    D3D_PRIMITIVE_TOPOLOGY_1_CONTROL_POINT_PATCHLIST + hullShader->inputControlPoints - 1u );
 	}
 	const UINT instanceCount = bindings[0].repetitions;
-	const int stencilReference = m_bNativeStencilOverride && !shadowPass ? m_NativeStencilOverride.reference :
-		skyboxDraw ? kSkyboxStencilBit : gbufferStencil ? ( gbufferTargets ? kGBufferStencilBit : 0 ) :
-		m_bStencilEnabled ? m_nStencilRef : m_ActiveSnapshot.stencilReference;
+	const int stencilReference = nativeStencil ? ( gbufferStencil && !gbufferTargets ? 0 : m_NativeStencilOverride.reference ) :
+		( m_bStencilEnabled ? m_nStencilRef : m_ActiveSnapshot.stencilReference );
 	RecordedPipelineDX12 *drawPipeline = nullptr;
 	if ( memoHit )
 	{
@@ -3306,7 +3264,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		// The prepass resolved exactly which fragments of this surface are visible: EQUAL passes those and rejects, before
 		// shading, the fragments in front of a farther surface seen through this draw's own cutout holes. Under <= those
 		// would shade and discard, keeping every warp with a surviving leaf pixel running the full lighting.
-		key.depthFunction = m_bOverrideDepthFunc ? m_OverrideDepthFunc :
+		key.depthFunction = m_bOverrideDepthFunc && !scenePrepassEqual ? m_OverrideDepthFunc :
 			m_bForceDepthEquals || prepassReadOnly ? SHADER_DEPTHFUNC_EQUAL : m_ActiveSnapshot.depthFunction;
 		const bool reverseDepth = !shadowPass && m_pShaderUtil && m_pShaderUtil->GetConfig().bReverseDepth;
 		if ( reverseDepth )
@@ -3375,15 +3333,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 			key.blend = 0;
 			key.raster = m_ActiveSnapshot.alphaTest ? 4 : 0;
 		}
-		if ( skyboxDraw )
-		{
-			// Engine/material stencil changes cannot escape the main-view hidden-pixel mask.
-			key.stencilFunction = STENCILCOMPARISONFUNCTION_EQUAL;
-			key.stencilFail = key.stencilDepthFail = key.stencilPass = STENCILOPERATION_KEEP;
-			key.stencilReadMask = kSkyboxStencilBit;
-			key.stencilWriteMask = 0;
-		}
-		else if ( m_bStencilEnabled )
+		if ( m_bStencilEnabled )
 		{
 			key.stencilFunction = m_StencilCompare;
 			key.stencilFail = m_StencilFailOp;
@@ -3401,7 +3351,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 			key.stencilReadMask = m_ActiveSnapshot.stencilReadMask;
 			key.stencilWriteMask = m_ActiveSnapshot.stencilWriteMask;
 		}
-		if ( m_bNativeStencilOverride && !shadowPass )
+		if ( nativeStencil )
 		{
 			const StencilStateDX12 &stencil = m_NativeStencilOverride;
 			key.stencil = stencil.enable;
@@ -3434,15 +3384,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		}
 		if ( gbufferStencil )
 		{
-			key.gbufferPass = m_bGBufferPass;
-			key.stencil = true;
-			key.stencilFunction = STENCILCOMPARISONFUNCTION_ALWAYS;
-			key.stencilFail = STENCILOPERATION_KEEP;
-			key.stencilDepthFail = STENCILOPERATION_KEEP;
-			key.stencilPass = STENCILOPERATION_REPLACE;
-			key.stencilReadMask = 0;
-			key.stencilWriteMask = kGBufferStencilBit;
-			key.raster = ( key.alphaToCoverage ? 1 : 0 ) | 2 | ( m_ActiveSnapshot.alphaTest ? 4 : 0 );
+			key.gbufferPass = m_PassState.gbufferTargetCount != 0;
 		}
 		if ( depthPrepass )
 		{
@@ -4623,8 +4565,7 @@ void CShaderAPIDX12::ResetNativeState()
 	m_hActiveSnapshotId = static_cast<StateSnapshot_t>( -1 );
 	ClearStudioCasters();
 	m_CasterEmit = {};
-	m_bSkyboxPass = false;
-	m_bDepthPrepass = false;
+	m_bDepthPrepassResolved = false;
 	m_bForceDepthEquals = m_bOverrideDepthEnable = false;
 	m_bOverrideDepthValue = true;
 	m_ShadeMode = SHADER_SMOOTH;
@@ -6298,6 +6239,18 @@ void CShaderAPIDX12::ForceDepthFuncEquals( bool enable )
 
 void CShaderAPIDX12::SetPassState( const RenderPassStateDX12 &state )
 {
+	const auto previous = m_PassState.pass;
+	if ( previous == state.pass && m_PassState.view == state.view &&
+		m_PassState.gbufferTargetCount == state.gbufferTargetCount )
+		return;
+	if ( previous != state.pass && ( previous == RenderPassDX12::DepthOnly || state.pass == RenderPassDX12::DepthOnly ) )
+	{
+		if ( m_hDepthAttachment <= 0 && m_RenderTargets[0] == SHADER_RENDERTARGET_BACKBUFFER )
+			m_bDepthPrepassResolved = previous == RenderPassDX12::DepthOnly && state.pass == RenderPassDX12::Color;
+		if ( m_pDevice )
+			m_pDevice->RequestSceneRecordingBoundary();
+		m_bNamedPixelShaderDirty = !m_ActiveSnapshot.pixelShaderName.empty();
+	}
 	m_PassState = state;
 	m_RenderTargetCache.valid = false;
 	++m_nPipelineMemoEpoch;
@@ -6307,6 +6260,8 @@ void CShaderAPIDX12::OverrideDepthFunc( bool enable, ShaderDepthFunc_t func )
 {
 	m_bOverrideDepthFunc = enable;
 	m_OverrideDepthFunc = func;
+	if ( !enable )
+		m_bDepthPrepassResolved = false;
 	++m_nPipelineMemoEpoch;
 }
 
@@ -7155,16 +7110,14 @@ void CShaderAPIDX12::SetIntRenderingParameter( int parm_number, int value )
 	if ( ShadowCasterPassActive() &&
 		( parm_number == INT_RENDERPARM_DX12_UPSCALE_MODE || parm_number == INT_RENDERPARM_DX12_UPSCALE_DISPATCH ||
 		  parm_number == INT_RENDERPARM_DX12_FRAMEGEN_VIEW || parm_number == INT_RENDERPARM_DX12_FRAMEGEN_DISPATCH ||
-		  parm_number == INT_RENDERPARM_DX12_FRAMEGEN_FRAME || parm_number == INT_RENDERPARM_DX12_PBR_GBUFFER_PASS ) )
+		  parm_number == INT_RENDERPARM_DX12_FRAMEGEN_FRAME ) )
 		return;
 	if ( parm_number == INT_RENDERPARM_DX12_UPSCALE_STATUS || parm_number == INT_RENDERPARM_DX12_UPSCALE_CAPS ||
 		parm_number == INT_RENDERPARM_DX12_NR_STATUS || parm_number == INT_RENDERPARM_DX12_FRAME_EPOCH )
 		return;
 	if ( parm_number >= 0 && parm_number < (int)ARRAYSIZE( m_RenderingInts ) )
 		m_RenderingInts[parm_number] = value;
-	if ( parm_number == INT_RENDERPARM_DX12_PBR_GBUFFER_PASS )
-		SetGBufferPass( value );
-	else if ( parm_number == INT_RENDERPARM_DX12_UPSCALE_MODE )
+	if ( parm_number == INT_RENDERPARM_DX12_UPSCALE_MODE )
 		SetUpscalerMode( value );
 	else if ( parm_number == INT_RENDERPARM_DX12_UPSCALE_DISPATCH )
 		DispatchUpscaler( value );

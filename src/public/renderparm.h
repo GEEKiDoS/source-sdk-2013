@@ -87,11 +87,6 @@ enum RenderParamInt_t
 	INT_RENDERPARM_BACK_BUFFER_INDEX,
 	INT_RENDERPARM_L4D2_WRITE_WATER_FOG_TO_DESTALPHA = 12,
 
-	// DX12 PBR G-buffer pass (shaderapidx12 only; other backends store and ignore): 1 = begin (PBR draws that write
-	// three SV_Targets append the normal / F0+roughness targets; no clear - validity is stencil bit 0x80), 0 = end
-	// (targets become readable).
-	INT_RENDERPARM_DX12_PBR_GBUFFER_PASS = 15,
-
 	// DX12 temporal upscaler (native AA or a reduced render size, see FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_*); other backends store and ignore these values.
 	INT_RENDERPARM_DX12_UPSCALE_MODE = 17, // 0 off, 1 auto, 2 DLSS/DLAA, 3 FSR, 4 XeSS, 5 SMAA T2x, 6 TAAU, 7 DLSS-RR.
 	INT_RENDERPARM_DX12_UPSCALE_DISPATCH, // bit 0 run, bit 1 reset.
@@ -111,11 +106,6 @@ enum RenderParamInt_t
 	INT_RENDERPARM_DX12_FRAMEGEN_FRAME,     // client frame id (28 bits, the one the latency markers use) for the frame being rendered; queued before DISPATCH.
 	// Backend-written (shaderapidx12 only): current recording frame epoch.
 	INT_RENDERPARM_DX12_FRAME_EPOCH = 26,
-	// Auxiliary scene view classification. The client sets this before a reflection
-	// or refraction view is submitted; shaderapidx12 consumes it instead of
-	// inferring quality from a camera or target.
-	INT_RENDERPARM_DX12_VIEW_FLAGS,
-	// Backend-owned view flags are transient and must be cleared after each view.
 	MAX_INT_RENDER_PARMS = 29,
 
 	// DX12-only commands through IShaderAPI, not stored render context parameters.
@@ -135,20 +125,11 @@ enum DX12UpscalerCaps_t
 	DX12_UPSCALE_CAP_AUTO_XESS = 1 << 7
 };
 enum { DX12_UPSCALE_STATUS_RR = 1 | ( 6 << 8 ) };
-enum DX12ViewFlags_t
-{
-	DX12_VIEW_FLAG_REFLECTION = 1 << 0,
-	DX12_VIEW_FLAG_REFRACTION = 1 << 1,
-};
 
 
 // for INT_RENDERPARM_BACK_BUFFER_INDEX
 #define BACK_BUFFER_INDEX_DEFAULT	0
 #define BACK_BUFFER_INDEX_HDR		1
-#define DX12_GBUFFER_PASS_END           0
-#define DX12_GBUFFER_PASS_BEGIN         1
-#define DX12_GBUFFER_PASS_BOUNCE        2
-#define DX12_GBUFFER_PASS_VIEWMODEL     3
 #define DX12_UPSCALE_DISPATCH_RUN   1
 #define DX12_UPSCALE_DISPATCH_POST_SCENE 4
 #define DX12_UPSCALE_DISPATCH_INPUTS 8

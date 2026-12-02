@@ -2343,8 +2343,8 @@ bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &bin
 				}
 				records[index] = pRecord;
 				binding.colors[index] = records[index]->resource.Get();
-				const bool srgb = index == 0 ? ( bSRGB || ( pRecord->flags & kTextureCreateSRGBRenderTarget ) ) :
-					( pRecord->flags & kTextureCreateSRGBRenderTarget ) != 0;
+				const bool srgb = ( pRecord->flags & kTextureCreateSRGBRenderTarget ) ||
+					( bSRGB && !( pRecord->flags & kTextureCreateSceneSamples ) );
 				binding.rtvs[index] = srgb ? pRecord->rtvSRGB : pRecord->rtv;
 			}
 			if ( !binding.colors[index] )

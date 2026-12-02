@@ -982,11 +982,13 @@ private:
 		return m_ActiveSnapshot.translucent && !m_ActiveSnapshot.depthWrite && m_ActiveSnapshot.depthFunction == SHADER_DEPTHFUNC_EQUAL &&
 			m_ActiveSnapshot.blendSource == SHADER_BLEND_ONE && m_ActiveSnapshot.blendDestination == SHADER_BLEND_ONE;
 	}
-	bool MotionPassActive() const { return m_GeometryReplay.transform != nullptr; }
+	bool MotionPassActive() const { return m_PassState.pass == RenderPassDX12::Motion && m_GeometryReplay.transform; }
+	bool SkyStencilActive() const
+	{
+		return m_bNativeStencilOverride && m_NativeStencilOverride.enable &&
+			m_NativeStencilOverride.testMask == kSkyboxStencilBit && !m_NativeStencilOverride.writeMask;
+	}
 	// PBR G-buffer targets (gbuffer_dx12.cpp).
-	void SetGBufferPass( int nMode );
-	bool EnsureGBufferResources();
-	void TransitionGBuffer( D3D12_RESOURCE_STATES desiredState );
 	void ReleaseGBufferResources();
 	// Temporal AA / render-resolution upscaler (upscaler_dx12.cpp); contract U1-U4 of the upscaler plan.
 	void ProbeUpscalerCapabilities();
@@ -1039,23 +1041,15 @@ private:
 	// replays the matching Replay* method below on the recording owner.
 	void BeginView( const DX12ScreenSpaceViewDesc &view ) override;
 	void EndView() override;
-	void BeginDepthPrepass() override;
-	void EndDepthPrepass() override;
-	void BeginSkybox() override;
-	void EndSkybox() override;
 
 	// ---- Legacy screen-space markers (screenspace_dx12.cpp), recording owner ----
 	void ReplayScreenSpaceBeginView( const DX12ScreenSpaceViewDesc &view );
 	void ReplayScreenSpaceEndView();
 	void ReleaseScreenSpaceResources();
-	void ReplayDepthPrepass( bool bBegin );
-	bool m_bDepthPrepass = false; // ordered normal-geometry replay into scene depth; independent of SSR/contact enable
-	// From the end of that prepass to the main view's screen-space EndView: alpha-tested opaque scene draws test depth read-only.
+	// Selective equality is valid only after a normal-geometry replay of the same scene depth.
 	bool m_bDepthPrepassResolved = false;
-	void ReplaySkybox( bool bBegin );
 	static constexpr uint8_t kSkyboxStencilBit = 0x40;
-	bool m_bSkyboxPass = false; // ordered ordinary-sky draws through main-view far-depth pixels
-	// Eligibility of the remaining legacy prop and G-buffer draw paths.
+	// State of the remaining legacy screen-space consumers.
 	struct ScreenSpaceViewStateDX12
 	{
 		bool active = false;          // between a valid BeginView replay and its EndView
@@ -1500,12 +1494,9 @@ private:
 	bool m_bGBufferReducedPayload = false;
 	// The last frame a pass captured the SSR payload.
 	uint64_t m_nGBufferSsrFrame = 0;
-	void SetGBufferAlbedoEnabled( bool enabled );
-	bool EnsureGBufferSsrResources();
 	ID3D12Resource *GBufferTarget( UINT nTarget ) const;
 	DXGI_FORMAT GBufferFormat( UINT nTarget ) const;
 	ResolvedComputeViewDX12 ResolveGBufferComputeView( UINT target, bool distance );
-	void TransitionGBufferTargets( uint32 mask, D3D12_RESOURCE_STATES desired );
 	// Targets a capturing pass binds: the base two, E/K/S, and D when reduced.
 	UINT GBufferPayloadTargets() const { return m_bGBufferReducedPayload ? kGBufferDistanceTarget + 1 : kGBufferSsrTargets; }
 	// SDK handles are owned by the recording thread and drained before feature changes.

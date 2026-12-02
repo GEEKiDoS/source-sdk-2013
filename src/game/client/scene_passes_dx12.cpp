@@ -33,7 +33,7 @@ void DrawSkyDepth( IMatRenderContext *context, IMatRenderContextDX12 *native, bo
 	stencil.reference = stencil.testMask = stencil.writeMask = kSkyStencil;
 	stencil.comparison = restore ? SHADER_STENCILFUNC_EQUAL : SHADER_STENCILFUNC_ALWAYS;
 	stencil.depthFail = restore ? SHADER_STENCILOP_KEEP : SHADER_STENCILOP_ZERO;
-	stencil.pass = restore ? SHADER_STENCILOP_ZERO : SHADER_STENCILOP_REPLACE;
+	stencil.pass = restore ? SHADER_STENCILOP_ZERO : SHADER_STENCILOP_SET_TO_REFERENCE;
 	native->OverrideStencil( &stencil );
 
 	// The admission sweep touches all depth samples, including the region outside a scaled viewport.
@@ -152,7 +152,7 @@ void SceneDX12_SetGBufferStencil( IMatRenderContextDX12 *native, bool enable, bo
 	stencil.enable = enable;
 	stencil.reference = valid ? kValidGBufferStencil : 0;
 	stencil.testMask = stencil.writeMask = kValidGBufferStencil;
-	stencil.pass = SHADER_STENCILOP_REPLACE;
+	stencil.pass = SHADER_STENCILOP_SET_TO_REFERENCE;
 	native->OverrideStencil( enable ? &stencil : nullptr );
 }
 

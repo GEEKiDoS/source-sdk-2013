@@ -33,14 +33,6 @@ public:
 	// Enters the opaque bracket of an eligible mono main view.
 	virtual void BeginView( const DX12ScreenSpaceViewDesc &view ) = 0;
 	virtual void EndView() = 0;
-	// Replays the ordinary main-view opaque draws into scene depth, retaining their VS/LOD/alpha coverage.
-	// Only opaque depth writers are admitted; the backend masks color and removes the PS only when coverage is fixed.
-	virtual void BeginDepthPrepass() = 0;
-	virtual void EndDepthPrepass() = 0;
-	// Renders ordinary sky only through untouched main-view depth pixels, using reserved stencil bit 0x40.
-	// End restores their far depth and removes the mask; main scene depth and stencil bit 0x80 stay intact.
-	virtual void BeginSkybox() = 0;
-	virtual void EndSkybox() = 0;
 };
 
 #endif // ISHADERAPIDX12SCREENSPACE_H
