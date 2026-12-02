@@ -1,6 +1,9 @@
 // One output for each color target participating in the masked clear.
 // STATIC: "LAST_TARGET" "0..7"
-cbuffer ClearColor : register(b0) { float4 gColor; }
+cbuffer DX12MaskedClearLocal : register(b1, space1)
+{
+    float4 gMaskedClearColor; // @legacy none
+};
 
 struct Output
 {
@@ -31,27 +34,27 @@ struct Output
 Output main()
 {
     Output o;
-    o.color0 = gColor;
+    o.color0 = gMaskedClearColor;
 #if LAST_TARGET >= 1
-    o.color1 = gColor;
+    o.color1 = gMaskedClearColor;
 #endif
 #if LAST_TARGET >= 2
-    o.color2 = gColor;
+    o.color2 = gMaskedClearColor;
 #endif
 #if LAST_TARGET >= 3
-    o.color3 = gColor;
+    o.color3 = gMaskedClearColor;
 #endif
 #if LAST_TARGET >= 4
-    o.color4 = gColor;
+    o.color4 = gMaskedClearColor;
 #endif
 #if LAST_TARGET >= 5
-    o.color5 = gColor;
+    o.color5 = gMaskedClearColor;
 #endif
 #if LAST_TARGET >= 6
-    o.color6 = gColor;
+    o.color6 = gMaskedClearColor;
 #endif
 #if LAST_TARGET >= 7
-    o.color7 = gColor;
+    o.color7 = gMaskedClearColor;
 #endif
     return o;
 }

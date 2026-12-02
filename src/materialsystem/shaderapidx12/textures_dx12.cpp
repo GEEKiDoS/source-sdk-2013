@@ -2574,7 +2574,8 @@ void CShaderAPIDX12::DrawMaskedClear( bool bRGB, bool bAlpha, bool bDepth, bool 
 		D3D12_ROOT_PARAMETER parameter{};
 		parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		parameter.Constants.Num32BitValues = 4;
-		parameter.Constants.ShaderRegister = 0;
+		parameter.Constants.ShaderRegister = 1;
+		parameter.Constants.RegisterSpace = 1;
 		parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 		D3D12_ROOT_SIGNATURE_DESC desc{};
 		desc.NumParameters = 1;
@@ -3094,7 +3095,8 @@ bool CShaderAPIDX12::BlitTexture( ID3D12Resource *pSource, D3D12_RESOURCE_STATES
 		params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 		params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		params[2].Constants.Num32BitValues = 8;
-		params[2].Constants.ShaderRegister = 0;
+		params[2].Constants.ShaderRegister = 1;
+		params[2].Constants.RegisterSpace = 1;
 		params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 		D3D12_ROOT_SIGNATURE_DESC desc{};
 		desc.NumParameters = 3;

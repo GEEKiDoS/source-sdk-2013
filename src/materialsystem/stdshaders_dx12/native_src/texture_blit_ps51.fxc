@@ -2,23 +2,21 @@
 // STATIC: "ENCODE" "0..3"
 Texture2D<float4> gImage : register(t0);
 SamplerState gSampler : register(s0);
-cbuffer Region : register(b0)
+cbuffer DX12TextureBlitLocal : register(b1, space1)
 {
-    float4 gUV;
-#if ENCODE == 1 || ENCODE == 2
-    float4 gEncode;
-#endif
+    float4 gTextureBlitUV; // @legacy none
+    float4 gTextureBlitEncode; // @legacy none
 };
 
 float4 main(float4 pos : SV_Position) : SV_Target
 {
-    float4 color = gImage.SampleLevel(gSampler, pos.xy * gUV.xy + gUV.zw, 0);
+    float4 color = gImage.SampleLevel(gSampler, pos.xy * gTextureBlitUV.xy + gTextureBlitUV.zw, 0);
 #if ENCODE == 1
-    color.rgb = pow(saturate(color.rgb), gEncode.xxx);
-    color.rgb = pow(saturate(color.rgb), gEncode.yyy);
-    color.rgb = saturate(color.rgb * gEncode.z + gEncode.w);
+    color.rgb = pow(saturate(color.rgb), gTextureBlitEncode.xxx);
+    color.rgb = pow(saturate(color.rgb), gTextureBlitEncode.yyy);
+    color.rgb = saturate(color.rgb * gTextureBlitEncode.z + gTextureBlitEncode.w);
 #elif ENCODE == 2
-    color.rgb *= gEncode.x;
+    color.rgb *= gTextureBlitEncode.x;
 #elif ENCODE == 3
     color.rgb = pow(saturate(color.rgb), 1.0 / 2.2);
 #endif
