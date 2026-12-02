@@ -91,6 +91,7 @@ struct ShaderRecordDX12
 	};
 	CUtlVector<SceneResourceBinding> sceneResources;
 	uint32 projectedSceneMask = 0; // Space 5's validated scene SRV slots.
+	bool hasSceneSrvs = false, hasSceneConstants = false;
 	uint64_t nativeAbiHash = 0;
 	bool nativeReflectionReady = false;
 	uint8_t nativeCBufferMask = 0;

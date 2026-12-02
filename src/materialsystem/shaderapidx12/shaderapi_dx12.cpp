@@ -312,6 +312,7 @@ bool ReflectNativeCBuffersDX12( ShaderRecordDX12 *record )
 	record->nativeCBuffers.RemoveAll();
 	record->sceneResources.RemoveAll();
 	record->projectedSceneMask = 0;
+	record->hasSceneSrvs = record->hasSceneConstants = false;
 	record->nativeAbiHash = dx12native::kFnvOffset;
 	record->nativeSamplerMask = 0;
 	record->nativeCBufferMask = 0;
@@ -331,7 +332,10 @@ bool ReflectNativeCBuffersDX12( ShaderRecordDX12 *record )
 				if ( FAILED( reflection->GetConstantBufferByName( binding.Name )->GetDesc( &desc ) ) )
 					return false;
 				size = desc.Size;
+				record->hasSceneConstants = true;
 			}
+			else
+				record->hasSceneSrvs = true;
 			record->sceneResources.AddToTail( { MakeStringToken( binding.Name ), binding.Space, binding.BindPoint, size,
 				binding.Type == D3D_SIT_STRUCTURED || binding.Type == D3D_SIT_BYTEADDRESS } );
 		}
@@ -3071,7 +3075,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	bindingInput.screenSpaceView = bindingInput.volumetricConstants = bindingInput.shadowSkyClipConstants =
 		bindingInput.sceneConstants = 0;
 	const bool hasReflectedSceneBindings = psRecord &&
-		( psRecord->projectedSceneMask || ( m_nSceneInputRevision && !psRecord->sceneResources.IsEmpty() ) );
+		( psRecord->projectedSceneMask || ( m_nSceneInputRevision && psRecord->hasSceneSrvs ) );
 	if ( ( m_PixelBindingMasks[1] || m_PixelBindingMasks[2] || hasReflectedSceneBindings ) &&
 		!m_Pipeline.ReserveResourceDescriptors( DX12_LIGHTING_RESOURCE_TABLE_COUNT + 2 * DX12_PBR_TABLE_COUNT +
 			3 * DX12_SCREENSPACE_TABLE_COUNT + DX12_PROBE_TABLE_COUNT + 8 + 32 + 16 + 3, retireFence ) )
@@ -6305,7 +6309,7 @@ void CShaderAPIDX12::SetPassState( const RenderPassStateDX12 &state )
 		m_bNamedPixelShaderDirty = !m_ActiveSnapshot.pixelShaderName.empty();
 	}
 	m_PassState = state;
-	m_RenderTargetCache.valid = false;
+	InvalidateRenderTargetCache();
 	++m_nPipelineMemoEpoch;
 }
 

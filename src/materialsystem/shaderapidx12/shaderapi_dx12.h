@@ -681,8 +681,7 @@ public:
 
 	struct RenderTargetCacheDX12
 	{
-		bool valid = false, srgb = false;
-		bool depthCoverage = false;
+		bool valid = false;
 		uint64_t identityEpoch = 0;
 		ShaderAPITextureHandle_t depthTarget = 0;
 		ShaderAPITextureHandle_t handles[RenderTargetBindingDX12::kMaxColorTargets]{};
@@ -691,7 +690,13 @@ public:
 		RenderTargetBindingDX12 binding{};
 		TextureRecord *records[RenderTargetBindingDX12::kMaxColorTargets]{};
 		TextureRecord *depth = nullptr;
-	} m_RenderTargetCache;
+	} m_RenderTargetCache[4]; // Linear/sRGB and explicit depth-only coverage layouts.
+
+	void InvalidateRenderTargetCache()
+	{
+		for ( auto &cache : m_RenderTargetCache )
+			cache.valid = false;
+	}
 
 	SamplerTablesDX12 m_PreparedSamplerTables{};
 	uint64_t m_nPreparedSamplerFence = 0;
@@ -1499,9 +1504,10 @@ private:
 	};
 	struct PixelTableCacheDX12
 	{
-		const ShaderRecordDX12 *shader = nullptr;
+		uint64 shaderIdentity = 0;
 		uint64 revision = 0, textureEpoch = 0, drawEpoch = 0, fence = 0, base = 0;
 		uint64 masks = 0;
+		SIZE_T dsv = 0;
 		DescriptorRangeDX12 table{};
 	};
 	struct SceneConstantCacheDX12
@@ -1514,8 +1520,7 @@ private:
 	uint32 m_nMaterialSceneBase = 0;
 	PixelBindingDX12 m_PixelBindings[3][DX12_PBR_TABLE_COUNT];
 	uint32 m_PixelBindingMasks[3]{};
-	PixelTableCacheDX12 m_PixelTableCache[2][8]{};
-	uint32 m_nPixelTableCache[2]{};
+	PixelTableCacheDX12 m_PixelTableCache[2][64]{};
 	SceneConstantCacheDX12 m_SceneConstantCache[4];
 	uint64 m_nSceneInputRevision = 0, m_nPixelBindingRevision = 0;
 	void SetPixelBinding( uint32 slot, uint32 space, const PixelBindingDX12 &binding );
