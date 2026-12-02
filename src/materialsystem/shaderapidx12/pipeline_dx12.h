@@ -464,9 +464,8 @@ public:
 	}
 
 private:
-	// Resolve() creates the pipeline, blocking. ResolveForDraw() never blocks on a creation: a pipeline already in the
-	// resident recipes or the disk library is taken at once; otherwise a worker creates it while the draw replays with
-	// the fallback pipeline (the draw's own vertex stage, pso_fallback_ps51) or is dropped (dxvk-gplasync style).
+	// Color draws take resident pipelines at once; otherwise a worker creates one and the draw replays with
+	// its vertex stage and pso_fallback_ps51 or is dropped. Without RTV0, wait for the real pipeline.
 	struct PipelineRequest final : RecordedPipelineDX12, std::enable_shared_from_this<PipelineRequest>
 	{
 		CPipelineCacheDX12 *owner;

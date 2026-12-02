@@ -1519,6 +1519,10 @@ ID3D12PipelineState *CPipelineCacheDX12::PipelineRequest::ResolveForDraw()
 	static const ConVarRef buildingCubemaps( "building_cubemaps", true );
 	if ( owner->m_bSyncPipelines || ( buildingCubemaps.IsValid() && buildingCubemaps.GetBool() ) )
 		return Resolve();
+	// The flat-color fallback requires RTV0. Use the real pipeline for depth-only draws so
+	// they still populate the prepass or shadow depth, including any pixel-shader coverage.
+	if ( !key.colorCount || key.colorFormats[0] == DXGI_FORMAT_UNKNOWN )
+		return Resolve();
 	if ( !queued.load( std::memory_order_relaxed ) )
 	{
 		// Already created in an earlier run or warmed for this level: take it now, no fallback frame.
@@ -1625,10 +1629,9 @@ void CPipelineCacheDX12::StopAsync()
 	m_bAsyncStop = false;
 }
 
-// Only opaque geometry: depth-tested, depth-writing draws into a depth buffer (world, models, viewmodels, shadow
-// casters). A flat surface in a blended or alpha-to-coverage pass (particles, glass, foliage cards) or a full-screen
-// pass (post effects, screen overlays: they covered the whole view) is worse than the draw arriving late. Writes only
-// render target 0; the G-buffer targets keep what they had, rather than being undefined.
+// Only opaque geometry with RTV0 and a writable depth buffer. A flat surface in a blended or alpha-to-coverage
+// pass (particles, glass, foliage cards) or a full-screen pass (post effects, screen overlays) is worse than the
+// draw arriving late. Writes only render target 0; the G-buffer targets keep what they had.
 ID3D12PipelineState *CPipelineCacheDX12::FallbackPipeline( const PipelineKeyDX12 &key, const D3D12_SHADER_BYTECODE &vs,
 	const D3D12_SHADER_BYTECODE &gs, const D3D12_INPUT_LAYOUT_DESC &layout )
 {
