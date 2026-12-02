@@ -8,7 +8,11 @@
 #include "tier0/memdbgon.h"
 
 BEGIN_VS_SHADER_FLAGS( MotionObjectDX12, "Motion geometry replay", SHADER_NOT_EDITABLE )
+	BEGIN_SHADER_PARAMS
+	END_SHADER_PARAMS
+
 	SHADER_FALLBACK { return nullptr; }
+	SHADER_INIT {}
 
 	SHADER_DRAW
 	{
@@ -44,6 +48,7 @@ BEGIN_VS_SHADER_FLAGS( MotionReprojectDX12, "Camera motion reprojection", SHADER
 	END_SHADER_PARAMS
 
 	SHADER_FALLBACK { return nullptr; }
+	SHADER_INIT {}
 
 	SHADER_DRAW
 	{
@@ -83,6 +88,7 @@ BEGIN_VS_SHADER_FLAGS( SkyDepthDX12, "Sky stencil admission and depth restore", 
 	END_SHADER_PARAMS
 
 	SHADER_FALLBACK { return nullptr; }
+	SHADER_INIT {}
 
 	SHADER_DRAW
 	{
