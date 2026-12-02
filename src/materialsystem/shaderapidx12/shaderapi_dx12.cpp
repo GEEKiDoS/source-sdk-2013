@@ -1859,7 +1859,9 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 			}
 		}
 	}
-	if ( depthPrepass && ( coverageKill || !colorTargetZero ) )
+	// A masked color target is not a guarantee that the driver skips a full lighting shader.
+	// If the original pixel shader cannot be elided, use the existing coverage-only program when available.
+	if ( depthPrepass && ( coverageKill || !colorTargetZero || ( psRecord && !psRecord->forceEarlyDepth ) ) )
 	{
 		// Select coverage only AFTER resolving the ordinary VS: pixel metadata must not change its highres
 		// routing or vertex program. These twins compile the exact original alpha expression and combo ABI.
