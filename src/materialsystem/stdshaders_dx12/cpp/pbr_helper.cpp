@@ -1128,38 +1128,15 @@ bool PBR_LegacySupported( IMaterialVar **params, const PBR_Vars_t &v )
 	if ( flags & MATERIAL_VAR_ENVMAPSPHERE )
 		return false;
 
-	if ( IS_PARAM_DEFINED( v.detail ) && IsTextureSet( v.detail, params ) )
-	{
-		const int mode = GetIntParam( v.detailBlendMode, params );
-		if ( mode < 0 || mode > 12 || ( v.model && mode > 9 ) )
-			return false;
-	}
+	const int mode = GetIntParam( v.detailBlendMode, params );
+	if ( mode < 0 || mode > ( v.model ? 9 : 12 ) )
+		return false;
 
 	if ( v.model )
-	{
-		// A prop lit by a $lightmap texture (STATIC_LIGHT_LIGHTMAP) has no carrier in the PBR model shaders.
-		if ( IsTextureSet( v.lightmap, params ) )
-			return false;
-		// $lightwarptexture / $phongwarptexture / $rimlight are dropped (physical diffuse and specular replace them),
-		// $seamless_detail skips the detail layer (Evaluate) and $shinyblood is a Phong bit; only a triplanar base has no
-		// PBR model carrier.
-		if ( IsBoolSet( v.distanceAlpha, params ) )
-			return false;
-		if ( IsBoolSet( v.seamlessBase, params ) )
-			return false;
-		if ( flags & MATERIAL_VAR_SELFILLUM && IsBoolSet( v.selfIllumFresnel, params ) )
-			return false;
-	}
-	else
-	{
-		if ( GetFloatParam( v.seamlessScale, params ) != 0.0f )
-			return false;
-		if ( IsTextureSet( v.lightWarp, params ) || IsBoolSet( v.outline, params ) || IsBoolSet( v.softEdges, params ) )
-			return false;
-		if ( IsBoolSet( v.vertexFog, params ) )
-			return false;
-	}
-	return true;
+		return !IsBoolSet( v.seamlessBase, params ) && !IsBoolSet( v.selfIllumFresnel, params );
+
+	return GetFloatParam( v.seamlessScale, params ) == 0.0f &&
+	    !IsTextureSet( v.lightWarp, params ) && !IsBoolSet( v.vertexFog, params );
 }
 
 //-----------------------------------------------------------------------------

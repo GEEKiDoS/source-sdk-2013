@@ -81,8 +81,6 @@ void ReleaseMaterial( IMaterial *material );
 IShaderSystem &ShaderSystemInterface();
 bool InitShaders( CreateInterfaceFn factory );
 void ShutdownShaders();
-bool LoadModShaders( CreateInterfaceFn factory );
-void UnloadModShaders();
 IShader *FindShader( const char *name );
 void InitMaterialShaderParams( IShader &shader, IMaterialVar **params, const char *materialName );
 void InitMaterialShaderInstance( IShader &shader, IMaterialVar **params, const char *materialName,

@@ -13,6 +13,7 @@
 
 #include "worldvertextransition_dx8_helper.h"
 #include "lightmappedgeneric_dx9_helper.h"
+#include "l4d2_lightmappedgeneric_helper.h"
 #include "pbr_helper.h"
 
 static LightmappedGeneric_DX9_Vars_t s_info;
@@ -50,8 +51,8 @@ BEGIN_VS_SHADER( WorldVertexTransition_DX9, "Help for WorldVertexTransition" )
 		SHADER_PARAM( BUMPMAP2, SHADER_PARAM_TYPE_TEXTURE, "models/shadertest/shader3_normal", "bump map" )
 		SHADER_PARAM( BUMPFRAME2, SHADER_PARAM_TYPE_INTEGER, "0", "frame number for $bumpmap" )
 		SHADER_PARAM( BUMPTRANSFORM2, SHADER_PARAM_TYPE_MATRIX, "center .5 .5 scale 1 1 rotate 0 translate 0 0", "$bumpmap texcoord transform" )
-		SHADER_PARAM( BUMPMASK, SHADER_PARAM_TYPE_TEXTURE, "models/shadertest/shader1_normal", "bump map" )
-		SHADER_PARAM( BASETEXTURE2, SHADER_PARAM_TYPE_TEXTURE, "shadertest/detail", "detail texture" )
+		SHADER_PARAM( BUMPMASK, SHADER_PARAM_TYPE_TEXTURE, "models/shadertest/shader3_normal", "bump map" )
+		SHADER_PARAM( BASETEXTURE2, SHADER_PARAM_TYPE_TEXTURE, "shadertest/lightmappedtexture", "Blended texture" )
 		SHADER_PARAM( FRAME2, SHADER_PARAM_TYPE_INTEGER, "0", "frame number for $basetexture2" )
 		SHADER_PARAM( BASETEXTURENOENVMAP, SHADER_PARAM_TYPE_BOOL, "0", "" )
 		SHADER_PARAM( BASETEXTURE2NOENVMAP, SHADER_PARAM_TYPE_BOOL, "0", "" )
@@ -67,6 +68,22 @@ BEGIN_VS_SHADER( WorldVertexTransition_DX9, "Help for WorldVertexTransition" )
 		SHADER_PARAM( SSBUMPMATHFIX, SHADER_PARAM_TYPE_FLOAT, "0", "Native SSBump lightmap scale" )
 		SHADER_PARAM( VERTEXFOG, SHADER_PARAM_TYPE_BOOL, "0", "Evaluate radial fog in the vertex shader" )
 		SHADER_PARAM( SEAMLESS_SCALE, SHADER_PARAM_TYPE_FLOAT, "0", "Scale factor for 'seamless' texture mapping. 0 means to use ordinary mapping" )
+
+		SHADER_PARAM( ALPHA2, SHADER_PARAM_TYPE_FLOAT, "1", "" )
+		SHADER_PARAM( ALPHATESTREFERENCE, SHADER_PARAM_TYPE_FLOAT, "0.0", "" )
+		SHADER_PARAM( SOFTEDGES, SHADER_PARAM_TYPE_BOOL, "0", "Enable soft edges on distance-coded textures" )
+		SHADER_PARAM( EDGESOFTNESSSTART, SHADER_PARAM_TYPE_FLOAT, "0.6", "Start of soft edges" )
+		SHADER_PARAM( EDGESOFTNESSEND, SHADER_PARAM_TYPE_FLOAT, "0.5", "End of soft edges" )
+		SHADER_PARAM( OUTLINE, SHADER_PARAM_TYPE_BOOL, "0", "Enable outlines on distance-coded textures" )
+		SHADER_PARAM( OUTLINECOLOR, SHADER_PARAM_TYPE_COLOR, "[1 1 1]", "Outline color" )
+		SHADER_PARAM( OUTLINEALPHA, SHADER_PARAM_TYPE_FLOAT, "0.0", "Outline alpha" )
+		SHADER_PARAM( OUTLINESTART0, SHADER_PARAM_TYPE_FLOAT, "0.0", "Outer outline start" )
+		SHADER_PARAM( OUTLINESTART1, SHADER_PARAM_TYPE_FLOAT, "0.0", "Inner outline start" )
+		SHADER_PARAM( OUTLINEEND0, SHADER_PARAM_TYPE_FLOAT, "0.0", "Inner outline end" )
+		SHADER_PARAM( OUTLINEEND1, SHADER_PARAM_TYPE_FLOAT, "0.0", "Outer outline end" )
+		SHADER_PARAM( PARALLAXMAP, SHADER_PARAM_TYPE_TEXTURE, "", "Parallax height texture" )
+		SHADER_PARAM( HEIGHT_SCALE, SHADER_PARAM_TYPE_FLOAT, "0.1", "Parallax height scale" )
+		SHADER_PARAM( SHADERSRGBREAD360, SHADER_PARAM_TYPE_BOOL, "0", "Console sRGB control" )
 
 		PBR_SHADER_PARAMS
 		PBR_LEGACY_ADAPTER_PARAMS
@@ -130,7 +147,7 @@ BEGIN_VS_SHADER( WorldVertexTransition_DX9, "Help for WorldVertexTransition" )
 		info.m_nBlendTintByBaseAlpha = BLENDTINTBYBASEALPHA;
 		info.m_nVertexFog = VERTEXFOG;
 		info.m_nSeamlessMappingScale = SEAMLESS_SCALE;
-		info.m_nAlphaTestReference = -1;
+		info.m_nAlphaTestReference = ALPHATESTREFERENCE;
 	}
 
 	const PBR_Vars_t &PbrVars()
@@ -143,21 +160,29 @@ BEGIN_VS_SHADER( WorldVertexTransition_DX9, "Help for WorldVertexTransition" )
 			PBR_FillWorldVars( v, info );
 			PBR_FILL_EXTRA_VARS( v );
 			PBR_FILL_LEGACY_ADAPTER_VARS( v );
+			v.alphaTestReference = -1;
 			return v;
 		}();
 		return s_vars;
 	}
 
+	virtual bool IsPbrAdapter() const { return false; }
+
 	SHADER_FALLBACK
 	{
-		
-
-		return 0;
+		if ( !IsPbrAdapter() && DX12PbrOverride() && PBR_LegacySupported( params, PbrVars() ) )
+			return "PBR_WorldVertexTransition";
+		return nullptr;
 	}
 
 	SHADER_INIT_PARAMS()
 	{
 		SetupVars( s_info );
+		if ( !IsPbrAdapter() )
+		{
+			InitParamsL4D2LightmappedGeneric( this, params, pMaterialName, s_info );
+			return;
+		}
 		CaptureLegacyAdapterState( params, PbrVars() );
 		InitParamsLightmappedGeneric_DX9( this, params, pMaterialName, s_info );
 		InitParamsPBRDefaults( params, PbrVars() );
@@ -166,6 +191,11 @@ BEGIN_VS_SHADER( WorldVertexTransition_DX9, "Help for WorldVertexTransition" )
 	SHADER_INIT
 	{
 		SetupVars( s_info );
+		if ( !IsPbrAdapter() )
+		{
+			InitL4D2LightmappedGeneric( this, params, s_info );
+			return;
+		}
 		InitLightmappedGeneric_DX9( this, params, s_info );
 		InitPBR( this, params, PbrVars() );
 	}
@@ -180,16 +210,14 @@ BEGIN_VS_SHADER( WorldVertexTransition_DX9, "Help for WorldVertexTransition" )
 			return;
 		}
 
-		const PBR_Vars_t &pbr = PbrVars();
-		if ( DX12PbrOverride() && PBR_LegacySupported( params, pbr ) )
-			DrawPBR( this, params, pShaderAPI, pShaderShadow, pbr, vertexCompression, pContextDataPtr );
-		else
-			DrawLightmappedGeneric_DX9( this, params, pShaderAPI, pShaderShadow, s_info, pContextDataPtr );
+		DrawL4D2LightmappedGeneric( this, params, pShaderAPI, pShaderShadow, s_info, pContextDataPtr );
 	}
 END_SHADER
 
 // Same parameters and init; always drawn through the PBR shaders (no editor path).
 BEGIN_INHERITED_SHADER( PBR_WorldVertexTransition, WorldVertexTransition_DX9, "WorldVertexTransition through the PBR shaders" )
+	bool IsPbrAdapter() const override { return true; }
+
 	SHADER_DRAW
 	{
 		DrawPBR( this, params, pShaderAPI, pShaderShadow, PbrVars(), vertexCompression, pContextDataPtr );

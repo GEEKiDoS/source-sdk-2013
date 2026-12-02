@@ -64,11 +64,11 @@ def pair(slice_, vs, ps, cpps, no_parity=None, layout_from=None, shadowmaps=Fals
         psrc, pprof = source_for(ps)
         return (slice_, vsrc, vprof, vs, psrc, pprof, ps, cpps)
     return (slice_, vsrc, vprof, vs, None, None, None, cpps)
-def native_only(slice_, source, stage, logical):
-    """Register a hand-authored native-only logical compiled from native_src/."""
+def native_only(slice_, source, stage, logical, legacy=None):
+    """Register authored native source, optionally retaining a folded legacy combo layout."""
     if stage not in ('vs', 'ps', 'cs'):
         raise ValueError('native-only shader stage must be vs, ps, or cs')
-    return (slice_, source, stage, logical)
+    return (slice_, source, stage, logical, legacy)
 
 
 
@@ -266,8 +266,12 @@ def run(only_slices=None):
                     f'{native_name(fv)}.fxc vs {native_name(fv)} {vs_ref}',
                     f'# noparity {native_name(fv)} - highres-feature-variant'])
             cpp_texts = [open(os.path.join(LEGACY, c), encoding='latin-1').read() for c in cpps]
+            engine_regs = gs.engine_regs_from_cpp(cpp_texts)
+            if plog == 'l4d2_lightmappedgeneric_ps20b':
+                # The projected-light pass writes fog at c12; this pass writes lightmap modulation there.
+                del engine_regs['c12']
             text, _, _ = gs.convert(psrc, pprof, plog, interp=highres_vs[fv][1],
-                engine_regs=gs.engine_regs_from_cpp(cpp_texts), fixed=fixed.get((vlog, plog)), highres=True)
+                engine_regs=engine_regs, fixed=fixed.get((vlog, plog)), highres=True)
             if fp in generated and generated[fp] != text:
                 raise RuntimeError(f'{fp} differs between its vertex pairings')
             if fp not in generated:
@@ -290,7 +294,7 @@ def run(only_slices=None):
             errors.append(f'{slice_} highres {vlog}/{plog}: {e}')
     # Fail before publication/deletion: a missing receiver rule must not leave a partial shader pack.
     if errors: raise RuntimeError('\n'.join(errors))
-    for slice_, source, stage, logical in native_entries:
+    for slice_, source, stage, logical, legacy in native_entries:
         native_path = os.path.join(ROOT, 'native_src', source)
         if not os.path.isfile(native_path):
             errors.append(f'{slice_} native-only {logical}: missing {native_path}')
@@ -298,7 +302,8 @@ def run(only_slices=None):
         if logical in generated:
             errors.append(f'{slice_} native-only {logical}: duplicate generated logical')
             continue
-        manifests.setdefault(slice_, []).append(f'{source} {stage} {logical} native -')
+        reference = 'native -' if legacy is None else f'20b {legacy}'
+        manifests.setdefault(slice_, []).append(f'{source} {stage} {logical} {reference}')
         manifests.setdefault(slice_, []).append(f'# noparity {logical} - native-only')
         if stage == 'ps' and '_highres_' in logical:
             with open(native_path, encoding='latin-1') as authored:

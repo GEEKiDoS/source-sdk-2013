@@ -257,9 +257,8 @@ void loadComboFolds(const fs::path &root, std::vector<Shader> &shaders) {
 	static const std::regex skipLine(R"(^\s*//\s*SKIP\s*:\s*(.*)$)");
 	static const std::regex skipIdentifier(R"(\$?([A-Za-z_]\w*))");
 	for (auto &sh : shaders) {
-		const auto native = root / "hlsl" / sh.source;
-		// Hand-authored native-only shaders live outside hlsl and cannot fold a legacy ABI.
-		if (!fs::exists(native)) continue;
+		auto native = root / "hlsl" / sh.source;
+		if (!fs::exists(native)) native = root / "native_src" / sh.source;
 		std::vector<Combo> declared, folded;
 		std::vector<std::string> skipExpressions;
 		std::istringstream lines(readText(native));

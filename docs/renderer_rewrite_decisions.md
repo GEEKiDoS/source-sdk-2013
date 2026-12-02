@@ -61,6 +61,12 @@ DX12 always loads `materialsystem_mod.dll`; `-stockmaterialsystem` no longer sel
 Use `-stockstudiorender` to compare the SDK studio renderer in isolation, or `-dx9` to use the
 complete legacy renderer. Dedicated servers continue to use the SDK server stack.
 
+## Use a single DX12 shader library
+
+DX12 loads only `stdshader_dx12.dll`. It owns the L4D2 material shader names and their
+native programs; neither the L4D2 game shader DLL nor add-on shader DLLs can override them.
+`-dx9` still uses the SDK material system and the unchanged `game_shader_generic_l4d2.dll`.
+
 ## Stage 7 view recording: parked
 
 The final warmed four-light replay on the i5-9400F / GTX 1050 measured 17.71 vs 18.29 ms/Present

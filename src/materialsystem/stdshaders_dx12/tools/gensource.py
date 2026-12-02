@@ -1335,7 +1335,7 @@ def convert(source, profile, logical, interp=None, centroid=(), engine_regs=None
     # Twins that add a receiver-only member (g_ShadowDirectTint) are a different layout; the packer's
     # shared-cbuffer check is keyed by block name, and the C++ writer is selected per logical anyway.
     if 'g_ShadowDirectTint : register( c223 )' in text: cbname += '_shadowmap'
-    game_owned = highres and logical.startswith('l4d2_')
+    game_owned = highres and logical.startswith('l4d2_water_')
     if game_owned:
         # Read exactly the registers this pass writes (the flashlight pass
         # reuses the world's tint register for fog).

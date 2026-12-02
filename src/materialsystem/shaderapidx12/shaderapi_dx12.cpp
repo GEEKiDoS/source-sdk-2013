@@ -912,13 +912,12 @@ const CShaderAPIDX12::ExtraShaderDX12 *CShaderAPIDX12::ResolveExtraShader( const
 static bool ReflectRecordInputsDX12( ShaderRecordDX12 *record );
 
 // Both the loading pass and the draw must address the same physical twin.
-static bool HighresShaderName( const char *name, bool pixel, char (&out)[256] )
+static bool HighresShaderName( const char *name, char (&out)[256] )
 {
 	const char *marker = V_strstr( name, "_shadowmap_" );
 	const char *stage = marker ? marker : V_strrchr( name, '_' );
 	if ( !stage ) return false;
-	const bool retail = !V_strcmp( name, pixel ? "l4d2_lightmappedgeneric_ps20b" : "l4d2_lightmappedgeneric_vs20" );
-	const char *suffix = retail ? ( pixel ? "_ps51" : "_vs51" ) : marker ? marker + sizeof( "_shadowmap" ) - 1 : stage;
+	const char *suffix = marker ? marker + sizeof( "_shadowmap" ) - 1 : stage;
 	const int len = V_snprintf( out, sizeof( out ), "%.*s_highres%s", int( stage - name ), name, suffix );
 	return len > 0 && len < int( sizeof( out ) );
 }
@@ -981,7 +980,7 @@ void CShaderAPIDX12::WarmLevelShaderCombos()
 		if ( !m_pDevice->Highres().EnhancedMap() )
 			continue;
 		char highres[256], early[256];
-		if ( !file->HighresAbi() && HighresShaderName( name, key.pixel, highres ) )
+		if ( !file->HighresAbi() && HighresShaderName( name, highres ) )
 		{
 			// Not all material stages are lightmap receivers.
 			char path[320];
@@ -1253,11 +1252,10 @@ ShaderRecordDX12 *CShaderAPIDX12::ResolveActiveNamedShader( bool bPixel, int nDy
 		ShaderRecordDX12 *record = ResolveNamedShader( pszName, bPixel, nStaticIndex, nDynamicIndex );
 		char highresName[256];
 		const ShaderRecordDX12 *pixel = bPixel ? record : reinterpret_cast<ShaderRecordDX12 *>( m_hBoundPS );
-		const bool l4d2LegacyReceiver = bPixel && !V_strcmp( pszName, "l4d2_lightmappedgeneric_ps20b" );
-		const bool needsHighres = l4d2LegacyReceiver || ( pixel && ( pixel->lightmapSamplerMask || pixel->highresAbi ) );
+		const bool needsHighres = pixel && ( pixel->lightmapSamplerMask || pixel->highresAbi );
 		if ( needsHighres && record && !record->highresAbi )
 		{
-			record = HighresShaderName( pszName, bPixel, highresName ) ? ResolveNamedShader( highresName, bPixel, nStaticIndex, nDynamicIndex ) : nullptr;
+			record = HighresShaderName( pszName, highresName ) ? ResolveNamedShader( highresName, bPixel, nStaticIndex, nDynamicIndex ) : nullptr;
 			pszName = highresName;
 			if ( !record || !record->highresAbi || !record->legacyBytecode.IsEmpty() )
 			{

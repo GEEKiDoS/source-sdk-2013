@@ -11,6 +11,7 @@
 #include "BaseVSShaderDX12.h"
 #include "convar.h"
 #include "lightmappedgeneric_dx9_helper.h"
+#include "l4d2_lightmappedgeneric_helper.h"
 #include "pbr_helper.h"
 
 static LightmappedGeneric_DX9_Vars_t s_info;
@@ -79,6 +80,10 @@ BEGIN_VS_SHADER( LightmappedGeneric,
 		SHADER_PARAM( OUTLINESTART1, SHADER_PARAM_TYPE_FLOAT, "0.0", "inner start value for outline")
 		SHADER_PARAM( OUTLINEEND0, SHADER_PARAM_TYPE_FLOAT, "0.0", "inner end value for outline")
 		SHADER_PARAM( OUTLINEEND1, SHADER_PARAM_TYPE_FLOAT, "0.0", "outer end value for outline")
+
+		SHADER_PARAM( PARALLAXMAP, SHADER_PARAM_TYPE_TEXTURE, "", "Parallax height texture" )
+		SHADER_PARAM( HEIGHT_SCALE, SHADER_PARAM_TYPE_FLOAT, "0.1", "Parallax height scale" )
+		SHADER_PARAM( SHADERSRGBREAD360, SHADER_PARAM_TYPE_BOOL, "0", "Console sRGB control" )
 
 		PBR_SHADER_PARAMS
 		PBR_LEGACY_ADAPTER_PARAMS
@@ -163,17 +168,24 @@ END_SHADER_PARAMS
 		return s_vars;
 	}
 
+	virtual bool IsPbrAdapter() const { return false; }
+
 	SHADER_FALLBACK
 	{
-		
-
-		return 0;
+		if ( !IsPbrAdapter() && DX12PbrOverride() && PBR_LegacySupported( params, PbrVars() ) )
+			return "PBR_LightmappedGeneric";
+		return nullptr;
 	}
 
 	// Set up anything that is necessary to make decisions in SHADER_FALLBACK.
 	SHADER_INIT_PARAMS()
 	{
 		SetupVars( s_info );
+		if ( !IsPbrAdapter() )
+		{
+			InitParamsL4D2LightmappedGeneric( this, params, pMaterialName, s_info );
+			return;
+		}
 		CaptureLegacyAdapterState( params, PbrVars() );
 		InitParamsLightmappedGeneric_DX9( this, params, pMaterialName, s_info );
 		InitParamsPBRDefaults( params, PbrVars() );
@@ -182,22 +194,25 @@ END_SHADER_PARAMS
 	SHADER_INIT
 	{
 		SetupVars( s_info );
+		if ( !IsPbrAdapter() )
+		{
+			InitL4D2LightmappedGeneric( this, params, s_info );
+			return;
+		}
 		InitLightmappedGeneric_DX9( this, params, s_info );
 		InitPBR( this, params, PbrVars() );
 	}
 
 	SHADER_DRAW
 	{
-		const PBR_Vars_t &pbr = PbrVars();
-		if ( DX12PbrOverride() && PBR_LegacySupported( params, pbr ) )
-			DrawPBR( this, params, pShaderAPI, pShaderShadow, pbr, vertexCompression, pContextDataPtr );
-		else
-			DrawLightmappedGeneric_DX9( this, params, pShaderAPI, pShaderShadow, s_info, pContextDataPtr );
+		DrawL4D2LightmappedGeneric( this, params, pShaderAPI, pShaderShadow, s_info, pContextDataPtr );
 	}
 END_SHADER
 
 // Same parameters and init; always drawn through the PBR shaders.
 BEGIN_INHERITED_SHADER( PBR_LightmappedGeneric, LightmappedGeneric, "LightmappedGeneric through the PBR shaders" )
+	bool IsPbrAdapter() const override { return true; }
+
 	SHADER_DRAW
 	{
 		DrawPBR( this, params, pShaderAPI, pShaderShadow, PbrVars(), vertexCompression, pContextDataPtr );

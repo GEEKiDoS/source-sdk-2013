@@ -13,7 +13,7 @@
 #include "cpp_shader_constant_register_map.h"
 
 #include "unlittwotexture_vs51.inc"
-#include "unlittwotexture_ps51.inc"
+#include "l4d2_unlittwotexture_ps51.inc"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -150,7 +150,7 @@ BEGIN_VS_SHADER( UnlitTwoTexture_DX9, "Help for UnlitTwoTexture_DX9" )
 				s_pShaderShadow->EnableSRGBWrite( true );
 
 				// Either we've got a constant modulation
-				bool isTranslucent = IsAlphaModulating();
+				bool isTranslucent = IsAlphaModulating() || IS_FLAG_SET( MATERIAL_VAR_TRANSLUCENT );
 
 				// Or we've got a texture alpha on either texture
 				isTranslucent = isTranslucent || TextureIsTranslucent( BASETEXTURE, true ) ||
@@ -192,10 +192,10 @@ BEGIN_VS_SHADER( UnlitTwoTexture_DX9, "Help for UnlitTwoTexture_DX9" )
 				DECLARE_STATIC_VERTEX_SHADER( unlittwotexture_vs51 );
 				SET_STATIC_VERTEX_SHADER( unlittwotexture_vs51 );
 
-				{
-					DECLARE_STATIC_PIXEL_SHADER( unlittwotexture_ps51 );
-					SET_STATIC_PIXEL_SHADER( unlittwotexture_ps51 );
-				}
+				DECLARE_STATIC_PIXEL_SHADER( l4d2_unlittwotexture_ps51 );
+				SET_STATIC_PIXEL_SHADER_COMBO( TRANSLUCENT, isTranslucent );
+				SET_STATIC_PIXEL_SHADER_COMBO( CONVERT_TO_SRGB, 0 );
+				SET_STATIC_PIXEL_SHADER( l4d2_unlittwotexture_ps51 );
 
 				DefaultFog();
 
@@ -226,14 +226,13 @@ BEGIN_VS_SHADER( UnlitTwoTexture_DX9, "Help for UnlitTwoTexture_DX9" )
 				SET_DYNAMIC_VERTEX_SHADER_COMBO( COMPRESSED_VERTS, (int)vertexCompression );
 				SET_DYNAMIC_VERTEX_SHADER( unlittwotexture_vs51 );
 
-				{
-					DECLARE_DYNAMIC_PIXEL_SHADER( unlittwotexture_ps51 );
-					SET_DYNAMIC_PIXEL_SHADER_COMBO( PIXELFOGTYPE, pShaderAPI->GetPixelFogCombo() );
-					SET_DYNAMIC_PIXEL_SHADER_COMBO( WRITE_DEPTH_TO_DESTALPHA, bFullyOpaque && pShaderAPI->ShouldWriteDepthToDestAlpha() );
-					SET_DYNAMIC_PIXEL_SHADER_COMBO(	LIGHTING_PREVIEW, 
-						pShaderAPI->GetIntRenderingParameter(INT_RENDERPARM_ENABLE_FIXED_LIGHTING) );
-					SET_DYNAMIC_PIXEL_SHADER( unlittwotexture_ps51 );
-				}
+				DECLARE_DYNAMIC_PIXEL_SHADER( l4d2_unlittwotexture_ps51 );
+				SET_DYNAMIC_PIXEL_SHADER_COMBO( PIXELFOGTYPE, pShaderAPI->GetPixelFogCombo() );
+				SET_DYNAMIC_PIXEL_SHADER_COMBO( WRITE_DEPTH_TO_DESTALPHA,
+					bFullyOpaque && pShaderAPI->ShouldWriteDepthToDestAlpha() );
+				SET_DYNAMIC_PIXEL_SHADER_COMBO( LIGHTING_PREVIEW,
+					pShaderAPI->GetIntRenderingParameter( INT_RENDERPARM_ENABLE_FIXED_LIGHTING ) );
+				SET_DYNAMIC_PIXEL_SHADER( l4d2_unlittwotexture_ps51 );
 			}
 			Draw();
 		}

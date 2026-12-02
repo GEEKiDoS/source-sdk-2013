@@ -1,0 +1,95 @@
+// Native SM5.1 rewrite of materialsystem/stdshaders/l4d2_splinerope_vs20.fxc for logical l4d2_splinerope_vs20 (legacy profile vs20);
+// ported to native input/output and constant buffers. Combo directives are the vs20 set.
+#define DX12_LEGACY_VS20 1
+#include "dx12_preamble.h"
+//========= Copyright Valve Corporation, All rights reserved. ============//
+// Readable reconstruction of the retail splinerope_vs20.vcs, static/dynamic 0.
+// Compiled as the game-owned l4d2_splinerope_vs20 program; no original VCS mount.
+#include "common_vs_fxc.h"
+
+
+cbuffer l4d2_splinerope_vs20 : register( b2, space1 )
+{
+	float4x3 cModelView; // @legacy vs:c48
+	float4x4 cProj; // @legacy vs:c51
+	float g_MinPixelSize; // @legacy vs:c55
+};
+
+
+struct VS_INPUT
+{
+	float4 color;
+	float3 parameters; // t, longitudinal texture coordinate, side [0,1]
+	float4 p0; // xyz world position; w is full rope width
+	float4 p1;
+	float4 p2;
+	float4 p3;
+};
+// Entry input as the DX12 input layout delivers it (vertex_layout_dx12.cpp): integer compressed
+// streams and D3DCOLOR byte order are converted exactly like the D3D9 declaration types.
+struct DX12_VS_INPUT
+{
+	float4 color : COLOR0;
+	float3 parameters : POSITION0;
+	float4 p0 : TEXCOORD0;
+	float4 p1 : TEXCOORD1;
+	float4 p2 : TEXCOORD2;
+	float4 p3 : TEXCOORD3;
+};
+VS_INPUT DX12ConvertInput( DX12_VS_INPUT i )
+{
+	VS_INPUT l = (VS_INPUT)0;
+	l.color = i.color;
+	l.parameters = i.parameters;
+	l.p0 = i.p0;
+	l.p1 = i.p1;
+	l.p2 = i.p2;
+	l.p3 = i.p3;
+	return l;
+}
+
+struct VS_OUTPUT
+{
+	float4 position : SV_Position;
+	float fog : FOG;
+	float2 uv : TEXCOORD0;
+	float4 worldPositionAndProjectedZ : TEXCOORD1;
+	float4 color : COLOR0;
+	DX12ClipDistances dx12Clip;	// SV_ClipDistance0/1 (trailing; pixel inputs omit it)
+};
+VS_OUTPUT DX12FinishVertex( VS_OUTPUT o )
+{
+	o.dx12Clip = DX12UserClipDistances( o.position );
+	o.position = DX12Position( o.position );
+	o.color = saturate( o.color );	// vs_2_0 oD# clamp (vsconv.cpp:1033-1035)
+	return o;
+}
+
+
+VS_OUTPUT main( const DX12_VS_INPUT dx12In )
+{
+	const VS_INPUT i = DX12ConvertInput( dx12In );
+	VS_OUTPUT o = (VS_OUTPUT)0;
+	float t = i.parameters.x;
+	float4 b = 2.0f * i.p0 - 5.0f * i.p1 + 4.0f * i.p2 - i.p3;
+	float4 c = -i.p0 + 3.0f * i.p1 - 3.0f * i.p2 + i.p3;
+	float4 d = i.p2 - i.p0;
+	float4 centerAndWidth = i.p1 + (0.5f * t) * (d + t * (b + t * c));
+	float3 viewCenter = mul( float4( centerAndWidth.xyz, 1.0f ), cModelView );
+	float4 projectedCenter = mul( float4( viewCenter, 1.0f ), cProj );
+	float4 projectedEdge = mul( float4( viewCenter + float3( centerAndWidth.w, 0, 0 ), 1.0f ), cProj );
+	float screenWidth = abs( projectedCenter.x / projectedCenter.w - projectedEdge.x / projectedEdge.w );
+	float width = centerAndWidth.w;
+	if ( screenWidth < g_MinPixelSize )
+		width *= g_MinPixelSize / screenWidth;
+	float3 tangent = normalize( 0.5f * (d.xyz + t * (2.0f * b.xyz + 3.0f * t * c.xyz)) );
+	float3 facing = normalize( cross( centerAndWidth.xyz - cEyePos, tangent ) );
+	float3 worldPosition = centerAndWidth.xyz + facing * (width * (i.parameters.z - 0.5f));
+	o.position = mul( float4( worldPosition, 1.0f ), cViewProj );
+	float distanceXY = length( cEyePos.xy - worldPosition.xy );
+	o.fog = max( cFogParams.x - distanceXY * cFogParams.w, cFogParams.z );
+	o.uv = float2( 1.0f - i.parameters.z, i.parameters.y );
+	o.worldPositionAndProjectedZ = float4( worldPosition, o.position.z );
+	o.color = i.color;
+	return DX12FinishVertex( o );
+}

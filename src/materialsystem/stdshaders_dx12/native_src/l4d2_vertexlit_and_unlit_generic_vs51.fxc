@@ -1,0 +1,488 @@
+// Native SM5.1 rewrite of materialsystem/stdshaders/l4d2_vertexlit_and_unlit_generic_vs20.fxc for logical l4d2_vertexlit_and_unlit_generic_vs20 (legacy profile vs20);
+// ported to native input/output and constant buffers. Combo directives are the vs20 set.
+#define DX12_LEGACY_VS20 1
+#include "dx12_preamble.h"
+//========= Copyright Valve Corporation, All rights reserved. ============//
+// Native content-used PC VS20 family. DX100/SM3 and editor previews elided.
+// STATIC: "VERTEXCOLOR" "0..1"
+// STATIC: "CUBEMAP" "0..1"
+// STATIC: "HALFLAMBERT" "0..1"
+// STATIC: "FLASHLIGHT" "0..1"
+// STATIC: "SEAMLESS_BASE" "0..1"
+// STATIC: "SEAMLESS_DETAIL" "0..1"
+// STATIC: "SEPARATE_DETAIL_UVS" "0..1"
+// STATIC: "USE_STATIC_CONTROL_FLOW" "0..1"
+// STATIC: "TREESWAY" "0..2"
+// STATIC: "PIXELFOG" "0..1"
+// DYNAMIC: "COMPRESSED_VERTS" "0..1"
+// DYNAMIC: "DYNAMIC_LIGHT" "0..1"
+// DYNAMIC: "STATIC_LIGHT_VERTEX" "0..1"
+// DYNAMIC: "SKINNING" "0..1"
+// DYNAMIC: "NUM_LIGHTS" "0..2"
+// SKIP: $USE_STATIC_CONTROL_FLOW && ($NUM_LIGHTS > 0)
+// SKIP: $SEPARATE_DETAIL_UVS && $SEAMLESS_DETAIL
+// SKIP: $TREESWAY && ($SEAMLESS_DETAIL || $SEAMLESS_BASE)
+#define DOWATERFOG 0
+#define LIGHTING_PREVIEW 0
+#define STATIC_LIGHT_LIGHTMAP 0
+#define MORPHING 0
+#define DECAL 0
+#define DONT_GAMMA_CONVERT_VERTEX_COLOR 0
+#include "common_vs_fxc.h"
+
+static const bool g_bSkinning		= SKINNING ? true : false;
+static const int  g_FogType			= DOWATERFOG;
+static const bool g_bVertexColor	= VERTEXCOLOR ? true : false;
+static const bool g_bCubemap		= CUBEMAP ? true : false;
+static const bool g_bFlashlight		= FLASHLIGHT ? true : false;
+static const bool g_bHalfLambert	= HALFLAMBERT ? true : false;
+#if (defined( DX12_LEGACY_VS30 ) && MORPHING && DECAL)
+static const bool g_bDecalOffset	= true;
+#else
+static const bool g_bDecalOffset	= false;
+#endif
+
+
+cbuffer l4d2_vertexlit_and_unlit_generic_vs20 : register( b2, space1 )
+{
+	float3 cMorphTargetTextureDim; // @legacy vs:c14
+	float4 g_vMiscParams3; // @legacy vs:c14
+	float4 cMorphSubrect; // @legacy vs:c15
+	float4 g_vMiscParams4; // @legacy vs:c15
+	float4 cBaseTexCoordTransform[2]; // @legacy vs:c48
+	float4 g_vMiscParams2; // @legacy vs:c50
+	float cSeamlessScale; // @legacy vs:c51
+	float4 g_vMiscParams1; // @legacy vs:c51
+	float4 cDetailTexCoordTransform[2]; // @legacy vs:c52
+	float4x4 g_FlashlightWorldToTexture; // @legacy vs:c54
+};
+
+#if SEAMLESS_DETAIL || SEAMLESS_BASE
+
+#define SEAMLESS_SCALE cSeamlessScale.x
+#endif
+
+
+#if FLASHLIGHT
+
+#endif
+
+#ifdef DX12_LEGACY_VS30
+// NOTE: cMorphTargetTextureDim.xy = target dimensions,
+//		 cMorphTargetTextureDim.z = 4tuples/morph
+
+
+Texture2D morphSampler_Texture : register( t0 );
+SamplerState morphSampler_Sampler : register( s0 );
+static DX12Sampler2D morphSampler = { morphSampler_Texture, morphSampler_Sampler };
+#endif
+
+#if TREESWAY || FLASHLIGHT
+
+#endif
+#if ( TREESWAY )
+
+
+	#define g_flTime g_vMiscParams2.y
+	#define g_vWindDir g_vMiscParams2.zw
+
+	#define g_flFastSwaySpeedScale g_vMiscParams1.x
+	#define g_flScrumbleFalloffCurve g_vMiscParams1.y
+	#define g_flSwayFalloffCurve g_vMiscParams1.z
+	#define g_flScrumbleSpeed g_vMiscParams1.w
+
+	#define g_flHeight g_vMiscParams3.x
+	#define g_flStartHeight g_vMiscParams3.y
+	#define g_flRadius g_vMiscParams3.z
+	#define g_flStartRadius g_vMiscParams3.w
+
+	#define g_flSwaySpeed g_vMiscParams4.x
+	#define g_flSwayIntensity g_vMiscParams4.y
+	#define g_flScrumbleWaveCount g_vMiscParams4.z
+	#define g_flScrumbleIntensity g_vMiscParams4.w
+
+	#define g_flWindSpeedLerpStart cDetailTexCoordTransform[0].x
+	#define g_flWindSpeedLerpEnd cDetailTexCoordTransform[0].y
+#endif
+
+struct VS_INPUT
+{
+	// This is all of the stuff that we ever use.
+	float4 vPos;
+	float4 vBoneWeights;
+	float4 vBoneIndices;
+	float4 vNormal;
+	float4 vColor;
+	float3 vSpecular;
+	// make these float2's and stick the [n n 0 1] in the dot math.
+	float4 vTexCoord0;
+	float4 vTexCoord1;
+	float4 vTexCoord2;
+	float4 vTexCoord3;
+
+	// Position and normal/tangent deltas
+	float3 vPosFlex;
+	float3 vNormalFlex;
+#ifdef DX12_LEGACY_VS30
+	float vVertexID;
+#endif
+};
+// Entry input as the DX12 input layout delivers it (vertex_layout_dx12.cpp): integer compressed
+// streams and D3DCOLOR byte order are converted exactly like the D3D9 declaration types.
+struct DX12_VS_INPUT
+{
+	float4 vPos : POSITION;
+#if COMPRESSED_VERTS
+	int2 vBoneWeights : BLENDWEIGHT;
+#else
+	float4 vBoneWeights : BLENDWEIGHT;
+#endif
+	float4 vBoneIndices : BLENDINDICES;
+#if COMPRESSED_VERTS
+	uint4 vNormal : NORMAL;
+#else
+	float4 vNormal : NORMAL;
+#endif
+	float4 vColor : COLOR0;
+	float4 vSpecular : COLOR1;
+	float4 vTexCoord0 : TEXCOORD0;
+	float4 vTexCoord1 : TEXCOORD1;
+	float4 vTexCoord2 : TEXCOORD2;
+	float4 vTexCoord3 : TEXCOORD3;
+	float3 vPosFlex : POSITION1;
+	float3 vNormalFlex : NORMAL1;
+#ifdef DX12_LEGACY_VS30
+	float vVertexID : POSITION2;
+#endif
+};
+VS_INPUT DX12ConvertInput( DX12_VS_INPUT i )
+{
+	VS_INPUT l = (VS_INPUT)0;
+	l.vPos = i.vPos;
+#if COMPRESSED_VERTS
+	l.vBoneWeights = float4( (float2)i.vBoneWeights, 0, 1 );
+#else
+	l.vBoneWeights = i.vBoneWeights;
+#endif
+	l.vBoneIndices = i.vBoneIndices;
+#if COMPRESSED_VERTS
+	l.vNormal = (float4)i.vNormal;
+#else
+	l.vNormal = i.vNormal;
+#endif
+	l.vColor = i.vColor;
+	l.vSpecular = ( i.vSpecular ).xyz;
+	l.vTexCoord0 = i.vTexCoord0;
+	l.vTexCoord1 = i.vTexCoord1;
+	l.vTexCoord2 = i.vTexCoord2;
+	l.vTexCoord3 = i.vTexCoord3;
+	l.vPosFlex = i.vPosFlex;
+	l.vNormalFlex = i.vNormalFlex;
+#ifdef DX12_LEGACY_VS30
+	l.vVertexID = i.vVertexID;
+#endif
+	return l;
+}
+
+
+struct VS_OUTPUT
+{
+	float4 projPos : SV_Position; 			// Projection-space position	
+#if !defined( _X360 )
+	float fog : FOG;
+#endif
+#if SEAMLESS_BASE
+	HALF3 SeamlessTexCoord : TEXCOORD0; 		// Base texture x/y/z (indexed by swizzle)
+#else
+	HALF2 baseTexCoord : TEXCOORD0; 		// Base texture coordinate
+#endif
+#if SEAMLESS_DETAIL
+	HALF3 SeamlessDetailTexCoord : TEXCOORD1; 		// Detail texture coordinate
+#else
+	HALF2 detailTexCoord : TEXCOORD1; 		// Detail texture coordinate
+#endif
+	float4 color : TEXCOORD6;
+#if CUBEMAP || !PIXELFOG
+	float4 worldVertToEyeVector : TEXCOORD3;
+#endif
+	float3 worldSpaceNormal : TEXCOORD4; 		// Necessary for cubemaps and flashlight
+	float4 vProjPos : TEXCOORD5;
+	float4 worldPos_ProjPosZ : TEXCOORD7;
+	float4 fogFactorW : COLOR1;
+#if SEAMLESS_DETAIL || SEAMLESS_BASE
+	float3 SeamlessWeights : COLOR0; 				// x y z projection weights
+#endif
+	DX12ClipDistances dx12Clip;	// SV_ClipDistance0/1 (trailing; pixel inputs omit it)
+};
+VS_OUTPUT DX12FinishVertex( VS_OUTPUT o )
+{
+	o.dx12Clip = DX12UserClipDistances( o.projPos );
+	o.projPos = DX12Position( o.projPos );
+#if !defined( _X360 )
+#endif
+#if SEAMLESS_BASE
+#else
+#endif
+#if SEAMLESS_DETAIL
+#else
+#endif
+#if CUBEMAP || !PIXELFOG
+#endif
+	o.fogFactorW = saturate( o.fogFactorW );	// vs_2_0 oD# clamp (vsconv.cpp:1033-1035)
+#if SEAMLESS_DETAIL || SEAMLESS_BASE
+	o.SeamlessWeights = saturate( o.SeamlessWeights );	// vs_2_0 oD# clamp (vsconv.cpp:1033-1035)
+#endif
+	return o;
+}
+
+
+// ---- inlined l4d2_tree_sway.h ----
+//============ Copyright (c) Valve Corporation, All rights reserved. ============
+
+#ifndef L4D2_TREE_SWAY_H
+#define L4D2_TREE_SWAY_H
+
+#if defined( _PS3 )
+#define hlsl_float4x3_element( MATRIX,ROW4,COL3 ) ((MATRIX)[COL3][ROW4])
+#define hlsl_float4x3 float3x4
+#else
+#define hlsl_float4x3_element( MATRIX,ROW4,COL3 ) ((MATRIX)[ROW4][COL3])
+#define hlsl_float4x3 float4x3
+#endif
+
+// Tree sway vertex animation function. Requires a number of global variables to be defined. See vertexlit_and_unlit_generic_vs20.fxc or depthwrite_vs20.fxc for details.
+
+// Tree sway mode 2:
+// Hacks to use tree sway code on rectangular sheets of plastic/tarp attached at the four corners. 
+// Inverts the sway scale radius to be 1 at (0,0,0) in model space and fall off radially towards the edges of the model.
+// The model is expected to be build lying in the xy plane in model space, with its center at the origin.
+// Treeswaystrength should be 0 in the vmt.
+
+#if ( TREESWAY )
+	float3 ComputeTreeSway( float3 vPositionOS, float flTime )
+	{
+		static const float g_flWindOffsetScale = 19;
+
+		float flWindIntensity = length( g_vWindDir );
+
+		// Model root position is the translation component of the model to world matrix
+		float3 vModelRoot = float3( hlsl_float4x3_element( cModel[0],3,0 ), hlsl_float4x3_element( cModel[0],3,1 ), hlsl_float4x3_element( cModel[0],3,2 ) );
+
+		// Transform the wind direction into model space
+#ifdef _PS3
+		float3 vWindDirAndIntensityOS = mul( float3( g_vWindDir, 0 ), ( float3x3 )cModel[0] );
+#else
+		float3 vWindDirAndIntensityOS = mul( ( float3x3 )cModel[0], float3( g_vWindDir, 0 ) );
+#endif // !_PS3
+
+		float flSwayScaleHeight = saturate( ( vPositionOS.z - g_flHeight * g_flStartHeight ) /
+											( ( 1.0 - g_flStartHeight ) * g_flHeight ) );
+
+		float flSwayScaleRadius = saturate( length( ( vPositionOS.xy ) - g_flRadius * g_flStartRadius ) /
+											( ( 1.0 - g_flStartRadius ) * g_flRadius ) );
+		#if ( TREESWAY == 2 )
+			flSwayScaleRadius = 1 - flSwayScaleRadius;
+		#endif
+
+		// Used to turn off branch sway and scrumble below the minimum sway height
+		float flHeightThreshold = step( 0, vPositionOS.z - g_flHeight * g_flStartHeight );
+
+		#if ( TREESWAY == 2 )
+		{
+			// Retail mode2 applies no height cutoff to branches/scrumble.
+			flHeightThreshold = 1;
+		}
+		#endif
+
+		#ifdef _X360
+			// Scale branch motion based on how orthogonal they are
+			float flOrthoBranchScale = 1.0 - abs( dot( normalize( vWindDirAndIntensityOS.xyz ), float3( normalize( vPositionOS.xy ), 0 ) ) );
+		#else
+			// Scale branch motion based on how orthogonal they are
+			// This is what I want to compute:
+			// float flOrthoBranchScale = 1.0 - abs( dot( normalize( vWindDirAndIntensityOS.xyz ), float3( normalize( vPositionOS.xy ), 0 ) ) );
+			// Some NV hardware (7800) will do bad things when normalizing a 0 length vector. Instead, I'm doing the dot product unnormalized
+			// and divide by the length of the vectors, making sure to avoid divide by 0.
+			float flOrthoBranchScale = abs( dot( vWindDirAndIntensityOS.xyz, float3( vPositionOS.xy, 0 ) ) );
+			flOrthoBranchScale = 1.0 - saturate( flOrthoBranchScale / ( max( length( vWindDirAndIntensityOS.xyz ), 0.0001 ) * max( length( vPositionOS.xy ), 0.0001 ) ) );
+		#endif
+
+		float flSwayScaleTrunk = g_flSwayIntensity * pow( flSwayScaleHeight, g_flSwayFalloffCurve );
+		float flSwayScaleBranches = g_flSwayIntensity * flOrthoBranchScale * flSwayScaleRadius * flHeightThreshold;
+		// Retail VS20 uses only the first model-translation component.
+		float flWindTimeOffset = vModelRoot.x * g_flWindOffsetScale;
+		float flSlowSwayTime = ( flTime + flWindTimeOffset ) * g_flSwaySpeed;
+
+		float3 vSwayPosOS = normalize( vPositionOS.xyz );
+		float3 vScrumblePosOS = vSwayPosOS * g_flScrumbleWaveCount;
+		float flScrumbleScale = pow( flSwayScaleRadius, g_flScrumbleFalloffCurve ) * g_flScrumbleIntensity * flHeightThreshold;
+
+		float3 vPositionOffset = float3( 0, 0, 0 );
+
+		// lerp between slow and fast sines based on wind speed
+		float flSpeedLerp = smoothstep( g_flWindSpeedLerpStart, g_flWindSpeedLerpEnd, flWindIntensity );
+		float4 vABunchOfSines = sin( float4( 1.0, 2.31, g_flFastSwaySpeedScale, 2.14 * g_flFastSwaySpeedScale ) * flSlowSwayTime.xxxx );
+		vABunchOfSines.xy = lerp( vABunchOfSines.xy, vABunchOfSines.zw, flSpeedLerp );
+
+		vPositionOffset.xyz = vWindDirAndIntensityOS *  flSwayScaleTrunk * ( vABunchOfSines.x + 0.1 );
+		vPositionOffset.xyz += vWindDirAndIntensityOS *  flSwayScaleBranches * ( vABunchOfSines.y + 0.4 );
+
+		float3 vScrumbleScale = flScrumbleScale.xxx;
+		#if ( TREESWAY == 2 )
+		{
+			vScrumbleScale *= float3( 0.5, 0.5, 1.0 );
+		}
+		#endif
+
+		vPositionOffset.xyz += flWindIntensity * ( vScrumbleScale.xyz * sin( g_flScrumbleSpeed * flTime.xxx + vScrumblePosOS.yzx + flWindTimeOffset.xxx ) );
+
+		return vPositionOS.xyz + vPositionOffset.xyz;
+	}
+#endif
+
+#endif // L4D2_TREE_SWAY_H
+
+// ---- end l4d2_tree_sway.h ----
+
+
+VS_OUTPUT main( const DX12_VS_INPUT dx12In )
+{
+	const VS_INPUT v = DX12ConvertInput( dx12In );
+	VS_OUTPUT o = ( VS_OUTPUT )0;
+
+	bool bDynamicLight = DYNAMIC_LIGHT ? true : false;
+	bool bStaticLight = STATIC_LIGHT_VERTEX ? true : false;
+	bool bDoLighting = !g_bVertexColor && (bDynamicLight || bStaticLight);
+
+	float4 vPosition = v.vPos;
+	float3 vNormal = 0;
+	if ( bDoLighting || FLASHLIGHT || SEAMLESS_BASE || SEAMLESS_DETAIL || LIGHTING_PREVIEW || g_bDecalOffset || CUBEMAP )
+	{
+		// The vertex only contains valid normals if they are actually needed (fetching them when absent makes D3D complain)
+		DecompressVertex_Normal( v.vNormal, vNormal );
+	}
+
+#if SEAMLESS_BASE || SEAMLESS_DETAIL
+	// compute blend weights in rgb
+	float3 NNormal=normalize( vNormal );
+	o.SeamlessWeights.xyz = NNormal * NNormal;				// sums to 1.
+#endif
+	
+#if !defined( DX12_LEGACY_VS30 ) || !MORPHING
+	ApplyMorph( v.vPosFlex, v.vNormalFlex, vPosition.xyz, vNormal );
+#else
+	ApplyMorph( morphSampler, cMorphTargetTextureDim, cMorphSubrect, 
+		v.vVertexID, v.vTexCoord2, vPosition.xyz, vNormal );
+#endif
+	  
+	#if ( TREESWAY )
+	{
+		vPosition.xyz = ComputeTreeSway( vPosition.xyz, g_flTime ) + 0;
+	}
+	#endif
+
+	// Perform skinning
+	float3 worldNormal, worldPos;
+	SkinPositionAndNormal( 
+		g_bSkinning, 
+		vPosition, vNormal,
+		v.vBoneWeights, v.vBoneIndices,
+		worldPos, worldNormal );
+
+	if ( !g_bVertexColor )
+	{
+		worldNormal = normalize( worldNormal );
+	}
+
+#if defined( DX12_LEGACY_VS30 ) && MORPHING && DECAL
+	// Avoid z precision errors
+	worldPos += worldNormal * 0.05f * v.vTexCoord2.z;
+#endif
+	
+	o.worldSpaceNormal = worldNormal;
+
+	// Transform into projection space
+	float4 vProjPos = mul( float4( worldPos, 1 ), cViewProj );
+	o.projPos = vProjPos;
+	// Native radial-fog programs use the actual projected Z, not cViewProjZ.
+
+	o.vProjPos = vProjPos;
+	o.fogFactorW.w = CalcFog( worldPos, vProjPos, g_FogType );
+#if !defined( _X360 )
+	o.fog = o.fogFactorW.w;
+#endif	
+	o.worldPos_ProjPosZ.xyz = worldPos.xyz;
+	o.worldPos_ProjPosZ.w = vProjPos.z;
+
+	// Needed for cubemaps 
+#if CUBEMAP || !PIXELFOG
+	o.worldVertToEyeVector.xyz = CUBEMAP ? cEyePos - worldPos : float3( 0, 0, 0 );
+	// Target VS c16 stores end/range and1-maxDensity. Native VS stores
+	// -start/range and maxDensity and measures only the XY distance.
+	o.worldVertToEyeVector.w = min( saturate( length( cEyePos.xy - worldPos.xy ) * cFogParams.w +
+		1 - cFogParams.x ), 1 - cFogParams.z );
+#endif
+
+#if !defined (_X360) && FLASHLIGHT && !VERTEXCOLOR
+	o.color = float4( 0.0f, 0.0f, 0.0f, 0.0f );
+#else
+	if ( g_bVertexColor )
+	{
+		// Assume that this is unlitgeneric if you are using vertex color.
+		o.color.rgb = ( DONT_GAMMA_CONVERT_VERTEX_COLOR ) ? v.vColor.rgb : GammaToLinear( v.vColor.rgb );
+		o.color.a = v.vColor.a;
+	}
+	else
+	{
+		#if ( ( USE_STATIC_CONTROL_FLOW ) ||  defined ( DX12_LEGACY_VS30 ) )
+		{
+			o.color.xyz = DoLighting( worldPos, worldNormal, v.vSpecular, bStaticLight, bDynamicLight, g_bHalfLambert );
+		}
+		#else
+		{
+			o.color.xyz = DoLightingUnrolled( worldPos, worldNormal, v.vSpecular, bStaticLight, bDynamicLight, g_bHalfLambert, NUM_LIGHTS );
+		}
+		#endif
+	}
+#endif
+	
+
+#if SEAMLESS_BASE
+	o.SeamlessTexCoord.xyz = SEAMLESS_SCALE * v.vPos.xyz;
+#else
+	// Base texture coordinates
+	o.baseTexCoord.x = dot( v.vTexCoord0, cBaseTexCoordTransform[0] );
+	o.baseTexCoord.y = dot( v.vTexCoord0, cBaseTexCoordTransform[1] );
+#endif
+
+#if SEAMLESS_DETAIL
+	// FIXME: detail texcoord as a 2d xform doesn't make much sense here, so I just do enough so
+	// that scale works. More smartness could allow 3d xform.
+	o.SeamlessDetailTexCoord.xyz = (SEAMLESS_SCALE*cDetailTexCoordTransform[0].x) * v.vPos.xyz;
+#else
+	// Detail texture coordinates
+	// FIXME: This shouldn't have to be computed all the time.
+	o.detailTexCoord.x = dot( v.vTexCoord0, cDetailTexCoordTransform[0] );
+	o.detailTexCoord.y = dot( v.vTexCoord0, cDetailTexCoordTransform[1] );
+#endif
+
+#if SEPARATE_DETAIL_UVS
+	o.detailTexCoord.xy = v.vTexCoord1.xy;
+#endif
+
+#if LIGHTING_PREVIEW
+	float dot=0.5+0.5*worldNormal*float3(0.7071,0.7071,0);
+	o.color.xyz=float3(dot,dot,dot);
+#endif
+
+#if FLASHLIGHT
+	o.fogFactorW = o.color;
+	o.fogFactorW.rgb *= g_vMiscParams2.x;
+	o.color = vProjPos;
+	o.vProjPos = mul( float4( worldPos, 1 ), g_FlashlightWorldToTexture );
+#endif
+
+	return DX12FinishVertex( o );
+}
+
+

@@ -127,37 +127,11 @@ BEGIN_VS_SHADER( UnlitGeneric, "Help for UnlitGeneric" )
 		info.m_nEnvmapFresnel = -1;
 		info.m_nSelfIllumMask = -1;
 
-		info.m_nDistanceAlpha = DISTANCEALPHA;
-		info.m_nDistanceAlphaFromDetail = DISTANCEALPHAFROMDETAIL;
-		info.m_nSoftEdges = SOFTEDGES;
-		info.m_nEdgeSoftnessStart = EDGESOFTNESSSTART;
-		info.m_nEdgeSoftnessEnd = EDGESOFTNESSEND;
-		info.m_nScaleEdgeSoftnessBasedOnScreenRes = SCALEEDGESOFTNESSBASEDONSCREENRES;
-
-		info.m_nGlow = GLOW;
-		info.m_nGlowColor = GLOWCOLOR;
-		info.m_nGlowAlpha = GLOWALPHA;
-		info.m_nGlowStart = GLOWSTART;
-		info.m_nGlowEnd = GLOWEND;
-		info.m_nGlowX = GLOWX;
-		info.m_nGlowY = GLOWY;
-
-		info.m_nOutline = OUTLINE;
-		info.m_nOutlineColor = OUTLINECOLOR;
-		info.m_nOutlineAlpha = OUTLINEALPHA;
-		info.m_nOutlineStart0 = OUTLINESTART0;
-		info.m_nOutlineStart1 = OUTLINESTART1;
-		info.m_nOutlineEnd0 = OUTLINEEND0;
-		info.m_nOutlineEnd1 = OUTLINEEND1;
-		info.m_nScaleOutlineSoftnessBasedOnScreenRes = SCALEOUTLINESOFTNESSBASEDONSCREENRES;
-
 		info.m_nSeparateDetailUVs = SEPARATEDETAILUVS;
 
 		info.m_nLinearWrite = LINEARWRITE;
 		info.m_nGammaColorRead = GAMMACOLORREAD;
 
-		info.m_nDepthBlend = DEPTHBLEND;
-		info.m_nDepthBlendScale = DEPTHBLENDSCALE;
 		info.m_nReceiveFlashlight = RECEIVEFLASHLIGHT;
 	}
 

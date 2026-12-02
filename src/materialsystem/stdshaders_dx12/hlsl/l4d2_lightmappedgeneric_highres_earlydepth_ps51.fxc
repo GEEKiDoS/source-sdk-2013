@@ -99,21 +99,20 @@ float3 L4D2WorldOutput( float3 color, float fog )
 // ---- end l4d2_lightmappedgeneric_fxc.h ----
 
 
-cbuffer DX12GameRegistersPS : register( b4, space1 )
+cbuffer l4d2_lightmappedgeneric_ps20b : register( b1, space1 )
 {
-	float4 gameRegisters[32]; // @legacy none
+	float3 g_EnvmapTint; // @legacy ps:c0
+	float g_SsBumpMathFix; // @legacy ps:c1
+	float3 g_EnvmapContrast; // @legacy ps:c2
+	float3 g_EnvmapSaturation; // @legacy ps:c3
+	float4 g_Fresnel; // @legacy ps:c4
+	float3 g_SelfIllumTint; // @legacy ps:c7
+	float4 g_DetailTintAndBlend; // @legacy ps:c8
+	float3 g_EyePos; // @legacy ps:c10
+	float4 g_TintTimesLightmapScale; // @legacy ps:c12
+	float g_WaterFogReciprocalRange; // @legacy ps:c22
 };
-#define g_EnvmapTint gameRegisters[0].xyz
-#define g_SsBumpMathFix gameRegisters[1].x
-#define g_EnvmapContrast gameRegisters[2].xyz
-#define g_EnvmapSaturation gameRegisters[3].xyz
-#define g_Fresnel gameRegisters[4]
-#define g_SelfIllumTint gameRegisters[7].xyz
-#define g_DetailTintAndBlend gameRegisters[8]
-#define g_EyePos gameRegisters[10].xyz
-#define g_FogParams gameRegisters[11]
-#define g_TintTimesLightmapScale gameRegisters[12]
-#define g_WaterFogReciprocalRange gameRegisters[22].x
+#define g_FogParams cPixelFogParams	// engine-owned (DX12PSEngine)
 
 
 Texture2D BaseSampler_Texture : register( t0 );

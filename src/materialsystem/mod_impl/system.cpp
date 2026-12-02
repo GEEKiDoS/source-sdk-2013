@@ -75,8 +75,6 @@ bool s_MaterialsReady;
 bool s_TexturesReady;
 bool s_ShadersReady;
 bool s_ContextsReady;
-bool s_ModActive;
-bool s_ModShadersReady;
 bool s_Released;
 bool s_DeviceSuspended;
 bool s_EditorMode;
@@ -360,8 +358,6 @@ bool InitMaterialGraph()
 		g_pColorCorrectionSystem->Init();
 	}
 	if ( !s_ShadersReady && !( s_ShadersReady = InitShaders( HostFactory ) ) )
-		return false;
-	if ( s_ModActive && !s_ModShadersReady && !( s_ModShadersReady = LoadModShaders( HostFactory ) ) )
 		return false;
 	if ( !s_MaterialsReady && !( s_MaterialsReady = InitMaterials() ) )
 		return false;
@@ -700,7 +696,7 @@ void CMaterialSystem::Shutdown()
 	while ( s_ThreadEvents.PopItem( &event ) )
 	{
 	}
-	s_ModShadersReady = s_ShadersReady = s_TexturesReady = false;
+	s_ShadersReady = s_TexturesReady = false;
 	s_InFrame = s_Initialized = s_Released = s_DeviceSuspended = false;
 	s_ModeFactory = nullptr;
 }
@@ -720,21 +716,7 @@ void CMaterialSystem::SetAdapter( int adapter, int flags )
 
 void CMaterialSystem::ModInit()
 {
-	const bool changingMod = s_ModShadersReady && !s_ModActive;
-	s_ModActive = true;
 	UpdateConfig( false );
-	if ( s_ShadersReady )
-	{
-		CMaterialTransaction transaction;
-		if ( changingMod )
-		{
-			UncacheAllMaterials();
-			UnloadModShaders();
-			s_ModShadersReady = false;
-		}
-		if ( !InitMaterialGraph() )
-			Warning( "MaterialSystem: could not initialize the mounted material graph\n" );
-	}
 }
 
 void CMaterialSystem::ModShutdown()
@@ -743,7 +725,6 @@ void CMaterialSystem::ModShutdown()
 	// The engine may already have disconnected its client proxy delegate when it calls ModShutdown.
 	// As in the SDK, stop using the factory without invoking it. Explicit replacement clears live proxies.
 	s_ProxyFactory = nullptr;
-	s_ModActive = false;
 }
 
 IMaterialSystemHardwareConfig *CMaterialSystem::GetHardwareConfig( const char *version, int *result )
