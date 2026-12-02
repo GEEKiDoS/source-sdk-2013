@@ -160,7 +160,7 @@ void ReleaseMaterial( IMaterial *&material )
 	}
 }
 
-void ReleaseTargets()
+void ClearMaterialTextures()
 {
 	if ( s_Ready )
 	{
@@ -168,6 +168,10 @@ void ReleaseTargets()
 			s_Passes[i].ClearTextures( static_cast<Pass>( i ) );
 		s_ApplyDelta->SetTextureValue( nullptr );
 	}
+}
+
+void ReleaseTargets()
+{
 	s_Color.Release();
 	s_Trace.Release();
 	s_Ray.Release();
@@ -325,6 +329,8 @@ void SSRDX12_Shutdown()
 {
 	if ( s_Ready )
 		s_Materials->RemoveReleaseFunc( InvalidateHistory );
+	// The engine can uncache materials before this callback. The owned material references keep the identities
+	// alive, but their cached vars have already been destroyed; only runtime retirement clears those bindings.
 	ReleaseTargets();
 	for ( auto &pass : s_Passes )
 		ReleaseMaterial( pass.material );
@@ -355,7 +361,10 @@ void SSRDX12_BeginFrame( IMatRenderContextDX12 &native )
 	s_ForwardDepth = nullptr;
 	s_AO = {};
 	if ( s_IdleFrames < kIdleFrames && ++s_IdleFrames == kIdleFrames )
+	{
+		ClearMaterialTextures();
 		ReleaseTargets();
+	}
 }
 
 void SSRDX12_SetCapture( IMatRenderContextDX12 &native, bool enable )
