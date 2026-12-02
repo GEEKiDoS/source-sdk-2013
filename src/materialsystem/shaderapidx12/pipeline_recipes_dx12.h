@@ -97,7 +97,7 @@ public:
 			fclose( f );
 		}
 		char seed[MAX_PATH];
-		if ( fs && fs->RelativePathToFullPath( "shaders/pso/graphics-v3.recipes", "GAME", seed, sizeof( seed ) ) &&
+		if ( fs && fs->RelativePathToFullPath( "shaders/pso/graphics-v4.recipes", "GAME", seed, sizeof( seed ) ) &&
 			!fopen_s( &f, seed, "rb" ) )
 		{
 			if ( !Read( f ) ) DevWarning( "DX12: incomplete bundled PSO recipes: %s\n", seed );

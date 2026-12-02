@@ -16,6 +16,7 @@
 #include "materialsystem/stdshaders/common_hlsl_cpp_consts.h"
 #include "materialsystem/mod_impl/mod_dx12_host.h"
 #include "model_coverage_strides.h"
+#include "pbr_rtv_layouts_dx12.h"
 #include "texture_group_names.h"
 
 #include "shaderapi/ishaderutil.h"
@@ -423,11 +424,7 @@ bool ReflectNativeCBuffersDX12( ShaderRecordDX12 *record )
 	}
 	if ( record->stagePixel )
 	{
-		// One SV_Target is the ordinary scene output; exactly eight also write the PBR G-buffer (normal, F0 + roughness,
-		// environment contribution + specular distance, SSR response, direct specular, specular distance). The last
-		// three (four at r_color_precision 1) are attached only while SSR captures (gbuffer_dx12.cpp).
-		// Exactly two is a backend-owned MRT pass (the half-resolution volumetric march: in-scattering + view depth);
-		// an ordinary draw binding such a shader simply discards the unbound second output.
+		// The full PBR signature identifies a G-buffer producer. Per-draw aliases declare only its active slots.
 		UINT targets = 0;
 		for ( UINT i = 0; i < shader.OutputParameters; ++i )
 		{
@@ -435,11 +432,6 @@ bool ReflectNativeCBuffersDX12( ShaderRecordDX12 *record )
 			if ( FAILED( reflection->GetOutputParameterDesc( i, &output ) ) )
 				return false;
 			targets += output.SystemValueType == D3D_NAME_TARGET;
-		}
-		if ( targets > 1 && targets != 2 && targets != 8 )
-		{
-			Warning( "ShaderAPIDX12: native PS declares %u render targets; expected 1, 2 or 8\n", targets );
-			return false;
 		}
 		record->gbuffer = targets == 8;
 	}
@@ -1367,6 +1359,31 @@ ShaderRecordDX12 *CShaderAPIDX12::ResolveActiveNamedShader( bool bPixel, int nDy
 	return pRecord;
 }
 
+ShaderRecordDX12 *CShaderAPIDX12::ResolveRtvPixelVariant( ShaderRecordDX12 *base, unsigned mask )
+{
+	auto &entry = m_RtvPixelVariants[Mix32HashFunctor()( uint32_t( base->identity ) * 33u + mask ) &
+		( ARRAYSIZE( m_RtvPixelVariants ) - 1 )];
+	if ( entry.identity == base->identity && entry.epoch == m_nNamedResolveEpoch &&
+		entry.referenceEpoch == m_nNamedReferenceEpoch && entry.mask == mask )
+		return entry.record;
+
+	const char *suffix = PbrRtvSuffix( mask );
+	const auto *combo = m_BoundNamedCombos[1];
+	Assert( suffix && combo && combo->Record() == base && !combo->folded );
+	if ( !suffix || !combo || combo->Record() != base || combo->folded )
+		return nullptr;
+
+	const auto &key = combo->owner->key;
+	char name[MAX_PATH];
+	V_snprintf( name, sizeof( name ), "%s%s", key.name.String(), suffix );
+	ShaderRecordDX12 *record = ResolveNamedShader( name, true, key.staticIndex, key.dynamicIndex );
+	if ( !record || !ReflectNativeCBuffersDX12( record ) )
+		return nullptr;
+	// Keep the base combo bound: the alias preserves its constants and static/dynamic indices.
+	entry = { base->identity, m_nNamedResolveEpoch, m_nNamedReferenceEpoch, mask, record };
+	return record;
+}
+
 //-----------------------------------------------------------------------------
 // Purpose: Draws a mesh through the bound material's shader (DrawMesh dispatch), or directly without a material
 //-----------------------------------------------------------------------------
@@ -1804,6 +1821,12 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		( m_hBoundPS == PIXEL_SHADER_HANDLE_INVALID ? nullptr : reinterpret_cast<ShaderRecordDX12 *>( m_hBoundPS ) );
 	if ( motionActive && ( !vsRecord || !psRecord ) )
 		return;
+	const bool depthOnlyAttachment = m_PassState.pass == RenderPassDX12::DepthOnly && m_hDepthAttachment > 0;
+	const bool hasPrimaryColor = m_RenderTargets[0] != SHADER_RENDERTARGET_NONE;
+	// A2C consumes target-zero alpha even though the prepass masks all color writes.
+	const bool depthCoverage = depthOnlyAttachment && !shadowPass && hasPrimaryColor &&
+		m_pDevice->SceneSampleCount() > 1 && ( m_ActiveSnapshot.alphaToCoverage || m_bAlphaToCoverage );
+	const bool colorTargetZero = !shadowPass && ( !depthOnlyAttachment || depthCoverage ) && hasPrimaryColor;
 	const bool modelPixelShader = psRecord && !V_strcmp( m_ActiveSnapshot.pixelShaderName.c_str(), "pbr_model_ps51" );
 	// Coverage that depends on the pixel shader: the alpha test, A2C, and the INFECTED wound cutout clip().
 	const bool coverageKill = m_ActiveSnapshot.alphaTest || m_ActiveSnapshot.alphaToCoverage || m_bAlphaToCoverage ||
@@ -1835,7 +1858,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 			}
 		}
 	}
-	if ( depthPrepass && coverageKill )
+	if ( depthPrepass && ( coverageKill || !colorTargetZero ) )
 	{
 		// Select coverage only AFTER resolving the ordinary VS: pixel metadata must not change its highres
 		// routing or vertex program. These twins compile the exact original alpha expression and combo ABI.
@@ -1857,6 +1880,34 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	{
 		if ( highresMap ) m_pDevice->Highres().DisableMap( "highres native shader reflection failed" );
 		return;
+	}
+	const int guideCount = m_PassState.gbufferTargetCount;
+	const bool guideScope = guideCount && !depthPrepass && !shadowPass && !motionActive;
+	const bool hasSsrPayload = guideScope && m_RenderTargets[3] != SHADER_RENDERTARGET_NONE;
+	const bool relight = hasSsrPayload && AdditiveRelightSnapshot();
+	const bool pbrPixel = psRecord && psRecord->gbuffer;
+	const bool gbufferTargets = guideScope && pbrPixel && ( !m_ActiveSnapshot.translucent || relight );
+	const bool ssrPayloadTargets = gbufferTargets && hasSsrPayload;
+	if ( pbrPixel )
+	{
+		unsigned mask = colorTargetZero ? 1u : 0u;
+		if ( gbufferTargets )
+		{
+			const int count = relight ? MIN( guideCount, 7 ) : guideCount;
+			for ( int i = 1; i < count; ++i )
+				if ( m_RenderTargets[i] != SHADER_RENDERTARGET_NONE )
+					mask |= 1u << i;
+		}
+		if ( mask != 0xff && !( psRecord = ResolveRtvPixelVariant( psRecord, mask ) ) )
+			return;
+	}
+	else if ( psRecord && !colorTargetZero && ( depthPrepass || shadowPass ) && m_BoundNamedCombos[1] )
+	{
+		const char *name = m_BoundNamedCombos[1]->owner->key.name.String();
+		const bool coverageShader = !V_strcmp( name, "depthwrite_ps51" ) ||
+			!V_strcmp( name, "pbr_model_depthprepass_ps51" ) || !V_strcmp( name, "pbr_world_depthprepass_ps51" );
+		if ( coverageShader && !( psRecord = ResolveRtvPixelVariant( psRecord, 0 ) ) )
+			return;
 	}
 	const auto samplerMask = [&]( const ShaderRecordDX12 *record, uint32_t all )
 	{
@@ -2192,22 +2243,17 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	CCommandRecorderDX12 *list = m_pDevice->CommandList();
 	bool pipelineBound = false, pipelineCreationFailed = false;
 	RenderTargetBindingDX12 target; // PrepareRenderTargets assigns it before any use
-	bool gbufferTargets = false, ssrPayloadTargets = false;
 	{
 		ZoneNamedN( drawTargets, "DX12 DrawTargets", DX12_DRAW_ZONES_ACTIVE );
-		if ( !PrepareRenderTargets( target ) || ( !target.colorCount && !target.depth ) )
+		if ( !PrepareRenderTargets( target, true, depthCoverage ) || ( !target.colorCount && !target.depth ) )
 		{
 			static unsigned invalidTarget = 0;
 			if ( invalidTarget++ < 6 )
 				Warning( "ShaderAPIDX12: draw target unavailable colorCount=%u depth=%p\n", target.colorCount, target.depth );
 			return;
 		}
-		if ( m_PassState.gbufferTargetCount && !depthPrepass && !shadowPass && !motionActive )
+		if ( guideScope )
 		{
-			const bool hasSsrPayload = target.colors[3] != nullptr;
-			const bool relight = hasSsrPayload && AdditiveRelightSnapshot();
-			gbufferTargets = psRecord && psRecord->gbuffer && ( !m_ActiveSnapshot.translucent || relight );
-			ssrPayloadTargets = gbufferTargets && hasSsrPayload;
 			if ( !gbufferTargets )
 				target.colorCount = 1;
 			else if ( relight )

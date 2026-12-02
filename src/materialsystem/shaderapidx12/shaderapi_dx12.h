@@ -515,9 +515,10 @@ public:
 	void ResetNativeState();
 	ShaderVcsFile *OpenNamedShader( const char *pszName, bool bPixel );
 	ShaderRecordDX12 *ResolveNamedShader( const char *pszName, bool bPixel, int nStaticIndex, int nDynamicIndex );
+	ShaderRecordDX12 *ResolveRtvPixelVariant( ShaderRecordDX12 *base, unsigned mask );
 	D3D12_SHADER_BYTECODE ResolveComputeShader( const char *name, int staticIndex, int dynamicIndex );
 	bool PrepareSampledTexture( ShaderAPITextureHandle_t hTexture, bool bSRGB, ID3D12Resource **ppResource, D3D12_SHADER_RESOURCE_VIEW_DESC &srv, D3D12_SAMPLER_DESC &sampler, D3D12_CPU_DESCRIPTOR_HANDLE *pSource = nullptr, bool bComparison = false, int nFirstMip = -1, int nMipCount = 0 );
-	bool PrepareRenderTargets( RenderTargetBindingDX12 &binding, bool bEncodeSRGB = true );
+	bool PrepareRenderTargets( RenderTargetBindingDX12 &binding, bool bEncodeSRGB = true, bool depthCoverage = false );
 	void ReleaseTextureDeviceResources();
 	// Texture staging buffers and deleted textures stay pinned until the recording that retained them completes
 	// (textures_dx12.cpp). Texture downloads submit once a recording pins kPinnedTextureSubmitBytes.
@@ -577,7 +578,7 @@ public:
 #endif
 
 	friend bool PrepareSampledTextureDX12( CShaderAPIDX12 &, ShaderAPITextureHandle_t, bool, ID3D12Resource **, D3D12_SHADER_RESOURCE_VIEW_DESC &, D3D12_SAMPLER_DESC &, D3D12_CPU_DESCRIPTOR_HANDLE *, bool, int, int );
-	friend bool PrepareRenderTargetsDX12( CShaderAPIDX12 &, RenderTargetBindingDX12 &, bool );
+	friend bool PrepareRenderTargetsDX12( CShaderAPIDX12 &, RenderTargetBindingDX12 &, bool, bool );
 	friend class CLightingDX12;
 	friend class CHighresLightmapsDX12;
 
@@ -690,6 +691,7 @@ public:
 	struct RenderTargetCacheDX12
 	{
 		bool valid = false, srgb = false;
+		bool depthCoverage = false;
 		uint64_t identityEpoch = 0;
 		ShaderAPITextureHandle_t depthTarget = 0;
 		ShaderAPITextureHandle_t handles[RenderTargetBindingDX12::kMaxColorTargets]{};
@@ -1355,6 +1357,13 @@ private:
 	CUtlHashtable<NamedShaderKey, NamedShaderComboDX12 *, NamedShaderHash, NamedShaderEqual, NamedShaderKeyView> m_NamedShaderCombos;
 	CUtlHashtable<NamedShaderKey, NamedShaderRecordDX12 *, NamedShaderHash, NamedShaderEqual, NamedShaderKeyView> m_NamedShaderRecords;
 	NamedShaderComboDX12 *m_BoundNamedCombos[2]{};
+	struct RtvPixelVariantDX12
+	{
+		uint64_t identity, epoch, referenceEpoch;
+		unsigned mask;
+		ShaderRecordDX12 *record;
+	};
+	RtvPixelVariantDX12 m_RtvPixelVariants[512]{};
 	bool m_bHighresNamedRoute = false;
 	bool m_bEarlyDepthNamedRoute = false;
 	uint64_t m_nComboFoldVersion = 0;

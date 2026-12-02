@@ -41,7 +41,8 @@ ImageFormat DXGI12ToImageFormat( DXGI_FORMAT format );
 
 // Native texture entry points are implemented separately from the API state machine.
 bool PrepareSampledTextureDX12( CShaderAPIDX12 &, ShaderAPITextureHandle_t, bool, ID3D12Resource **, D3D12_SHADER_RESOURCE_VIEW_DESC &, D3D12_SAMPLER_DESC &, D3D12_CPU_DESCRIPTOR_HANDLE *, bool, int, int );
-bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &binding, bool bEncodeSRGB );
+bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &binding, bool bEncodeSRGB,
+	bool depthCoverage );
 } // namespace shaderapidx12
 
 #endif // TEXTURES_DX12_H

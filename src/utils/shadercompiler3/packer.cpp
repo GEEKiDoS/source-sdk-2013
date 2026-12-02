@@ -1,6 +1,7 @@
 #include "shader_vcs_dx12.h"
 #include "native_engine_cbuffers_dx12.h"
 #include "shader_reflect_dx12.h"
+#include "pbr_rtv_layouts_dx12.h"
 #include "shaderapi/scene_constants_dx12.h"
 #include <d3dcompiler.h>
 #include <d3d12shader.h>
@@ -66,6 +67,7 @@ struct Shader {
 	ComboFold fold;
 	uint32_t lightmapSamplerMask = 0, highresAbi = 0;
 	bool earlyDepthTwin = false;
+	int rtvMask = -1;
 };
 std::string readText(const fs::path &p) {
     std::ifstream f(p, std::ios::binary);
@@ -1005,11 +1007,24 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
                 throw std::runtime_error("Native-only manifest line has a legacy source: " + line);
             if (shader.stage != "vs" && shader.stage != "ps" && shader.profile != "native")
                 throw std::runtime_error("Non-VS/PS stages must be native-only: " + line);
-            const auto mapIt = nativeMap.find(shader.logical + "|" + shader.stage + "|" + shader.source);
-            if (mapIt == nativeMap.end()) throw std::runtime_error("No compiled artifacts for manifest line: " + line);
-            shader.generatedBase = mapIt->second.first; shader.artifactRoot = mapIt->second.second;
-            if (!names.insert(shader.logical).second) throw std::runtime_error("Duplicate logical name " + shader.logical);
-            shaders.push_back(std::move(shader));
+            const std::string authored = shader.stage == "ps" ?
+                readText(fs::exists(root / "hlsl" / shader.source) ? root / "hlsl" / shader.source :
+                    root / "native_src" / shader.source) : "";
+            VisitPbrRtvLayouts(authored, [&](int mask, const char *suffix) {
+                Shader variant = shader;
+                variant.rtvMask = mask;
+                variant.logical += suffix;
+                if (*suffix) {
+                    variant.profile = "native";
+                    variant.legacySource.clear();
+                }
+                const auto mapIt = nativeMap.find(variant.logical + "|" + variant.stage + "|" + variant.source);
+                if (mapIt == nativeMap.end()) throw std::runtime_error("No compiled artifacts for " + variant.logical);
+                variant.generatedBase = mapIt->second.first;
+                variant.artifactRoot = mapIt->second.second;
+                if (!names.insert(variant.logical).second) throw std::runtime_error("Duplicate logical name " + variant.logical);
+                shaders.push_back(std::move(variant));
+            });
         }
     }
     if (shaders.empty()) throw std::runtime_error("No shaders in manifests");
@@ -1128,6 +1143,21 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
                 D3D12_SHADER_DESC desc{};
                 if (FAILED(reflection->GetDesc(&desc)) || D3D12_SHVER_GET_TYPE(desc.Version) != unsigned(stage))
                     throw std::runtime_error("Shader stage mismatch: " + sh.logical);
+                if (sh.rtvMask >= 0) {
+                    int mask = 0;
+                    for (unsigned i = 0; i < desc.OutputParameters; ++i) {
+                        D3D12_SIGNATURE_PARAMETER_DESC output{};
+                        if (FAILED(reflection->GetOutputParameterDesc(i, &output)))
+                            throw std::runtime_error("Cannot reflect pixel output: " + sh.logical);
+                        if (output.SystemValueType == D3D_NAME_TARGET) {
+                            if (output.SemanticIndex >= 8)
+                                throw std::runtime_error("Pixel output slot exceeds RTV range: " + sh.logical);
+                            mask |= 1 << output.SemanticIndex;
+                        }
+                    }
+                    if (mask != sh.rtvMask)
+                        throw std::runtime_error("Pixel output mask does not match its profile: " + sh.logical);
+                }
                 if (extraGraphics) {
                     ExtraStageReflectionDX12 extra;
                     if (!ReflectExtraStageDX12(*reflection.Get(), desc, extra))

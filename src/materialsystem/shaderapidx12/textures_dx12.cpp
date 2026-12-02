@@ -2101,9 +2101,9 @@ bool CShaderAPIDX12::ResolveTextureView( ShaderAPITextureHandle_t handle, const 
 	return true;
 }
 
-bool CShaderAPIDX12::PrepareRenderTargets( RenderTargetBindingDX12 &binding, bool bEncodeSRGB )
+bool CShaderAPIDX12::PrepareRenderTargets( RenderTargetBindingDX12 &binding, bool bEncodeSRGB, bool depthCoverage )
 {
-	return PrepareRenderTargetsDX12( *this, binding, bEncodeSRGB );
+	return PrepareRenderTargetsDX12( *this, binding, bEncodeSRGB, depthCoverage );
 }
 
 //-----------------------------------------------------------------------------
@@ -2281,7 +2281,8 @@ bool PrepareSampledTextureDX12( CShaderAPIDX12 &api, ShaderAPITextureHandle_t hT
 // Purpose: Resolves the bound color/depth handles into views and formats (cached by texture
 //          identity) and transitions the targets for rendering
 //-----------------------------------------------------------------------------
-bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &binding, bool bEncodeSRGB )
+bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &binding, bool bEncodeSRGB,
+	bool depthCoverage )
 {
 	const bool bSRGB = bEncodeSRGB && api.EffectiveSRGBWrite();
 	if ( !api.m_pDevice || !api.m_pDevice->CommandList() )
@@ -2292,7 +2293,7 @@ bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &bin
 	// the view's scene targets and texture identity; state transitions and uploads below still run every call.
 	CShaderAPIDX12::RenderTargetCacheDX12 &cache = api.m_RenderTargetCache;
 	const bool bCacheHit = cache.valid && cache.identityEpoch == api.m_nTextureIdentityEpoch && cache.srgb == bSRGB &&
-		cache.depthTarget == depthTarget &&
+		cache.depthTarget == depthTarget && cache.depthCoverage == depthCoverage &&
 	    !memcmp( cache.handles, api.m_RenderTargets, sizeof( cache.handles ) ) && cache.sceneColor == api.m_pDevice->SceneColor() && cache.sceneDepth == api.m_pDevice->SceneDepth() && cache.sceneRtv == api.m_pDevice->SceneRTV( bSRGB ).ptr;
 	CShaderAPIDX12::TextureRecord **records = cache.records;
 	CShaderAPIDX12::TextureRecord *&depth = cache.depth;
@@ -2312,7 +2313,7 @@ bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &bin
 				--colorCount;
 		}
 		if ( api.m_PassState.pass == RenderPassDX12::DepthOnly && api.m_hDepthAttachment > 0 )
-			colorCount = 0;
+			colorCount = depthCoverage ? 1 : 0;
 		for ( int index = 0; index < colorCount; ++index )
 		{
 			const ShaderAPITextureHandle_t hTarget = api.m_RenderTargets[index];
@@ -2427,6 +2428,7 @@ bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &bin
 		cache.identityEpoch = api.m_nTextureIdentityEpoch;
 		cache.srgb = bSRGB;
 		cache.depthTarget = depthTarget;
+		cache.depthCoverage = depthCoverage;
 		memcpy( cache.handles, api.m_RenderTargets, sizeof( cache.handles ) );
 		cache.sceneColor = api.m_pDevice->SceneColor();
 		cache.sceneDepth = api.m_pDevice->SceneDepth();
