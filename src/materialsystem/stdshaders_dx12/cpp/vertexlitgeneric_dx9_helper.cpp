@@ -1201,7 +1201,22 @@ static void DrawVertexLitGeneric_DX9_Internal( CBaseVSShaderDX12 *pShader, IMate
 			}
 		}
 
-		if ( ( info.m_nHDRColorScale != -1 ) && pShader->IsHDREnabled() )
+		const bool scaleHdr = info.m_nHDRColorScale != -1 && pShader->IsHDREnabled();
+		// $linearwrite takes authored modulation values directly, without gamma conversion.
+		if ( GetIntParam( info.m_nLinearWrite, params, 0 ) == 1 )
+		{
+			float color[4];
+			pShader->ComputeModulationColor( color );
+			if ( scaleHdr )
+			{
+				const float scale = params[info.m_nHDRColorScale]->GetFloatValue();
+				color[0] *= scale;
+				color[1] *= scale;
+				color[2] *= scale;
+			}
+			DX12SetPixelShaderConstant( 1, color );
+		}
+		else if ( scaleHdr )
 		{
 			pShader->SetModulationPixelShaderDynamicState_LinearColorSpace_LinearScale( 1, params[info.m_nHDRColorScale]->GetFloatValue() );
 		}
