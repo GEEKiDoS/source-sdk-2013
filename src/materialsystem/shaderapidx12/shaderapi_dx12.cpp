@@ -2205,8 +2205,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		// every other draw (and every PSO) keeps its single render target. Legacy draws never write them (see gbuffer_dx12.cpp).
 		// Targets 3/4/5 (environment + specular distance, SSR response, direct specular; plus 6, the distance, when the
 		// payload is R11G11B10) attach only while the bracket captures SSR. Unbound PS outputs are discarded.
-		// the payload's direct specular (its baked pass gathers none): it attaches the payload targets while SSR
-		// captures, and its PSO writes only S and D (relightPayload).
+		// The additive realtime pass owns direct specular S and distance D while SSR captures.
 		const bool relightPayload = AdditiveRelightSnapshot() && m_ScreenSpace.ssrCapture && m_pGBufferEnvironment;
 		if ( m_bGBufferPass && psRecord && psRecord->gbuffer && !shadowPass && !motionActive && !depthPrepass &&
 			target.colorCount == 1 &&

@@ -34,13 +34,16 @@ BEGIN_VS_SHADER( DX12_ContactShadow, "Bend contact shadow mask" )
 				float visual[4], range[4];
 				int size[4];
 			} constants;
+			static_assert( sizeof( Constants ) == 80, "BendScreenSpaceShadow cbuffer layout" );
 			const float *wave = params[WAVE]->GetVecValue(), *size = params[SIZE]->GetVecValue();
+			const float *light = params[LIGHT]->GetVecValue(), *visual = params[VISUAL]->GetVecValue();
+			const float *range = params[RANGE]->GetVecValue();
 			for ( int i = 0; i < 4; ++i )
 			{
-				constants.light[i] = params[LIGHT]->GetVecValue()[i];
+				constants.light[i] = light[i];
 				constants.wave[i] = static_cast<int>( wave[i] );
-				constants.visual[i] = params[VISUAL]->GetVecValue()[i];
-				constants.range[i] = params[RANGE]->GetVecValue()[i];
+				constants.visual[i] = visual[i];
+				constants.range[i] = range[i];
 				constants.size[i] = static_cast<int>( size[i] );
 			}
 			api->SetComputeShaderIndex( constants.size[2] > 1 );

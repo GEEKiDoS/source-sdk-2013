@@ -149,6 +149,7 @@ struct ContactInputs
 	uint32 ids[kLocalContacts];
 	uint32 flags[4]; // any mask, sun, debug, reserved
 };
+static_assert( sizeof( ContactInputs ) == 48, "DX12ContactInputs cbuffer layout" );
 
 void ClearContactInputs( IMatRenderContextDX12 &native )
 {

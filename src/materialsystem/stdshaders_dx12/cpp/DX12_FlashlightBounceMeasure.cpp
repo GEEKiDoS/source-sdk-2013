@@ -41,6 +41,7 @@ BEGIN_VS_SHADER( DX12_FlashlightBounceMeasure, "Flashlight bounce measurement" )
 				float viewport[4], eyeExposure[4], settings[4];
 				uint32 lightIndex, pad[3];
 			} constants{};
+			static_assert( sizeof( Constants ) == 192, "BounceMeasure cbuffer layout" );
 			constants.clipToWorld = params[CLIPTOWORLD]->GetMatrixValue();
 			constants.worldToClip = params[WORLDTOCLIP]->GetMatrixValue();
 			memcpy( constants.viewport, params[VIEWPORT]->GetVecValue(), sizeof( constants.viewport ) );

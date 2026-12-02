@@ -279,6 +279,7 @@ void ScreenSpaceDX12_DrawBounce( IMatRenderContext *context, bool hands, bool de
 		const int count = g_pClientShadowMgr->GetProjectedLights( lights );
 		if ( !count )
 			return;
+		PIXEVENT( context, "Flashlight bounce measure" );
 		auto &measure = s_BounceMeasure;
 		measure.Tex( MeasureColor, scene.color );
 		measure.Tex( MeasureDepth, scene.depth );
