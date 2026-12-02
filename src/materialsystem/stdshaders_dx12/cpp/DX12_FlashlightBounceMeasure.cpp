@@ -34,7 +34,7 @@ BEGIN_VS_SHADER( DX12_FlashlightBounceMeasure, "Flashlight bounce measurement" )
 		}
 		DYNAMIC_STATE
 		{
-			auto *api = GetShaderDynamicDX12( pShaderAPI );
+			static auto *const api = GetShaderDynamicDX12( pShaderAPI );
 			struct Constants
 			{
 				VMatrix clipToWorld, worldToClip;

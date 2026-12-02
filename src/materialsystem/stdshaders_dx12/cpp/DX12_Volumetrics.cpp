@@ -53,7 +53,7 @@ BEGIN_VS_SHADER( DX12_Volumetrics, "DX12 volumetric lighting" )
 			}
 			if ( pass == Temporal )
 				pShaderShadow->EnableTexture( SHADER_SAMPLER3, true );
-			pShaderShadow->VertexShaderVertexFormat( VERTEX_POSITION, 0, nullptr, 0 );
+			pShaderShadow->VertexShaderVertexFormat( VERTEX_POSITION, 1, nullptr, 0 );
 			DECLARE_STATIC_VERTEX_SHADER( volumetric_vs51 );
 			SET_STATIC_VERTEX_SHADER( volumetric_vs51 );
 			if ( pass == March )
@@ -74,7 +74,7 @@ BEGIN_VS_SHADER( DX12_Volumetrics, "DX12 volumetric lighting" )
 		}
 		DYNAMIC_STATE
 		{
-			auto *api = GetShaderDynamicDX12( pShaderAPI );
+			static auto *const api = GetShaderDynamicDX12( pShaderAPI );
 			const int msaa = params[FORWARD]->GetVecValue()[3] > 1.0f;
 			const int quarter = params[QUARTER]->GetIntValue();
 			api->BindPixelTexture( 4 + msaa, 0, params[SCENEDEPTH]->GetTextureValue(),

@@ -36,7 +36,7 @@ BEGIN_VS_SHADER( DX12_FlashlightBounceApply, "Flashlight bounce application" )
 			pShaderShadow->EnableBlending( true );
 			GetShaderShadowDX12( pShaderShadow )->BlendSecondSourceColor( SHADER_BLEND_ONE );
 			FogToFogColor();
-			pShaderShadow->VertexShaderVertexFormat( VERTEX_POSITION, 0, nullptr, 0 );
+			pShaderShadow->VertexShaderVertexFormat( VERTEX_POSITION, 1, nullptr, 0 );
 			DECLARE_STATIC_VERTEX_SHADER( flashlight_bounce_vs51 );
 			SET_STATIC_VERTEX_SHADER_COMBO( VIEWMODEL, hands );
 			SET_STATIC_VERTEX_SHADER( flashlight_bounce_vs51 );
@@ -45,7 +45,7 @@ BEGIN_VS_SHADER( DX12_FlashlightBounceApply, "Flashlight bounce application" )
 		}
 		DYNAMIC_STATE
 		{
-			auto *api = GetShaderDynamicDX12( pShaderAPI );
+			static auto *const api = GetShaderDynamicDX12( pShaderAPI );
 			api->BindPixelTexture( 0, 0, params[DEPTH]->GetTextureValue(),
 				{ 0, 1, DXGI_FORMAT_R24_UNORM_X8_TYPELESS } );
 			api->BindPixelTexture( 1, 0, params[NORMAL]->GetTextureValue(), { 0, 1 } );

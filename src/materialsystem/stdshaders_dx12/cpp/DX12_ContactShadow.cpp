@@ -26,7 +26,7 @@ BEGIN_VS_SHADER( DX12_ContactShadow, "Bend contact shadow mask" )
 		}
 		DYNAMIC_STATE
 		{
-			auto *api = GetShaderDynamicDX12( pShaderAPI );
+			static auto *const api = GetShaderDynamicDX12( pShaderAPI );
 			struct Constants
 			{
 				float light[4];
