@@ -1,5 +1,6 @@
 // Own material identity, parameter banks and the mounted material dictionary.
 #include "material_internal.h"
+#include "../../common/studio_draw_dx12.h"
 
 #include "ifilelist.h"
 #include "materialsystem/IShader.h"
@@ -126,6 +127,7 @@ struct CMaterial::State
 	VmtFiles files;
 	CMaterialProxies proxies;
 	CUtlVector<IMaterialVar *> producer, replay;
+	int studioDepthSlots[StudioDepthVarCount];
 
 	// Passes belong to the render owner. Producer queries only read the metadata published under a drain.
 	struct SnapshotInfo
@@ -653,6 +655,10 @@ bool CMaterialRegistry::EnsureVars( IMaterial &material )
 	if ( !state.failed )
 	{
 		state.PairVars( material );
+		// Both banks keep the parsed slot order; a material transaction rebuilds it on reparse.
+		if ( !state.page )
+			for ( int slot = 0; slot < StudioDepthVarCount; ++slot )
+				state.studioDepthSlots[slot] = ParamIndex( state.producer, StudioDepthVarName( slot ) );
 		state.proxies.Load( material, state.proxyKeys );
 	}
 	return !state.failed;
@@ -816,6 +822,28 @@ void ShutdownMaterials()
 IMaterial &ErrorMaterial()
 {
 	return *s_Materials.m_Error;
+}
+
+namespace
+{
+class CStudioDepthMaterialVars final : public IStudioDepthMaterialVarsDX12
+{
+public:
+	CStudioDepthVarViewDX12 Get( IMaterial &material ) const override
+	{
+		if ( !CMaterialRegistry::EnsureVars( material ) )
+			return {};
+		const auto &state = CMaterialRegistry::Get( material );
+		return state.page ? CStudioDepthVarViewDX12{} :
+		                    CStudioDepthVarViewDX12{ state.Selected().Base(), state.studioDepthSlots };
+	}
+};
+CStudioDepthMaterialVars s_StudioDepthMaterialVars;
+} // namespace
+
+IStudioDepthMaterialVarsDX12 &StudioDepthMaterialVars()
+{
+	return s_StudioDepthMaterialVars;
 }
 
 IMaterial *BackingMaterial( IMaterial *material )
