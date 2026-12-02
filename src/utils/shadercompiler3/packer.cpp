@@ -757,15 +757,52 @@ void validateInstanceResources(ID3D12ShaderReflection *reflection, const D3D12_S
 		if (!valid) throw std::runtime_error("Space-7 resource contract mismatch: " + logical + "." + b.Name);
 	}
 }
-// Flattens an authored header for the include-handler-free fixed-function compile: its #include lines are dropped
-// because the embed already carries every header it names, in order.
-std::string stripIncludes(const std::string &text) {
-	std::istringstream lines(text); std::string line, out;
-	while (std::getline(lines, line)) {
-		if (trim(line).rfind("#include", 0) != 0) out += line + '\n';
-	}
-	return out;
+struct FixedFunctionBlock {
+    const char *name;
+    unsigned reg, size;
+    bool pixel;
+};
+
+const FixedFunctionBlock *fixedFunctionBlock(const std::string &name) {
+    static constexpr FixedFunctionBlock blocks[] = {
+        {"FixedFunctionVSFloat", 0, 4096, false},
+        {"FixedFunctionVSTexture", 1, 644, false},
+        {"FixedFunctionVSBools", 2, 64, false},
+        {"FixedFunctionVSClip", 3, 160, false},
+        {"FixedFunctionPSFloat", 0, 480, true},
+        {"FixedFunctionPSState", 1, 80, true},
+    };
+    for (const auto &block : blocks)
+        if (name == block.name) return &block;
+    return nullptr;
 }
+
+bool fixedFunctionPixel(const Shader &shader) {
+    return shader.logical == "fixed_function_ps51" || shader.logical == "fixed_function_highres_ps51";
+}
+
+void validateFixedFunctionBlock(const Block &b, const Shader &shader, const FixedFunctionBlock &layout) {
+    const bool program = layout.pixel ? fixedFunctionPixel(shader) : shader.logical == "fixed_function_vs51";
+    if (!program || shader.profile != "native" || shader.stage != (layout.pixel ? "ps" : "vs") ||
+        b.space != 0 || b.reg != layout.reg || b.size != layout.size)
+        throw std::runtime_error("Fixed-function cbuffer layout mismatch: " + shader.logical + "." + b.name);
+}
+
+void validateFixedFunctionCombos(const Shader &shader, unsigned total) {
+    const bool vertex = shader.logical == "fixed_function_vs51";
+    if (!vertex && !fixedFunctionPixel(shader)) return;
+    const bool highres = shader.logical == "fixed_function_highres_ps51";
+    const unsigned expected = vertex ? 16u * 2 * 9 * 2 : 3u * 2 * 2 * (highres ? 3u : 2u);
+    if (total != expected || shader.dynamicCount != 1)
+        throw std::runtime_error("Fixed-function combo ABI mismatch: " + shader.logical);
+    for (unsigned index = 0; index < expected; ++index) {
+        const bool reachable = vertex ? !(index / 16 % 2) || (index % 16 & 9) :
+            index % 3 || (!highres && !(index / 3 % 2));
+        if (reachable != (shader.presentCombos.count(index) != 0))
+            throw std::runtime_error("Fixed-function combo coverage mismatch: " + shader.logical + " " + std::to_string(index));
+    }
+}
+
 // Legacy register annotations belong to a cbuffer member, not to the field name alone.
 // Distinct material blocks can use the same field name at different registers.
 std::map<std::string, std::string> annotations(const fs::path &hlsl) {
@@ -1035,7 +1072,7 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
         if (name == "DX12HighresDrawConstants" ? space != 3 :
             lighting ? space != DX12_LIGHTING_REGISTER_SPACE :
             probeLayout(name) ? space != DX12_PROBE_REGISTER_SPACE :
-            name == "DX12ExtraStageVertexConstants" ? space != 0 :
+            (name == "DX12ExtraStageVertexConstants" || fixedFunctionBlock(name)) ? space != 0 :
             space != 1 && space != kScreenSpaceRegisterSpace)
             throw std::runtime_error("Cbuffer outside its declared register-space contract: " + name);
     }
@@ -1186,7 +1223,10 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
                     if (declared != spaces.end() && declared->second != binding.Space)
                         throw std::runtime_error("Reflected cbuffer register space disagrees with source: " + b.name);
                     b.space = binding.Space;
-                    if (stage != VcsStage::Compute) {
+                    if (const auto *layout = fixedFunctionBlock(b.name)) {
+                        validateFixedFunctionBlock(b, sh, *layout);
+                        b.engine = true;
+                    } else if (stage != VcsStage::Compute) {
                         annotate(b, tags);
                     }
                     const auto existing = sh.blocks.find(b.name);

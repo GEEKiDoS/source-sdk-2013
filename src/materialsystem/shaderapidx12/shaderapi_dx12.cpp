@@ -3522,7 +3522,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	if ( modelCubeBlend )
 		for ( unsigned i = 0; i < ARRAYSIZE( kCubeSlots ); ++i )
 			cubeAsSelected = cubeAsSelected && blendedTextures[kCubeSlots[i]] == cubeHandles[i];
-	run.valid = memoSlot && meshStreams && indexed && highresMap && !cheapAuxiliary && !generatedVS && !generatedPS &&
+	run.valid = memoSlot && meshStreams && indexed && highresMap && !cheapAuxiliary && !fixedVS && !fixedPS &&
 	    !geometryStage && !hullShader && !sunCoordinateInput && !motionActive &&
 	    !skyboxDraw && !shadowPass && !m_CasterEmit.active && !m_PropInstances.instances && !bindingInput.highresAbi && cubeAsSelected && !cubeViewModel && m_ActiveOcclusionQueries.IsEmpty() &&
 	    vsRecord->legacyBytecode.IsEmpty() && !vsRecord->inlineConstantMask && !vsRecord->constantCounts[2] &&
@@ -5815,10 +5815,8 @@ void CShaderAPIDX12::Snapshot::VisitIdentity( const Snapshot &other, Visitor &&v
 	SNAPSHOT_FIELD( polygonOffset );
 	SNAPSHOT_FIELD( polyFront );
 	SNAPSHOT_FIELD( polyBack );
-	SNAPSHOT_FIELD( fixed.format );
 	SNAPSHOT_FIELD( fixed.drawFlags );
 	SNAPSHOT_FIELD( fixed.texCoordCount );
-	SNAPSHOT_FIELD( fixed.highresSamplerMask );
 	SNAPSHOT_FIELD( fixed.customPipe );
 	SNAPSHOT_FIELD( fixed.lighting );
 	SNAPSHOT_FIELD( fixed.specular );
@@ -5828,7 +5826,6 @@ void CShaderAPIDX12::Snapshot::VisitIdentity( const Snapshot &other, Visitor &&v
 	SNAPSHOT_FIELD( fixed.constantAlpha );
 	SNAPSHOT_FIELD( fixed.vertexAlpha );
 	SNAPSHOT_FIELD( fixed.alphaTest );
-	SNAPSHOT_FIELD( fixed.flatShade );
 	SNAPSHOT_FIELD( fixed.alphaFunction );
 	SNAPSHOT_FIELD( fixed.materialSource );
 	SNAPSHOT_FIELD( fixed.fogMode );
@@ -5837,7 +5834,6 @@ void CShaderAPIDX12::Snapshot::VisitIdentity( const Snapshot &other, Visitor &&v
 		SNAPSHOT_FIELD( fixed.textureEnabled[stage] );
 		SNAPSHOT_FIELD( fixed.texgen[stage] );
 		SNAPSHOT_FIELD( fixed.textureAlpha[stage] );
-		SNAPSHOT_FIELD( fixed.textureTypes[stage] );
 		SNAPSHOT_FIELD( fixed.overbright[stage] );
 		SNAPSHOT_FIELD( fixed.texgenParam[stage] );
 		SNAPSHOT_FIELD( fixed.colorOp[stage] );
