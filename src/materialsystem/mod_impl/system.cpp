@@ -512,8 +512,8 @@ void *CreateOwnedInterface( const char *name, int *result )
 		return InterfaceResult( static_cast<IMaterialSystem *>( &s_MaterialSystem ), result );
 	if ( !V_strcmp( name, MATERIALSYSTEM_DX12_INTERFACE_VERSION ) )
 		return InterfaceResult( static_cast<IMaterialSystemDX12 *>( &s_MaterialSystem ), result );
-	if ( !V_strcmp( name, kStudioDepthMaterialVarsVersion ) )
-		return InterfaceResult( &StudioDepthMaterialVars(), result );
+	if ( !V_strcmp( name, kStudioMaterialVarsVersion ) )
+		return InterfaceResult( &StudioMaterialVars(), result );
 	if ( !V_strcmp( name, MATERIALSYSTEM_CONFIG_VERSION ) )
 		return InterfaceResult( &g_config, result );
 	if ( !V_strcmp( name, SHADER_UTIL_INTERFACE_VERSION ) )

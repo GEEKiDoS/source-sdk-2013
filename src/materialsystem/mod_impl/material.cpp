@@ -129,7 +129,7 @@ struct CMaterial::State
 	VmtFiles files;
 	CMaterialProxies proxies;
 	CUtlVector<IMaterialVar *> producer, replay;
-	int studioDepthSlots[StudioDepthVarCount];
+	int studioMaterialSlots[StudioMaterialVarCount];
 
 	// Passes belong to the render owner. Producer queries only read the metadata published under a drain.
 	struct SnapshotInfo
@@ -662,8 +662,8 @@ bool CMaterialRegistry::EnsureVars( IMaterial &material )
 		state.PairVars( material );
 		// Both banks keep the parsed slot order; a material transaction rebuilds it on reparse.
 		if ( !state.page )
-			for ( int slot = 0; slot < StudioDepthVarCount; ++slot )
-				state.studioDepthSlots[slot] = ParamIndex( state.producer, StudioDepthVarName( slot ) );
+			for ( int slot = 0; slot < StudioMaterialVarCount; ++slot )
+				state.studioMaterialSlots[slot] = ParamIndex( state.producer, StudioMaterialVarName( slot ) );
 		state.proxies.Load( material, state.proxyKeys );
 	}
 	return !state.failed;
@@ -831,24 +831,23 @@ IMaterial &ErrorMaterial()
 
 namespace
 {
-class CStudioDepthMaterialVars final : public IStudioDepthMaterialVarsDX12
+class CStudioMaterialVars final : public IStudioMaterialVarsDX12
 {
 public:
-	CStudioDepthVarViewDX12 Get( IMaterial &material ) const override
+	CStudioMaterialVarViewDX12 Get( IMaterial &material ) const override
 	{
-		if ( !CMaterialRegistry::EnsureVars( material ) )
-			return {};
 		const auto &state = CMaterialRegistry::Get( material );
-		return state.page ? CStudioDepthVarViewDX12{} :
-		                    CStudioDepthVarViewDX12{ state.Selected().Base(), state.studioDepthSlots };
+		if ( ( !state.varsReady && !CMaterialRegistry::EnsureVars( material ) ) || state.failed || state.page )
+			return {};
+		return { state.Selected().Base(), state.studioMaterialSlots };
 	}
 };
-CStudioDepthMaterialVars s_StudioDepthMaterialVars;
+CStudioMaterialVars s_StudioMaterialVars;
 } // namespace
 
-IStudioDepthMaterialVarsDX12 &StudioDepthMaterialVars()
+IStudioMaterialVarsDX12 &StudioMaterialVars()
 {
-	return s_StudioDepthMaterialVars;
+	return s_StudioMaterialVars;
 }
 
 IMaterial *BackingMaterial( IMaterial *material )
@@ -920,14 +919,16 @@ IMaterialVar **ReplayLocalMaterialParams( IMaterial &material )
 	return CMaterialRegistry::Get( material ).replay.Base();
 }
 
-IMaterialVar **ReplayMaterialParams( IMaterial &material )
-{
-	return ReplayLocalMaterialParams( ReplayBackingMaterial( material ) );
-}
-
 MaterialPasses &ReplayMaterialPasses( IMaterial &material )
 {
 	return CMaterialRegistry::Get( ReplayBackingMaterial( material ) ).passes;
+}
+
+MaterialPasses &ReplayMaterialPasses( IMaterial &material, IMaterialVar **&params )
+{
+	auto &state = CMaterialRegistry::Get( ReplayBackingMaterial( material ) );
+	params = state.replay.Base();
+	return state.passes;
 }
 
 void AssignMaterialEnumerationIDs()

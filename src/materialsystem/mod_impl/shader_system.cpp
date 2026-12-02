@@ -379,10 +379,10 @@ bool BuildMaterialSnapshots( IMaterial &material, IShader &shader )
 
 void DrawMaterialPasses( IMaterial &material, VertexCompressionType_t compression )
 {
-	MaterialPasses &passes = ReplayMaterialPasses( material );
+	IMaterialVar **params;
+	MaterialPasses &passes = ReplayMaterialPasses( material, params );
 	if ( passes.variants.IsEmpty() )
 		return;
-	IMaterialVar **params = ReplayMaterialParams( material );
 	const int flags = params[FLAGS]->GetIntValue();
 	if ( flags & MATERIAL_VAR_NO_DRAW )
 		return;
@@ -419,11 +419,11 @@ void DrawMaterialPasses( IMaterial &material, VertexCompressionType_t compressio
 
 void DispatchMaterialPasses( IMaterial &material, GroupCount groups )
 {
-	MaterialPasses &passes = ReplayMaterialPasses( material );
+	IMaterialVar **params;
+	MaterialPasses &passes = ReplayMaterialPasses( material, params );
 	if ( passes.variants.IsEmpty() )
 		return;
 	MaterialSnapshotSet &variant = passes.variants[0];
-	IMaterialVar **params = ReplayMaterialParams( material );
 	if ( ( params[FLAGS]->GetIntValue() & MATERIAL_VAR_NO_DRAW ) || variant.snapshots.IsEmpty() ||
 		!TextureBackend().IsComputeSnapshot( variant.snapshots[0] ) )
 		return;

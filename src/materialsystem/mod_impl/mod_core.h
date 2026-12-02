@@ -54,7 +54,6 @@ int MaterialFlagCount();
 const char *MaterialFlagName( int index );
 IMaterial &ErrorMaterial();
 IMaterial *BindMaterial( IMaterial *material, void *proxyData ); // Resolves a replacement and runs proxies now.
-IMaterialVar **ReplayMaterialParams( IMaterial &material );
 IMaterial *BackingMaterial( IMaterial *material ); // Unwrap subrects; null stays null.
 // Shader system fills these at snapshot time; material owns their lifetime and increments varChangeID
 // on replay writes. Drain before invalidation; destroy contexts before unloading their shader DLL.
@@ -74,6 +73,7 @@ struct MaterialPasses
 	bool translucent = false, alphaTested = false;
 };
 MaterialPasses &ReplayMaterialPasses( IMaterial &material );
+MaterialPasses &ReplayMaterialPasses( IMaterial &material, IMaterialVar **&params );
 void RetainMaterial( IMaterial *material );
 void ReleaseMaterial( IMaterial *material );
 
