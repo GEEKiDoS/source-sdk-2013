@@ -1,4 +1,4 @@
-// Private material-system contract used by shaderapidx12, not by engine or game code.
+// Material-system host contract for shaderapidx12 and client snapshot refresh.
 #pragma once
 
 #include "materialsystem/imaterial.h"
@@ -12,7 +12,7 @@ struct ResolvedComputeViewDX12;
 
 namespace materialsystem_mod
 {
-inline constexpr char kDX12HostVersion[] = "MaterialSystemDX12Host003";
+constexpr char kDX12HostVersion[] = "MaterialSystemDX12Host003";
 
 struct LightmapPageView
 {
