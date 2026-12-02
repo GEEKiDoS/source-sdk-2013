@@ -56,7 +56,7 @@ bool CShaderAPIDX12::SubmitPropRange( const CStudioPropRange &range, const CStud
 {
 	if ( !m_pDevice || !g_pMaterialSystem || m_pPropRangeDraw || range.m_Pass != StudioPropPass::Surface ||
 		!( m_bDepthPrepass || m_bDepthPrepassResolved || m_ScreenSpace.active ) || m_bSkyboxPass ||
-		m_ScreenSpace.contactReplay || MotionPassActive() || m_pDevice->Lighting().ShadowPassActive() ||
+		MotionPassActive() || m_pDevice->Lighting().ShadowPassActive() ||
 		( m_RenderingInts[INT_RENDERPARM_DX12_VIEW_FLAGS] & ( DX12_VIEW_FLAG_REFLECTION | DX12_VIEW_FLAG_REFRACTION ) ) ||
 		InFlashlightMode() || m_bStencilEnabled || m_bColorWriteOverride || m_bAlphaWriteOverride ||
 		m_bOverrideDepthEnable || m_bMorphing || m_Deformations.Count() != 0 ||

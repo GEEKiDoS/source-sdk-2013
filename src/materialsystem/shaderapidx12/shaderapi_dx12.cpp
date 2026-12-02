@@ -1015,7 +1015,6 @@ void CShaderAPIDX12::WarmLevelShaderCombos()
 			{ "shadow_depth_restore_vs51", false }, { "shadow_depth_restore_ps51", true },
 			{ "shadow_sky_depth_vs51", false }, { "shadow_sky_clip_ps51", true },
 			{ "dx12_detailshadowlit_vs51", false }, { "dx12_detailshadowlit_ps51", true },
-			{ "flashlight_bounce_vs51", false }, { "flashlight_bounce_ps51", true }
 		};
 		for ( const auto &pass : passes )
 		{
@@ -1604,7 +1603,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	++m_DrawStats.draws;
 	if ( !m_CasterEmit.active ) // a batched shadow caster was counted when it was submitted, not when its batch is emitted
 	{
-		const int pass = shadowPass ? 0 : depthPrepass ? 1 : MotionPassActive() || m_ScreenSpace.contactReplay ? 4 : AdditiveRelightSnapshot() ? 3 : 2;
+		const int pass = shadowPass ? 0 : depthPrepass ? 1 : MotionPassActive() ? 4 : AdditiveRelightSnapshot() ? 3 : 2;
 		++m_DrawStats.passDraws[pass];
 		m_DrawStats.passTriangles[pass] += ( primitive == MATERIAL_TRIANGLES ? indexCount / 3 : primitive == MATERIAL_TRIANGLE_STRIP ? MAX( indexCount - 2, 0 ) : 0 ) * uint64_t( MAX( m_PropInstances.instances, 1u ) );
 	}
@@ -1728,12 +1727,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		m_bUpscalerLodBiasDrawEligible = bDrawLodBiasEligible;
 		++m_nTextureStateEpoch;
 	}
-	// non-depth-writing draws never contribute opaque depth; every replay draw is dropped while the private target
-	// is unavailable so nothing is duplicated into the real scene.
-	const bool contactReplay = !shadowPass && !motionActive && m_ScreenSpace.contactReplay;
-	const bool skyboxDraw = m_bSkyboxPass && !shadowPass && !motionActive && !contactReplay;
-	if ( contactReplay && ( !m_ContactDepth.replayDraws || m_ActiveSnapshot.translucent || !m_ActiveSnapshot.depthWrite ) )
-		return;
+	const bool skyboxDraw = m_bSkyboxPass && !shadowPass && !motionActive;
 	VertexLayoutDX12 explicitLayout;
 	// Mesh layouts depend only on (format, stream flags); a small direct-mapped cache covers alternating formats.
 	// The stream-2 declaration follows the flex mesh's own format (28-byte position/wrinkle/normal from GetFlexMesh).
@@ -1816,7 +1810,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	// would force a late depth test, so pbr_model_ps51 is bound in its ALPHATEST=0 combo (kill compiled away): under
 	// EQUAL the prepass already decided coverage. The wound clip stays, but with depth writes off it no longer blocks
 	// early depth. Fixed-coverage opaque draws keep early depth as they are and are left alone.
-	const bool prepassReadOnly = m_bDepthPrepassResolved && !depthPrepass && !shadowPass && !motionActive && !contactReplay &&
+	const bool prepassReadOnly = m_bDepthPrepassResolved && !depthPrepass && !shadowPass && !motionActive &&
 		!skyboxDraw && !m_bSkyboxPass && !m_ActiveSnapshot.translucent && m_ActiveSnapshot.depthTest && m_ActiveSnapshot.depthWrite &&
 		coverageKill && m_RenderTargets[0] == SHADER_RENDERTARGET_BACKBUFFER && m_hDepthTarget == SHADER_RENDERTARGET_DEPTHBUFFER;
 	if ( prepassReadOnly )
@@ -1902,7 +1896,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	{
 		const ShaderAPITextureHandle_t original = m_PsFloat[4][0] != 0.0f ? m_BoundTextures[2] : 0;
 		ShaderAPITextureHandle_t handles[3] = { original, original, original };
-		if ( original && cubeWeightData && !shadowPass && !contactReplay && !depthPrepass && !skyboxDraw )
+		if ( original && cubeWeightData && !shadowPass && !depthPrepass && !skyboxDraw )
 		{
 			// The studio lighting origin can be stale on viewmodels. Use the current camera in
 			// the same viewport-depth bracket the renderer uses for its viewmodel passes.
@@ -2207,28 +2201,15 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		if ( depthPrepass && !typedDepthOnly &&
 			( target.depth != m_pDevice->SceneDepth() || m_RenderTargets[0] != SHADER_RENDERTARGET_BACKBUFFER ) )
 			return;
-		// Contact replay: the scene depth is replaced by the private copy (same shape); RTV0 stays bound only so the
-		// raster/A2C configuration matches the ordinary draw, with every colour write masked off in the PSO.
-		if ( contactReplay )
-		{
-			if ( target.depth != m_pDevice->SceneDepth() || target.colorCount != 1 || !m_ContactDepth.resource ||
-			     target.sampleCount != static_cast<int>( m_ContactDepth.samples ) || target.sampleQuality != static_cast<int>( m_ContactDepth.quality ) ||
-			     target.width != static_cast<int>( m_ContactDepth.width ) || target.height != static_cast<int>( m_ContactDepth.height ) )
-				return;
-			target.depth = m_ContactDepth.resource.Get();
-			target.dsv = m_ContactDepth.dsv;
-			TransitionContactDepth( D3D12_RESOURCE_STATE_DEPTH_WRITE );
-			target.depthFormat = m_pDevice->SceneDepthFormat();
-		}
 		// PBR G-buffer: only an opaque main-view draw whose native PS declares eight SV_Targets gets the extra targets;
 		// every other draw (and every PSO) keeps its single render target. Legacy draws never write them (see gbuffer_dx12.cpp).
 		// Targets 3/4/5 (environment + specular distance, SSR response, direct specular; plus 6, the distance, when the
-		// payload is R11G11B10) attach only while the bracket captures SSR; the contact-depth replay binds no G-buffer
-		// target at all. Unbound PS outputs are discarded. The additive realtime pass of the two-pass PBR lighting owns
+		// payload is R11G11B10) attach only while the bracket captures SSR. Unbound PS outputs are discarded.
 		// the payload's direct specular (its baked pass gathers none): it attaches the payload targets while SSR
 		// captures, and its PSO writes only S and D (relightPayload).
 		const bool relightPayload = AdditiveRelightSnapshot() && m_ScreenSpace.ssrCapture && m_pGBufferEnvironment;
-		if ( m_bGBufferPass && psRecord && psRecord->gbuffer && !shadowPass && !motionActive && !m_ScreenSpace.contactReplay && !depthPrepass && target.colorCount == 1 &&
+		if ( m_bGBufferPass && psRecord && psRecord->gbuffer && !shadowPass && !motionActive && !depthPrepass &&
+			target.colorCount == 1 &&
 		     m_RenderTargets[0] == SHADER_RENDERTARGET_BACKBUFFER && ( !m_ActiveSnapshot.translucent || relightPayload ) )
 		{
 			const bool ssrPayload = m_ScreenSpace.ssrCapture && m_pGBufferEnvironment;
@@ -2261,7 +2242,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 			gbufferTargets = true;
 			ssrPayloadTargets = ssrPayload;
 		}
-		if ( m_PassState.gbufferTargetCount && !depthPrepass && !shadowPass && !motionActive && !contactReplay )
+		if ( m_PassState.gbufferTargetCount && !depthPrepass && !shadowPass && !motionActive )
 		{
 			gbufferTargets = psRecord && psRecord->gbuffer && !m_ActiveSnapshot.translucent;
 			ssrPayloadTargets = gbufferTargets && m_PassState.gbufferTargetCount > 3;
@@ -2270,7 +2251,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		}
 		// Start a new list only at a real scene draw. Rebind every native
 		// graphics argument and never split a native occlusion query.
-		if ( !shadowPass && !motionActive && !contactReplay && m_ActiveOcclusionQueries.IsEmpty() &&
+		if ( !shadowPass && !motionActive && m_ActiveOcclusionQueries.IsEmpty() &&
 			m_pDevice->BeginSceneDrawList() )
 		{
 			m_Pipeline.BeginNativeCapture();
@@ -2389,7 +2370,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	const bool gbufferAlphaWrite = m_bAlphaWriteOverride ? m_bAlphaWriteOverrideValue : m_ActiveSnapshot.alphaWrites;
 	const bool gbufferDepthOnly = !motionActive && target.depth && ( shadowPass || prepassNullPS || ( !gbufferColorWrite && !gbufferAlphaWrite ) ) && !m_ActiveSnapshot.alphaTest;
 	const bool gbufferStencil = m_bGBufferPass && m_ActiveSnapshot.depthWrite &&
-		!gbufferDepthOnly && !shadowPass && !motionActive && !contactReplay && !depthPrepass && !skyboxDraw &&
+		!gbufferDepthOnly && !shadowPass && !motionActive && !depthPrepass && !skyboxDraw &&
 		!m_bNativeStencilOverride && !m_bStencilEnabled && !m_ActiveSnapshot.stencil;
 	PipelineSignatureDX12 signature;
 	memset( &signature, 0, sizeof( signature ) );
@@ -2439,7 +2420,6 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		signature.stencilWriteMask = skyboxDraw ? 0 : m_nStencilWriteMask;
 		signature.gbufferPass = gbufferStencil ? 1u : 0u;
 		signature.nonEnvmapSsrPayload = nonEnvmapSsrPayload ? 1u : 0u;
-		signature.contactReplay = contactReplay ? 1u : 0u;
 		signature.skyboxDraw = skyboxDraw ? 1u : 0u;
 		signature.alphaToCoverage = m_bAlphaToCoverage;
 		signature.colorWriteOverride = m_bColorWriteOverride;
@@ -3066,7 +3046,6 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		m_pDevice->Lighting().RejectUnsupportedLitShader( m_ActiveSnapshot.pixelShaderName.c_str() );
 		return;
 	}
-	// The remaining bracket inputs are contact masks and the opaque material payload selector.
 	bindingInput.screenSpaceTable = {};
 	bindingInput.screenSpaceView = bindingInput.volumetricConstants = bindingInput.shadowSkyClipConstants =
 		bindingInput.sceneConstants = 0;
@@ -3074,18 +3053,6 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		( m_nSceneInputRevision && psRecord && !psRecord->sceneResources.IsEmpty() ) ) &&
 		!m_Pipeline.ReserveResourceDescriptors( DX12_LIGHTING_RESOURCE_TABLE_COUNT + 2 * DX12_PBR_TABLE_COUNT +
 			3 * DX12_SCREENSPACE_TABLE_COUNT + DX12_PROBE_TABLE_COUNT + 8 + 32 + 16 + 3, retireFence ) )
-		return;
-	const bool sceneTarget = !shadowPass && !motionActive && !contactReplay && !skyboxDraw &&
-		m_RenderTargets[0] == SHADER_RENDERTARGET_BACKBUFFER && m_hDepthTarget == SHADER_RENDERTARGET_DEPTHBUFFER;
-	if ( sceneTarget && m_ScreenSpace.active && ( m_ScreenSpace.contactsEnabled || m_ScreenSpace.ssrCapture ||
-	     m_ScreenSpace.constants.contactControl[3] != 0 ) && !PrepareScreenSpaceBinding( bindingInput ) )
-		return;
-	// Viewmodels draw through the front of the depth range (DepthRange( 0, DX12_VIEWMODEL_DEPTH_MAX ), viewrender.cpp).
-	const bool viewModelDraw = m_nViewportCount > 0 && m_Viewports[0].m_flMaxZ <= 0.1f;
-	if ( sceneTarget && !m_ScreenSpace.active && viewModelDraw &&
-		( m_ScreenSpace.viewModelContacts ||
-			( m_ScreenSpace.viewFrame == m_nFrameCounter && m_ScreenSpace.constants.contactControl[3] ) ) &&
-		!PrepareScreenSpaceBinding( bindingInput, true ) )
 		return;
 	// Sky-clipped sun chart passes bind their sky map / constants (t4, b2 space 6) to every caster draw.
 	if ( shadowPass && !m_pDevice->Lighting().PrepareShadowSkyClipDraw( bindingInput ) )
@@ -3477,16 +3444,6 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 			key.stencilWriteMask = kGBufferStencilBit;
 			key.raster = ( key.alphaToCoverage ? 1 : 0 ) | 2 | ( m_ActiveSnapshot.alphaTest ? 4 : 0 );
 		}
-		if ( contactReplay )
-		{
-			// Evaluated after the depthOnly/null-PS rule above: the replay retains exactly the PS the ordinary draw retains and
-			// only masks its colour output. Private stencil is a copy of the scene's; nothing writes it here.
-			key.contactReplay = true;
-			key.gbuffer = key.gbufferPass = false;
-			key.colorCount = 1;
-			key.colorWrites = key.alphaWrites = false;
-			key.stencilWriteMask = 0;
-		}
 		if ( depthPrepass )
 		{
 			// Fixed-coverage draws retain the exact color VS with no PS. Alpha/A2C/clipped draws retain the
@@ -3569,7 +3526,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 			cubeAsSelected = cubeAsSelected && blendedTextures[kCubeSlots[i]] == cubeHandles[i];
 	run.valid = memoSlot && meshStreams && indexed && highresMap && !cheapAuxiliary && !generatedVS && !generatedPS &&
 	    !geometryStage && !hullShader && !sunCoordinateInput && !motionActive &&
-	    !contactReplay && !skyboxDraw && !shadowPass && !m_CasterEmit.active && !m_PropInstances.instances && !bindingInput.highresAbi && cubeAsSelected && !cubeViewModel && m_ActiveOcclusionQueries.IsEmpty() &&
+	    !skyboxDraw && !shadowPass && !m_CasterEmit.active && !m_PropInstances.instances && !bindingInput.highresAbi && cubeAsSelected && !cubeViewModel && m_ActiveOcclusionQueries.IsEmpty() &&
 	    vsRecord->legacyBytecode.IsEmpty() && !vsRecord->inlineConstantMask && !vsRecord->constantCounts[2] &&
 	    ( !psRecord || ( psRecord->legacyBytecode.IsEmpty() && !psRecord->inlineConstantMask && !psRecord->constantCounts[2] ) );
 	if ( !run.valid )

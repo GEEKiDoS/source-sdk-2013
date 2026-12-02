@@ -60,7 +60,7 @@ struct GroupCount
 
 struct SceneTargets
 {
-	ITexture *color, *depth, *stencil, *contactDepth;
+	ITexture *color, *depth, *stencil;
 	ITexture *normal, *specular, *albedo, *environment, *response, *directSpecular, *specularDistance;
 	uint32 sampleCount, sampleQuality;
 	int width, height;
@@ -86,8 +86,6 @@ struct RenderTargetDescDX12
 	uint32 flags;
 };
 
-struct DX12VolumetricSettings;
-
 class IMatRenderContextDX12
 {
 public:
@@ -100,12 +98,6 @@ public:
 	virtual void EndSceneView() = 0;
 	virtual void SetPostSceneOutput( ITexture *texture ) = 0;
 	virtual void SetProjectedLights( const ProjectedLightDX12 *lights, uint32 count ) = 0;
-	virtual void BeginSceneContacts( bool viewModel, bool reuseDepth ) = 0;
-	virtual void EndSceneContacts() = 0;
-	virtual void EndSceneViewModelContacts() = 0;
-	virtual void DrawSceneBounce( bool viewModel ) = 0;
-	virtual void BeginSceneVolumetrics( const DX12VolumetricSettings &settings ) = 0;
-	virtual void DrawSceneVolumetrics() = 0;
 
 	// Like a material draw, captures the current material variables in queued mode.
 	virtual void Dispatch( IMaterial *material, uint32 x, uint32 y, uint32 z ) = 0;

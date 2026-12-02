@@ -1741,15 +1741,14 @@ void CViewRender::DrawViewModels( const CViewSetup &viewRender, bool drawViewmod
 				{
 					PIXEVENT( pRenderContext, "Viewmodel contact depth" );
 					const bool reuseMainDepth = m_bViewModelDepthInScene;
-					pNativeScene->BeginSceneContacts( true, reuseMainDepth );
-					if ( !reuseMainDepth )
+					if ( ScreenSpaceDX12_BeginContacts( pRenderContext, true, reuseMainDepth, false ) )
 					{
 						DrawRenderablesInList( opaqueViewModelList );
 						// Game-owned alpha/modulation from the replay must not leak into its first colour draw.
 						render->SetColorModulation( one );
 						render->SetBlend( 1.0f );
 					}
-					pNativeScene->EndSceneContacts();
+					ScreenSpaceDX12_EndContacts( pRenderContext );
 				}
 			}
 
@@ -1772,7 +1771,7 @@ void CViewRender::DrawViewModels( const CViewSetup &viewRender, bool drawViewmod
 				PIXEVENT( pRenderContext, "Viewmodel material guides" );
 				SceneDX12_EndGBuffer( pRenderContext, pGuideContext );
 				if ( pNativeScene && bViewModelBounce )
-					pNativeScene->DrawSceneBounce( true );
+					ScreenSpaceDX12_DrawBounce( pRenderContext, true );
 			}
 			if ( MotionVectorsDX12_Enabled() && viewRender.m_eStereoEye == STEREO_EYE_MONO && !building_cubemaps.GetBool() )
 			{
@@ -1786,7 +1785,7 @@ void CViewRender::DrawViewModels( const CViewSetup &viewRender, bool drawViewmod
 			if ( forward )
 				SSRDX12_EndForward( *forward );
 			if ( pNativeScene && bViewModelContacts )
-				pNativeScene->EndSceneViewModelContacts();
+				ScreenSpaceDX12_ClearContacts( pRenderContext );
 		}
 	}
 
@@ -2139,7 +2138,7 @@ void CViewRender::ViewDrawScene( bool bDrew3dSkybox, SkyboxVisibility_t nSkyboxV
 #endif
 		);
 	m_pViewModelPrepassView = NULL;
-	ScreenSpaceDX12_DrawVolumetrics();
+	ScreenSpaceDX12_EndVolumetrics();
 
 	// Disable fog for the rest of the stuff
 	DisableFog();
@@ -7578,13 +7577,13 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 	}
 	if ( pNativeScene && bContacts )
 	{
-		pNativeScene->BeginSceneContacts( false, m_pMainView->ViewModelDepthInScene() );
-		if ( !bDepthPrepass )
+		if ( ScreenSpaceDX12_BeginContacts( pEffectContext, false,
+			m_pMainView->ViewModelDepthInScene(), bDepthPrepass ) )
 		{
 			DrawWorld( waterZAdjust );
 			DrawOpaqueRenderables( DEPTH_MODE_NORMAL, true );
 		}
-		pNativeScene->EndSceneContacts();
+		ScreenSpaceDX12_EndContacts( pEffectContext );
 	}
 
 	// The client publishes the exact guides wanted by this camera, in shader output order.
@@ -7676,9 +7675,10 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 		if ( pScreenSpace )
 		{
 			if ( pNativeScene && bBounce )
-				pNativeScene->DrawSceneBounce( false );
+				ScreenSpaceDX12_DrawBounce( pEffectContext, false );
 			if ( pNativeScene && bSSR )
 				SSRDX12_Draw( pEffectContext, *pNativeScene, bMotionVectors );
+			ScreenSpaceDX12_ClearContacts( pEffectContext );
 			pScreenSpace->EndView();
 		}
 		if ( bGtao )
@@ -7746,6 +7746,9 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 
 	pRenderContext.GetFrom( materials );
 	pRenderContext->SetFrameBufferCopyTexture( pSaveFrameBufferCopyTexture );
+	// Use the still-active receiver lighting packet after the last scene draw.
+	if ( bMainSceneView && shadowScope.CanDraw() )
+		ScreenSpaceDX12_DrawVolumetrics( pRenderContext );
 	shadowScope.Finish();
 	PopView();
 	if ( nativeView )

@@ -152,9 +152,6 @@ SceneComputeViewsDX12 CShaderAPIDX12::ResolveSceneComputeViews()
 		views.depth.readState |= D3D12_RESOURCE_STATE_DEPTH_READ;
 		views.stencil.readState = views.depth.readState;
 	}
-	views.contactDepth = SceneComputeView( m_ContactDepth.resource.Get(), m_ContactDepth.state,
-		DXGI_FORMAT_R24_UNORM_X8_TYPELESS, m_ContactDepth.resource ? m_ContactDepth.samples : views.sampleCount );
-	views.contactDepth.readState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 	views.normal = ResolveGBufferComputeView( 0, false );
 	views.specular = ResolveGBufferComputeView( 1, false );
 	views.environment = ResolveGBufferComputeView( 2, false );
@@ -347,7 +344,7 @@ void CShaderAPIDX12::SetGBufferPass( int nMode )
 	FlushBufferedPrimitives();
 	const bool viewModel = nMode == DX12_GBUFFER_PASS_VIEWMODEL;
 	const bool rr = RayReconstructionView();
-	if ( viewModel && ( !m_pGBufferAlbedo || ( !rr && m_nBounceFrame != m_nFrameCounter ) ) )
+	if ( viewModel && !m_pGBufferAlbedo )
 		return;
 	if ( !EnsureGBufferResources() )
 		return;

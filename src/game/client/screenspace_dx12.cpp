@@ -1,20 +1,28 @@
 //========= Copyright Valve Corporation, All rights reserved. ============//
 //
-// Purpose: DX12 screen-space effect controls and main-view scheduling.
+// Purpose: Client scheduling and resources for DX12 screen-space effect materials.
 //
 //===========================================================================//
 #include "cbase.h"
 #include "screenspace_dx12.h"
 #include "ssr_dx12.h"
+#include "iclientshadowmgr.h"
+#include "motionvectors_dx12.h"
+#include "scene_passes_dx12.h"
 #include "shadowmaps_dx12.h"
 #include "upscaler_dx12.h"
 #include "viewrender.h"
 #include "view_shared.h"
 #include "../../materialsystem/mod_impl/imatgpu_dx12.h"
+#include "../../materialsystem/stdshaders_dx12/native_src/bend_sss_cpu.h"
+#include "materialsystem/imaterialvar.h"
+#include "materialsystem/MaterialSystemUtil.h"
 #include "materialsystem/imaterialsystem.h"
 #include "materialsystem/imaterialsystemhardwareconfig.h"
 #include "shaderapi/ishaderapidx12screenspace.h"
 #include "tier1/interface.h"
+#include "fmtstr.h"
+#include <d3d12.h>
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -61,6 +69,7 @@ bool s_bVolumetricScope = false;
 DX12VolumetricSettings s_VolumetricSettings = {};
 const uint32 kContactSteps[3] = { 16, 32, 60 };
 const uint32 kVolumetricSteps[3] = { 8, 16, 32 };
+#include "screenspace_effects_dx12.inl"
 }
 
 void ScreenSpaceDX12_Init( IMaterialSystem *pMaterialSystem, IMaterialSystemHardwareConfig *pHardwareConfig )
@@ -78,11 +87,15 @@ void ScreenSpaceDX12_Init( IMaterialSystem *pMaterialSystem, IMaterialSystemHard
 	s_pSceneSystem = static_cast<IMaterialSystemDX12 *>(
 	    pMaterialSystem->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) );
 	SSRDX12_Init( pMaterialSystem, pHardwareConfig );
+	if ( s_pSceneSystem )
+		InitEffectMaterials( *pMaterialSystem );
 }
 
 void ScreenSpaceDX12_Shutdown()
 {
 	SSRDX12_Shutdown();
+	if ( s_pSceneSystem )
+		ReleaseEffectMaterials();
 	if ( s_bVolumetricScope )
 		ShadowMapsDX12_EndVolumetrics();
 	s_bVolumetricScope = false;
@@ -125,12 +138,11 @@ bool ScreenSpaceDX12_ContactDebug()
 	return ScreenSpaceDX12_NativeEffectsAvailable() && r_contactshadows_debug.GetBool();
 }
 
-IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_BeginView( IMatRenderContext *pRenderContext, const Vector &eye, const Vector &forward, bool &contacts, bool &ssr )
+bool ScreenSpaceDX12_BeginEffects( IMatRenderContext *pRenderContext, const Vector &eye, const Vector &forward )
 {
-	contacts = false;
-	ssr = false;
-	if ( !ScreenSpaceDX12_NativeEffectsAvailable() || !pRenderContext )
-		return nullptr;
+	s_MainCameraFrame = -1;
+	if ( !ScreenSpaceDX12_NativeEffectsAvailable() )
+		return false;
 
 	if ( !r_contactshadows_edge_threshold_migrated.GetBool() )
 	{
@@ -138,43 +150,209 @@ IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_BeginView( IMatRenderContext *pRender
 			r_contactshadows_edge_threshold.SetValue( r_contactshadows_edge_threshold.GetDefault() );
 		r_contactshadows_edge_threshold_migrated.SetValue( 1 );
 	}
-	contacts = r_contactshadows.GetBool();
+	const bool contacts = r_contactshadows.GetBool();
 	const bool debugContacts = ScreenSpaceDX12_ContactDebug();
-	ssr = SSRDX12_Enabled();
-	const bool bounce = r_flashlight_bounce.GetBool() && !debugContacts;
-	if ( !contacts && !debugContacts && !ssr && !s_bVolumetricScope && !bounce )
+	const bool bounce = ScreenSpaceDX12_ViewModelBounce() && !debugContacts;
+	auto &native = *ScreenSpaceDX12_NativeContext( pRenderContext );
+	if ( ( contacts || bounce || s_bVolumetricScope ) &&
+		CaptureCamera( *pRenderContext, native.GetSceneTargets(), s_MainCamera, eye, forward ) )
+		s_MainCameraFrame = gpGlobals->framecount;
+	if ( debugContacts && !contacts )
+		PublishContactInputs( native, false );
+	return contacts;
+}
+
+IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_BeginView( IMatRenderContext *pRenderContext, const Vector &eye,
+	const Vector &forward, bool &contacts, bool &ssr )
+{
+	contacts = ScreenSpaceDX12_BeginEffects( pRenderContext, eye, forward );
+	ssr = ScreenSpaceDX12_NativeEffectsAvailable() && SSRDX12_Enabled();
+	if ( !( contacts || ssr || s_ContactsPublished || s_MainCameraFrame == gpGlobals->framecount ) )
 		return nullptr;
 
 	int x, y, width, height;
 	pRenderContext->GetViewport( x, y, width, height );
-	DX12ScreenSpaceViewDesc view = {};
-	view.constants.eyeLength[0] = eye.x;
-	view.constants.eyeLength[1] = eye.y;
-	view.constants.eyeLength[2] = eye.z;
-	view.constants.forwardThickness[0] = forward.x;
-	view.constants.forwardThickness[1] = forward.y;
-	view.constants.forwardThickness[2] = forward.z;
-	view.constants.contactParams[0] = r_contactshadows_surface_thickness.GetFloat();
-	view.constants.contactParams[1] = r_contactshadows_edge_threshold.GetFloat();
-	view.constants.contactParams[2] = r_contactshadows_contrast.GetFloat();
-	view.constants.viewport[0] = static_cast<float>( x );
-	view.constants.viewport[1] = static_cast<float>( y );
-	view.constants.viewport[2] = static_cast<float>( width );
-	view.constants.viewport[3] = static_cast<float>( height );
-	view.constants.control[3] = ssr ? 1u : 0u;
-	view.constants.depth[1] = 0.25f;
-	view.constants.depth[2] = 0.5f;
-	view.constants.depth[3] = 8.f;
-	view.constants.contactControl[0] = contacts ? 1u : 0u;
-	view.constants.contactControl[2] = kContactSteps[r_contactshadows_quality.GetInt()];
-	view.constants.contactControl[3] = debugContacts ? 1u : 0u;
-	view.bounceScale = bounce ? r_flashlight_bounce_scale.GetFloat() : 0.f;
-	view.bounceDebug = bounce && r_flashlight_bounce_debug.GetBool();
-	view.contactLocalLights = contacts || debugContacts ? static_cast<uint32>( r_contactshadows_local.GetInt() ) : 0u;
-	// Matrices, sample count and depth clear are filled on ordered backend replay.
-	// Submit zero-sized views too: a rejected latest main bracket must invalidate a volume capture.
-	s_pScreenSpace->BeginView( view );
+	s_pScreenSpace->BeginView( { width, height, ssr } );
 	return s_pScreenSpace;
+}
+
+bool ScreenSpaceDX12_BeginContacts( IMatRenderContext *context, bool hands, bool reuseDepth, bool prepass )
+{
+	auto &native = *ScreenSpaceDX12_NativeContext( context );
+	ClearContactInputs( native );
+	s_ContactOpen = false;
+	if ( s_MainCameraFrame != gpGlobals->framecount || !s_ContactMaterial.material.IsValid() )
+		return false;
+
+	const auto &scene = native.GetSceneTargets();
+	if ( hands )
+	{
+		if ( !CaptureCamera( *context, scene, s_ContactCamera, s_MainCamera.eye, s_MainCamera.forward ) )
+			return false;
+	}
+	else
+	{
+		s_ContactCamera = s_MainCamera;
+		s_ContactCopyFrame = -1;
+	}
+
+	VMatrix projection;
+	context->GetMatrix( MATERIAL_PROJECTION, &projection );
+	if ( projection[3][3] != 0.f || projection[3][2] == 0.f || projection[2][0] != 0.f ||
+		projection[2][1] != 0.f || projection[2][3] == 0.f )
+		return false;
+	s_ContactRange[0] = !hands && reuseDepth && prepass ? kViewModelDepth : 0.f;
+	s_ContactRange[1] = hands ? kViewModelDepth : 1.f;
+	s_ContactRange[2] = 1.f;
+
+	if ( !EnsureTarget( s_ContactDepth, "_rt_ContactDepth", scene.width, scene.height, IMAGE_FORMAT_NV_DST24,
+		RenderTargetDescDX12::MatchSceneSamples, MATERIAL_RT_DEPTH_ONLY ) )
+		return false;
+	s_ContactReplay = hands ? !reuseDepth : !prepass;
+	if ( !hands )
+	{
+		const ExternalTextureDX12 textures[]{
+			{ scene.depth, D3D12_RESOURCE_STATE_COPY_SOURCE },
+			{ s_ContactDepth, D3D12_RESOURCE_STATE_COPY_DEST },
+		};
+		native.ExternalCommand( CopyContactDepth, textures, ARRAYSIZE( textures ), nullptr, 0 );
+		s_ContactCopyFrame = gpGlobals->framecount;
+		s_ContactCopyHasHands = s_ContactRange[0] != 0.f;
+	}
+	else if ( reuseDepth && ( s_ContactCopyFrame != gpGlobals->framecount || !s_ContactCopyHasHands ) )
+	{
+		return false;
+	}
+
+	if ( s_ContactReplay )
+	{
+		native.SetDepthAttachment( s_ContactDepth );
+		s_ContactPreviousPass = native.GetPassState();
+		auto pass = s_ContactPreviousPass;
+		pass.pass = RenderPassDX12::DepthOnly;
+		native.SetPassState( pass );
+		if ( hands )
+			context->ClearBuffers( false, true, true );
+	}
+	s_ContactOpen = true;
+	return s_ContactReplay;
+}
+
+void ScreenSpaceDX12_EndContacts( IMatRenderContext *context )
+{
+	auto &native = *ScreenSpaceDX12_NativeContext( context );
+	if ( s_ContactOpen && s_ContactReplay )
+	{
+		native.SetPassState( s_ContactPreviousPass );
+		native.SetDepthAttachment( nullptr );
+	}
+	PublishContactInputs( native, s_ContactOpen );
+	s_ContactOpen = false;
+}
+
+void ScreenSpaceDX12_ClearContacts( IMatRenderContext *context )
+{
+	if ( s_ContactsPublished )
+		ClearContactInputs( *ScreenSpaceDX12_NativeContext( context ) );
+}
+
+void ScreenSpaceDX12_DrawBounce( IMatRenderContext *context, bool hands, bool depthEqual )
+{
+	const int frame = gpGlobals->framecount;
+	if ( s_MainCameraFrame != frame || ScreenSpaceDX12_ContactDebug() )
+		return;
+	auto &native = *ScreenSpaceDX12_NativeContext( context );
+	const auto &scene = native.GetSceneTargets();
+	const auto &gBuffer = SceneDX12_GetGBufferTargets();
+	auto &apply = s_BounceApply[hands];
+	if ( !apply.material.IsValid() || !gBuffer.normal || !gBuffer.albedo )
+		return;
+	const float exposure = MAX( 0.01f, context->GetToneMappingScaleLinear().x );
+	const float eyeExposure[]{ s_MainCamera.eye.x, s_MainCamera.eye.y, s_MainCamera.eye.z, exposure };
+	if ( !hands )
+	{
+		if ( s_BounceFrame == frame || !s_BounceMeasure.material.IsValid() )
+			return;
+		s_BounceFrame = frame;
+		s_BounceCount = 0;
+		const ProjectedLightDX12 *lights;
+		const int count = g_pClientShadowMgr->GetProjectedLights( lights );
+		if ( !count )
+			return;
+		auto &measure = s_BounceMeasure;
+		measure.Tex( MeasureColor, scene.color );
+		measure.Tex( MeasureDepth, scene.depth );
+		measure.Tex( MeasureNormal, gBuffer.normal );
+		measure.Tex( MeasureAlbedo, gBuffer.albedo );
+		measure.Mat( MeasureInverse, s_MainCamera.clipToWorld );
+		measure.Mat( MeasureProjection, s_MainCamera.worldToClip );
+		measure.Vec( MeasureViewport, s_MainCamera.viewport );
+		measure.Vec( MeasureEye, eyeExposure );
+		measure.Int( MeasureMSAA, scene.sampleCount > 1 );
+		const float scale = r_flashlight_bounce_scale.GetFloat();
+		const float debug = r_flashlight_bounce_debug.GetBool() ? 1.f : 0.f;
+		for ( int i = 0; i < count && s_BounceCount < ARRAYSIZE( s_BounceHistory ); ++i )
+		{
+			const auto &light = lights[i];
+			if ( !( light.light.flags >> 8 ) )
+				continue;
+			auto &history = s_BounceHistory[s_BounceCount];
+			const int next = history.current ^ 1;
+			for ( int j = 0; j < 2; ++j )
+				EnsureTarget( history.textures[j], CFmtStr( "_rt_FlashlightBounce%d_%d", s_BounceCount, j ), 16, 5,
+					IMAGE_FORMAT_RGBA32323232F, RenderTargetDescDX12::AllowUAV, MATERIAL_RT_DEPTH_NONE,
+					TEXTUREFLAGS_VERTEXTEXTURE );
+			if ( !history.textures[next].IsValid() || !history.textures[history.current].IsValid() )
+				continue;
+			const bool previous = history.identity == light.light.flags && history.frame + 1 == frame;
+			const float settings[]{ scale, previous ? 1.f : 0.f, 1.f, debug };
+			measure.Tex( MeasureCookie, light.cookie );
+			measure.Int( MeasureCookieFrame, light.cookieFrame );
+			measure.Tex( MeasurePrevious, history.textures[history.current] );
+			measure.Tex( MeasureOutput, history.textures[next] );
+			measure.Vec( MeasureSettings, settings );
+			measure.Int( MeasureIndex, i );
+			native.Dispatch( measure.material, 4, 4, 1 );
+			history.identity = light.light.flags;
+			history.frame = frame;
+			history.current = next;
+			++s_BounceCount;
+		}
+	}
+	if ( s_BounceFrame != frame || !s_BounceCount )
+		return;
+
+	EffectCamera handsCamera;
+	if ( hands && !CaptureCamera( *context, scene, handsCamera, s_MainCamera.eye, s_MainCamera.forward ) )
+		return;
+	const auto &camera = hands ? handsCamera : s_MainCamera;
+	apply.Tex( BounceDepth, scene.depth );
+	apply.Tex( BounceNormal, gBuffer.normal );
+	apply.Tex( BounceAlbedo, gBuffer.albedo );
+	apply.Mat( BounceInverse, camera.clipToWorld );
+	apply.Vec( BounceViewport, camera.viewport );
+	apply.Vec( BounceEye, eyeExposure );
+	apply.Int( BounceMSAA, scene.sampleCount > 1 );
+	const int width = static_cast<int>( camera.viewport[2] ), height = static_cast<int>( camera.viewport[3] );
+
+	PIXEVENT( context, hands ? "Flashlight bounce hands" : "Flashlight bounce apply" );
+	native.SetDepthAttachment( nullptr, DepthAccessDX12::ReadOnlyDepthStencil );
+	if ( depthEqual )
+		native.OverrideDepthFunc( false );
+	if ( hands )
+		context->DepthRange( 0.f, 1.f );
+	for ( int i = 0; i < s_BounceCount; ++i )
+	{
+		auto &history = s_BounceHistory[i];
+		apply.Tex( BounceMeasure, history.textures[history.current] );
+		context->DrawScreenSpaceRectangle( apply.material, 0, 0, width, height, 0, 0,
+			width - 1, height - 1, width, height );
+	}
+	if ( hands )
+		context->DepthRange( 0.f, kViewModelDepth );
+	if ( depthEqual )
+		native.OverrideDepthFunc( true );
+	native.SetDepthAttachment( nullptr );
 }
 
 void ScreenSpaceDX12_BeginVolumetrics( const CViewSetup &view )
@@ -228,19 +406,114 @@ void ScreenSpaceDX12_BeginVolumetrics( const CViewSetup &view )
 	settings.control[3] = static_cast<uint32>( gpGlobals->framecount & 63u );
 	s_VolumetricSettings = settings;
 	s_bVolumetricScope = true;
-	ScreenSpaceDX12_NativeContext( pRenderContext )->BeginSceneVolumetrics( settings );
 }
 
-void ScreenSpaceDX12_DrawVolumetrics()
+void ScreenSpaceDX12_DrawVolumetrics( IMatRenderContext *context )
 {
-	if ( !s_bVolumetricScope )
+	const int frame = gpGlobals->framecount;
+	if ( !s_bVolumetricScope || s_MainCameraFrame != frame || s_VolumeHistoryFrame == frame )
 		return;
+	for ( auto &pass : s_VolumePass )
+		if ( !pass.material.IsValid() )
+			return;
+	auto &native = *ScreenSpaceDX12_NativeContext( context );
+	const auto &scene = native.GetSceneTargets();
+	const auto &camera = s_MainCamera;
+	const auto &settings = s_VolumetricSettings;
+	const auto &previous = s_PreviousVolumeCamera;
+	const bool quarter = settings.control[0] <= 8;
+	const int footprint = quarter ? 4 : 2;
+	const int width = ( static_cast<int>( camera.viewport[2] ) + footprint - 1 ) / footprint;
+	const int height = ( static_cast<int>( camera.viewport[3] ) + footprint - 1 ) / footprint;
+	const auto color = IMAGE_FORMAT_RGBA16161616F;
+	auto &historyRead = s_VolumeHistory[s_VolumeIndex];
+	const auto &old = s_PreviousVolumeSettings;
+	const bool historyValid = s_VolumeHistoryFrame + 1 == frame &&
+		historyRead.IsValid() && historyRead->GetActualWidth() == width && historyRead->GetActualHeight() == height &&
+		!memcmp( &settings, &old, sizeof( settings ) - sizeof( settings.control ) ) &&
+		settings.control[1] == old.control[1] &&
+		( camera.eye - previous.eye ).LengthSqr() <= 128.f * 128.f &&
+		DotProduct( camera.forward, previous.forward ) >= 0.8f &&
+		!memcmp( camera.viewport, previous.viewport, sizeof( camera.viewport ) );
+	if ( !EnsureTarget( s_VolumeScatter, "_rt_VolumeScatter", width, height, color ) ||
+		!EnsureTarget( s_VolumeDepth, "_rt_VolumeDepth", width, height, IMAGE_FORMAT_R32F ) ||
+		!EnsureTarget( s_VolumeHistory[0], "_rt_VolumeHistory0", width, height, color ) ||
+		!EnsureTarget( s_VolumeHistory[1], "_rt_VolumeHistory1", width, height, color ) )
+		return;
+	const int next = s_VolumeIndex ^ 1;
+	ITexture *motion = MotionVectorsDX12_FrameValid( nullptr ) ? MotionVectorsDX12_RenderTarget() : nullptr;
+	if ( motion && ( motion->GetActualWidth() != scene.width || motion->GetActualHeight() != scene.height ) )
+		motion = nullptr;
+	const float eye[]{ camera.eye.x, camera.eye.y, camera.eye.z,
+		historyValid ? DotProduct( previous.eye, previous.forward ) : 0.f };
+	const float forward[]{ camera.forward.x, camera.forward.y, camera.forward.z, static_cast<float>( camera.samples ) };
+	const float sceneZ[]{ 1.f, previous.forward.x, previous.forward.y, previous.forward.z };
+	const float output[]{ context->GetToneMappingScaleLinear().x, historyValid ? 1.f : 0.f,
+		motion ? 1.f : 0.f, static_cast<float>( footprint ) };
+	const float control[]{ static_cast<float>( settings.control[0] ), static_cast<float>( settings.control[1] ),
+		static_cast<float>( settings.control[2] ), static_cast<float>( settings.control[3] ) };
+	for ( const auto &pass : s_VolumePass )
+	{
+		pass.Tex( VolumeSceneDepth, scene.depth );
+		pass.Mat( VolumeInverse, camera.clipToWorld );
+		pass.Vec( VolumeViewport, camera.viewport );
+		pass.Vec( VolumeEye, eye );
+		pass.Vec( VolumeForward, forward );
+		pass.Vec( VolumeSceneZ, sceneZ );
+		pass.Vec( VolumeOutputScale, output );
+	}
+	auto &march = s_VolumePass[0];
+	auto &temporal = s_VolumePass[1];
+	auto &upsample = s_VolumePass[2];
+	march.Int( VolumeQuarter, quarter );
+	march.Vec( VolumeControl, control );
+	march.Vec( VolumeMedium, settings.medium );
+	march.Vec( VolumeSun, settings.sunMedium );
+	march.Vec( VolumeBeam, settings.beamMedium );
+	temporal.Tex( VolumeScatter, s_VolumeScatter );
+	temporal.Tex( VolumeDepth, s_VolumeDepth );
+	temporal.Tex( VolumeHistory, historyRead );
+	temporal.Tex( VolumeMotion, motion );
+	temporal.Mat( VolumePreviousClip, historyValid ? previous.worldToClip : camera.worldToClip );
+	upsample.Int( VolumeQuarter, quarter );
+	upsample.Vec( VolumeControl, control );
+	upsample.Tex( VolumeScatter, s_VolumeHistory[next] );
+	upsample.Tex( VolumeDepth, s_VolumeDepth );
 
-	CMatRenderContextPtr pRenderContext( materials );
-	ScreenSpaceDX12_NativeContext( pRenderContext )->DrawSceneVolumetrics();
-	ShadowMapsDX12_EndVolumetrics();
-	s_bVolumetricScope = false;
-	s_VolumetricSettings = DX12VolumetricSettings{};
+	PIXEVENT( context, "Volumetric lighting" );
+	context->PushRenderTargetAndViewport( s_VolumeScatter );
+	context->SetRenderTargetEx( 1, s_VolumeDepth );
+	{
+		PIXEVENT( context, "Volumetric march" );
+		context->DrawScreenSpaceQuad( march.material );
+	}
+	context->SetRenderTargetEx( 1, nullptr );
+	context->SetRenderTarget( s_VolumeHistory[next] );
+	{
+		PIXEVENT( context, "Volumetric temporal" );
+		context->DrawScreenSpaceQuad( temporal.material );
+	}
+	context->PopRenderTargetAndViewport();
+	{
+		PIXEVENT( context, "Volumetric upsample" );
+		native.SetDepthAttachment( nullptr, DepthAccessDX12::ReadOnlyDepthStencil );
+		context->DrawScreenSpaceQuad( upsample.material );
+		native.SetDepthAttachment( nullptr );
+	}
+
+	s_PreviousVolumeCamera = camera;
+	s_PreviousVolumeSettings = settings;
+	s_VolumeIndex = next;
+	s_VolumeHistoryFrame = frame;
+}
+
+void ScreenSpaceDX12_EndVolumetrics()
+{
+	if ( s_bVolumetricScope )
+	{
+		ShadowMapsDX12_EndVolumetrics();
+		s_bVolumetricScope = false;
+	}
 }
 
 const DX12VolumetricSettings *ScreenSpaceDX12_GetVolumetricSettings()

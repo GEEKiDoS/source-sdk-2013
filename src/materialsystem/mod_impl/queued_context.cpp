@@ -186,11 +186,6 @@ public:
 		RetainPacketTexture( Frame(), texture );
 		Queue( Tag::PostSceneOutput, texture );
 	}
-	void BeginSceneVolumetrics( const DX12VolumetricSettings &settings ) override
-	{
-		Queue( Tag::BeginSceneVolumetrics, settings );
-	}
-	void DrawSceneVolumetrics() override { Queue( Tag::DrawSceneVolumetrics ); }
 	void Dispatch( IMaterial *material, uint32 x, uint32 y, uint32 z ) override
 	{
 		material = BindMaterial( material, nullptr );
@@ -254,17 +249,6 @@ public:
 		uint32 count, const void *payload, uint32 size ) override;
 
 	void SetProjectedLights( const ProjectedLightDX12 *lights, uint32 count ) override;
-
-	void BeginSceneContacts( bool viewModel, bool reuseDepth ) override
-	{
-		Queue( Tag::BeginSceneContacts, packet::SceneContacts{ viewModel, reuseDepth } );
-	}
-
-	void EndSceneContacts() override { Queue( Tag::EndSceneContacts ); }
-
-	void EndSceneViewModelContacts() override { Queue( Tag::EndSceneViewModelContacts ); }
-
-	void DrawSceneBounce( bool viewModel ) override { Queue( Tag::DrawSceneBounce, viewModel ); }
 
 	void BeginRender() override;
 	void EndRender() override;

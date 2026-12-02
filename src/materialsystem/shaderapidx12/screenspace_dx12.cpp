@@ -1,9 +1,6 @@
 //========= Copyright Valve Corporation, All rights reserved. ============//
 //
-// Purpose: Screen-space effect brackets of shaderapidx12.dll (plan sections 2-3): the IShaderAPIDX12ScreenSpace markers,
-//          their ordered replay on the recording owner, the per-bracket view constants / space-6 bindings of
-//          ordinary forward draws and the private contact-depth replay target.
-//          Material-context operations schedule SSR, contact masks, bounce and volume draws.
+// Purpose: Ordered legacy view, prepass and sky markers; the remaining SSR camera adapter.
 //
 //          Markers queue an immutable pooled refcounted packet exactly like CLightingDX12::Enqueue: Flush( false )
 //          on the current render context, then QueueFunctor through the explicit CMemberFunctor0 /
@@ -22,7 +19,6 @@
 #include "tier0/dbg.h"
 #include <atomic>
 #include <cstring>
-#include "materialsystem/mod_impl/scene_effects.h"
 
 namespace shaderapidx12
 {
@@ -38,23 +34,6 @@ enum ScreenSpaceOpDX12
 	ScreenSpaceEndSkybox,
 };
 
-// depth.yzw of DX12ScreenSpaceViewConstants (section 2); depth.x is the native clear value: ClearBuffers always clears native
-// depth to 1 (textures_dx12.cpp ClearDepthStencilView), so the clip-space far plane is the only "no geometry" depth.
-constexpr float kContactNormalBias = 0.25f, kContactFirstDistance = 0.5f, kContactEdgeFade = 8.f, kNativeDepthClear = 1.f;
-constexpr float kViewModelContactDepthMax = 0.1f;
-
-// With perspective clip W = projection[3][2] * view Z, device depth is a + b / clip W.
-bool ContactDepthProjection( const VMatrix &projection, float range, float minimum, float maximum, float *out )
-{
-	if ( projection[3][3] != 0.f || projection[3][2] == 0.f || projection[2][0] != 0.f || projection[2][1] != 0.f ||
-	     projection[2][3] == 0.f )
-		return false;
-	out[0] = range * projection[2][2] / projection[3][2];
-	out[1] = range * projection[2][3];
-	out[2] = minimum;
-	out[3] = maximum;
-	return true;
-}
 } // namespace
 
 //-----------------------------------------------------------------------------
@@ -237,444 +216,30 @@ void CShaderAPIDX12::ReplaySkybox( bool bBegin )
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: Starts an opaque bracket. Eligible when the native scene colour/depth are bound and the viewport is
-//			non-empty; the camera is PV = projection * view from the current matrices with the native raster
-//			epilogue (half pixel plus upscaler jitter, DrawBuffers' viewportScale), inverted. Sample count and
-//			depth clear are backend-authoritative; contacts stay off until a private replay succeeded.
+// Purpose: Latches legacy scene eligibility for the prop fast path and G-buffer attachments.
 //-----------------------------------------------------------------------------
 void CShaderAPIDX12::ReplayScreenSpaceBeginView( const DX12ScreenSpaceViewDesc &view )
 {
-	// Buffered draws precede the marker and keep the previous bracket's bindings.
 	FlushBufferedPrimitives();
-	ScreenSpaceViewStateDX12 &state = m_ScreenSpace;
-	state.constants = view.constants;
-	m_flBounceScale = view.bounceScale;
-	m_bBounceDebug = view.bounceDebug != 0;
-	state.active = state.contactReplay = state.contactsEnabled = state.ssrCapture = false;
-	m_ContactDepth.replayDraws = false;
-	m_ContactDepth.prepared = false;
-	state.viewFrame = state.contactFrame = ~0ull;
-	state.viewModelContacts = state.contactHasViewModelDepth = false;
-	++m_ContactDepth.constantsVersion;
-	DX12ScreenSpaceViewConstants &constants = state.constants;
-	constants.control[0] = 0;
-	constants.contactControl[0] = 0;
-	// Contact mask state is backend-owned: no mask until this bracket's EndContactDepth publishes one.
-	constants.contactParams[3] = 0.f;
-	memset( constants.contactLights, 0, sizeof( constants.contactLights ) );
-	state.contactLocalMax = view.contactLocalLights;
-	const float flViewportWidth = constants.viewport[2], flViewportHeight = constants.viewport[3];
-	if ( m_pDevice && m_pDevice->CommandList() && m_pDevice->SceneColor() && m_pDevice->SceneDepth() &&
-	     m_RenderTargets[0] == SHADER_RENDERTARGET_BACKBUFFER && m_hDepthTarget == SHADER_RENDERTARGET_DEPTHBUFFER &&
-	     flViewportWidth > 0.f && flViewportHeight > 0.f )
-	{
-		VMatrix worldToClip, clipToWorld;
-		MatrixMultiply( m_Matrices[MATERIAL_PROJECTION], m_Matrices[MATERIAL_VIEW], worldToClip );
-		// The epilogue is applied over the draw viewport (m_Viewports[0] when set), exactly like DrawBuffers.
-		float flWidth = flViewportWidth, flHeight = flViewportHeight;
-		if ( m_nViewportCount > 0 && m_Viewports[0].m_nWidth > 0 && m_Viewports[0].m_nHeight > 0 )
-		{
-			flWidth = static_cast<float>( m_Viewports[0].m_nWidth );
-			flHeight = static_cast<float>( m_Viewports[0].m_nHeight );
-		}
-		const bool bJitter = UpscalerJitterActive( false );
-		const float flScaleX = ( 1.f + 2.f * ( bJitter ? m_UpscalerJitter[0] : 0.f ) ) / flWidth;
-		const float flScaleY = ( 1.f + 2.f * ( bJitter ? m_UpscalerJitter[1] : 0.f ) ) / flHeight;
-		for ( int column = 0; column < 4; ++column )
-		{
-			worldToClip[0][column] += flScaleX * worldToClip[3][column];
-			worldToClip[1][column] -= flScaleY * worldToClip[3][column];
-		}
-		if ( MatrixInverseGeneral( worldToClip, clipToWorld ) )
-		{
-			memcpy( constants.worldToClip, worldToClip.Base(), sizeof( constants.worldToClip ) );
-			memcpy( constants.clipToWorld, clipToWorld.Base(), sizeof( constants.clipToWorld ) );
-			constants.control[1] = static_cast<uint32>( m_pDevice->SceneSampleCount() );
-			constants.depth[0] = kNativeDepthClear;
-			constants.depth[1] = kContactNormalBias;
-			constants.depth[2] = kContactFirstDistance;
-			constants.depth[3] = kContactEdgeFade;
-			state.active = true;
-			state.viewFrame = m_nFrameCounter;
-			constants.contactControl[1] = constants.control[1];
-			state.ssrCapture = constants.control[3] != 0;
-		}
-	}
-	VolumetricBracketBegin();
-}
-
-//-----------------------------------------------------------------------------
-// Purpose: (Re)creates the private depth at the scene depth's shape: typeless R24G8 with a D24S8 DSV, readable as
-//			R24_UNORM_X8_TYPELESS. The replaced resource stays fence-retained.
-//-----------------------------------------------------------------------------
-bool CShaderAPIDX12::EnsureContactDepthResources()
-{
-	ID3D12Device *pNative = m_pDevice->NativeDevice();
-	ID3D12Resource *pSceneDepth = m_pDevice->SceneDepth();
-	if ( !pNative || !pSceneDepth )
-		return false;
-	const D3D12_RESOURCE_DESC scene = pSceneDepth->GetDesc();
-	ContactDepthDX12 &contact = m_ContactDepth;
-	if ( contact.resource && scene.Width == contact.width && scene.Height == contact.height && scene.SampleDesc.Count == contact.samples && scene.SampleDesc.Quality == contact.quality )
-		return true;
-	// Recorded OMSetRenderTargets calls name the DSV; replay them before the descriptor is rewritten.
-	m_pDevice->DrainRecording();
-	if ( contact.resource )
-		m_pDevice->RetainResource( contact.resource.Get() );
-	contact.resource.Reset();
-	contact.tableFence = 0;
-	D3D12_HEAP_PROPERTIES heap{};
-	heap.Type = D3D12_HEAP_TYPE_DEFAULT;
-	D3D12_RESOURCE_DESC desc{};
-	desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-	desc.Width = scene.Width;
-	desc.Height = scene.Height;
-	desc.DepthOrArraySize = 1;
-	desc.MipLevels = 1;
-	desc.Format = DXGI_FORMAT_R24G8_TYPELESS;
-	desc.SampleDesc = scene.SampleDesc;
-	desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-	desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
-	D3D12_CLEAR_VALUE clear{};
-	clear.Format = m_pDevice->SceneDepthFormat();
-	clear.DepthStencil.Depth = kNativeDepthClear;
-	Microsoft::WRL::ComPtr<ID3D12Resource> pResource;
-	if ( FAILED( CreateCommittedResourceDX12( pNative, &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_DEPTH_WRITE, &clear, IID_PPV_ARGS( &pResource ), "shadow", "DX12 contact shadow depth" ) ) )
-	{
-		if ( !contact.warned )
-		{
-			contact.warned = true;
-			Warning( "ShaderAPIDX12: contact depth target unavailable at %llux%u %ux MSAA quality %u\n", static_cast<unsigned long long>( scene.Width ), scene.Height, scene.SampleDesc.Count, scene.SampleDesc.Quality );
-		}
-		return false;
-	}
-	pResource->SetName( L"DX12_ContactDepth" );
-	if ( !contact.dsvHeap )
-	{
-		D3D12_DESCRIPTOR_HEAP_DESC heapDesc{};
-		heapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
-		heapDesc.NumDescriptors = 1;
-		if ( FAILED( pNative->CreateDescriptorHeap( &heapDesc, IID_PPV_ARGS( &contact.dsvHeap ) ) ) )
-			return false;
-		contact.dsv = contact.dsvHeap->GetCPUDescriptorHandleForHeapStart();
-	}
-	D3D12_DEPTH_STENCIL_VIEW_DESC dsv{};
-	dsv.Format = m_pDevice->SceneDepthFormat();
-	dsv.ViewDimension = scene.SampleDesc.Count > 1 ? D3D12_DSV_DIMENSION_TEXTURE2DMS : D3D12_DSV_DIMENSION_TEXTURE2D;
-	pNative->CreateDepthStencilView( pResource.Get(), &dsv, contact.dsv );
-	contact.resource = std::move( pResource );
-	contact.state = D3D12_RESOURCE_STATE_DEPTH_WRITE;
-	contact.width = static_cast<UINT>( scene.Width );
-	contact.height = scene.Height;
-	contact.samples = scene.SampleDesc.Count;
-	contact.quality = scene.SampleDesc.Quality;
-	return true;
-}
-
-//-----------------------------------------------------------------------------
-// Purpose: Records a barrier moving the private depth to the desired state
-//-----------------------------------------------------------------------------
-void CShaderAPIDX12::TransitionContactDepth( D3D12_RESOURCE_STATES desiredState )
-{
-	ContactDepthDX12 &contact = m_ContactDepth;
-	if ( !contact.resource || contact.state == desiredState )
-		return;
-	D3D12_RESOURCE_BARRIER barrier{};
-	barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-	barrier.Transition.pResource = contact.resource.Get();
-	barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-	barrier.Transition.StateBefore = contact.state;
-	barrier.Transition.StateAfter = desiredState;
-	m_pDevice->CommandList()->ResourceBarrier( 1, &barrier );
-	contact.state = desiredState;
-}
-
-// Which masks a receiver scope's constants may read: the sun's (contactParams.w) and the local slots' light ids.
-void CShaderAPIDX12::PublishContactMasks( DX12ScreenSpaceViewConstants &constants ) const
-{
-	constants.contactParams[3] = m_ContactSun ? 1.f : 0.f;
-	memcpy( constants.contactLights, m_ContactLightIds, sizeof( constants.contactLights ) );
-}
-
-void CShaderAPIDX12::PrepareSceneContactDepth()
-{
-	const auto &contact = m_ContactDepth;
-	if ( !contact.resource || contact.width != static_cast<UINT>( m_pDevice->SceneWidth() ) ||
-	    contact.height != static_cast<UINT>( m_pDevice->SceneHeight() ) ||
-	    contact.samples != static_cast<UINT>( m_pDevice->SceneSampleCount() ) ||
-	    contact.quality != static_cast<UINT>( m_pDevice->SceneSampleQuality() ) )
-		EnsureContactDepthResources();
-}
-
-void CShaderAPIDX12::BeginSceneContacts( bool viewModel, bool reuseDepth )
-{
-	if ( viewModel )
-		BeginViewModelContactDepth( reuseDepth );
-	else
-		BeginContactDepth( reuseDepth );
-}
-
-//-----------------------------------------------------------------------------
-// Purpose: Enters the private replay. The bracket is entered even when ineligible so that every replayed draw is
-//			dropped rather than duplicated into the scene. Eligible: the current scene depth/stencil (earlier water
-//			subviews included) is copied into the private target, which then receives the replayed geometry.
-//-----------------------------------------------------------------------------
-void CShaderAPIDX12::BeginContactDepth( bool hasViewModelDepth )
-{
-	ScreenSpaceViewStateDX12 &state = m_ScreenSpace;
-	ContactDepthDX12 &contact = m_ContactDepth;
-	state.contactReplay = true;
-	state.contactsEnabled = false;
-	contact.replayDraws = false;
-	contact.prepared = false;
-	state.contactHasViewModelDepth = hasViewModelDepth && m_bDepthPrepassResolved;
-	state.contactFrame = ~0ull;
-	if ( !state.active || !m_pDevice || !m_pDevice->CommandList() ||
-	     !ContactDepthProjection( m_Matrices[MATERIAL_PROJECTION], 1.f, state.contactHasViewModelDepth ? kViewModelContactDepthMax : 0.f,
-	         kNativeDepthClear, state.constants.contactDepth ) )
-		return;
-	m_pDevice->BeginGpuPIXEvent( "Contact depth" );
-	contact.eventOpen = true;
-	if ( !contact.resource )
-		return;
-	CCommandRecorderDX12 *pList = m_pDevice->CommandList();
-	const D3D12_RESOURCE_STATES sceneDepthState = m_pDevice->SceneDepthState();
-	m_pDevice->TransitionSceneDepth( D3D12_RESOURCE_STATE_COPY_SOURCE );
-	TransitionContactDepth( D3D12_RESOURCE_STATE_COPY_DEST );
-	pList->CopyResource( contact.resource.Get(), m_pDevice->SceneDepth() );
-	m_pDevice->TransitionSceneDepth( sceneDepthState );
-	// The prepass already used the original material coverage and selected geometry. Do not shade it a third time.
-	contact.replayDraws = !m_bDepthPrepassResolved;
-	contact.prepared = true;
-	if ( contact.replayDraws )
-		TransitionContactDepth( D3D12_RESOURCE_STATE_DEPTH_WRITE );
-}
-
-void CShaderAPIDX12::BeginViewModelContactDepth( bool reuseMainDepth )
-{
-	ScreenSpaceViewStateDX12 &state = m_ScreenSpace;
-	ContactDepthDX12 &contact = m_ContactDepth;
-	state.contactReplay = true;
-	state.viewModelContacts = state.contactsEnabled = false;
-	contact.replayDraws = contact.prepared = false;
-	if ( state.active || !m_pDevice || !m_pDevice->CommandList() || state.viewFrame != m_nFrameCounter ||
-	     m_RenderTargets[0] != SHADER_RENDERTARGET_BACKBUFFER || m_hDepthTarget != SHADER_RENDERTARGET_DEPTHBUFFER ||
-	     m_nViewportCount == 0 || m_Viewports[0].m_flMinZ != 0.f || m_Viewports[0].m_flMaxZ != kViewModelContactDepthMax ||
-	     m_Viewports[0].m_nWidth <= 0 || m_Viewports[0].m_nHeight <= 0 )
-		return;
-	const VMatrix &projection = m_Matrices[MATERIAL_PROJECTION];
-	if ( !ContactDepthProjection( projection, kViewModelContactDepthMax, 0.f, kViewModelContactDepthMax, state.viewModelContactDepth ) )
-		return;
-	if ( reuseMainDepth )
-	{
-		if ( state.contactFrame != m_nFrameCounter || !state.contactHasViewModelDepth || !contact.resource )
-			return;
-	}
-	else
-	{
-		if ( !contact.resource )
-			return;
-		m_pDevice->BeginGpuPIXEvent( "Viewmodel contact depth" );
-		contact.eventOpen = true;
-		TransitionContactDepth( D3D12_RESOURCE_STATE_DEPTH_WRITE );
-		m_pDevice->CommandList()->ClearDepthStencilView( contact.dsv,
-		    D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, kNativeDepthClear, 0, 0, nullptr );
-		contact.replayDraws = true;
-	}
-	state.viewModelContacts = contact.prepared = true;
-}
-
-void CShaderAPIDX12::EndSceneViewModelContacts()
-{
-	FlushBufferedPrimitives();
-	m_ScreenSpace.viewModelContacts = m_ScreenSpace.contactsEnabled = false;
-	++m_ContactDepth.constantsVersion;
-}
-
-bool CShaderAPIDX12::FinishSceneContactDepth( ContactViewDX12 &view )
-{
-	ScreenSpaceViewStateDX12 &state = m_ScreenSpace;
-	ContactDepthDX12 &contact = m_ContactDepth;
-	const bool bPrepared = state.contactReplay && contact.prepared && m_pDevice && m_pDevice->CommandList();
-	state.contactReplay = false;
-	contact.replayDraws = contact.prepared = false;
-	if ( contact.eventOpen )
-	{
-		m_pDevice->EndGpuPIXEvent();
-		contact.eventOpen = false;
-	}
-	if ( !bPrepared || !( state.active || state.viewModelContacts ) )
-		return false;
-	view.x = static_cast<int>( state.constants.viewport[0] );
-	view.y = static_cast<int>( state.constants.viewport[1] );
-	view.width = static_cast<int>( state.constants.viewport[2] );
-	view.height = static_cast<int>( state.constants.viewport[3] );
-	if ( view.width <= 0 || view.height <= 0 )
-		return false;
-	MatrixMultiply( m_Matrices[MATERIAL_PROJECTION], m_Matrices[MATERIAL_VIEW], view.worldToClip );
-	const bool jitter = UpscalerJitterActive( false );
-	const float jitterX = ( 1.f + 2.f * ( jitter ? m_UpscalerJitter[0] : 0.f ) ) / view.width;
-	const float jitterY = ( 1.f + 2.f * ( jitter ? m_UpscalerJitter[1] : 0.f ) ) / view.height;
-	for ( int column = 0; column < 4; ++column )
-	{
-		view.worldToClip[0][column] += jitterX * view.worldToClip[3][column];
-		view.worldToClip[1][column] -= jitterY * view.worldToClip[3][column];
-	}
-	memcpy( view.visual, state.constants.contactParams, 3 * sizeof( float ) );
-	view.visual[3] = static_cast<float>( state.constants.contactControl[2] );
-	const float *depth = state.viewModelContacts ? state.viewModelContactDepth : state.constants.contactDepth;
-	view.depthRange[0] = depth[2];
-	view.depthRange[1] = depth[3];
-	view.samples = static_cast<int>( contact.samples );
-	auto &lighting = m_pDevice->Lighting();
-	view.sun = lighting.GetSunContactDirection( view.towardSun );
-	if ( view.sun )
-	{
-		// Lighting returns the direction the sun travels; Bend marches toward the light.
-		for ( int i = 0; i < 3; ++i )
-			view.towardSun[i] = -view.towardSun[i];
-		view.towardSun[3] = 0.f;
-	}
-	static_assert( kSceneLocalContacts == DX12_SCREENSPACE_LOCAL_CONTACTS );
-	view.count = lighting.GetContactLights( state.constants.eyeLength,
-	    MIN( static_cast<int>( state.contactLocalMax ), kSceneLocalContacts ), view.origins, view.lightIds );
-	return true;
-}
-
-void CShaderAPIDX12::PublishSceneContacts( const ContactMasksDX12 &masks )
-{
-	m_ContactSun = masks.sun;
-	memcpy( m_ContactLocal, masks.local, sizeof( m_ContactLocal ) );
-	memcpy( m_ContactLightIds, masks.lightIds, sizeof( m_ContactLightIds ) );
-	bool ready = masks.sun != 0;
-	for ( auto mask : masks.local )
-		ready |= mask != 0;
 	auto &state = m_ScreenSpace;
-	auto &contact = m_ContactDepth;
-	contact.tableFence = 0;
-	state.contactsEnabled = ready;
-	state.contactFrame = m_nFrameCounter;
-	if ( !state.viewModelContacts )
-	{
-		state.constants.contactControl[0] = ready ? 1u : 0u;
-		PublishContactMasks( state.constants );
-	}
-	++contact.constantsVersion;
+	state.active = m_pDevice && m_pDevice->CommandList() && m_pDevice->SceneColor() &&
+		m_pDevice->SceneDepth() && m_RenderTargets[0] == SHADER_RENDERTARGET_BACKBUFFER &&
+		m_hDepthTarget == SHADER_RENDERTARGET_DEPTHBUFFER && view.width > 0 && view.height > 0;
+	state.ssrCapture = state.active && view.ssrCapture;
 }
 
-// A space-6 contact slot's view: the sun mask at t0, local masks at t8..t11, each once its texture exists (its
-// constants say whether this scope wrote it). Other slots and absent masks keep the typed null.
-bool CShaderAPIDX12::PrepareContactMaskSrv( UINT slot, ID3D12Resource *&pResource, D3D12_SHADER_RESOURCE_VIEW_DESC &srv )
-{
-	ShaderAPITextureHandle_t handle = 0;
-	if ( slot == 0 )
-		handle = m_ContactSun;
-	else if ( slot >= DX12_SCREENSPACE_T_LOCAL_CONTACT && slot < DX12_SCREENSPACE_T_LOCAL_CONTACT + DX12_SCREENSPACE_LOCAL_CONTACTS )
-		handle = m_ContactLocal[slot - DX12_SCREENSPACE_T_LOCAL_CONTACT];
-	D3D12_SAMPLER_DESC unusedSampler{};
-	return !handle || PrepareSampledTexture( handle, false, &pResource, srv, unusedSampler, nullptr, false, 0, 1 );
-}
-
-//-----------------------------------------------------------------------------
-// Purpose: Ends the bracket: hands the camera to the volume scope (when this bracket was eligible), then disables
-//			contacts and SSR capture. The private depth stays allocated for the next bracket.
-//-----------------------------------------------------------------------------
 void CShaderAPIDX12::ReplayScreenSpaceEndView()
 {
 	FlushBufferedPrimitives();
 	m_bDepthPrepassResolved = false;
-	ScreenSpaceViewStateDX12 &state = m_ScreenSpace;
-	ContactDepthDX12 &contact = m_ContactDepth;
-	if ( state.contactReplay )
-	{
-		// Unbalanced BeginContactDepth: close the replay without enabling contacts.
-		state.contactReplay = false;
-		contact.replayDraws = false;
-		contact.prepared = false;
-		if ( contact.eventOpen )
-		{
-			m_pDevice->EndGpuPIXEvent();
-			contact.eventOpen = false;
-		}
-	}
-	VolumetricBracketEnd( state.active ? &state.constants : nullptr );
-	state.active = state.contactsEnabled = state.ssrCapture = false;
-	state.constants.contactControl[0] = 0;
-	++contact.constantsVersion;
+	m_ScreenSpace = {};
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: Space-6 inputs of an ordinary scene draw inside an active bracket that reads contacts or captures SSR:
-//			b0 is the bracket's completed view block (control.x contacts, control.w SSR payload). While contacts are
-//			enabled t0 is the viewport-local sun visibility mask; other slots remain typed nulls.
-//			Table and constants are built once per recording fence and reused by every draw.
-//-----------------------------------------------------------------------------
-bool CShaderAPIDX12::PrepareScreenSpaceBinding( CPipelineCacheDX12::BindingInputDX12 &input, bool viewModel )
-{
-	ContactDepthDX12 &contact = m_ContactDepth;
-	CPipelineCacheDX12 &pipeline = m_Pipeline;
-	const uint64_t fence = m_pDevice->NextFenceValue();
-	const bool bContacts = m_ScreenSpace.contactsEnabled;
-	// Every draw reserves before reusing the cached table: the lighting, highres, projected-light, probe and ordinary
-	// tables allocated after it reserve again, and a rollover there would leave this table in a stale heap generation.
-	// The count covers this table plus the largest reservation that follows it (lighting's, which includes its own
-	// space-6 share), so none of the later reservations can roll the heap.
-	if ( bContacts && !pipeline.ReserveResourceDescriptors( 2 * DX12_SCREENSPACE_TABLE_COUNT + DX12_LIGHTING_RESOURCE_TABLE_COUNT + 1 + 8 + DX12_PBR_TABLE_COUNT + DX12_PROBE_TABLE_COUNT + 32 + 16, fence ) )
-		return false;
-	if ( bContacts && ( contact.tableFence != fence || contact.table.generation != pipeline.ResourceHeapGeneration() ) )
-	{
-		const DescriptorRangeDX12 table = pipeline.AllocateTransientResources( DX12_SCREENSPACE_TABLE_COUNT, fence );
-		if ( table.count != DX12_SCREENSPACE_TABLE_COUNT )
-			return false;
-		ID3D12Device *pNative = m_pDevice->NativeDevice();
-		const UINT stride = pNative->GetDescriptorHandleIncrementSize( D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV );
-		for ( UINT slot = 0; slot < DX12_SCREENSPACE_TABLE_COUNT; ++slot )
-		{
-			D3D12_SHADER_RESOURCE_VIEW_DESC srv = CPipelineCacheDX12::ScreenSpaceNullSrvDesc( slot );
-			ID3D12Resource *pResource = nullptr;
-			if ( !PrepareContactMaskSrv( slot, pResource, srv ) )
-				return false;
-			D3D12_CPU_DESCRIPTOR_HANDLE cpu = table.cpu;
-			cpu.ptr += SIZE_T( slot ) * stride;
-			pNative->CreateShaderResourceView( pResource, &srv, cpu );
-			RememberSceneSrv( table, slot, pResource, srv );
-		}
-		contact.table = table;
-		contact.tableFence = fence;
-	}
-	if ( contact.constantsFence != fence || contact.uploadedVersion != contact.constantsVersion )
-	{
-		D3D12_GPU_VIRTUAL_ADDRESS address = 0;
-		auto constants = m_ScreenSpace.constants;
-		if ( viewModel )
-		{
-			constants.control[3] = 0;
-			constants.contactControl[0] = bContacts ? 2u : 0u;
-			if ( bContacts )
-				PublishContactMasks( constants );
-		}
-		if ( !pipeline.UploadTransient( &constants, sizeof( constants ), 512, 256, fence, address ) )
-			return false;
-		contact.constants = address;
-		contact.constantsFence = fence;
-		contact.uploadedVersion = contact.constantsVersion;
-	}
-	input.screenSpaceTable = bContacts ? contact.table : DescriptorRangeDX12{};
-	input.screenSpaceView = contact.constants;
-	return true;
-}
-
-//-----------------------------------------------------------------------------
-// Purpose: Releases the private depth and ends any bracket (device reset / texture teardown)
+// Purpose: Ends legacy view and prepass state on device reset.
 //-----------------------------------------------------------------------------
 void CShaderAPIDX12::ReleaseScreenSpaceResources()
 {
-	if ( m_ContactDepth.eventOpen && m_pDevice )
-		m_pDevice->EndGpuPIXEvent();
-	m_ContactSun = 0;
-	memset( m_ContactLocal, 0, sizeof( m_ContactLocal ) );
-	memset( m_ContactLightIds, 0, sizeof( m_ContactLightIds ) );
-	m_ContactDepth = ContactDepthDX12{};
 	m_ScreenSpace = ScreenSpaceViewStateDX12{};
 	m_bDepthPrepass = false;
 	m_bDepthPrepassResolved = false;

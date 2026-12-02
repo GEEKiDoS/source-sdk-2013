@@ -46,7 +46,7 @@ struct TargetRequest
 
 enum SceneAttachment : uint8
 {
-	SceneColor, SceneDepth, SceneStencil, SceneContactDepth, SceneNormal, SceneSpecular, SceneAlbedo,
+	SceneColor, SceneDepth, SceneStencil, SceneNormal, SceneSpecular, SceneAlbedo,
 	SceneEnvironment, SceneResponse, SceneDirectSpecular, SceneSpecularDistance, SceneAttachmentCount
 };
 

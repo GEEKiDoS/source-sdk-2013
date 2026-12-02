@@ -6,9 +6,6 @@
 #include "shaderapi/ishaderapidx12screenspace.h"
 #include <d3d12.h>
 
-struct BounceViewDX12;
-struct ContactMasksDX12;
-struct ContactViewDX12;
 struct DX12ProjectedLightDesc;
 struct FrameMotionDX12;
 struct GeometryReplayDX12;
@@ -43,22 +40,10 @@ struct ResolvedComputeBindingsDX12
 
 struct SceneComputeViewsDX12
 {
-	ResolvedComputeViewDX12 color, depth, stencil, contactDepth;
+	ResolvedComputeViewDX12 color, depth, stencil;
 	ResolvedComputeViewDX12 normal, specular, albedo, environment, response, directSpecular, specularDistance;
 	uint32 sampleCount, sampleQuality;
 	int width, height;
-};
-
-struct VolumetricSceneViewDX12
-{
-	DX12ScreenSpaceViewConstants camera;
-	uint64 frame;
-	bool historyValid;
-};
-
-struct VolumetricTargetsDX12
-{
-	ShaderAPITextureHandle_t scatter, depth, historyRead, historyWrite;
 };
 
 // Private texture creation flags for explicit DX12 render targets.
@@ -96,19 +81,6 @@ public:
 	virtual void SetPostSceneOutput( ShaderAPITextureHandle_t output ) = 0;
 	virtual void SetSceneProjectedLights( const DX12ProjectedLightDesc *lights, const ShaderAPITextureHandle_t *cookies,
 	    const ShaderAPITextureHandle_t *depths, uint32 count ) = 0;
-	virtual void PrepareSceneContactDepth() = 0;
-	virtual void BeginSceneContacts( bool viewModel, bool reuseDepth ) = 0;
-	virtual bool FinishSceneContactDepth( ContactViewDX12 &view ) = 0;
-	virtual void PublishSceneContacts( const ContactMasksDX12 &masks ) = 0;
-	virtual void EndSceneViewModelContacts() = 0;
-	virtual bool BeginSceneBounce( BounceViewDX12 &view ) = 0;
-	virtual void ApplySceneBounce( bool viewModel, const ShaderAPITextureHandle_t *histories, uint32 count ) = 0;
-	virtual void BeginVolumeScope( const DX12VolumetricSettings &settings,
-		const DX12ScreenSpaceViewConstants *historyCamera, uint64 historyFrame ) = 0;
-	virtual bool SnapshotVolume( VolumetricSceneViewDX12 &view ) const = 0;
-	virtual bool RecordVolume( const VolumetricTargetsDX12 &targets, const DX12ScreenSpaceViewConstants &historyCamera,
-		bool historyValid ) = 0;
-	virtual void EndVolumeScope() = 0;
 	virtual bool IsComputeSnapshot( StateSnapshot_t snapshot ) const = 0;
 	virtual void DispatchMaterialPass( GroupCount groups ) = 0;
 	virtual bool ResolveTextureView( ShaderAPITextureHandle_t handle, const TextureViewDX12 &view, bool writable,

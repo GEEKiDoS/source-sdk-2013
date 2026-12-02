@@ -388,7 +388,6 @@ static unsigned PipelineKeyHashDX12( const PipelineKeyDX12 &key )
 	    key.gsVariant ^ ( key.hs * 31 ) ^ ( key.ds * 131 ) ^ key.input ^ ( uint64_t( key.color ) << 8 ) ^
 	    ( uint64_t( key.depth ) << 16 ) ^ key.samples ^ key.raster ^
 	    ( key.lightingAbi ? 0x9E3779B97F4A7C15ull : 0ull ) ^ ( key.gbufferPass ? 0xBF58476D1CE4E5B9ull : 0ull ) ^
-	    ( key.contactReplay ? 0x94D049BB133111EBull : 0ull ) ^
 	    ( key.nonEnvmapSsrPayload ? 0xD6E8FEB86659FD93ull : 0ull ) ^
 	    ( key.relightPayload ? 0xA0761D6478BD642Full : 0ull );
 	return Mix32HashFunctor()( uint32_t( identity ) ^ uint32_t( identity >> 32 ) );

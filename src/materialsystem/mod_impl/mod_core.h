@@ -121,13 +121,6 @@ StandardTextureView ResolveStandardTexture( StandardTextureId_t id );
 void RetainTexture( ITexture *texture );
 void ReleaseTexture( ITexture *texture );
 
-// Prepare backing generations and shader combos on the drained material lifecycle, not in a view.
-void InitBounceTargets();
-void RestoreContactShaders();
-void RestoreBounceShaders();
-void ReleaseContactResources();
-void ReleaseBounceShaders();
-void ShutdownBounceTargets();
 IColorCorrectionSystem &ColorCorrectionInterface();
 
 // Lightmaps (5). Producer allocates sort IDs and publishes the page table after updates drain.

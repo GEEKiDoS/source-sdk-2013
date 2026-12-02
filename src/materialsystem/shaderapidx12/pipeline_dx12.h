@@ -84,8 +84,6 @@ struct PipelineKeyDX12
 	bool relightPayload = false;
 	// Depth-writing draw inside the G-buffer pass: forced stencil, a second PSO from the material's usual one.
 	bool gbufferPass = false;
-	// Contact-depth replay (section 3): private DSV, RTV0 kept with zero write masks; an ordinary cached PSO must not match.
-	bool contactReplay = false;
 
 	bool operator==( const PipelineKeyDX12 &o ) const
 	{
@@ -106,7 +104,7 @@ struct PipelineKeyDX12
 		    scissor == o.scissor && depthBias == o.depthBias && depthBiasValue == o.depthBiasValue &&
 		    slopeScaledDepthBias == o.slopeScaledDepthBias && lightingAbi == o.lightingAbi && highresAbi == o.highresAbi &&
 		    gbuffer == o.gbuffer && nonEnvmapSsrPayload == o.nonEnvmapSsrPayload && relightPayload == o.relightPayload &&
-		    gbufferPass == o.gbufferPass && contactReplay == o.contactReplay;
+		    gbufferPass == o.gbufferPass;
 	}
 };
 

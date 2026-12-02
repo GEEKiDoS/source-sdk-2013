@@ -198,13 +198,7 @@ public:
 	void BeginSceneView() override;
 	void EndSceneView() override;
 	void SetPostSceneOutput( ITexture *texture ) override;
-	void BeginSceneVolumetrics( const DX12VolumetricSettings &settings ) override;
-	void DrawSceneVolumetrics() override;
 	void SetProjectedLights( const ProjectedLightDX12 *lights, uint32 count ) override;
-	void BeginSceneContacts( bool viewModel, bool reuseDepth ) override;
-	void EndSceneContacts() override;
-	void EndSceneViewModelContacts() override;
-	void DrawSceneBounce( bool viewModel ) override;
 	void Dispatch( IMaterial *material, uint32 x, uint32 y, uint32 z ) override;
 	void SetPassState( const RenderPassStateDX12 &state ) override;
 	RenderPassStateDX12 GetPassState() const override;

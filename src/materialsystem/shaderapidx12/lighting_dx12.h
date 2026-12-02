@@ -99,10 +99,6 @@ public:
 	void EndMaterialTransaction() override;
 	void ApplyProjectedLights( const DX12ProjectedLightDesc *lights, uint32 count,
 	    const ShaderAPITextureHandle_t *cookies, const ShaderAPITextureHandle_t *depths );
-	bool GetSunContactDirection( float out[4] );
-	// Up to `limit` realtime-shadowed local lights of the current view for Bend contact masks, nearest relative to their
-	// radius first: world origin (w 1) and lightId. Returns the count.
-	int GetContactLights( const float eye[3], int limit, float origins[][4], uint32 *lightIds );
 	// Largest shadow-camera near distance of the current view's realtime local lights (r_shadowmap_local_near unless
 	// capped for a tiny light); 0 without one.
 	float GetLocalShadowNear();
@@ -134,14 +130,6 @@ public:
 	void Reclaim();
 	void Execute( LightingPacketDX12 *packet );
 	void Recycle( LightingPacketDX12 *packet );
-	// Volumetric lighting (recording owner, screenspace_volumetric_dx12.cpp). The main view's lighting state is
-	// captured while its scope is current and stays owned by the volume holder past its EndView until
-	// EndVolumetrics; PrepareVolumetricDraw binds that state (or neutral space 2 when no lighting view existed)
-	// with lightingAbi, without receiver/prop visibility. False: no valid capture, or its packet was rejected.
-	void BeginVolumetrics();
-	void CaptureVolumetricView();
-	bool PrepareVolumetricDraw( CPipelineCacheDX12::BindingInputDX12 &input );
-	void EndVolumetrics();
 private:
 	enum class CasterControl : unsigned char { Begin, End, Replay, SkyClip, SkyExempt };
 	void SubmitCasterControl( CasterControl op, uint64 key, int frame );

@@ -205,23 +205,9 @@ public:
 	void BindPixelSceneBuffer( uint32 slot, uint32 space, CUtlStringToken name ) override;
 	bool HasSceneTexture( CUtlStringToken name ) const override;
 	void SetPostSceneOutput( ShaderAPITextureHandle_t output ) override { m_hPostSceneOutput = output; }
-	void BeginVolumeScope( const DX12VolumetricSettings &settings, const DX12ScreenSpaceViewConstants *historyCamera,
-		uint64 historyFrame ) override;
-	bool SnapshotVolume( VolumetricSceneViewDX12 &view ) const override;
-	bool RecordVolume( const VolumetricTargetsDX12 &targets, const DX12ScreenSpaceViewConstants &historyCamera,
-		bool historyValid ) override;
-	void EndVolumeScope() override;
 
 	void SetSceneProjectedLights( const DX12ProjectedLightDesc *lights, const ShaderAPITextureHandle_t *cookies,
 	    const ShaderAPITextureHandle_t *depths, uint32 count ) override;
-	void PrepareSceneContactDepth() override;
-	void BeginSceneContacts( bool viewModel, bool reuseDepth ) override;
-	bool FinishSceneContactDepth( ContactViewDX12 &view ) override;
-	void PublishSceneContacts( const ContactMasksDX12 &masks ) override;
-	void EndSceneViewModelContacts() override;
-	bool BeginSceneBounce( BounceViewDX12 &view ) override;
-	void ApplySceneBounce( bool viewModel, const ShaderAPITextureHandle_t *histories, uint32 count ) override;
-
 	void SetViewports( int nCount, const ShaderViewport_t *pViewports ) override;
 	int GetViewports( ShaderViewport_t *pViewports, int nMax ) const override;
 	double CurrentTime() const override;
@@ -743,7 +729,7 @@ public:
 		ShaderRasterState_t rasterState;
 		uint32_t rasterOverride, shadeMode, fogMode, pixelFog, cullMode;
 		uint32_t stencilEnabled, stencilCompare, stencilFail, stencilDepthFail, stencilPass, stencilReadMask, stencilWriteMask;
-		uint32_t gbufferPass, nonEnvmapSsrPayload, contactReplay, skyboxDraw;
+		uint32_t gbufferPass, nonEnvmapSsrPayload, skyboxDraw;
 		uint32_t alphaToCoverage, colorWriteOverride, colorWriteValue, alphaWriteOverride, alphaWriteValue, overrideDepthEnable, overrideDepthValue, forceDepthEquals, reverseDepth;
 		float shadowSlope, shadowDepth, slopeDecal, slopeNormal, depthDecal, depthNormal;
 	};
@@ -1033,10 +1019,8 @@ private:
 	void BeginSkybox() override;
 	void EndSkybox() override;
 
-	// ---- Screen-space view + contact depth (screenspace_dx12.cpp), recording owner ----
+	// ---- Legacy screen-space markers (screenspace_dx12.cpp), recording owner ----
 	void ReplayScreenSpaceBeginView( const DX12ScreenSpaceViewDesc &view );
-	void BeginContactDepth( bool hasViewModelDepth );
-	void BeginViewModelContactDepth( bool reuseMainDepth );
 	void ReplayScreenSpaceEndView();
 	void ReleaseScreenSpaceResources();
 	void ReplayDepthPrepass( bool bBegin );
@@ -1046,19 +1030,11 @@ private:
 	void ReplaySkybox( bool bBegin );
 	static constexpr uint8_t kSkyboxStencilBit = 0x40;
 	bool m_bSkyboxPass = false; // ordered ordinary-sky draws through main-view far-depth pixels
-	// Current opaque bracket, owned by screenspace_dx12.cpp; read by DrawBuffers, SSR and the volume capture.
+	// Eligibility of the remaining legacy prop and G-buffer draw paths.
 	struct ScreenSpaceViewStateDX12
 	{
-		DX12ScreenSpaceViewConstants constants{}; // backend-completed (matrices, sample count, clear depth)
 		bool active = false;          // between a valid BeginView replay and its EndView
-		bool contactReplay = false;   // between BeginContactDepth / EndContactDepth: draws write private depth only (or are dropped)
-		bool contactsEnabled = false; // the current receiver scope has a completed contact mask (sun and/or local lights)
-		uint32 contactLocalMax = 0;   // DX12ScreenSpaceViewDesc::contactLocalLights of the bracket
 		bool ssrCapture = false;      // control.w: fresh PBR writers attach G-buffer targets 3/4/5 in this bracket
-		uint64_t viewFrame = ~0ull, contactFrame = ~0ull;
-		bool contactHasViewModelDepth = false;
-		bool viewModelContacts = false;
-		float viewModelContactDepth[4]{};
 	} m_ScreenSpace;
 	// Ordered-marker packets (screenspace_dx12.cpp): pooled, refcounted, immutable once queued.
 	struct ScreenSpacePacketDX12;
@@ -1075,60 +1051,6 @@ private:
 	struct PropRangeDrawDX12;
 	PropRangeDrawDX12 *m_pPropRangeDraw = nullptr; // borrowed for one immediate material execution
 	bool RenderPropPass( CMeshDX12 &mesh );
-	// Private contact depth (section 3): typeless R24G8 copy of the scene depth at the bracket's scene shape.
-	struct ContactDepthDX12
-	{
-		Microsoft::WRL::ComPtr<ID3D12Resource> resource;
-		Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> dsvHeap;
-		D3D12_CPU_DESCRIPTOR_HANDLE dsv{};
-		D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_DEPTH_WRITE;
-		UINT width = 0, height = 0, samples = 0, quality = 0;
-		bool replayDraws = false; // replay draws target the private depth; false drops them until EndContactDepth
-		bool prepared = false; // even a copy-only pass needs its EndContactDepth to publish the depth
-		bool warned = false;
-		bool eventOpen = false;   // "Contact depth" GPU event spans BeginContactDepth..EndContactDepth of an active bracket
-		// Forward-draw bindings of the current bracket: the sun mask table and view block are built once per
-		// recording fence (or heap generation / bracket version) and reused by every draw.
-		DescriptorRangeDX12 table{};
-		uint64_t tableFence = 0;
-		D3D12_GPU_VIRTUAL_ADDRESS constants = 0;
-		uint64_t constantsFence = 0, constantsVersion = 0, uploadedVersion = 0;
-	} m_ContactDepth;
-
-	// Non-owning bindings for the material context's contact masks.
-	ShaderAPITextureHandle_t m_ContactSun = 0;
-	ShaderAPITextureHandle_t m_ContactLocal[DX12_SCREENSPACE_LOCAL_CONTACTS]{};
-	uint32 m_ContactLightIds[DX12_SCREENSPACE_LOCAL_CONTACTS]{};
-	void PublishContactMasks( DX12ScreenSpaceViewConstants &constants ) const;
-	bool PrepareContactMaskSrv( UINT slot, ID3D12Resource *&pResource, D3D12_SHADER_RESOURCE_VIEW_DESC &srv );
-	bool EnsureContactDepthResources();
-	void TransitionContactDepth( D3D12_RESOURCE_STATES desiredState );
-	bool PrepareScreenSpaceBinding( CPipelineCacheDX12::BindingInputDX12 &input, bool viewModel = false );
-
-	uint64_t m_nBounceFrame = ~0ull;
-	float m_flBounceScale = 0;
-	bool m_bBounceDebug = false;
-
-	// ---- Volumetric lighting (screenspace_volumetric_dx12.cpp), recording owner ----
-	// Called by ReplayScreenSpaceBeginView / ReplayScreenSpaceEndView of every bracket; no-ops outside a volume scope.
-	// Begin discards the previous candidate; End captures pCamera (nullptr: this bracket was ineligible/rejected).
-	void VolumetricBracketBegin();
-	void VolumetricBracketEnd( const DX12ScreenSpaceViewConstants *pCamera );
-	void ReleaseVolumetricResources();
-
-	// Current volume scope; material-owned march and history targets are supplied to RecordVolume.
-	struct VolumetricStateDX12
-	{
-		DX12VolumetricSettings settings{};
-		DX12ScreenSpaceViewConstants camera{}; // control x/z zeroed: no contact reads / SSR capture; y keeps the scene sample count
-		DX12ScreenSpaceViewConstants historyCamera{};
-		bool scope = false;
-		bool cameraValid = false;              // the latest main bracket ended with an eligible camera
-		bool historyValid = false;             // a resolved quarter/half-resolution volume is available for reprojection
-	} m_Volumetric;
-
-	bool DrawVolumetricPass( const VolumetricTargetsDX12 &targets, const DX12ScreenSpaceViewConstants &historyCamera,
-	    bool historyValid, bool &historyResolved );
 
 	// Jitter goes only into eligible perspective scene draws (or the motion pass) before this frame's dispatch.
 	bool UpscalerJitterActive( bool bMotionActive ) const

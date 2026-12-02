@@ -1636,28 +1636,6 @@ struct CLightingDX12::Impl
 	D3D12_GPU_VIRTUAL_ADDRESS neutralPropConstants = 0;
 	using ViewState = LightingViewStateDX12;
 	CUtlVector<ViewState *> views, freeViews;
-	// Volumetric handoff (recording owner): the captured main view's state outlives its EndScope until the final
-	// volume draw. `pending` is still on the stack (EndScope transfers it to `held` instead of pooling it); `held`
-	// is detached and owns its packet reference. Neither is ever a pooled pointer.
-	struct VolumetricCapture
-	{
-		bool scope = false, valid = false;
-		ViewState *pending = nullptr, *held = nullptr;
-	} volume;
-	void ReleaseVolumetricView()
-	{
-		volume.pending = nullptr; // its EndScope releases it as usual
-		volume.valid = false;
-		if ( ViewState *held = volume.held )
-		{
-			volume.held = nullptr;
-			held->packet->Release();
-			held->packet = nullptr;
-			held->nullTable.Reset();
-			held->modelMap.reset();
-			freeViews.AddToTail( held );
-		}
-	}
 	ViewState neutral;
 	LightingPacketDX12 neutralPacket;
 	struct PassState
@@ -1930,8 +1908,6 @@ void CLightingDX12::Shutdown()
 	++s.propDrawsEpoch; s.neutralPropTriangles.Reset();
 	s.propTrianglePage = {};
 	s.neutralPropFence = 0; s.neutralPropConstants = 0;
-	s.ReleaseVolumetricView();
-	s.volume.scope = false;
 	while ( s.views.Count() )
 	{
 		Impl::ViewState *view = s.views.Tail();
@@ -2333,64 +2309,6 @@ void CLightingDX12::PrepareMap( const DX12LightingMapDesc &map )
 	s.highresMap = false; s.nativeMapGeneration = 0;
 	s.activeMap.store( map.mapGeneration );
 	s.statuses[status].state = DX12_LIGHTING_STATUS_READY;
-}
-bool CLightingDX12::GetSunContactDirection( float out[4] )
-{
-	Impl &s = *m_Impl;
-	const Impl::ViewState *scope = s.Scope();
-	if ( !scope ) return false;
-	const LightingPacketDX12 &packet = *scope->packet;
-	if ( s.Failed( packet.view.mapGeneration, packet.view.viewGeneration ) ) return false;
-	const uint32 flags = packet.view.constants.cShadowView1[3];
-	if ( !( flags & DX12_SHADOW_VIEW_HAS_SUN ) || ( flags & DX12_SHADOW_VIEW_UNSHADOWED ) ) return false;
-	memcpy( out, packet.view.constants.cSunTravel, sizeof( packet.view.constants.cSunTravel ) );
-	return true;
-}
-int CLightingDX12::GetContactLights( const float eye[3], int limit, float origins[][4], uint32 *lightIds )
-{
-	Impl &s = *m_Impl;
-	const Impl::ViewState *scope = s.Scope();
-	if ( limit <= 0 || !scope ) return 0;
-	const LightingPacketDX12 &packet = *scope->packet;
-	if ( s.Failed( packet.view.mapGeneration, packet.view.viewGeneration ) ) return 0;
-	if ( packet.view.constants.cShadowView1[3] & DX12_SHADOW_VIEW_UNSHADOWED )
-		return 0;
-
-	// Keep only the nearest eligible lights; the receiver has four slots regardless of view light count.
-	struct Candidate { float score; int light;
-	};
-
-	Candidate candidates[4];
-	Assert( limit <= ARRAYSIZE( candidates ) );
-	int count = 0;
-	for ( int i = 0; i < packet.lights.Count(); ++i )
-	{
-		const RuntimeShadowLightGpu &light = packet.lights[i];
-		if ( !( light.realtimeWeight > 0.f ) || ( light.visibilityFlags & DX12_SHADOW_VISIBILITY_UNSHADOWED ) || !light.faceCount )
-			continue;
-		const float dx = light.origin[0] - eye[0], dy = light.origin[1] - eye[1], dz = light.origin[2] - eye[2];
-		const float distance = sqrtf( dx * dx + dy * dy + dz * dz );
-		// Unbounded lights rank by distance alone, as if 4096 units wide.
-		const float radius = light.attenuationRadius > 0.f ? light.attenuationRadius : 4096.f;
-		if ( distance > radius + 2048.f ) continue; // its light cannot reach anything near the camera
-		const Candidate candidate{ distance / radius, i };
-		int position = count;
-		while ( position > 0 && candidate.score < candidates[position - 1].score )
-			--position;
-		if ( position == limit )
-			continue;
-		count = MIN( count + 1, limit );
-		for ( int slot = count - 1; slot > position; --slot )
-			candidates[slot] = candidates[slot - 1];
-		candidates[position] = candidate;
-	}
-	for ( int k = 0; k < count; ++k )
-	{
-		const RuntimeShadowLightGpu &light = packet.lights[candidates[k].light];
-		origins[k][0] = light.origin[0]; origins[k][1] = light.origin[1]; origins[k][2] = light.origin[2]; origins[k][3] = 1.f;
-		lightIds[k] = light.lightId;
-	}
-	return count;
 }
 float CLightingDX12::GetLocalShadowNear()
 {
@@ -3215,20 +3133,11 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 		const uint32 view = scope->packet->view.viewGeneration;
 		if ( scope->highresScope ) s.device->Highres().EndView();
 		s.views.RemoveMultipleFromTail( 1 );
-		if ( scope == s.volume.pending )
-		{
-			// The volume holder now owns this state and its packet reference until the final volume draw.
-			s.volume.pending = nullptr;
-			s.volume.held = scope;
-		}
-		else
-		{
-			scope->packet->Release();
-			scope->packet = nullptr;
-			scope->nullTable.Reset();
-			scope->modelMap.reset();
-			s.freeViews.AddToTail( scope );
-		}
+		scope->packet->Release();
+		scope->packet = nullptr;
+		scope->nullTable.Reset();
+		scope->modelMap.reset();
+		s.freeViews.AddToTail( scope );
 		s.api->m_Pipeline.InvalidateGraphicsBindings();
 		s.Status( map, view, DX12_LIGHTING_STATUS_READY );
 		{
@@ -4448,45 +4357,5 @@ bool CLightingDX12::PreparePbrSpots( CPipelineCacheDX12::BindingInputDX12 &input
 	}
 	input.pbrSpotsTable = p.table;
 	return true;
-}
-// ---- Volumetric lighting handoff (recording owner) ----
-void CLightingDX12::BeginVolumetrics()
-{
-	Impl &s = *m_Impl;
-	s.ReleaseVolumetricView();
-	s.volume.scope = true;
-}
-void CLightingDX12::CaptureVolumetricView()
-{
-	Impl &s = *m_Impl;
-	if ( !s.volume.scope ) return;
-	s.ReleaseVolumetricView();
-	s.volume.valid = true;
-	// No lighting view (no map snapshot / shadow maps off): the volume draws projected lights over neutral space 2.
-	s.volume.pending = s.Scope();
-}
-bool CLightingDX12::PrepareVolumetricDraw( CPipelineCacheDX12::BindingInputDX12 &input )
-{
-	Impl &s = *m_Impl;
-	if ( !s.volume.scope || !s.volume.valid || !s.device || !s.api ) return false;
-	input.lightingAbi = true;
-	input.lightingVisibilityRequired = false;
-	input.lightingVisibilityTable = {};
-	Impl::ViewState *captured = s.volume.held ? s.volume.held : s.volume.pending;
-	if ( !captured )
-	{
-		if ( !s.neutral.nullTable && !LightingNullTable( s.device->NativeDevice(), s.neutral.nullTable ) ) { s.Fail( SHADOWMAP_ERR_RESIDENCY ); return false; }
-		return PrepareViewTables( s.neutral, false, false, input );
-	}
-	// A rejected or unloaded packet skips the draw; neutral tables never stand in for it.
-	const DX12LightingViewPacket &view = captured->packet->view;
-	if ( view.mapGeneration != s.activeMap || s.Failed( view.mapGeneration, view.viewGeneration ) ) return false;
-	return PrepareViewTables( *captured, false, false, input );
-}
-void CLightingDX12::EndVolumetrics()
-{
-	Impl &s = *m_Impl;
-	s.ReleaseVolumetricView();
-	s.volume.scope = false;
 }
 } // namespace shaderapidx12

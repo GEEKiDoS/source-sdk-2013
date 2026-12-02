@@ -44,11 +44,6 @@ enum class PacketTag : uint16
 	DispatchCompute, BeginSceneView, EndSceneView, PostSceneOutput,
 	PollQuery,
 	ProjectedLights,
-	BeginSceneContacts,
-	EndSceneContacts,
-	EndSceneViewModelContacts,
-	DrawSceneBounce,
-	BeginSceneVolumetrics, DrawSceneVolumetrics,
 	DispatchMaterial, PassState, DepthFuncOverride, DepthAttachment, ClearDepthRect, SceneTexture, SceneBuffer,
 	ExternalCommand, SceneConstants, NativeStencilOverride,
 	GeometryReplay, GeometryReplayObject, FrameMotion,
@@ -77,10 +72,6 @@ struct IndexedMatrix { int index; Matrix matrix; };
 struct Range { float min, max;
 };
 
-struct SceneContacts
-{
-	bool viewModel, reuseDepth;
-};
 struct Override { bool enabled, value; };
 struct Query { OcclusionQueryObjectHandle_t handle; };
 // SDK enqueues an already-owned reference. Invoke and Release exactly once at its ordered position;

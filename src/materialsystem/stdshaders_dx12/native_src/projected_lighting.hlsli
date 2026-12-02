@@ -6,14 +6,7 @@
 #include "shadow_dither.hlsli"
 #include "projected_light_limits.h"
 
-struct PBRSpotGpu // 128 bytes, mirrors DX12ProjectedLightDesc
-{
-	row_major float4x4 worldToTexture; // ClientShadow_t::m_WorldToShadow, shared by cookie and depth
-	float4 originFar;                  // xyz origin, w farZ
-	float4 colorConst;                 // rgb radiance (pre-scaled by the client), w constant attenuation
-	float4 attnShadow;                 // linear, quadratic, shadowAtten, filterTexels (1 / depth width)
-	int4 slotsFlags;                   // cookieSlot, depthSlot (-1 unshadowed), flags (1 world, 2 model), DX12_VOLUMETRIC_LIGHT_ENABLED or 0
-};
+#include "projected_light_record.hlsli"
 StructuredBuffer<PBRSpotGpu> g_ProjectedLights : register( t0, space5 );
 Texture2D<float4> g_ProjectedCookies[DX12_PBR_MAX_PROJECTED_LIGHTS] : register( t1, space5 );
 Texture2D<float> g_ProjectedDepth[DX12_PBR_MAX_PROJECTED_LIGHTS] : register( DX12_PBR_DEPTH_REGISTER, space5 );

@@ -1,7 +1,4 @@
-// Backend-owned register space 6: the main-view screen-space camera, volumetric medium and final scene depth.
-// Byte-identical twins: DX12ScreenSpaceViewConstants / DX12VolumetricConstants in
-// public/shaderapi/ishaderapidx12screenspace.h. Bound on every graphics root; ordinary draws see neutral zero
-// constants. The contact masks (sun t0, local lights t8..t11) are declared in screenspace_contact.hlsli.
+// Legacy forward SSR camera. The volumetric passes now use their own material parameters.
 #ifndef SCREENSPACE_VIEW_HLSLI
 #define SCREENSPACE_VIEW_HLSLI
 
@@ -20,18 +17,6 @@ cbuffer DX12ScreenSpaceView : register( b0, space6 )
 	uint4 cScreenContactControl;             // mask scope 0 off 1 world 2 viewmodel, samples, trace pixels, debug
 };
 
-cbuffer DX12Volumetric : register( b1, space6 )
-{
-	float4 cVolumeMedium;                    // local/projected: density, strength, HG g, max distance
-	float4 cVolumeSunMedium;                 // sun: density, strength, HG g, max distance
-	float4 cVolumeBeamMedium;                // paired map spotlights: density, strength, 0, 0
-	uint4 cVolumeControl;                    // steps per light segment, sun enabled, master enabled, rotating noise frame
-	float4 cVolumeOutputScale;               // x LINEAR_LIGHT_SCALE
-};
-
-// Final scene depth for volumetrics; private contact prepass depths are compute-only.
-Texture2D<float> g_ScreenSceneDepth : register( t2, space6 );
-Texture2DMS<float> g_ScreenSceneDepthMS : register( t3, space6 );
 // Absolute scene pixel -> world position for a native depth value, through the native-aligned camera.
 float3 Screen_PixelToWorld( float2 scenePixel, float depth )
 {

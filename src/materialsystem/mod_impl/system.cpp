@@ -675,8 +675,6 @@ void CMaterialSystem::Shutdown()
 {
 	ShutdownQueue();
 	s_ActualMode = MATERIAL_SINGLE_THREADED;
-	ReleaseContactResources();
-	ShutdownBounceTargets();
 	ModShutdown();
 	if ( s_ContextsReady )
 		ShutdownContexts();
@@ -1147,8 +1145,6 @@ void ReleaseShaderObjects()
 		return;
 	s_Released = true;
 	g_pShaderAPI->FlushBufferedPrimitives();
-	ReleaseContactResources();
-	ReleaseBounceShaders();
 	if ( s_ContextsReady )
 		ReleaseContextResources();
 	if ( s_TexturesReady )
@@ -1182,8 +1178,6 @@ void RestoreShaderObjects( CreateInterfaceFn factory, int changeFlags )
 	RestoreLightmapPages();
 	if ( s_ContextsReady )
 		RestoreContextResources();
-	RestoreContactShaders();
-	RestoreBounceShaders();
 	for ( auto restore : s_RestoreCallbacks )
 		restore( changeFlags );
 	if ( s_TexturesReady )

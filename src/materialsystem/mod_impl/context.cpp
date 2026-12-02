@@ -1,6 +1,5 @@
 // Maintain render-context state and execute immediate commands on the render owner.
 #include "context_internal.h"
-#include "scene_effects_dx12.h"
 #include "texture_internal.h"
 #include "../shaderapidx12/matsys_backend_dx12.h"
 #include "materialsystem/imaterialsystemhardwareconfig.h"
@@ -298,10 +297,8 @@ struct CMatRenderContext::State
 {
 	explicit State( MaterialContextType_t type ) : m_Type( type )
 	{
-		if ( type == MATERIAL_HARDWARE_CONTEXT )
-			m_Effects = new SceneEffectsDX12;
 		static constexpr const char *names[SceneAttachmentCount] = {
-			"scene color", "scene depth", "scene stencil", "contact depth", "G-buffer normal", "G-buffer specular",
+			"scene color", "scene depth", "scene stencil", "G-buffer normal", "G-buffer specular",
 			"G-buffer albedo", "SSR environment", "SSR response", "SSR direct specular", "SSR specular distance"
 		};
 		for ( uint32 i = 0; i < SceneAttachmentCount; ++i )
@@ -324,7 +321,6 @@ struct CMatRenderContext::State
 			i = m_NamedBuffers.NextInorder( i ) )
 			m_NamedBuffers[i].buffer->Release();
 		ReleaseTexture( m_DepthPage );
-		delete m_Effects;
 	}
 
 	ContextState m_Logical;
@@ -334,7 +330,6 @@ struct CMatRenderContext::State
 	// Producer and immediate contexts each own their view-facing ITexture identities.
 	CTexture m_SceneAliases[SceneAttachmentCount];
 	SceneTargets m_SceneTargets{};
-	SceneEffectsDX12 *m_Effects = nullptr; // Immediate context only; mutated by the recording owner.
 	struct SceneTexture { ITexture *texture; TextureViewDX12 view; };
 	struct SceneConstants { uint32 size; unsigned char bytes[ConstantBytes::kMaxBytes]; };
 	// Published references and their views belong to the immediate recording owner.
@@ -349,7 +344,7 @@ void ContextAccess::PublishSceneView( CMatRenderContext &context, int width, int
 	auto &state = *context.m_State;
 	auto &alias = state.m_SceneAliases;
 	auto &scene = state.m_SceneTargets;
-	scene = { &alias[SceneColor], &alias[SceneDepth], &alias[SceneStencil], &alias[SceneContactDepth],
+	scene = { &alias[SceneColor], &alias[SceneDepth], &alias[SceneStencil],
 		&alias[SceneNormal], &alias[SceneSpecular], &alias[SceneAlbedo], &alias[SceneEnvironment],
 		&alias[SceneResponse], &alias[SceneDirectSpecular], &alias[SceneSpecularDistance], 0, 0, width, height };
 	TextureBackend().GetSceneSampling( scene.sampleCount, scene.sampleQuality );
@@ -416,18 +411,6 @@ void CMatRenderContext::EndSceneView()
 void CMatRenderContext::SetPostSceneOutput( ITexture *texture )
 {
 	TextureBackend().SetPostSceneOutput( TextureHandle( texture ) );
-}
-
-void CMatRenderContext::BeginSceneVolumetrics( const DX12VolumetricSettings &settings )
-{
-	g_pShaderAPI->FlushBufferedPrimitives();
-	m_State->m_Effects->volume.Begin( settings );
-}
-
-void CMatRenderContext::DrawSceneVolumetrics()
-{
-	g_pShaderAPI->FlushBufferedPrimitives();
-	m_State->m_Effects->volume.Draw();
 }
 
 void CMatRenderContext::Dispatch( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants,
@@ -626,7 +609,7 @@ bool CMatRenderContext::DispatchSceneCompute( IComputeShader *shader, const Comp
 	ResolvedComputeViewDX12 srvs[ComputeBindings::kMaxSRVs], uavs[ComputeBindings::kMaxUAVs];
 	Views scene;
 	static constexpr ResolvedComputeViewDX12 Views::*members[SceneAttachmentCount] = {
-		&Views::color, &Views::depth, &Views::stencil, &Views::contactDepth, &Views::normal, &Views::specular,
+		&Views::color, &Views::depth, &Views::stencil, &Views::normal, &Views::specular,
 		&Views::albedo, &Views::environment, &Views::response, &Views::directSpecular, &Views::specularDistance
 	};
 	bool hasScene = false;
@@ -774,10 +757,6 @@ IMatRenderContext *SetThreadContext( IMatRenderContext *context )
 
 void ReleaseContextResources()
 {
-	if ( auto *effects = s_Immediate->m_State->m_Effects )
-	{
-		effects->volume.Release();
-	}
 	ContextState &state = ImmediateState();
 	state.m_BatchMesh = state.m_BatchIndices = nullptr;
 	for ( int stream = 0; stream < kContextVertexStreams; ++stream )

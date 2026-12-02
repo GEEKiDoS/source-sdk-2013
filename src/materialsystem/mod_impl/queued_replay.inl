@@ -33,25 +33,6 @@ void ReplayPacket( const PacketHeader &header, void *immediate )
 		context.SetProjectedLights( reinterpret_cast<const ProjectedLightDX12 *>( &packet + 1 ), packet.count );
 		break;
 	}
-	case Tag::BeginSceneContacts:
-	{
-		const auto &contacts = Read<packet::SceneContacts>( header );
-		context.BeginSceneContacts( contacts.viewModel, contacts.reuseDepth );
-		break;
-	}
-	case Tag::EndSceneContacts:
-		context.EndSceneContacts();
-		break;
-	case Tag::EndSceneViewModelContacts:
-		context.EndSceneViewModelContacts();
-		break;
-	case Tag::DrawSceneBounce:
-		context.DrawSceneBounce( Read<bool>( header ) );
-		break;
-	case Tag::BeginSceneVolumetrics:
-		context.BeginSceneVolumetrics( Read<DX12VolumetricSettings>( header ) );
-		break;
-	case Tag::DrawSceneVolumetrics: context.DrawSceneVolumetrics(); break;
 	case Tag::DispatchCompute:
 	{
 		const auto &packet = Read<packet::DispatchCompute>( header );
