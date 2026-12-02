@@ -42,15 +42,10 @@ struct Combo
 	int dynamicIndex;
 };
 
-// Each static axis is the only axis of its shader; all these shaders have one dynamic combo.
-constexpr Combo kGtaoShaders[] = {
-	{ "gtao_prefilter_cs51", 0, 0 }, { "gtao_prefilter_cs51", 1, 0 },
-	{ "gtao_viewdepth_cs51", 0, 0 }, { "gtao_viewdepth_cs51", 1, 0 },
-	{ "gtao_main_cs51", 0, 0 },
-	{ "gtao_denoise_cs51", 0, 0 }, { "gtao_denoise_cs51", 1, 0 },
-	{ "gtao_temporal_cs51", 0, 0 },
+enum GtaoShader
+{
+	GtaoPrefilter = 0, GtaoViewDepth = 2, GtaoMain = 4, GtaoDenoise = 5, GtaoTemporal = 7, GtaoPassCount,
 };
-enum GtaoShader { GtaoPrefilter = 0, GtaoViewDepth = 2, GtaoMain = 4, GtaoDenoise = 5, GtaoTemporal = 7 };
 constexpr uint32 kGtaoDepthMipLevels = 5;
 
 struct GtaoLayout
@@ -163,6 +158,35 @@ inline void SetGtaoDenoiseFinal( GtaoConstantsDX12 &constants, bool final )
 }
 
 static_assert( sizeof( GtaoConstantsDX12 ) == 144 && sizeof( GtaoTemporalConstantsDX12 ) == 192, "GTAO cbuffers" );
+
+// Material vectors carry numeric values. Encode the integer cbuffer lanes without passing denormal float bit patterns.
+inline void PackGtaoMaterialConstants( const GtaoConstantsDX12 &constants, float ( &rows )[9][4] )
+{
+	memcpy( rows, &constants, sizeof( rows ) );
+	rows[0][0] = static_cast<float>( constants.viewportSize[0] );
+	rows[0][1] = static_cast<float>( constants.viewportSize[1] );
+	rows[5][2] = static_cast<float>( constants.noiseIndex );
+	rows[5][3] = static_cast<float>( constants.sliceCount );
+	rows[6][0] = static_cast<float>( constants.stepsPerSlice );
+	rows[6][1] = static_cast<float>( constants.denoiseFinal );
+	rows[6][2] = static_cast<float>( constants.sceneOrigin[0] );
+	rows[6][3] = static_cast<float>( constants.sceneOrigin[1] );
+}
+
+inline GtaoConstantsDX12 UnpackGtaoMaterialConstants( const float ( &rows )[9][4] )
+{
+	GtaoConstantsDX12 constants;
+	memcpy( &constants, rows, sizeof( rows ) );
+	constants.viewportSize[0] = static_cast<int32>( rows[0][0] );
+	constants.viewportSize[1] = static_cast<int32>( rows[0][1] );
+	constants.noiseIndex = static_cast<int32>( rows[5][2] );
+	constants.sliceCount = static_cast<int32>( rows[5][3] );
+	constants.stepsPerSlice = static_cast<int32>( rows[6][0] );
+	constants.denoiseFinal = static_cast<int32>( rows[6][1] );
+	constants.sceneOrigin[0] = static_cast<int32>( rows[6][2] );
+	constants.sceneOrigin[1] = static_cast<int32>( rows[6][3] );
+	return constants;
+}
 
 // PostConstants : register( b0, space1 ) in postfx_common.hlsli.
 struct PostConstantsDX12

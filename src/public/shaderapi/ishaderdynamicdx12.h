@@ -5,7 +5,7 @@
 #include "shaderapi/shaderpass_dx12.h"
 #include "tier1/interface.h"
 
-#define SHADERDYNAMICDX12_INTERFACE_VERSION "ShaderDynamicDX12_001"
+#define SHADERDYNAMICDX12_INTERFACE_VERSION "ShaderDynamicDX12_002"
 
 class IShaderDynamicDX12
 {
@@ -25,12 +25,23 @@ public:
 		const TextureViewDX12 &view = {} ) = 0;
 	virtual void BindPixelSceneBuffer( uint32 slot, uint32 space, CUtlStringToken name ) = 0;
 	virtual RenderPassStateDX12 GetPassState() const = 0;
+	virtual bool HasSceneTexture( CUtlStringToken name ) const = 0;
 };
 
 inline IShaderDynamicDX12 *GetShaderDynamicDX12( IShaderDynamicAPI *pShaderAPI )
 {
-	CreateInterfaceFn factory = Sys_GetFactory( "shaderapidx12" );
-	if ( !factory || !pShaderAPI || factory( SHADERDYNAMIC_INTERFACE_VERSION, nullptr ) != pShaderAPI )
-		return nullptr;
-	return static_cast<IShaderDynamicDX12 *>( factory( SHADERDYNAMICDX12_INTERFACE_VERSION, nullptr ) );
+	struct InterfacePair
+	{
+		IShaderDynamicAPI *stock = nullptr;
+		IShaderDynamicDX12 *native = nullptr;
+	};
+	// DX12 stdshaders and their backend share the same connection lifetime.
+	static const InterfacePair interfaces = [] {
+		const auto factory = Sys_GetFactory( "shaderapidx12" );
+		return factory ? InterfacePair{
+			static_cast<IShaderDynamicAPI *>( factory( SHADERDYNAMIC_INTERFACE_VERSION, nullptr ) ),
+			static_cast<IShaderDynamicDX12 *>( factory( SHADERDYNAMICDX12_INTERFACE_VERSION, nullptr ) ) } :
+			InterfacePair{};
+	}();
+	return pShaderAPI == interfaces.stock ? interfaces.native : nullptr;
 }

@@ -50,6 +50,8 @@ enum class PacketTag : uint16
 	DrawSceneBounce,
 	SceneSSR, BeginSceneVolumetrics, DrawSceneVolumetrics,
 	BeginSceneWaterSSR, EndSceneWaterSSR,
+	DispatchMaterial, PassState, DepthFuncOverride, DepthAttachment, ClearDepthRect, SceneTexture, SceneBuffer,
+	ExternalCommand, SceneConstants, NativeStencilOverride,
 };
 
 struct alignas( kPacketAlignment ) PacketHeader
@@ -153,6 +155,20 @@ struct DispatchCompute
 	// ComputeView[srvCount], ComputeView[uavCount], then constantBytes bytes.
 };
 static_assert( sizeof( DispatchCompute ) % alignof( ComputeView ) == 0 );
+struct DispatchMaterial { IMaterial *material; GroupCount groups; };
+struct DepthFuncOverride { bool enable; ShaderDepthFunc_t func; };
+struct DepthAttachment { ITexture *texture; DepthAccessDX12 access; };
+struct ClearDepthRect { Rect_t rect; float depth; };
+struct SceneTexture { CUtlStringToken name; ITexture *texture; TextureViewDX12 view; };
+struct SceneBuffer { CUtlStringToken name; ComputeBufferView view; };
+struct SceneConstants { CUtlStringToken name; uint32 size; }; // Followed by size bytes.
+struct NativeStencilOverride { bool enabled; StencilStateDX12 state; };
+struct ExternalCommand
+{
+	ExternalCommandFnDX12 callback;
+	uint32 count, size;
+	// ExternalTextureDX12[count], then size payload bytes.
+};
 } // namespace packet
 
 // Producer owns the logical context mirror, append cursor and retained references. The consumer owns

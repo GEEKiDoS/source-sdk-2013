@@ -212,6 +212,31 @@ void CShaderShadowDX12::SetDomainShader( const char *pName, int nStaticIndex )
 	m_DomainShader.staticIndex = nStaticIndex;
 }
 
+void CShaderShadowDX12::SetComputeShader( const char *pName, int nStaticIndex )
+{
+	m_ComputeShader.name = pName;
+	m_ComputeShader.staticIndex = nStaticIndex;
+}
+
+void CShaderShadowDX12::SetStencilState( const StencilStateDX12 &state )
+{
+	m_bNativeStencil = true;
+	m_bStencil = state.enable;
+	m_StencilFunc = state.comparison;
+	m_StencilFail = state.fail;
+	m_StencilDepthFail = state.depthFail;
+	m_StencilPass = state.pass;
+	m_nStencilReference = state.reference;
+	m_nStencilMask = state.testMask;
+	m_nStencilWriteMask = state.writeMask;
+}
+
+void CShaderShadowDX12::BlendSecondSourceColor( ShaderBlendFactor_t source )
+{
+	m_bBlending = m_bSecondSourceColor = true;
+	m_BlendSrc = source;
+}
+
 //-----------------------------------------------------------------------------
 // Purpose: Fixed-function and texture stage state
 //-----------------------------------------------------------------------------

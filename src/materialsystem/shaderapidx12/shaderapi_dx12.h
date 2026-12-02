@@ -13,6 +13,7 @@
 #include "materialsystem/shaderapidx12/native_engine_cbuffers_dx12.h"
 #include "materialsystem/shaderapidx12/parallel_recording_dx12.h"
 #include "shaderapi/ishaderapi.h"
+#include "shaderapi/ishaderdynamicdx12.h"
 #include "shaderapi/ishaderapidx12.h"
 #include "shaderapi/ishaderapidx12lighting.h"
 #include "shaderapi/ishaderapidx12screenspace.h"
@@ -147,7 +148,9 @@ protected:
 //-----------------------------------------------------------------------------
 // Purpose: The DX12 shader API: IShaderAPI, IDebugTextureInfo and IShaderAPIDX12 on top of the native device
 //-----------------------------------------------------------------------------
-class CShaderAPIDX12 final : public CShaderDynamicDX12, public IShaderAPI, public IDebugTextureInfo, public IShaderAPIDX12, public IShaderAPIDX12ScreenSpace, public IStudioDrawDX12, public IMatSysBackendDX12
+class CShaderAPIDX12 final : public CShaderDynamicDX12, public IShaderAPI, public IDebugTextureInfo,
+	public IShaderAPIDX12, public IShaderAPIDX12ScreenSpace, public IStudioDrawDX12, public IMatSysBackendDX12,
+	public IShaderDynamicDX12
 {
 public:
 	CShaderAPIDX12();
@@ -176,6 +179,30 @@ public:
 		ConstantBytes constants, GroupCount groups ) override;
 	void GetSceneSampling( uint32 &samples, uint32 &quality ) const override;
 	bool ReserveMaterialComputeDispatch( uint32 uploadBytes ) override;
+	bool IsComputeSnapshot( StateSnapshot_t snapshot ) const override;
+	void DispatchMaterialPass( GroupCount groups ) override;
+	bool ResolveTextureView( ShaderAPITextureHandle_t handle, const TextureViewDX12 &view, bool writable,
+		ResolvedComputeViewDX12 &out ) override;
+	void SetPassState( const RenderPassStateDX12 &state ) override;
+	RenderPassStateDX12 GetPassState() const override { return m_PassState; }
+	void OverrideDepthFunc( bool enable, ShaderDepthFunc_t func ) override;
+	void SetDepthAttachment( ShaderAPITextureHandle_t depth, DepthAccessDX12 access ) override;
+	void ClearDepthRect( const Rect_t &rect, float depth ) override;
+	void RecordExternalCommand( ExternalCommandFnDX12 callback, const ExternalTextureDX12 *textures,
+		uint32 count, const void *payload, uint32 size ) override;
+	void OverrideStencil( const StencilStateDX12 *state ) override;
+	void SceneInputsChanged() override { ++m_nSceneInputRevision; }
+
+	void SetComputeShaderIndex( int dynamicIndex ) override;
+	void BindComputeTexture( uint32 slot, bool uav, ITexture *texture, const TextureViewDX12 &view ) override;
+	void BindComputeBuffer( uint32 slot, bool uav, const ComputeBufferView &view ) override;
+	void BindComputeSceneTexture( uint32 slot, CUtlStringToken name, const TextureViewDX12 &view ) override;
+	void BindComputeSceneBuffer( uint32 slot, CUtlStringToken name ) override;
+	void SetComputeShaderConstants( const void *data, uint32 size ) override;
+	void BindPixelTexture( uint32 slot, uint32 space, ITexture *texture, const TextureViewDX12 &view ) override;
+	void BindPixelSceneTexture( uint32 slot, uint32 space, CUtlStringToken name, const TextureViewDX12 &view ) override;
+	void BindPixelSceneBuffer( uint32 slot, uint32 space, CUtlStringToken name ) override;
+	bool HasSceneTexture( CUtlStringToken name ) const override;
 	void SetPostSceneOutput( ShaderAPITextureHandle_t output ) override { m_hPostSceneOutput = output; }
 	bool SnapshotSSR( SSRSceneViewDX12 &view ) override;
 	bool CaptureSSRColor( ShaderAPITextureHandle_t scene, const Rect_t &rect ) override;
@@ -1286,6 +1313,9 @@ private:
 		VertexFormat_t format = 0, usage = 0;
 		InternedNameDX12 vertexShaderName, pixelShaderName;
 		int staticVertexIndex = 0, staticPixelIndex = 0;
+		InternedNameDX12 computeShaderName;
+		int staticComputeIndex = 0;
+		bool secondSourceColor = false;
 		const ExtraShaderDX12 *geometryShader = nullptr, *hullShader = nullptr, *domainShader = nullptr;
 		bool extraStagesValid = true;
 		MorphFormat_t morph = 0;
@@ -1660,7 +1690,7 @@ private:
 			return count;
 		}
 		CInterlockedInt refs{ 1 };
-		CUtlString name;
+		InternedNameDX12 name;
 		int staticIndex = 0, dynamicIndex = 0;
 		int effectIndex = -1;
 		uint32 constantBytes = 0;
@@ -1670,6 +1700,69 @@ private:
 		Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> nullViews;
 	};
 	CUtlVector<NativeComputeShaderDX12 *> m_NativeComputeShaders; // recording owner / device initialization
+	NativeComputeShaderDX12 *FindOrCreateComputePipeline( InternedNameDX12 name, int staticIndex, int dynamicIndex );
+	struct MaterialComputeStateDX12
+	{
+		ResolvedComputeViewDX12 srvs[ComputeBindings::kMaxSRVs], uavs[ComputeBindings::kMaxUAVs];
+		unsigned char constants[ConstantBytes::kMaxBytes];
+		uint32 srvCount = 0, uavCount = 0, constantBytes = 0;
+		int dynamicIndex = 0;
+		bool valid = true;
+
+		ResolvedComputeViewDX12 &Bind( uint32 slot, bool uav );
+	} m_MaterialCompute;
+	RenderPassStateDX12 m_PassState;
+	ShaderAPITextureHandle_t m_hDepthAttachment = INVALID_SHADERAPI_TEXTURE_HANDLE;
+	DepthAccessDX12 m_DepthAccess = DepthAccessDX12::ReadWrite;
+	bool m_bOverrideDepthFunc = false;
+	ShaderDepthFunc_t m_OverrideDepthFunc = SHADER_DEPTHFUNC_EQUAL;
+	StencilStateDX12 m_NativeStencilOverride;
+	bool m_bNativeStencilOverride = false;
+	struct MaterialSceneSrvDX12
+	{
+		ID3D12Resource *resource;
+		D3D12_SHADER_RESOURCE_VIEW_DESC view;
+		D3D12_CPU_DESCRIPTOR_HANDLE source;
+	};
+	struct MaterialSceneTableDX12
+	{
+		D3D12_GPU_DESCRIPTOR_HANDLE gpu{};
+		MaterialSceneSrvDX12 slots[DX12_PBR_TABLE_COUNT];
+	};
+	struct PixelBindingDX12
+	{
+		ITexture *texture = nullptr;
+		TextureViewDX12 view;
+		ComputeBufferView buffer{};
+	};
+	struct PixelTableCacheDX12
+	{
+		const ShaderRecordDX12 *shader = nullptr;
+		uint64 revision = 0, textureEpoch = 0, drawEpoch = 0, fence = 0, base = 0;
+		uint32 mask = 0;
+		DescriptorRangeDX12 table{};
+	};
+	struct SceneConstantCacheDX12
+	{
+		CUtlStringToken name;
+		uint64 revision = 0, fence = 0;
+		D3D12_GPU_VIRTUAL_ADDRESS address = 0;
+	};
+	MaterialSceneTableDX12 m_MaterialSceneBase[8]{};
+	uint32 m_nMaterialSceneBase = 0;
+	PixelBindingDX12 m_PixelBindings[3][DX12_PBR_TABLE_COUNT];
+	uint32 m_PixelBindingMasks[3]{};
+	PixelTableCacheDX12 m_PixelTableCache[2][8]{};
+	uint32 m_nPixelTableCache[2]{};
+	SceneConstantCacheDX12 m_SceneConstantCache[4];
+	uint64 m_nSceneInputRevision = 0, m_nPixelBindingRevision = 0;
+	void SetPixelBinding( uint32 slot, uint32 space, const PixelBindingDX12 &binding );
+	void RememberSceneSrv( DescriptorRangeDX12 table, UINT slot, ID3D12Resource *resource,
+		const D3D12_SHADER_RESOURCE_VIEW_DESC &view, D3D12_CPU_DESCRIPTOR_HANDLE source = {} );
+	bool PrepareMaterialSceneBindings( const ShaderRecordDX12 *shader, const RenderTargetBindingDX12 &targets,
+		CPipelineCacheDX12::BindingInputDX12 &input );
+	bool ResolvePixelBinding( const PixelBindingDX12 &input, const RenderTargetBindingDX12 &targets,
+		ResolvedComputeViewDX12 &out );
 	struct ComputeRecordingDX12
 	{
 		uint64 fence = 0;

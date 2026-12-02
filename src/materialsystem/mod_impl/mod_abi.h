@@ -206,6 +206,19 @@ public:
 	void EndSceneContacts() override;
 	void EndSceneViewModelContacts() override;
 	void DrawSceneBounce( bool viewModel ) override;
+	void Dispatch( IMaterial *material, uint32 x, uint32 y, uint32 z ) override;
+	void SetPassState( const RenderPassStateDX12 &state ) override;
+	RenderPassStateDX12 GetPassState() const override;
+	void OverrideDepthFunc( bool enable, ShaderDepthFunc_t func ) override;
+	void SetDepthAttachment( ITexture *page, DepthAccessDX12 access ) override;
+	void ClearDepthRect( const Rect_t &rect, float depth ) override;
+	void SetSceneTexture( CUtlStringToken name, ITexture *texture ) override;
+	void SetSceneBuffer( CUtlStringToken name, const ComputeBufferView &view ) override;
+	void ExternalCommand( ExternalCommandFnDX12 callback, const ExternalTextureDX12 *textures,
+		uint32 count, const void *payload, uint32 size ) override;
+	void SetSceneTextureView( CUtlStringToken name, ITexture *texture, const TextureViewDX12 &view ) override;
+	void SetSceneConstants( CUtlStringToken name, const void *data, uint32 size ) override;
+	void OverrideStencil( const StencilStateDX12 *state ) override;
 
 	// Ordered scene executors publish a mask/history only when its dispatch was recorded.
 	bool DispatchSceneCompute( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants,

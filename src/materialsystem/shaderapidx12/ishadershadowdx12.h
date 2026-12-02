@@ -5,7 +5,7 @@
 #include "shaderapi/shaderpass_dx12.h"
 #include "tier1/interface.h"
 
-#define SHADERSHADOWDX12_INTERFACE_VERSION "ShaderShadowDX12_002"
+#define SHADERSHADOWDX12_INTERFACE_VERSION "ShaderShadowDX12_003"
 
 class IShaderShadowDX12
 {
@@ -20,6 +20,8 @@ public:
 	virtual void SetComputeShader( const char *pName, int nStaticIndex = 0 ) = 0;
 	// Native stencil state can address renderer-owned bits; ordinary draws keep the stock stencil API.
 	virtual void SetStencilState( const StencilStateDX12 &state ) = 0;
+	// RGB uses the supplied source factor and the pixel shader's second color as the destination factor.
+	virtual void BlendSecondSourceColor( ShaderBlendFactor_t source ) = 0;
 };
 
 inline IShaderShadowDX12 *GetShaderShadowDX12( IShaderShadow *pShadow )

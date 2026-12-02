@@ -900,17 +900,21 @@ D3D12_CPU_DESCRIPTOR_HANDLE CShaderDeviceDX12::SceneRTV( bool bSRGB ) const
 	return handle;
 }
 
-D3D12_CPU_DESCRIPTOR_HANDLE CShaderDeviceDX12::SceneDSV() const
+D3D12_CPU_DESCRIPTOR_HANDLE CShaderDeviceDX12::NullColorRTV() const
 {
-	return m_pCurrentView && m_pCurrentView->sceneDSVHeap ? m_pCurrentView->sceneDSVStart : D3D12_CPU_DESCRIPTOR_HANDLE{};
+	return { m_pCurrentView->sceneRTVStart.ptr + 2 * m_nRtvStride };
+}
+
+D3D12_CPU_DESCRIPTOR_HANDLE CShaderDeviceDX12::SceneDSV( DepthAccessDX12 access ) const
+{
+	return m_pCurrentView && m_pCurrentView->sceneDSVHeap ?
+		D3D12_CPU_DESCRIPTOR_HANDLE{ m_pCurrentView->sceneDSVStart.ptr + static_cast<UINT>( access ) * m_nDsvStride } :
+		D3D12_CPU_DESCRIPTOR_HANDLE{};
 }
 
 D3D12_CPU_DESCRIPTOR_HANDLE CShaderDeviceDX12::SceneReadOnlyDSV() const
 {
-	D3D12_CPU_DESCRIPTOR_HANDLE handle = SceneDSV();
-	if ( handle.ptr )
-		handle.ptr += m_nDsvStride;
-	return handle;
+	return SceneDSV( DepthAccessDX12::ReadOnlyDepthStencil );
 }
 
 uint32_t CShaderDeviceDX12::CurrentBackBufferIndex() const
@@ -995,10 +999,10 @@ bool CShaderDeviceDX12::CreateViewTargets( View &view )
 	heap.NumDescriptors = kBackBufferCount;
 	if ( FAILED( m_pDevice->CreateDescriptorHeap( &heap, IID_PPV_ARGS( &view.rtvHeap ) ) ) )
 		return false;
-	heap.NumDescriptors = 2;
+	heap.NumDescriptors = 3;
 	if ( FAILED( m_pDevice->CreateDescriptorHeap( &heap, IID_PPV_ARGS( &view.sceneRTVHeap ) ) ) )
 		return false;
-	heap.NumDescriptors = 2;
+	heap.NumDescriptors = 4;
 	heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
 	if ( FAILED( m_pDevice->CreateDescriptorHeap( &heap, IID_PPV_ARGS( &view.sceneDSVHeap ) ) ) )
 		return false;
@@ -1048,6 +1052,7 @@ bool CShaderDeviceDX12::CreateViewTargets( View &view )
 	m_pDevice->CreateRenderTargetView( view.sceneColor.Get(), &colorView, sceneViewStart );
 	D3D12_CPU_DESCRIPTOR_HANDLE gammaView{ sceneViewStart.ptr + m_nRtvStride };
 	m_pDevice->CreateRenderTargetView( view.sceneColor.Get(), &colorView, gammaView );
+	m_pDevice->CreateRenderTargetView( nullptr, &colorView, { gammaView.ptr + m_nRtvStride } );
 	resource.Format = DXGI_FORMAT_R24G8_TYPELESS;
 	resource.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
 	D3D12_CLEAR_VALUE depth{};
@@ -1064,10 +1069,12 @@ bool CShaderDeviceDX12::CreateViewTargets( View &view )
 	D3D12_DEPTH_STENCIL_VIEW_DESC dsv{};
 	dsv.Format = SceneDepthFormat();
 	dsv.ViewDimension = m_nSampleCount > 1 ? D3D12_DSV_DIMENSION_TEXTURE2DMS : D3D12_DSV_DIMENSION_TEXTURE2D;
-	m_pDevice->CreateDepthStencilView( view.sceneDepth.Get(), &dsv, view.sceneDSVStart );
-	dsv.Flags = D3D12_DSV_FLAG_READ_ONLY_DEPTH | D3D12_DSV_FLAG_READ_ONLY_STENCIL;
-	D3D12_CPU_DESCRIPTOR_HANDLE readOnly{ view.sceneDSVStart.ptr + m_nDsvStride };
-	m_pDevice->CreateDepthStencilView( view.sceneDepth.Get(), &dsv, readOnly );
+	for ( UINT access = 0; access < 4; ++access )
+	{
+		dsv.Flags = static_cast<D3D12_DSV_FLAGS>( access );
+		m_pDevice->CreateDepthStencilView( view.sceneDepth.Get(), &dsv,
+			{ view.sceneDSVStart.ptr + access * m_nDsvStride } );
+	}
 	return true;
 }
 

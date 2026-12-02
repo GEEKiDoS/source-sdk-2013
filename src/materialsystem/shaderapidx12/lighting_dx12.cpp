@@ -4418,6 +4418,7 @@ bool CLightingDX12::PreparePbrSpots( CPipelineCacheDX12::BindingInputDX12 &input
 		records.Buffer.NumElements = p.count;
 		records.Buffer.StructureByteStride = sizeof( DX12ProjectedLightDesc );
 		device->CreateShaderResourceView( p.buffer, &records, table.cpu );
+		s.api->RememberSceneSrv( table, 0, p.buffer, records );
 		// t1..t12 cookies (sRGB), t13..t24 depth (typed depth view; the comparison sampler is the root's static s1).
 		// Unused slots, unshadowed lights' depth slots (the material leaves them on a stale or error texture) and handles that cannot be sampled bind the null view.
 		const auto bindTexture = [&]( UINT slot, ShaderAPITextureHandle_t handle, bool srgb, bool comparison )
@@ -4431,6 +4432,7 @@ bool CLightingDX12::PreparePbrSpots( CPipelineCacheDX12::BindingInputDX12 &input
 			else
 				source = pipeline.NullShaderResourceView();
 			device->CopyDescriptorsSimple( 1, Offset( table.cpu, slot, stride ), source, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV );
+			s.api->RememberSceneSrv( table, slot, resource, srv, source );
 		};
 		uint32 shadowedSlots = 0;
 		for ( uint32 i = 0; i < p.count; ++i )

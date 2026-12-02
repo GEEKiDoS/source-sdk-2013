@@ -6,6 +6,7 @@
 #include "materialsystem/materialsystem_config.h"
 #include "shaderapi/IShaderDevice.h"
 #include "shaderapi/ishadershadow.h"
+#include "../shaderapidx12/matsys_backend_dx12.h"
 #include "shaderlib/BaseShader.h"
 #include "texture_group_names.h"
 #include "tier1/strtools.h"
@@ -93,7 +94,8 @@ constexpr int kShaderContextSlots = 4;
 class CShaderPassScope
 {
 public:
-	explicit CShaderPassScope( MaterialSnapshotSet &variant ) : m_Variant( variant ), m_Previous( s_Current )
+	explicit CShaderPassScope( MaterialSnapshotSet &variant, const GroupCount *groups = nullptr ) :
+		m_Variant( variant ), m_Groups( groups ), m_Previous( s_Current )
 	{
 		s_Current = this;
 	}
@@ -102,6 +104,7 @@ public:
 
 	static CShaderPassScope *s_Current;
 	MaterialSnapshotSet &m_Variant;
+	const GroupCount *m_Groups;
 	int m_NextPass = 0;
 
 private:
@@ -359,8 +362,17 @@ void CShaderSystem::DrawSnapshot( bool draw )
 	if ( pass >= snapshots.Count() )
 		return;
 	if ( draw )
-		g_pShaderAPI->RenderPass( pass, snapshots.Count() );
-	g_pShaderAPI->InvalidateDelayedShaderConstants();
+	{
+		if ( scope->m_Groups )
+		{
+			if ( TextureBackend().IsComputeSnapshot( snapshots[pass] ) )
+				TextureBackend().DispatchMaterialPass( *scope->m_Groups );
+		}
+		else
+			g_pShaderAPI->RenderPass( pass, snapshots.Count() );
+	}
+	if ( !scope->m_Groups )
+		g_pShaderAPI->InvalidateDelayedShaderConstants();
 	if ( ++scope->m_NextPass < snapshots.Count() )
 		g_pShaderAPI->BeginPass( snapshots[scope->m_NextPass] );
 }
@@ -485,5 +497,28 @@ void DrawMaterialPasses( IMaterial &material, VertexCompressionType_t compressio
 	api.BeginPass( variant.snapshots[0] );
 	passes.shader->DrawElements( params, mod, nullptr, &dynamic, compression, variant.contexts.Base() );
 	api.ForceDepthFuncEquals( false );
+}
+
+void DispatchMaterialPasses( IMaterial &material, GroupCount groups )
+{
+	MaterialPasses &passes = ReplayMaterialPasses( material );
+	if ( passes.variants.IsEmpty() )
+		return;
+	MaterialSnapshotSet &variant = passes.variants[0];
+	IMaterialVar **params = ReplayMaterialParams( material );
+	if ( ( params[FLAGS]->GetIntValue() & MATERIAL_VAR_NO_DRAW ) || variant.snapshots.IsEmpty() ||
+		!TextureBackend().IsComputeSnapshot( variant.snapshots[0] ) )
+		return;
+	for ( CBasePerMaterialContextData *context : variant.contexts )
+	{
+		if ( context && context->m_nVarChangeID != passes.varChangeID )
+		{
+			context->m_nVarChangeID = passes.varChangeID;
+			context->m_bMaterialVarsChanged = true;
+		}
+	}
+	CShaderPassScope scope( variant, &groups );
+	g_pShaderAPI->BeginPass( variant.snapshots[0] );
+	passes.shader->DrawElements( params, 0, nullptr, &DynamicAPI(), VERTEX_COMPRESSION_NONE, variant.contexts.Base() );
 }
 } // namespace materialsystem_mod

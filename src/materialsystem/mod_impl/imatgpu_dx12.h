@@ -4,7 +4,7 @@
 #include "shaderapi/shaderpass_dx12.h"
 
 #define MATERIALSYSTEM_DX12_INTERFACE_VERSION "MaterialSystemDX12_001"
-#define MATRENDERCONTEXT_DX12_INTERFACE_VERSION "MatRenderContextDX12_006"
+#define MATRENDERCONTEXT_DX12_INTERFACE_VERSION "MatRenderContextDX12_007"
 
 struct ProjectedLightDX12;
 
@@ -128,6 +128,11 @@ public:
 	// Textures are retained and arrays/payload copied before return. The callback executes on native submission.
 	virtual void ExternalCommand( ExternalCommandFnDX12 callback, const ExternalTextureDX12 *textures,
 		uint32 textureCount, const void *payload, uint32 payloadSize ) = 0;
+	virtual void SetSceneTextureView( CUtlStringToken name, ITexture *texture, const TextureViewDX12 &view ) = 0;
+	// Published bytes match the reflected size of a pixel cbuffer in space6. Zero bytes unpublish it.
+	virtual void SetSceneConstants( CUtlStringToken name, const void *data, uint32 size ) = 0;
+	// Null restores ordinary material/context stencil state.
+	virtual void OverrideStencil( const StencilStateDX12 *state ) = 0;
 };
 
 class IMaterialSystemDX12

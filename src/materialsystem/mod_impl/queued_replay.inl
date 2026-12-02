@@ -62,6 +62,62 @@ void ReplayPacket( const PacketHeader &header, void *immediate )
 			{ uavs + packet.uavCount, packet.constantBytes }, packet.groups );
 		break;
 	}
+	case Tag::DispatchMaterial:
+	{
+		const auto &p = Read<packet::DispatchMaterial>( header );
+		ContextAccess::DispatchResolved( p.material, p.groups );
+		break;
+	}
+	case Tag::PassState: context.SetPassState( Read<RenderPassStateDX12>( header ) ); break;
+	case Tag::DepthFuncOverride:
+	{
+		const auto &p = Read<packet::DepthFuncOverride>( header );
+		context.OverrideDepthFunc( p.enable, p.func );
+		break;
+	}
+	case Tag::DepthAttachment:
+	{
+		const auto &p = Read<packet::DepthAttachment>( header );
+		context.SetDepthAttachment( p.texture, p.access );
+		break;
+	}
+	case Tag::ClearDepthRect:
+	{
+		const auto &p = Read<packet::ClearDepthRect>( header );
+		context.ClearDepthRect( p.rect, p.depth );
+		break;
+	}
+	case Tag::SceneTexture:
+	{
+		const auto &p = Read<packet::SceneTexture>( header );
+		context.SetSceneTextureView( p.name, p.texture, p.view );
+		break;
+	}
+	case Tag::SceneBuffer:
+	{
+		const auto &p = Read<packet::SceneBuffer>( header );
+		context.SetSceneBuffer( p.name, p.view );
+		break;
+	}
+	case Tag::SceneConstants:
+	{
+		const auto &p = Read<packet::SceneConstants>( header );
+		context.SetSceneConstants( p.name, &p + 1, p.size );
+		break;
+	}
+	case Tag::NativeStencilOverride:
+	{
+		const auto &p = Read<packet::NativeStencilOverride>( header );
+		context.OverrideStencil( p.enabled ? &p.state : nullptr );
+		break;
+	}
+	case Tag::ExternalCommand:
+	{
+		const auto &p = Read<packet::ExternalCommand>( header );
+		const auto *textures = reinterpret_cast<const ExternalTextureDX12 *>( &p + 1 );
+		context.ExternalCommand( p.callback, textures, p.count, textures + p.count, p.size );
+		break;
+	}
 	case Tag::PollQuery:
 		context.OcclusionQuery_GetNumPixelsRendered( Read<OcclusionQueryObjectHandle_t>( header ) );
 		break;

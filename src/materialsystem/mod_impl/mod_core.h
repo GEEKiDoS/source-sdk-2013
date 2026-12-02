@@ -89,6 +89,7 @@ void InitMaterialShaderInstance( IShader &shader, IMaterialVar **params, const c
 	const char *textureGroup );
 bool BuildMaterialSnapshots( IMaterial &material, IShader &shader );
 void DrawMaterialPasses( IMaterial &material, VertexCompressionType_t compression );
+void DispatchMaterialPasses( IMaterial &material, GroupCount groups );
 
 // Textures and color correction (4). Identity/descriptors live in the producer's registry; the immediate
 // owner performs uploads and maintains the resident handles. Bindings are resolved on replay.

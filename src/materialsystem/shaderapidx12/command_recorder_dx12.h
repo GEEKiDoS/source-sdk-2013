@@ -507,13 +507,20 @@ public:
 	// state); false for a callback that only records list commands from its payload, which any replay lane may run.
 	void ExternalCommand( ExternalFnDX12 fn, const void *payload, uint32_t bytes, bool submitThread = true )
 	{
+		if ( bytes )
+			memcpy( BeginExternalCommand( fn, bytes, submitThread ), payload, bytes );
+		else
+			BeginExternalCommand( fn, bytes, submitThread );
+	}
+
+	unsigned char *BeginExternalCommand( ExternalFnDX12 fn, uint32_t bytes, bool submitThread )
+	{
 		unsigned char *p = Begin( Op::ExternalCommand, sizeof( fn ) + 8 + bytes );
 		m_bExternal |= submitThread;
 		Put( p, fn );
 		Put( p, bytes );
 		Put( p, bytes );
-		if ( bytes )
-			memcpy( p, payload, bytes );
+		return p;
 	}
 
 	void BeginEvent( const char *name ) { WriteEvent( Op::BeginEvent, name ); }
