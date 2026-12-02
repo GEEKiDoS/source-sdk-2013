@@ -35,6 +35,8 @@ BEGIN_VS_SHADER( DX12_FlashlightBounceApply, "Flashlight bounce application" )
 			pShaderShadow->EnableCulling( false );
 			pShaderShadow->EnableBlending( true );
 			GetShaderShadowDX12( pShaderShadow )->BlendSecondSourceColor( SHADER_BLEND_ONE );
+			pShaderShadow->EnableSeparateAlphaBlending( true );
+			pShaderShadow->BlendFuncSeparateAlpha( SHADER_BLEND_ZERO, SHADER_BLEND_ONE );
 			FogToFogColor();
 			pShaderShadow->VertexShaderVertexFormat( VERTEX_POSITION, 1, nullptr, 0 );
 			DECLARE_STATIC_VERTEX_SHADER( flashlight_bounce_vs51 );
