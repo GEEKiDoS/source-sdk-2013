@@ -692,10 +692,9 @@ void validateProbeBinding(const D3D12_SHADER_INPUT_BIND_DESC &b, const std::stri
 	if (!valid || (seen & bit)) throw std::runtime_error("Probe resource contract mismatch: " + logical + "." + b.Name);
 	seen |= bit;
 }
-// Spaces 4 and 5 are backend-owned; space 5 is pixel-stage only, space 4 (probes) may also be read by a vertex shader.
+// Space 4 is backend-owned; space 5 binds client-published projected light scene resources in the pixel stage.
 // Space-4 bindings go through validateProbeBinding.
-// Space 5: StructuredBuffer<PBRSpotGpu> g_ProjectedLights t0, g_ProjectedCookies[8] t1..t8 (Texture2D<float4>),
-// g_ProjectedDepth[8] t9..t16 (Texture2D<float>), g_CookieSampler s0, g_ProjectedCmpSampler s1 (comparison).
+// Space 5 contains ProjectedLightTable, ProjectedLightCookie and ProjectedLightDepth, plus the two static samplers.
 // Reflection contains only retained resources, so any subset may appear, but every retained binding must match.
 void validateProbePbrResources(ID3D12ShaderReflection *reflection, const D3D12_SHADER_DESC &desc, VcsStage stage, const std::string &logical) {
 	unsigned probeSeen = 0;
@@ -707,8 +706,8 @@ void validateProbePbrResources(ID3D12ShaderReflection *reflection, const D3D12_S
 			throw std::runtime_error("Space-" + std::to_string(b.Space) + " resource outside its stage: " + logical + "." + b.Name);
 		if (b.Space == DX12_PROBE_REGISTER_SPACE) { validateProbeBinding(b, logical, probeSeen); continue; }
 		if (b.Type == D3D_SIT_CBUFFER) throw std::runtime_error("Space-5 cbuffer rejected: " + logical + "." + b.Name);
-		const bool lights = !strcmp(b.Name, "g_ProjectedLights"), cookies = !strcmp(b.Name, "g_ProjectedCookies"),
-			depth = !strcmp(b.Name, "g_ProjectedDepth"), linear = !strcmp(b.Name, "g_CookieSampler"),
+		const bool lights = !strcmp(b.Name, "ProjectedLightTable"), cookies = !strcmp(b.Name, "ProjectedLightCookie"),
+			depth = !strcmp(b.Name, "ProjectedLightDepth"), linear = !strcmp(b.Name, "g_CookieSampler"),
 			comparison = !strcmp(b.Name, "g_ProjectedCmpSampler");
 		bool valid = false;
 		if (lights)
@@ -780,22 +779,6 @@ std::string stripIncludes(const std::string &text) {
 	}
 	return out;
 }
-void validateDepthRestoreBlock(const Block &b, const Shader &shader, const D3D12_SHADER_INPUT_BIND_DESC &binding) {
-    const bool restore = shader.profile == "native" &&
-        ((shader.stage == "vs" && shader.logical == "shadow_depth_restore_vs51") ||
-         (shader.stage == "ps" && shader.logical == "shadow_depth_restore_ps51"));
-    if (!restore || b.name != "ShadowDepthRestoreConstants" || b.space != 0 || b.reg != 0 ||
-        binding.Type != D3D_SIT_CBUFFER || binding.BindCount != 1 || b.size != 64 || b.members.size() != 4)
-        throw std::runtime_error("Space-0 cbuffer outside depth-restore contract: " + shader.logical + "." + b.name);
-    static const char *const names[] = {"srcRect", "dstRect", "srcSize", "dstSize"};
-    for (unsigned i = 0; i < 4; ++i) {
-        const auto &m = b.members[i];
-        if (m.name != names[i] || m.offset != i * 16 || m.size != 16 || m.kind != D3D_SVC_VECTOR ||
-            m.type != D3D_SVT_UINT || m.rows != 1 || m.cols != 4 || m.elements)
-            throw std::runtime_error("Depth-restore member mismatch: " + m.name);
-    }
-}
-
 // Legacy register annotations belong to a cbuffer member, not to the field name alone.
 // Distinct material blocks can use the same field name at different registers.
 std::map<std::string, std::string> annotations(const fs::path &hlsl) {
@@ -853,7 +836,7 @@ void annotate(Block &b, const std::map<std::string, std::string> &tags) {
     }
     b.engine = engineBlock(b.name);
     if (b.engine) validateEngine(b);
-    if (b.space != 1) throw std::runtime_error("Space-0 cbuffer rejected: " + b.name);
+    if (b.space != 1) throw std::runtime_error("Material cbuffer must use space1: " + b.name);
     if (b.name == "$Globals") throw std::runtime_error("$Globals is forbidden");
     if (!b.engine && (b.reg < (b.stage == 0 ? 2u : 1u) || b.reg > 7))
         throw std::runtime_error("Material cbuffer out of slot range: " + b.name);
@@ -1050,7 +1033,7 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
         if (name == "DX12HighresDrawConstants" ? space != 3 :
             lighting ? space != DX12_LIGHTING_REGISTER_SPACE :
             probeLayout(name) ? space != DX12_PROBE_REGISTER_SPACE :
-            (name == "ShadowDepthRestoreConstants" || name == "DX12ExtraStageVertexConstants") ? space != 0 :
+            name == "DX12ExtraStageVertexConstants" ? space != 0 :
             space != 1 && space != kScreenSpaceRegisterSpace)
             throw std::runtime_error("Cbuffer outside its declared register-space contract: " + name);
     }
@@ -1207,10 +1190,7 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
                     if (declared != spaces.end() && declared->second != binding.Space)
                         throw std::runtime_error("Reflected cbuffer register space disagrees with source: " + b.name);
                     b.space = binding.Space;
-                    if (binding.Space == 0) {
-                        validateDepthRestoreBlock(b, sh, binding);
-                        b.engine = true;
-                    } else if (stage != VcsStage::Compute) {
+                    if (stage != VcsStage::Compute) {
                         annotate(b, tags);
                     }
                     const auto existing = sh.blocks.find(b.name);
@@ -1240,7 +1220,7 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
         }
         if (LegacyVcsStageDX12(stage)) {
             for (const auto &[name, block] : sh.blocks) {
-                // Backend-owned space-2/3/4/6 and restore blocks never become material writers/aliases or generated headers.
+                // Backend-owned and scene blocks never become material writers or generated headers.
                 if (block.space != 1) continue;
                 auto found = shared.find(name);
                 if (found != shared.end() && (found->second.canonical != block.canonical || found->second.reg != block.reg || found->second.space != block.space || found->second.stage != block.stage))
