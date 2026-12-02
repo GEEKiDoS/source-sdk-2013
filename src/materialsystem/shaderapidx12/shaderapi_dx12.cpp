@@ -3013,8 +3013,9 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	bindingInput.pbrSpotsTable = {};
 	bindingInput.screenSpaceView = bindingInput.volumetricConstants = bindingInput.shadowSkyClipConstants =
 		bindingInput.sceneConstants = 0;
-	if ( ( m_PixelBindingMasks[1] || m_PixelBindingMasks[2] ||
-		( psRecord && ( psRecord->projectedSceneMask || ( m_nSceneInputRevision && !psRecord->sceneResources.IsEmpty() ) ) ) &&
+	const bool hasReflectedSceneBindings = psRecord &&
+		( psRecord->projectedSceneMask || ( m_nSceneInputRevision && !psRecord->sceneResources.IsEmpty() ) );
+	if ( ( m_PixelBindingMasks[1] || m_PixelBindingMasks[2] || hasReflectedSceneBindings ) &&
 		!m_Pipeline.ReserveResourceDescriptors( DX12_LIGHTING_RESOURCE_TABLE_COUNT + 2 * DX12_PBR_TABLE_COUNT +
 			3 * DX12_SCREENSPACE_TABLE_COUNT + DX12_PROBE_TABLE_COUNT + 8 + 32 + 16 + 3, retireFence ) )
 		return;
