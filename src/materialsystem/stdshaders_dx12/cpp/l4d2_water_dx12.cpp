@@ -399,11 +399,9 @@ BEGIN_VS_SHADER( Water_DX90, "DX12 L4D2 flow water" )
 			SET_DYNAMIC_PIXEL_SHADER_COMBO( FLASHLIGHTSHADOWS, bShadows );
 			SET_DYNAMIC_PIXEL_SHADER_COMBO( HDRENABLED, bCheap && IsHDREnabled() );
 			SET_DYNAMIC_PIXEL_SHADER( l4d2_water_highres_ps51 );
-			const char *vs = variant == Variant::Stock ? "l4d2_water_vs51" : "l4d2_water_highres_vs51";
-			const char *ps = variant == Variant::Stock ? "l4d2_water_ps51" :
-				variant == Variant::SSR ? "l4d2_water_ssr_ps51" : "l4d2_water_highres_ps51";
-			DX12SelectNativeBlockByName( vs, dx12native::kStageVertex );
-			DX12SelectNativeBlockByName( ps, dx12native::kStagePixel );
+			// Every water variant reflects the live game register banks, not a packed material block.
+			DX12SelectLegacyPassthrough( dx12native::kStageVertex );
+			DX12SelectLegacyPassthrough( dx12native::kStagePixel );
 			g_DX12Constants.shadowmapPassAdmitted = true;
 		}
 		Draw();

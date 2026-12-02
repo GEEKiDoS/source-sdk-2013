@@ -3,7 +3,6 @@
 // generated mechanically by gensource.py, then reviewed. Combo directives are the ps20b set.
 #define DX12_LEGACY_PS20B 1
 #include "dx12_preamble.h"
-#include "envmap_filter.hlsli"
 //========= Copyright Valve Corporation, All rights reserved. ============//
 // Reconstructed from the native Water/WaterCheap PS2b programs. The SDK
 // flashlight is a separate additive pass; it must not add the base twice.
@@ -895,28 +894,29 @@ static DX12Sampler2D RandomRotationSampler = { RandomRotationSampler_Texture, Ra
 #endif
 
 
-cbuffer l4d2_water_ps20b : register( b1, space1 )
+cbuffer DX12GameRegistersPS : register( b4, space1 )
 {
-	float4 g_RefractTint; // @legacy ps:c1
-	float4 g_ReflectTint; // @legacy ps:c4
-	float4 g_ReflectRefractScale; // @legacy ps:c5
-	float4 g_WaterFogColor; // @legacy ps:c6
-	float4 g_WaterFogParams; // @legacy ps:c7
-	float4 g_Time; // @legacy ps:c8
-	float3 g_FlashlightTint; // @legacy ps:c10
-	float3 g_EyePos; // @legacy ps:c11
-	float4 g_FlowParams1; // @legacy ps:c13
-	float3 g_FlowParams2; // @legacy ps:c14
-	float4 g_FlashlightAttenuation; // @legacy ps:c15
-	float3 g_FlashlightPos; // @legacy ps:c16
-	float4 g_ShadowTweaks; // @legacy ps:c21
-	float3 g_WorldToViewWater0; // @legacy ps:c22
-	float3 g_WorldToViewWater1; // @legacy ps:c23
-	float4 g_InvViewportTransform; // @legacy ps:c24
-	float4 cFlashlightColor; // @legacy ps:c28
-	float4 cFlashlightScreenScale; // @legacy ps:c31
+	float4 gameRegisters[32]; // @legacy none
 };
-#define g_PixelFogParams cPixelFogParams	// engine-owned (DX12PSEngine)
+#define g_RefractTint gameRegisters[1]
+#define g_ReflectTint gameRegisters[4]
+#define g_ReflectRefractScale gameRegisters[5]
+#define g_WaterFogColor gameRegisters[6]
+#define g_WaterFogParams gameRegisters[7]
+#define g_Time gameRegisters[8]
+#define g_FlashlightTint gameRegisters[10].xyz
+#define g_EyePos gameRegisters[11].xyz
+#define g_PixelFogParams gameRegisters[12]
+#define g_FlowParams1 gameRegisters[13]
+#define g_FlowParams2 gameRegisters[14].xyz
+#define g_FlashlightAttenuation gameRegisters[15]
+#define g_FlashlightPos gameRegisters[16].xyz
+#define g_ShadowTweaks gameRegisters[21]
+#define g_WorldToViewWater0 gameRegisters[22].xyz
+#define g_WorldToViewWater1 gameRegisters[23].xyz
+#define g_InvViewportTransform gameRegisters[24]
+#define cFlashlightColor gameRegisters[28]
+#define cFlashlightScreenScale gameRegisters[31]
 
 
 struct PS_INPUT
@@ -1135,7 +1135,7 @@ float4 main( DX12_PS_INPUT dx12In ) : SV_Target0
 	float3 eye = NormalizeSampler.tex.Sample( NormalizeSampler.smp, i.eye ).xyz;
 	float ndotv = dot( worldNormal, eye );
 	float3 reflectionVector = 2.0f * ndotv * worldNormal - dot( worldNormal, worldNormal ) * eye;
-	float3 reflection = Envmap_SampleLegacy( EnvmapSampler.tex, EnvmapSampler.smp, reflectionVector ).rgb * ENV_MAP_SCALE * g_ReflectTint.rgb;
+	float3 reflection = EnvmapSampler.tex.Sample( EnvmapSampler.smp, reflectionVector ).rgb * gameRegisters[30].z * g_ReflectTint.rgb;
 	float3 fogColor = g_WaterFogColor.rgb;
 #if HDRENABLED
 	fogColor = pow( fogColor, 2.2f );
@@ -1147,7 +1147,7 @@ float4 main( DX12_PS_INPUT dx12In ) : SV_Target0
 #else
 	float fresnel = g_ReflectTint.a;
 #endif
-	result = lerp( fogColor, reflection, fresnel ) * LINEAR_LIGHT_SCALE;
+	result = lerp( fogColor, reflection, fresnel ) * gameRegisters[30].x;
 #else
 	float4 screenUV = i.reflectRefract / i.projected.w;
 	float2 distortion = float2( dot( g_WorldToViewWater0, normal.xyz ), dot( g_WorldToViewWater1, normal.xyz ) ) * normal.a;
@@ -1175,7 +1175,7 @@ float4 main( DX12_PS_INPUT dx12In ) : SV_Target0
 	float3 refractedColor = lerp( refraction.rgb, refraction.rgb * g_RefractTint.rgb, tintRamp );
 	float3 fogColor = g_WaterFogColor.rgb;
 #if LIGHTMAPWATERFOG
-	fogColor *= LightmapSampler.tex.Sample( LightmapSampler.smp, i.lightmap ).rgb * LIGHT_MAP_SCALE * LINEAR_LIGHT_SCALE;
+	fogColor *= LightmapSampler.tex.Sample( LightmapSampler.smp, i.lightmap ).rgb * gameRegisters[30].y * gameRegisters[30].x;
 #endif
 	result = lerp( refractedColor, fogColor, depth );
 #else
@@ -1203,7 +1203,7 @@ float4 main( DX12_PS_INPUT dx12In ) : SV_Target0
 	dp *= dp;
 	float3 lighting = LightmapSampler.tex.Sample( LightmapSampler.smp, i.lightmap12.xy ).rgb * dp.x +
 		LightmapSampler.tex.Sample( LightmapSampler.smp, i.lightmap12.wz ).rgb * dp.y + LightmapSampler.tex.Sample( LightmapSampler.smp, i.lightmap3 ).rgb * dp.z;
-	result = base.rgb * lighting * (LIGHT_MAP_SCALE / dot( dp, float3( 1, 1, 1 ) )) + reflection * fresnel * base.a;
+	result = base.rgb * lighting * (gameRegisters[30].y / dot( dp, float3( 1, 1, 1 ) )) + reflection * fresnel * base.a;
 #else
 	result = lerp( g_WaterFogColor.rgb, reflection, fresnel );
 #endif
@@ -1212,7 +1212,7 @@ float4 main( DX12_PS_INPUT dx12In ) : SV_Target0
 	float2 screenPos = (i.projected.xy / i.projected.w) * 0.5f + 0.5f;
 	float3 flashlight = DoFlashlight( g_FlashlightPos, i.world, i.flashlight, normal.xyz, g_FlashlightAttenuation.xyz, g_FlashlightAttenuation.w, FlashlightSampler, FlashlightDepthSampler, RandomRotationSampler, 0, FLASHLIGHTSHADOWS != 0, true, screenPos, false, cFlashlightColor, cFlashlightScreenScale, g_ShadowTweaks );
 	flashlight *= i.flashlight.w > 0.0f ? 1.0f : 0.0f;
-	result = flashlight * tintRamp * g_WaterFogColor.rgb * g_FlashlightTint * LINEAR_LIGHT_SCALE;
+	result = flashlight * tintRamp * g_WaterFogColor.rgb * g_FlashlightTint * gameRegisters[30].x;
 #endif
 #endif
 	// SDK SetPixelShaderFogParams stores +start/range; native stores its
@@ -1223,6 +1223,6 @@ float4 main( DX12_PS_INPUT dx12In ) : SV_Target0
 	result *= 1.0f - fog * fog;
 	return DX12FinishPixel( float4( result, 0.0f ), dx12In.fog );
 #else
-	return DX12FinishPixel( float4( lerp( result, g_LinearFogColor.rgb, fog * fog ), 1.0f ), dx12In.fog );
+	return DX12FinishPixel( float4( lerp( result, gameRegisters[29].rgb, fog * fog ), 1.0f ), dx12In.fog );
 #endif
 }

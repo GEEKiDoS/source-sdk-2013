@@ -208,9 +208,8 @@ def resolve_register(name, defs, depth=0):
 
 
 def game_register_block(text, stage, members):
-    """These twins are selected behind a game DLL's back: it writes the API
-    register file, never a stdshader_dx12 material block. Expose its prefix
-    through one validated engine block; retain the original column layout."""
+    """Expose the same live register prefix as the original game shader,
+    retaining its column layout."""
     count = 64 if stage == 'vs' else 32
     block = [f'cbuffer DX12GameRegisters{stage.upper()} : register( b4, space1 )', '{',
              f'\tfloat4 gameRegisters[{count}]; // @legacy none', '};']
@@ -1343,11 +1342,19 @@ def convert(source, profile, logical, interp=None, centroid=(), engine_regs=None
     # Twins that add a receiver-only member (g_ShadowDirectTint) are a different layout; the packer's
     # shared-cbuffer check is keyed by block name, and the C++ writer is selected per logical anyway.
     if 'g_ShadowDirectTint : register( c223 )' in text: cbname += '_shadowmap'
-    game_owned = highres and logical.startswith('l4d2_water_')
+    game_owned = logical.startswith('l4d2_water_')
     if game_owned:
         # Read exactly the registers this pass writes (the flashlight pass
         # reuses the world's tint register for fog).
         engine_regs = {}
+        if stage == 'ps' and not highres:
+            # The stock lightmap and fog math uses the game's PS2b scales,
+            # not the canonical native materials' HDR scaling.
+            for name, reg in {'LINEAR_LIGHT_SCALE': 'gameRegisters[30].x',
+                              'LIGHT_MAP_SCALE': 'gameRegisters[30].y',
+                              'ENV_MAP_SCALE': 'gameRegisters[30].z',
+                              'g_LinearFogColor': 'gameRegisters[29]'}.items():
+                text = re.sub(r'\b' + name + r'\b', reg, text)
     text, members = hoist_constants(text, stage, cbname, defs, extra, engine_regs if stage == 'ps' else None)
     if game_owned: text = game_register_block(text, stage, members)
     text = hp.convert(text, known)
@@ -1373,7 +1380,7 @@ def convert(source, profile, logical, interp=None, centroid=(), engine_regs=None
                  '#ifndef PBR_RTV_MASK\n#define PBR_RTV_MASK 0x01\n#endif\n')
     if stage == 'ps':
         if logical.startswith(('shatteredglass_', 'refract_', 'vertexlit_and_unlit_generic_', 'skin_',
-                               'lightmappedgeneric_', 'l4d2_lightmappedgeneric_', 'l4d2_water_',
+                               'lightmappedgeneric_', 'l4d2_lightmappedgeneric_',
                                'watercheap_', 'windowimposter_', 'vortwarp_')):
             # The unbumped legacy shader has both a cube and a 2D spheremap. Rewrite only the cube lookup.
             text, envmap_samples = re.subn(

@@ -16,12 +16,13 @@
 #include "common_vs_fxc.h"
 
 
-cbuffer l4d2_water_vs20 : register( b2, space1 )
+cbuffer DX12GameRegistersVS : register( b4, space1 )
 {
-	float4 cBumpTransform[2]; // @legacy vs:c49
-	float4 cScrollOffsets; // @legacy vs:c51
-	float4x4 cFlashlightWorldToTexture; // @legacy vs:c52
+	float4 gameRegisters[64]; // @legacy none
 };
+static const float4 cBumpTransform[2] = { gameRegisters[49], gameRegisters[50] };
+#define cScrollOffsets gameRegisters[51]
+#define cFlashlightWorldToTexture transpose(float4x4(gameRegisters[52], gameRegisters[53], gameRegisters[54], gameRegisters[55]))
 
 
 struct VS_INPUT
