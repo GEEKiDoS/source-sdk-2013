@@ -1,6 +1,7 @@
 // Camera and medium are material inputs, shared by the march, temporal and upsample draws.
-#ifndef VOLUMETRIC_VIEW_HLSLI
-#define VOLUMETRIC_VIEW_HLSLI
+// ShaderCompiler3 collects the material block's register annotations from .h files.
+#ifndef VOLUMETRIC_VIEW_H
+#define VOLUMETRIC_VIEW_H
 
 cbuffer VolumetricView : register( b1, space1 )
 {

@@ -3,7 +3,7 @@
 // The closest scene sample in the footprint supplies motion at silhouettes.
 #define DX12_NATIVE_PS 1
 #include "dx12_preamble.h"
-#include "volumetric_view.hlsli"
+#include "volumetric_view.h"
 
 Texture2D<float4> g_CurrentScatter : register( t0 );
 Texture2D<float> g_CurrentDepth : register( t1 );
