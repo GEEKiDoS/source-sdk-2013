@@ -38,8 +38,9 @@ BEGIN_VS_SHADER_FLAGS( DX12_PBRGBufferDebug, "DX12 PBR G-buffer debug compute", 
 			compute->BindComputeTexture( 0, false, texture( NORMALS ), { 0, 1 } );
 			compute->BindComputeTexture( 1, false, texture( SPECULAR ), { 0, 1 } );
 			compute->BindComputeTexture( 3, false, texture( STENCIL ), { 0, 1, DXGI_FORMAT_X24_TYPELESS_G8_UINT, 1 } );
+			// The albedo RTV stores sRGB; the kernel expects linear before encoding for the debug blit.
 			if ( constants[0] == 3 )
-				compute->BindComputeTexture( 4, false, texture( ALBEDO ), { 0, 1 } );
+				compute->BindComputeTexture( 4, false, texture( ALBEDO ), { 0, 1, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB } );
 			compute->BindComputeTexture( 0, true, texture( OUTPUT ), { 0, 1 } );
 			compute->SetComputeShaderConstants( constants, sizeof( constants ) );
 		}
