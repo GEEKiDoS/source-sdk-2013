@@ -12,7 +12,7 @@ BEGIN_VS_SHADER_FLAGS( ShadowDepthRestore, "Copy a depth rectangle", SHADER_NOT_
 
 	SHADER_FALLBACK { return nullptr; }
 	SHADER_INIT_PARAMS() {}
-	SHADER_INIT() {}
+	SHADER_INIT {}
 
 	SHADER_DRAW
 	{
@@ -50,18 +50,18 @@ BEGIN_VS_SHADER_FLAGS( ShadowSkyDepth, "Rasterize the sky entry nearest the grou
 
 	SHADER_FALLBACK { return nullptr; }
 	SHADER_INIT_PARAMS() {}
-	SHADER_INIT() {}
+	SHADER_INIT {}
 
 	SHADER_DRAW
 	{
 		SHADOW_STATE
 		{
 			pShaderShadow->EnableDepthWrites( true );
-			pShaderShadow->DepthFunc( SHADER_DEPTHFUNC_GREATER );
+			pShaderShadow->DepthFunc( SHADER_DEPTHFUNC_FARTHER );
 			pShaderShadow->EnableColorWrites( false );
 			pShaderShadow->EnableAlphaWrites( false );
 			pShaderShadow->EnableCulling( false );
-			const int texcoordSize = 1;
+			int texcoordSize = 1;
 			pShaderShadow->VertexShaderVertexFormat( VERTEX_POSITION, 1, &texcoordSize, 0 );
 			DECLARE_STATIC_VERTEX_SHADER( shadow_sky_depth_vs51 );
 			SET_STATIC_VERTEX_SHADER( shadow_sky_depth_vs51 );
