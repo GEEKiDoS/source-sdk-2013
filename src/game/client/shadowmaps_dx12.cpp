@@ -345,6 +345,7 @@ IMatCasterDX12 *g_CasterDraw = nullptr;
 IMaterialSystemDX12 *g_PassMaterials = nullptr;
 CMaterialReference g_DepthRestore, g_SkyDepth;
 IMaterialVar *g_RestoreSource = nullptr, *g_RestoreOffset = nullptr;
+uint64 g_RestoreVarGeneration = 0;
 IShaderAPIDX12HighresLightmaps *g_Highres = NULL;
 
 struct StaticPropReceiverPose
@@ -819,6 +820,15 @@ void ResolveLightingInterface()
 	g_PassMaterials = static_cast<IMaterialSystemDX12 *>( materials->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) );
 }
 
+void RefreshDepthRestoreVars()
+{
+	if ( g_RestoreSource && g_RestoreVarGeneration == g_PassMaterials->GetMaterialVarGeneration() )
+		return;
+	g_RestoreSource = g_DepthRestore->FindVar( "$srcdepth", nullptr );
+	g_RestoreOffset = g_DepthRestore->FindVar( "$texeloffset", nullptr );
+	g_RestoreVarGeneration = g_PassMaterials->GetMaterialVarGeneration();
+}
+
 // Re-snapshots every loaded material without touching VMT variables or native geometry (ReloadMaterials would release/restore).
 void RefreshAllPrecachedMaterials()
 {
@@ -1137,8 +1147,14 @@ ShadowPage CreateShadowDepthPage( const char *label, int width, int height )
 void DestroyTarget( ShadowPage &target )
 {
 	if ( !target ) return;
-	if ( g_RestoreSource && g_RestoreSource->IsTexture() && g_RestoreSource->GetTextureValue() == target )
-		g_RestoreSource->SetTextureValue( nullptr );
+	// Retiring a page can run before the next receiver view or during teardown.
+	// Don't recache an uncached material just to clear a binding it no longer owns.
+	if ( g_DepthRestore.IsValid() && g_DepthRestore->IsPrecached() )
+	{
+		RefreshDepthRestoreVars();
+		if ( g_RestoreSource->IsTexture() && g_RestoreSource->GetTextureValue() == target )
+			g_RestoreSource->SetTextureValue( nullptr );
+	}
 	target->Release();
 	target = nullptr;
 }
@@ -4555,6 +4571,7 @@ void ShadowMapsDX12_Shutdown()
 	g_DepthRestore.Shutdown();
 	g_SkyDepth.Shutdown();
 	g_RestoreSource = g_RestoreOffset = nullptr;
+	g_RestoreVarGeneration = 0;
 	g_PassMaterials = nullptr;
 	g_Lighting=NULL; g_Highres=NULL; g_CasterDraw=nullptr;
 }
@@ -4615,11 +4632,10 @@ static bool AdmitMap( const char *mapName, char *error, int bytes )
 	{
 		g_DepthRestore.Init( "dx12/shadow_depth_restore", new KeyValues( "ShadowDepthRestore" ) );
 		g_SkyDepth.Init( "dx12/shadow_sky_depth", new KeyValues( "ShadowSkyDepth" ) );
-		g_RestoreSource = g_DepthRestore->FindVar( "$srcdepth", nullptr );
-		g_RestoreOffset = g_DepthRestore->FindVar( "$texeloffset", nullptr );
 	}
 	if ( g_DepthRestore->IsErrorMaterial() || g_SkyDepth->IsErrorMaterial() )
 		return Fail( SHADOWMAP_ERR_SHADER_UNAVAILABLE, error, bytes );
+	RefreshDepthRestoreVars();
 	DX12HighresMapStatus native={}; char nativeError[256]={0};
 	g_Highres->GetStatus(native,nativeError,sizeof(nativeError));
 	if ( native.state==DX12_HIGHRES_REJECTED ) return Fail(nativeError,error,bytes);
@@ -5145,6 +5161,7 @@ bool ShadowMapsDX12_BeginReceiverView( const CViewSetup &setup, ShadowMapReceive
 	if ( g_ClientLevelShutdown || g_DeviceResetPending || !PollCompletedViews() ) return false;
 	AutoexecTick(kind);
 	if ( !ShadowMapsDX12_Active() ) return false;
+	RefreshDepthRestoreVars();
 	if ( g_DepthFrame!=(uint32)gpGlobals->framecount )
 	{
 		g_DepthFrame=(uint32)gpGlobals->framecount;
