@@ -1,7 +1,9 @@
 // Own the material app system, DX12 device and lifecycle transactions.
+#include "material_internal.h"
 #include "mod_core.h"
 #include "mod_queue.h"
 #include "../shaderapidx12/matsys_backend_dx12.h"
+#include "../../common/studio_draw_dx12.h"
 #include "filesystem.h"
 #include "materialsystem/materialsystem_config.h"
 #include "materialsystem/imaterialsystemhardwareconfig.h"
@@ -494,6 +496,8 @@ void *CreateOwnedInterface( const char *name, int *result )
 		return InterfaceResult( static_cast<IMaterialSystem *>( &s_MaterialSystem ), result );
 	if ( !V_strcmp( name, MATERIALSYSTEM_DX12_INTERFACE_VERSION ) )
 		return InterfaceResult( static_cast<IMaterialSystemDX12 *>( &s_MaterialSystem ), result );
+	if ( !V_strcmp( name, kStudioDepthMaterialVarsVersion ) )
+		return InterfaceResult( &StudioDepthMaterialVars(), result );
 	if ( !V_strcmp( name, MATERIALSYSTEM_CONFIG_VERSION ) )
 		return InterfaceResult( &g_config, result );
 	if ( !V_strcmp( name, SHADER_UTIL_INTERFACE_VERSION ) )

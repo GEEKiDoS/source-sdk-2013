@@ -650,6 +650,8 @@ bool CShaderDeviceDX12::BeginRecording()
 		for ( int i = 0; i < frame.workerQueued; ++i )
 			frame.workerSlots[i]->pipelines.reset();
 		frame.workerUsed = frame.workerQueued = 0;
+		for ( auto &stream : frame.constants )
+			stream.nativeList = nullptr;
 	}
 	{
 		// The allocator's previous list completed on the GPU (fence above); reset runs in submission order.
@@ -1468,10 +1470,19 @@ void CCommandRecorderDX12::Replay( ID3D12GraphicsCommandList *list, ID3D12Device
 	ZoneNamedN( replayZone, "DX12 CommandReplay", DX12_ZONES_ACTIVE );
 	size_t offset = 0;
 	ID3D12GraphicsCommandList2 *list2 = nullptr; // queried on the first breadcrumb of this replay
-	DrawBindings bound{};
+	if ( constants.nativeList != list )
+	{
+		constants.nativeList = list;
+		constants.bound.root = nullptr;
+		constants.bound.heaps[0] = constants.bound.heaps[1] = nullptr;
+		constants.bound.used = 0;
+		constants.drawPipeline = nullptr;
+		constants.drawStencil = UINT_MAX;
+	}
+	auto &bound = constants.bound;
 	uint64_t binds[BindCounterCount]{};
-	ID3D12PipelineState *drawPipeline = nullptr;
-	UINT drawStencil = UINT_MAX;
+	auto &drawPipeline = constants.drawPipeline;
+	auto &drawStencil = constants.drawStencil;
 	while ( offset < size )
 	{
 		Header header;
@@ -1488,6 +1499,8 @@ void CCommandRecorderDX12::Replay( ID3D12GraphicsCommandList *list, ID3D12Device
 		if ( ( header.op >= Op::SetGraphicsRootSignature && header.op <= Op::SetGraphicsRoot32BitConstants ) ||
 			header.op == Op::SetDescriptorHeaps || header.op == Op::ExternalCommand )
 			bound.root = nullptr;
+		if ( header.op == Op::SetDescriptorHeaps || header.op == Op::ExternalCommand )
+			bound.heaps[0] = bound.heaps[1] = nullptr;
 		switch ( header.op )
 		{
 		case Op::DrawBindings:
@@ -1498,9 +1511,10 @@ void CCommandRecorderDX12::Replay( ID3D12GraphicsCommandList *list, ID3D12Device
 			{
 				list->SetGraphicsRootSignature( next.root );
 				bound.root = next.root;
+				bound.used = 0;
 				++binds[Root];
 			}
-			if ( reset || bound.heaps[0] != next.heaps[0] || bound.heaps[1] != next.heaps[1] )
+			if ( bound.heaps[0] != next.heaps[0] || bound.heaps[1] != next.heaps[1] )
 			{
 				list->SetDescriptorHeaps( 2, next.heaps );
 				memcpy( bound.heaps, next.heaps, sizeof( next.heaps ) );

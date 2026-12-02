@@ -60,3 +60,10 @@ On the six-core i5-9400F that gives a budget of two in queued mode and none in i
 DX12 always loads `materialsystem_mod.dll`; `-stockmaterialsystem` no longer selects another DLL.
 Use `-stockstudiorender` to compare the SDK studio renderer in isolation, or `-dx9` to use the
 complete legacy renderer. Dedicated servers continue to use the SDK server stack.
+
+## Stage 7 view recording: parked
+
+The final warmed four-light replay on the i5-9400F / GTX 1050 measured 17.71 vs 18.29 ms/Present
+for mode 0 vs 1, with recording-owner CPU at 13.46 vs 14.70 ms/Present. Mode 1 moved about
+36.5% of draws to workers, versus about 33% in mode 0; about 63% still ran in order on the
+owner. Keep Stage 6 recording. The unmerged experiment is on `perf/S7Owner` (`63ee073f15`).

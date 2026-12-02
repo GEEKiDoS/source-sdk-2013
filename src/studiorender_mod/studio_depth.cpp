@@ -10,6 +10,32 @@ namespace
 {
 // Created and destroyed at quiescent material-system boundaries; vars belong to the recording owner.
 IMaterial *s_DepthMaterials[2][3][2][2]{};
+IStudioDepthMaterialVarsDX12 *s_pDepthMaterialVars;
+
+class CDepthVars
+{
+public:
+	explicit CDepthVars( IMaterial &material )
+	    : m_Material( material ),
+	      m_View( s_pDepthMaterialVars ? s_pDepthMaterialVars->Get( material ) : CStudioDepthVarViewDX12{} )
+	{
+	}
+
+	IMaterialVar *Find( int slot ) const
+	{
+		if ( m_View.m_pSlots )
+		{
+			const int index = m_View.m_pSlots[slot];
+			return index >= 0 ? m_View.m_pVars[index] : nullptr;
+		}
+		static unsigned tokens[StudioDepthVarCount];
+		return m_Material.FindVarFast( StudioDepthVarName( slot ), &tokens[slot] );
+	}
+
+private:
+	IMaterial &m_Material;
+	CStudioDepthVarViewDX12 m_View;
+};
 
 CStudioCasterStrip ResolveDepth( IMaterial &original, bool ssao )
 {
@@ -24,35 +50,32 @@ CStudioCasterStrip ResolveDepth( IMaterial &original, bool ssao )
 			return caster;
 	}
 	caster.m_NoCull = original.IsTwoSided();
+	const CDepthVars vars( original );
 	if ( caster.m_AlphaTest )
 	{
-		static unsigned baseToken, frameToken, refToken;
-		IMaterialVar *base = original.FindVarFast( "$basetexture", &baseToken );
-		IMaterialVar *frame = original.FindVarFast( "$frame", &frameToken );
-		IMaterialVar *ref = original.FindVarFast( "$alphatestreference", &refToken );
+		IMaterialVar *base = vars.Find( StudioDepthBaseTexture );
 		caster.m_pBaseTexture = base && base->IsTexture() ? base->GetTextureValue() : nullptr;
 		// A cutout with no texture still casts, but has no alpha mask to sample.
 		caster.m_AlphaTest = caster.m_pBaseTexture != nullptr;
 		if ( caster.m_AlphaTest )
 		{
+			IMaterialVar *frame = vars.Find( StudioDepthFrame );
+			IMaterialVar *ref = vars.Find( StudioDepthAlphaRef );
 			caster.m_BaseTextureFrame = frame ? frame->GetIntValue() : 0;
 			const float alphaRef = ref ? ref->GetFloatValue() : 0.f;
 			caster.m_AlphaRef = alphaRef > 0.f ? alphaRef : 0.7f;
 		}
 	}
-	static unsigned swayToken;
-	if ( IMaterialVar *mode = original.FindVarFast( "$treesway", &swayToken ) )
+	if ( IMaterialVar *mode = vars.Find( StudioDepthSway ) )
 		caster.m_Sway.m_Mode = clamp( mode->GetIntValue(), 0, 2 );
 	if ( caster.m_Sway.m_Mode )
 	{
-		static unsigned staticToken;
-		static unsigned tokens[ARRAYSIZE( kStudioSwayParams )];
-		IMaterialVar *stationary = original.FindVarFast( "$treeswaystatic", &staticToken );
+		IMaterialVar *stationary = vars.Find( StudioDepthSwayStatic );
 		caster.m_Sway.m_Static = stationary && stationary->GetIntValue();
 		for ( int i = 0; i < ARRAYSIZE( kStudioSwayParams ); ++i )
 		{
 			const CStudioSwayParam &param = kStudioSwayParams[i];
-			IMaterialVar *var = original.FindVarFast( param.m_pName, &tokens[i] );
+			IMaterialVar *var = vars.Find( StudioDepthSwayFirst + i );
 			caster.m_Sway.*param.m_pValue = var && var->IsDefined() ? var->GetFloatValue() : param.m_Default;
 		}
 	}
@@ -63,23 +86,22 @@ CStudioCasterStrip ResolveDepth( IMaterial &original, bool ssao )
 
 void SetDepthVars( const CStudioCasterStrip &caster )
 {
-	IMaterial &depth = *caster.m_pDepthMaterial;
+	if ( !caster.m_AlphaTest && !caster.m_Sway.m_Mode )
+		return;
+	const CDepthVars vars( *caster.m_pDepthMaterial );
 	if ( caster.m_AlphaTest )
 	{
-		static unsigned baseToken, frameToken, refToken;
-		depth.FindVarFast( "$basetexture", &baseToken )->SetTextureValue( caster.m_pBaseTexture );
-		depth.FindVarFast( "$frame", &frameToken )->SetIntValue( caster.m_BaseTextureFrame );
-		depth.FindVarFast( "$alphatestreference", &refToken )->SetFloatValue( caster.m_AlphaRef );
+		vars.Find( StudioDepthBaseTexture )->SetTextureValue( caster.m_pBaseTexture );
+		vars.Find( StudioDepthFrame )->SetIntValue( caster.m_BaseTextureFrame );
+		vars.Find( StudioDepthAlphaRef )->SetFloatValue( caster.m_AlphaRef );
 	}
 	if ( caster.m_Sway.m_Mode )
 	{
-		static unsigned staticToken;
-		static unsigned tokens[ARRAYSIZE( kStudioSwayParams )];
-		depth.FindVarFast( "$treeswaystatic", &staticToken )->SetIntValue( caster.m_Sway.m_Static );
+		vars.Find( StudioDepthSwayStatic )->SetIntValue( caster.m_Sway.m_Static );
 		for ( int i = 0; i < ARRAYSIZE( kStudioSwayParams ); ++i )
 		{
 			const CStudioSwayParam &param = kStudioSwayParams[i];
-			depth.FindVarFast( param.m_pName, &tokens[i] )->SetFloatValue( caster.m_Sway.*param.m_pValue );
+			vars.Find( StudioDepthSwayFirst + i )->SetFloatValue( caster.m_Sway.*param.m_pValue );
 		}
 	}
 }
@@ -87,6 +109,10 @@ void SetDepthVars( const CStudioCasterStrip &caster )
 
 void InitStudioDepth()
 {
+	if ( const auto factory = Sys_GetFactory( "materialsystem_mod" ) )
+		if ( factory( MATERIAL_SYSTEM_INTERFACE_VERSION, nullptr ) == &Materials() )
+			s_pDepthMaterialVars = static_cast<IStudioDepthMaterialVarsDX12 *>(
+				factory( kStudioDepthMaterialVarsVersion, nullptr ) );
 	for ( int ssao = 0; ssao < 2; ++ssao )
 		for ( int sway = 0; sway < 3; ++sway )
 			for ( int alpha = 0; alpha < 2; ++alpha )
@@ -110,6 +136,7 @@ void InitStudioDepth()
 
 void ShutdownStudioDepth()
 {
+	s_pDepthMaterialVars = nullptr;
 	if ( IStudioDrawDX12 *backend = StudioDrawDX12() )
 		backend->ClearStudioCasters();
 	for ( auto &pass : s_DepthMaterials )
