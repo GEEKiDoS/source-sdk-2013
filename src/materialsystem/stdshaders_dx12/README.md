@@ -1140,8 +1140,8 @@ so every warp holding one surviving leaf pixel ran the full lighting. At the c1m
 pixel-shader invocations fell from 3.02 M to 0.82 M and Opaque renderables from 26.7 to 12.4 ms. `-dx12stats` reports
 the matched draws as `prepassReadOnlyDraws`.
 
-Ordered `IShaderAPIDX12ScreenSpace` markers enable a backend-only draw mode, independent of SSR
-and contact-shadow enable. It admits only opaque depth-tested depth writers, drops decals/overlays
+The client records the opaque depth prepass through the typed pass state, independent of SSR and
+contact-shadow enable. The backend admits only opaque depth-tested depth writers, drops decals/overlays
 and non-depth-writing ancillary effects, masks color/G-buffer/stencil writes, and removes the PS
 only for fixed-coverage draws whose native shader declares forced early depth. Opaque shaders with
 unaudited discard/texkill or depth/coverage output retain their original PS. Alpha testing, A2C
@@ -1805,22 +1805,19 @@ Translucents are outside the G-buffer pass, and the first-person viewmodels are 
 neither effect above reaches them (c1m2's sedan glass, `4carz1024_glass` and `cara_95sedan_glass_alarm`, is `$translucent`
 VertexLitGeneric and had cubemap reflections only; the police cars' `police_cab_city_glass` is opaque in the shipped
 material and is an ordinary G-buffer receiver).
-Their PBR shaders apply both themselves (`native_src/pbr_forward_screenspace.hlsli`), from space-6 inputs the backend
-binds to scene draws after the bracket that are translucent or viewmodel (viewport depth range ending at
-`DX12_VIEWMODEL_DEPTH_MAX`) (`PrepareForwardScreenSpaceBinding`, screenspace_dx12.cpp):
+Their PBR shaders apply both themselves (`native_src/pbr_forward_screenspace.hlsli`), using scene
+inputs that the client publishes around translucent and first-person viewmodel draws:
 
 | Slot | Content | When |
 |---|---|---|
 | t0 | viewport-local Bend sun visibility | after successful contact dispatch for the current receiver layer |
 | t5 | SSR scene colour mips 1 and coarser (mip 0 holds the composite's delta by then): opaque colour before SSR, GTAO and translucents | the frame's bracket SSR succeeded |
 | t6 | its positive view depth (sky, viewmodel and clear pixels far) | same |
-| t7 | the frame's GTAO term (`SetAmbientOcclusionTerm`), working size in `cScreenControl.y` | viewmodel draws, when GTAO ran on viewmodel depth |
+| t7 | the frame's GTAO term | viewmodel draws, when GTAO ran on viewmodel depth |
 
-The view block keeps the bracket's camera, `cScreenControl.z` carries `DX12_SCREENSPACE_FORWARD_SSR / _AO / _AO_PACKED`
-with the march steps (`r_ssr_forward_steps`, archived, default 16, at most 32; 0 turns the forward reflections off) and
-the refinements (the profile's plus three), `cScreenEyeLength.w` / `cScreenForwardThickness.w` `r_ssr_max_distance` /
-`r_ssr_thickness`; payload capture stays off. Translucent draws reuse the SSR camera but not the opaque
-contact masks. Only a viewmodel draw with its own masks bound enables contacts after the opaque pass.
+The client publishes the camera and march settings with these textures. Translucent draws reuse the
+SSR camera but not the opaque contact masks. After the opaque pass, only viewmodel draws with
+their own masks bound receive contacts.
 
 **Contact shadows** (`r_contactshadows 1`, off by default) supplement a valid sun shadow chart and the charts of up to
 `r_contactshadows_local` (default 4, max 4) realtime-shadowed local lights, picked per receiver scope nearest relative

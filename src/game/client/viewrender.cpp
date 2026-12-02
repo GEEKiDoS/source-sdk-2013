@@ -24,7 +24,6 @@
 #include "screenspace_dx12.h"
 #include "scene_passes_dx12.h"
 #include "ssr_dx12.h"
-#include "shaderapi/ishaderapidx12screenspace.h"
 #include "framegen_dx12.h"
 #include "iclientmode.h"
 #include "voice_status.h"
@@ -7568,7 +7567,6 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 		}
 	}
 
-	IShaderAPIDX12ScreenSpace *pScreenSpace = nullptr;
 	CMatRenderContextPtr pEffectContext;
 	IMatRenderContextDX12 *pNativeScene = nullptr;
 	bool bContacts = false, bSSR = false;
@@ -7576,14 +7574,14 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 	if ( bDrawEntities && bMainSceneView )
 	{
 		pEffectContext.GetFrom( materials );
-		// Native color is represented by NULL; BeginView replay verifies the actual scene color/depth pair.
-		if ( pEffectContext->GetRenderTarget() == nullptr )
+		if ( !pEffectContext->GetRenderTarget() )
+			pNativeScene = ScreenSpaceDX12_NativeContext( pEffectContext );
+		if ( pNativeScene )
 		{
 			Vector forward;
 			AngleVectors( angles, &forward );
-			pScreenSpace = ScreenSpaceDX12_BeginView( pEffectContext, origin, forward, bContacts, bSSR );
-			if ( pScreenSpace )
-				pNativeScene = ScreenSpaceDX12_NativeContext( pEffectContext );
+			bContacts = ScreenSpaceDX12_BeginEffects( pEffectContext, origin, forward );
+			bSSR = SSRDX12_Enabled();
 		}
 	}
 	if ( pNativeScene && bContacts )
@@ -7683,14 +7681,13 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 			PIXEVENT( pGtaoContext, "GTAO compute" );
 			GTAODX12_Compute( pGtaoContext, m_pMainView->ViewModelDepthInScene() );
 		}
-		if ( pScreenSpace )
+		if ( pNativeScene )
 		{
-			if ( pNativeScene && bBounce )
+			if ( bBounce )
 				ScreenSpaceDX12_DrawBounce( pEffectContext, false );
-			if ( pNativeScene && bSSR )
+			if ( bSSR )
 				SSRDX12_Draw( pEffectContext, *pNativeScene, bMotionVectors );
 			ScreenSpaceDX12_ClearContacts( pEffectContext );
-			pScreenSpace->EndView();
 		}
 		if ( bGtao )
 		{

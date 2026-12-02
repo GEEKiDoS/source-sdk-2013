@@ -29,23 +29,12 @@ class IFileSystem;
 
 namespace shaderapidx12
 {
-// Register space 6: backend-owned screen-space inputs (ishaderapidx12screenspace.h, native_src/screenspace_view.hlsli).
-// t0 Texture2D<float> sun contact visibility, t1 reserved, t2 / t3 final scene depth; b0 DX12ScreenSpaceView (272 B),
-// b1 DX12Volumetric (80 B). The sun shadow-chart sky clip (ishaderapidx12lighting.h, native_src/shadow_sky_clip.hlsli)
-// adds t4 Texture2D<float> sky entry depth and b2 DX12ShadowSkyClip (16 B). Forward screen-space effects of the draws
-// after the opaque bracket (screenspace_dx12.cpp, native_src/pbr_forward_screenspace.hlsli) add t5 Texture2D<float4>
-// SSR scene colour (from mip 1, or the full-resolution pre-water FB copy), t6 view depth and t7 GTAO term, with the
-// DX12_SCREENSPACE_FORWARD_* flags in the view block's control.z. No sampler.
+// Pixel register space 6: client-published contact shadow and SSR/AO inputs, plus the caster's sky clip.
+// t0 and t8..t11 are contact masks; t4 is sky entry depth; t5..t7 are forward scene color, depth and AO.
 constexpr UINT DX12_SCREENSPACE_REGISTER_SPACE = 6;
 constexpr UINT DX12_SCREENSPACE_TABLE_COUNT = 12;
 constexpr UINT DX12_SCREENSPACE_T_SHADOW_SKY_CLIP = 4;
 constexpr UINT DX12_SCREENSPACE_T_SSR_SCENE = 5;
-constexpr UINT DX12_SCREENSPACE_T_SSR_DEPTH = 6;
-constexpr UINT DX12_SCREENSPACE_T_AO = 7;
-// t8..t11 Texture2D<float>: Bend contact masks of up to four local lights (screenspace_contact.hlsli).
-constexpr UINT DX12_SCREENSPACE_T_LOCAL_CONTACT = 8;
-constexpr UINT DX12_SCREENSPACE_LOCAL_CONTACTS = 4;
-constexpr uint32_t DX12_SCREENSPACE_FORWARD_SSR = 0x10000u, DX12_SCREENSPACE_FORWARD_AO = 0x20000u, DX12_SCREENSPACE_FORWARD_AO_PACKED = 0x40000u;
 constexpr UINT DX12_SCREENSPACE_B_VIEW = 0;
 constexpr UINT DX12_SCREENSPACE_B_VOLUMETRIC = 1;
 constexpr UINT DX12_SCREENSPACE_B_SHADOW_SKY_CLIP = 2;

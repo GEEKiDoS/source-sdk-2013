@@ -20,8 +20,6 @@
 #include "materialsystem/imaterialsystem.h"
 #include "materialsystem/imaterialsystemhardwareconfig.h"
 #include "materialsystem/itexture.h"
-#include "shaderapi/ishaderapidx12screenspace.h"
-#include "tier1/interface.h"
 #include "fmtstr.h"
 #include "winlite.h"
 #include <d3d12.h>
@@ -65,7 +63,6 @@ static ConVar r_volumetric_sun_max_distance( "r_volumetric_sun_max_distance", "2
 
 namespace
 {
-IShaderAPIDX12ScreenSpace *s_pScreenSpace = nullptr;
 IMaterialSystemDX12 *s_pSceneSystem = nullptr;
 bool s_bVolumetricScope = false;
 DX12VolumetricSettings s_VolumetricSettings = {};
@@ -77,15 +74,12 @@ const uint32 kVolumetricSteps[3] = { 8, 16, 32 };
 void ScreenSpaceDX12_Init( IMaterialSystem *pMaterialSystem, IMaterialSystemHardwareConfig *pHardwareConfig )
 {
 	const char *shaderDLL = pHardwareConfig ? pHardwareConfig->GetShaderDLLName() : nullptr;
-	s_pScreenSpace = nullptr;
 	s_pSceneSystem = nullptr;
 	s_bVolumetricScope = false;
 	s_VolumetricSettings = DX12VolumetricSettings{};
 	if ( !shaderDLL || V_stricmp( shaderDLL, "stdshader_dx12" ) )
 		return;
 
-	CreateInterfaceFn factory = Sys_GetFactory( "shaderapidx12" );
-	s_pScreenSpace = factory ? static_cast<IShaderAPIDX12ScreenSpace *>( factory( SHADERAPIDX12_SCREENSPACE_INTERFACE_VERSION, nullptr ) ) : nullptr;
 	s_pSceneSystem = static_cast<IMaterialSystemDX12 *>(
 	    pMaterialSystem->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) );
 	SSRDX12_Init( pMaterialSystem, pHardwareConfig );
@@ -102,7 +96,6 @@ void ScreenSpaceDX12_Shutdown()
 		ShadowMapsDX12_EndVolumetrics();
 	s_bVolumetricScope = false;
 	s_VolumetricSettings = DX12VolumetricSettings{};
-	s_pScreenSpace = nullptr;
 	s_pSceneSystem = nullptr;
 }
 
@@ -119,39 +112,30 @@ IMatRenderContextDX12 *ScreenSpaceDX12_NativeContext( IMatRenderContext *pRender
 
 bool ScreenSpaceDX12_Available()
 {
-	return s_pScreenSpace != nullptr;
+	return s_pSceneSystem != nullptr;
 }
-
-bool ScreenSpaceDX12_NativeEffectsAvailable()
-{
-	return s_pScreenSpace && s_pSceneSystem;
-}
-
 
 bool ScreenSpaceDX12_ViewModelContacts()
 {
 	static ConVarRef compact( "r_pbr_lean_lighting", true );
-	return ScreenSpaceDX12_NativeEffectsAvailable() && r_contactshadows.GetBool() &&
+	return ScreenSpaceDX12_Available() && r_contactshadows.GetBool() &&
 	    !( compact.IsValid() && compact.GetBool() );
 }
 
 bool ScreenSpaceDX12_ViewModelBounce()
 {
-	return ScreenSpaceDX12_NativeEffectsAvailable() && r_flashlight_bounce.GetBool() &&
+	return ScreenSpaceDX12_Available() && r_flashlight_bounce.GetBool() &&
 	    r_flashlight_bounce_scale.GetFloat() > 0.f;
 }
 
 bool ScreenSpaceDX12_ContactDebug()
 {
-	return ScreenSpaceDX12_NativeEffectsAvailable() && r_contactshadows_debug.GetBool();
+	return ScreenSpaceDX12_Available() && r_contactshadows_debug.GetBool();
 }
 
 bool ScreenSpaceDX12_BeginEffects( IMatRenderContext *pRenderContext, const Vector &eye, const Vector &forward )
 {
 	s_MainCameraFrame = -1;
-	if ( !ScreenSpaceDX12_NativeEffectsAvailable() )
-		return false;
-
 	if ( !r_contactshadows_edge_threshold_migrated.GetBool() )
 	{
 		if ( fabsf( r_contactshadows_edge_threshold.GetFloat() - 0.02f ) < 1e-6f )
@@ -168,20 +152,6 @@ bool ScreenSpaceDX12_BeginEffects( IMatRenderContext *pRenderContext, const Vect
 	if ( debugContacts && !contacts )
 		PublishContactInputs( native, false );
 	return contacts;
-}
-
-IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_BeginView( IMatRenderContext *pRenderContext, const Vector &eye,
-	const Vector &forward, bool &contacts, bool &ssr )
-{
-	contacts = ScreenSpaceDX12_BeginEffects( pRenderContext, eye, forward );
-	ssr = ScreenSpaceDX12_NativeEffectsAvailable() && SSRDX12_Enabled();
-	if ( !( contacts || ssr || s_ContactsPublished || s_MainCameraFrame == gpGlobals->framecount ) )
-		return nullptr;
-
-	int x, y, width, height;
-	pRenderContext->GetViewport( x, y, width, height );
-	s_pScreenSpace->BeginView( { width, height, ssr } );
-	return s_pScreenSpace;
 }
 
 bool ScreenSpaceDX12_BeginContacts( IMatRenderContext *context, bool hands, bool reuseDepth, bool prepass )
@@ -366,7 +336,7 @@ void ScreenSpaceDX12_DrawBounce( IMatRenderContext *context, bool hands, bool de
 
 void ScreenSpaceDX12_BeginVolumetrics( const CViewSetup &view )
 {
-	if ( !ScreenSpaceDX12_NativeEffectsAvailable() || ScreenSpaceDX12_ContactDebug() ||
+	if ( !ScreenSpaceDX12_Available() || ScreenSpaceDX12_ContactDebug() ||
 	    !r_volumetric.GetBool() || CurrentViewID() != VIEW_MAIN || view.m_eStereoEye != STEREO_EYE_MONO ||
 	    building_cubemaps.GetBool() || g_pIntroData )
 		return;

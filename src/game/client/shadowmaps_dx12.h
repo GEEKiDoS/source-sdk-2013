@@ -269,7 +269,7 @@ struct DeferredLight_t;
 void ShadowMapsDX12_SetDynamicLights( const DeferredLight_t *lights, int count );
 
 //-----------------------------------------------------------------------------
-// Volumetric lighting (screenspace_dx12.cpp owns the CVARs and the backend scope; this file owns light opt-in).
+// Volumetric lighting (screenspace_dx12.cpp owns the cvars and main-view scope; this file owns light opt-in).
 //-----------------------------------------------------------------------------
 // Map light_environment `_volumetric 1` (parsed once from the BSP entity string at admission through
 // ShadowMapLightDisk::sourceEntity); false on ordinary maps or when the key is absent/0. CVAR overrides live in ClientView.

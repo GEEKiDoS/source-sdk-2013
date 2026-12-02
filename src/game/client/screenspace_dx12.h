@@ -14,7 +14,6 @@ class IMaterialSystem;
 class IMaterialSystemHardwareConfig;
 class IMatRenderContext;
 class IMatRenderContextDX12;
-class IShaderAPIDX12ScreenSpace;
 class CViewSetup;
 struct DX12VolumetricSettings
 {
@@ -27,11 +26,9 @@ void ScreenSpaceDX12_Shutdown();
 void ScreenSpaceDX12_BeginFrame();
 IMatRenderContextDX12 *ScreenSpaceDX12_NativeContext( IMatRenderContext *pRenderContext );
 bool ScreenSpaceDX12_Available();
-bool ScreenSpaceDX12_NativeEffectsAvailable();
 bool ScreenSpaceDX12_ViewModelContacts();
 bool ScreenSpaceDX12_ViewModelBounce();
 bool ScreenSpaceDX12_ContactDebug();
-IShaderAPIDX12ScreenSpace *ScreenSpaceDX12_BeginView( IMatRenderContext *pRenderContext, const Vector &eye, const Vector &forward, bool &contacts, bool &ssr );
 bool ScreenSpaceDX12_BeginEffects( IMatRenderContext *context, const Vector &eye, const Vector &forward );
 bool ScreenSpaceDX12_BeginContacts( IMatRenderContext *context, bool hands, bool reuseDepth, bool prepass );
 void ScreenSpaceDX12_EndContacts( IMatRenderContext *context );

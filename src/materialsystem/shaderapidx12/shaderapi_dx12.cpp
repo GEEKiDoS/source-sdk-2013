@@ -774,7 +774,6 @@ CShaderAPIDX12::CShaderAPIDX12()
 CShaderAPIDX12::~CShaderAPIDX12()
 {
 	ShutdownDeviceResources();
-	PurgeScreenSpacePackets();
 	m_DynamicMeshes.PurgeAndDeleteElements();
 	delete m_pFlexMesh;
 	m_pFlexMesh = nullptr;

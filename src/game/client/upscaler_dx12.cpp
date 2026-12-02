@@ -528,7 +528,7 @@ void UpscalerDX12_BeginFrame( IMatRenderContext *pRenderContext, bool bMainTempo
 		bMainTemporalViewEligible ? UpscalerDX12_ViewLodBias( view ) : 0.f );
 	int mode = bMainTemporalViewEligible ? r_upscaler.GetInt() : 0;
 	// RR guides and the traced hit positions cover the render rectangle at (0, 0).
-	if ( mode == 7 && ( !ScreenSpaceDX12_NativeEffectsAvailable() || view.x != 0 || view.y != 0 ) )
+	if ( mode == 7 && ( !ScreenSpaceDX12_Available() || view.x != 0 || view.y != 0 ) )
 		mode = 2;
 #ifdef L4D2
 	// L4D2 DoF operates on render-resolution world depth before drawing the sharp viewmodel.

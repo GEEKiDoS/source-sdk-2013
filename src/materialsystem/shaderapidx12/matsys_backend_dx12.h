@@ -3,7 +3,6 @@
 
 #include "materialsystem/mod_impl/imatgpu_dx12.h"
 #include "shaderapi/ishaderapi.h"
-#include "shaderapi/ishaderapidx12screenspace.h"
 #include <d3d12.h>
 
 struct FrameMotionDX12;

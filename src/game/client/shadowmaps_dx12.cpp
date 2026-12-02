@@ -51,7 +51,6 @@
 #include "screenspace_dx12.h"
 #include "iefx.h"
 #include "dlight.h"
-#include "shaderapi/ishaderapidx12screenspace.h"
 #include "upscaler_dx12.h"
 #include "mapentities_shared.h"
 #include "beam_shared.h"
@@ -4892,7 +4891,7 @@ void ShadowMapsDX12_CommitPbrOverride()
 
 bool ShadowMapsDX12_ProjectedLightsAvailable()
 {
-	return g_Lighting && ScreenSpaceDX12_NativeEffectsAvailable();
+	return g_Lighting && ScreenSpaceDX12_Available();
 }
 bool ShadowMapsDX12_Active() { return !g_DeviceResetPending && g_Admitted && !g_Error[0] && g_State.runtimeActive; }
 

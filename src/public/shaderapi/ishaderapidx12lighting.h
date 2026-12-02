@@ -48,8 +48,8 @@
 #define DX12_INSTANCE_T_MODEL_ROWS				0
 #define DX12_INSTANCE_ROW_STRIDE				16
 
-// Sun shadow-chart sky clip: pixel-stage space 6 beside the screen-space inputs (native_src/shadow_sky_clip.hlsli,
-// ishaderapidx12screenspace.h). t4 Texture2D<float> sky entry depth, b2 cbuffer DX12ShadowSkyClip (byte-identical twin
+// Sun shadow-chart sky clip in pixel-stage space 6 (native_src/shadow_sky_clip.hlsli).
+// t4 is Texture2D<float> sky entry depth; b2 is cbuffer DX12ShadowSkyClip (byte-identical twin
 // below). Backend-filled for clipped caster draws; playable-region exemptions retain the table but set enabled=0,
 // while every other draw sees zero constants and a typed-null texture.
 struct alignas( 16 ) DX12ShadowSkyClipConstants	// 16 bytes

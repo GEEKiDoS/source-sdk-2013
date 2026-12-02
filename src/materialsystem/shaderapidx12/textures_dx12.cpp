@@ -766,7 +766,7 @@ void CShaderAPIDX12::ReleaseTextureDeviceResources()
 	m_hMotionResolvedHandle = 0;
 	m_nMotionResolvedFrame = ~0ull;
 	ReleaseGBufferResources();
-	ReleaseScreenSpaceResources();
+	m_bDepthPrepassResolved = false;
 	for ( int i = 0; i < ARRAYSIZE( m_PreparedTextureSlots ); ++i )
 		m_PreparedTextureSlots[i].valid = false;
 	m_bTextureSetValid = false;

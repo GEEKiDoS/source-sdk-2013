@@ -10,9 +10,6 @@
 //          Render target 5 = S.rgb, the direct GGX specular in final scene units, alpha 0.
 //          Targets 3/4/5 are R16G16B16A16_FLOAT, or R11G11B10_FLOAT at r_color_precision 1 (no alphas; render
 //          target 6 = D, R16_FLOAT, then carries the distance). The format is chosen when the payload is created.
-//          Targets 3/4/5(/6) exist only once an SSR bracket asked for them and are attached only while
-//          m_ScreenSpace.ssrCapture is set; BEGIN clears exactly those three so only this bracket's fresh
-//          PBR writers carry a response (water issues several main brackets per frame).
 //          Validity is stencil bit 0x80 of the scene depth: every depth-writing draw in the pass sets it
 //          for a PBR writer and clears it otherwise. Consumers read that plane, sample 0.
 //          INT_RENDERPARM_DX12_PBR_GBUFFER_PASS brackets the opaque pass. BEGIN does not clear targets 1/2.

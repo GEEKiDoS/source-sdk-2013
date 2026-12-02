@@ -16,7 +16,6 @@
 #include "shaderapi/ishaderdynamicdx12.h"
 #include "shaderapi/ishaderapidx12.h"
 #include "shaderapi/ishaderapidx12lighting.h"
-#include "shaderapi/ishaderapidx12screenspace.h"
 #include "materialsystem/shaderapidx12/matsys_backend_dx12.h"
 #include "materialsystem/mod_impl/imatcaster_dx12.h"
 #include "materialsystem/mod_impl/imatsceneupload_dx12.h"
@@ -152,7 +151,7 @@ protected:
 // Purpose: The DX12 shader API: IShaderAPI, IDebugTextureInfo and IShaderAPIDX12 on top of the native device
 //-----------------------------------------------------------------------------
 class CShaderAPIDX12 final : public CShaderDynamicDX12, public IShaderAPI, public IDebugTextureInfo,
-	public IShaderAPIDX12, public IShaderAPIDX12ScreenSpace, public IStudioDrawDX12, public IMatSysBackendDX12,
+	public IShaderAPIDX12, public IStudioDrawDX12, public IMatSysBackendDX12,
 	public IShaderDynamicDX12, public IMatCasterDX12, public IMatSceneUploadDX12
 {
 public:
@@ -1039,36 +1038,9 @@ private:
 	bool GetVideoMemory( uint64 &nUsage, uint64 &nBudget, uint64 &nDedicated ) override;
 	void WarmPipelineBatch( unsigned budget, unsigned &done, unsigned &total ) override { m_Pipeline.WarmRecipes( budget, done, total ); }
 
-	// IShaderAPIDX12ScreenSpace (screenspace_dx12.cpp): ordered markers; each queues an immutable pooled packet that
-	// replays the matching Replay* method below on the recording owner.
-	void BeginView( const DX12ScreenSpaceViewDesc &view ) override;
-	void EndView() override;
-
-	// ---- Legacy screen-space markers (screenspace_dx12.cpp), recording owner ----
-	void ReplayScreenSpaceBeginView( const DX12ScreenSpaceViewDesc &view );
-	void ReplayScreenSpaceEndView();
-	void ReleaseScreenSpaceResources();
 	// Selective equality is valid only after a normal-geometry replay of the same scene depth.
 	bool m_bDepthPrepassResolved = false;
 	static constexpr uint8_t kSkyboxStencilBit = 0x40;
-	// State of the remaining legacy screen-space consumers.
-	struct ScreenSpaceViewStateDX12
-	{
-		bool active = false;          // between a valid BeginView replay and its EndView
-		bool ssrCapture = false;      // control.w: fresh PBR writers attach G-buffer targets 3/4/5 in this bracket
-	} m_ScreenSpace;
-	// Ordered-marker packets (screenspace_dx12.cpp): pooled, refcounted, immutable once queued.
-	struct ScreenSpacePacketDX12;
-	struct ScreenSpacePacketPoolDX12
-	{
-		CThreadFastMutex mutex;
-		CUtlVector<ScreenSpacePacketDX12 *> free;
-	} m_ScreenSpacePackets;
-	ScreenSpacePacketDX12 *ScreenSpacePacket( int nOperation );
-	void RecycleScreenSpacePacket( ScreenSpacePacketDX12 *pPacket );
-	void EnqueueScreenSpacePacket( ScreenSpacePacketDX12 *pPacket );
-	void ExecuteScreenSpacePacket( ScreenSpacePacketDX12 *pPacket );
-	void PurgeScreenSpacePackets();
 	struct PropRangeDrawDX12;
 	PropRangeDrawDX12 *m_pPropRangeDraw = nullptr; // borrowed for one immediate material execution
 	bool RenderPropPass( CMeshDX12 &mesh );
@@ -1481,10 +1453,7 @@ private:
 	uint32 m_nGeometryReplayObject = 0;
 	dx12native::DX12MotionVS m_MotionBlock{};
 	uint64_t m_nMotionBlockVersion = 0;
-	// PBR G-buffer targets (target layout: gbuffer_dx12.cpp). DrawBuffers appends them to PBR draws while m_bGBufferPass is set;
-	// validity is stencil bit kGBufferStencilBit. Compute reads the targets in kGBufferReadState. Targets 0/1 (normal,
-	// F0 + roughness) always exist with the pass; 2/3/4 (environment contribution E + specular light distance D, SSR
-	// response K, direct specular S) are created lazily for SSR brackets and attached only while m_ScreenSpace.ssrCapture is set.
+	// Stencil bits reserved for client-owned rendering passes.
 	static constexpr uint8_t kGBufferStencilBit = 0x80;
 	// Bits the renderer owns (G-buffer validity, skybox hidden-pixel mask). Engine/material stencil masks never see them, so
 	// game stencil tests (e.g. L4D2's glow composite, EQUAL 0 under mask 0xFA) and clears behave as on DX9.
