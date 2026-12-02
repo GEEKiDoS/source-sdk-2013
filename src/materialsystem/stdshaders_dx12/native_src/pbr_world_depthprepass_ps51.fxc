@@ -1,3 +1,7 @@
 // Alpha/A2C coverage-only twin. Keep the original combo ABI and alpha expression; use the color pass VS.
+// PBR_RTV_VARIANTS: depth
 #define PBR_DEPTH_PREPASS 1
+#ifndef PBR_RTV_MASK
+#define PBR_RTV_MASK 0x01
+#endif
 #include "pbr_world_ps51.fxc"

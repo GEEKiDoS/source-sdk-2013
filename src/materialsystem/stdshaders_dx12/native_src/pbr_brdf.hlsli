@@ -6,6 +6,7 @@
 #include "common_ps_fxc.h"
 #include "pbr_material.h"
 #include "pbr_oct.hlsli"
+#include "pbr_outputs.hlsli"
 
 static const float PBR_MIN_ROUGHNESS = 0.045;
 // Largest specular lobe value handed to the FP16 scene target: near-mirror materials under a sun
@@ -380,35 +381,36 @@ float PBR_FogTransmission( int pixelFogType, float fogFactor, float vertexFog )
 // a fresh eligible writer and also scales K, so K = 0 marks a non-writer in alpha-less (R11G11B10) payloads.
 // directSpecular is the pixel's direct GGX specular in the same final scene units (S) and specularDistance its
 // specular-luminance-weighted light distance (D: target 3 alpha, and target 6 for the R11G11B10 payload of
-// r_color_precision 1), so a screen-space hit closer than D along the reflection removes S. Targets 3/4/5(/6) are
-// attached only while the bracket captures SSR; every unbound target is discarded by the pipeline. Non-envmapped
-// writers suppress targets 3/5/6 but still zero target 4, so stale E/D/S are rejected by the response. Validity of
-// normal/F0 is stencil bit 0x80, forced on every depth-writing draw in the pass (a PBR writer sets it, anything else
-// clears it).
-struct PBR_PSOut
-{
-	float4 color : SV_Target0;
-	float2 normal : SV_Target1;
-	float4 spec : SV_Target2;
-	float4 environment : SV_Target3;
-	float4 response : SV_Target4;
-	float4 specular : SV_Target5;
-	float distance : SV_Target6;
-	float4 albedo : SV_Target7;
-};
+// r_color_precision 1), so a screen-space hit closer than D along the reflection removes S. Only the profile's
+// attached targets are exported. Normal/F0 validity is stencil bit 0x80, forced on every depth-writing draw in
+// the pass (a PBR writer sets it, anything else clears it).
 PBR_PSOut PBR_Output( float4 color, PBRSurface s, float3 baseColor, float3 environmentScene, float3 reflectionResponse, float reflectionValid,
 	float3 directSpecular, float specularDistance )
 {
 	PBR_PSOut o;
 	o.color = color;
+#if PBR_RTV_MASK & 0x02
 	o.normal = PBR_PackNormal( s.N );
+#endif
+#if PBR_RTV_MASK & 0x04
 	o.spec = float4( s.F0, s.roughness );
+#endif
+#if PBR_RTV_MASK & 0x80
 	// Preserve bounce's base colour and nonzero validity, including for a pure metal.
 	o.albedo = float4( baseColor, ( 1.0 + 254.0 * s.diffuseShare ) / 255.0 );
+#endif
+#if PBR_RTV_MASK & 0x08
 	o.environment = float4( environmentScene, specularDistance );
+#endif
+#if PBR_RTV_MASK & 0x10
 	o.response = float4( reflectionResponse * reflectionValid, reflectionValid );
+#endif
+#if PBR_RTV_MASK & 0x20
 	o.specular = float4( directSpecular, 0.0 );
+#endif
+#if PBR_RTV_MASK & 0x40
 	o.distance = specularDistance;
+#endif
 	return o;
 }
 // The additive realtime pass of the two-pass split (LIGHTPASS 2): its colour is added ONE/ONE with the alpha write masked
@@ -419,9 +421,15 @@ PBR_PSOut PBR_OutputLight( float3 light, float3 directSpecular, float specularDi
 {
 	PBR_PSOut o = (PBR_PSOut)0;
 	o.color = float4( light, 0.0 );
+#if PBR_RTV_MASK & 0x08
 	o.environment = float4( 0.0, 0.0, 0.0, specularDistance );
+#endif
+#if PBR_RTV_MASK & 0x20
 	o.specular = float4( directSpecular, 0.0 );
+#endif
+#if PBR_RTV_MASK & 0x40
 	o.distance = specularDistance;
+#endif
 	return o;
 }
 

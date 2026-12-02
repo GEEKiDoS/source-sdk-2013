@@ -1,4 +1,5 @@
 // Output-identical receiver twin. Select only without alpha test/effective A2C.
 // HIGHLIGHT_SAMPLERS: 8
+// PBR_RTV_VARIANTS: color
 #define DX12_EARLY_DEPTH 1
 #include "pbr_world_highres_ps51.fxc"

@@ -17,6 +17,7 @@
 // ALPHATEST=0 compiles the engine alpha-test kill away (DX12_EARLY_DEPTH); ALPHATEST=1 keeps it through
 // DX12FinishPixel, driven by the engine alpha-test state (also honours alpha-to-coverage).
 // HIGHLIGHT_SAMPLERS: 8
+// PBR_RTV_VARIANTS: color
 #define DX12_NATIVE_PS 1
 #if PBR_WORLD_HIGHRES
 #define DX12_HIGHRES_LIGHTMAPS 1
@@ -118,7 +119,11 @@ float3 PBR_WorldLightmapPlane( HlightReceiver r, uint plane, float2 uv )
 #if defined( DX12_EARLY_DEPTH )
 [earlydepthstencil]
 #endif
+#if PBR_DEPTH_PREPASS && !PBR_RTV_MASK
+void main( DX12_PS_INPUT i )
+#else
 PBR_PSOut main( DX12_PS_INPUT i )
+#endif
 {
 	float3 P = i.worldPos_projPosZ.xyz;
 	float2 baseUV = i.baseBumpUV.xy;
@@ -378,11 +383,15 @@ PBR_PSOut main( DX12_PS_INPUT i )
 	// unchanged alpha). Every implicit-derivative sample happens above this line.
 	DX12AlphaTest( alpha );
 #if PBR_DEPTH_PREPASS
+#if !PBR_RTV_MASK
+	return;
+#else
 	// The ordinary vertex program and alpha expression are unchanged. Dead-code elimination removes all
 	// material/lighting work not feeding coverage; RTV0 alpha is retained for alpha-to-coverage.
 	PBR_PSOut coverage = (PBR_PSOut)0;
 	coverage.color.a = alpha;
 	return coverage;
+#endif
 #elif LIGHTPASS == 2
 
 	// Additive realtime pass: only what the realtime lights add, through this pixel's fog transmission (the colour the

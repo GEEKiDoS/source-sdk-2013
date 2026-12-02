@@ -5,6 +5,7 @@
 // DYNAMIC: "PIXELFOGTYPE" "0..2"
 // DYNAMIC: "SHADOWQUALITY" "0..3"
 // SKIP: !$ENHANCED && $SHADOWQUALITY
+// PBR_RTV_VARIANTS: color
 #define DX12_NATIVE_PS 1
 #if ENHANCED
 #define DX12_SHADOWMAPS 1
@@ -17,6 +18,7 @@
 #include "pbr_probe.hlsli"
 #endif
 #include "pbr_oct.hlsli"
+#include "pbr_outputs.hlsli"
 #include "agx_curve.hlsli"
 Texture3D InverseGrade : register( t8 );
 SamplerState InverseGradeSampler : register( s8 );
@@ -82,17 +84,6 @@ struct NekoPixelInput
 #endif
 	bool front : SV_IsFrontFace;
 };
-struct NekoPixelOutput
-{
-	float4 color : SV_Target0;
-	float2 normal : SV_Target1;
-	float4 spec : SV_Target2;
-	float4 environment : SV_Target3;
-	float4 response : SV_Target4;
-	float4 directSpecular : SV_Target5;
-	float specularDistance : SV_Target6;
-	float4 albedo : SV_Target7;
-};
 float HalfLambert( float coordinate )
 {
 	return saturate( coordinate * 0.5 + 0.5 );
@@ -103,7 +94,7 @@ float3 AmbientCubeMean()
 	return ( cAmbientCube[0] + cAmbientCube[1] + cAmbientCube[2] +
 		cAmbientCube[3] + cAmbientCube[4] + cAmbientCube[5] ) / 6.0;
 }
-NekoPixelOutput main( NekoPixelInput input )
+PBR_PSOut main( NekoPixelInput input )
 {
 	float3 worldNormal = normalize( input.normal );
 	float3 viewDirection = normalize( input.eye );
@@ -262,10 +253,16 @@ NekoPixelOutput main( NekoPixelInput input )
 		rgb = scene * exp2( -g_NekoDisplay.y ) / max( LINEAR_LIGHT_SCALE, 1e-4 );
 	}
 	float fog = CalcPixelFogFactor( PIXELFOGTYPE, cPixelFogParams, g_NekoEye.xyz, worldPosition, input.z );
-	NekoPixelOutput output = (NekoPixelOutput)0;
+	PBR_PSOut output = (PBR_PSOut)0;
 	output.color = DX12FinishPixel( FinalOutput( float4( rgb, alpha ), fog, PIXELFOGTYPE, TONEMAP_SCALE_LINEAR ), input.fog );
+#if PBR_RTV_MASK & 0x02
 	output.normal = PBR_PackNormal( worldNormal );
+#endif
+#if PBR_RTV_MASK & 0x04
 	output.spec = float4( 0, 0, 0, 1 );
+#endif
+#if PBR_RTV_MASK & 0x80
 	output.albedo = float4( albedo, 1 );
+#endif
 	return output;
 }

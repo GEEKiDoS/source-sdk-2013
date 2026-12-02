@@ -7,6 +7,7 @@
 // TANGENT=1 carries the vertex tangent (normal maps); TANGENT=0 has no tangent stream and no normal map, and
 // takes its anisotropy frame from derivatives. ALPHATEST=0 compiles the engine alpha-test kill away
 // (DX12_EARLY_DEPTH); ALPHATEST=1 keeps it through DX12FinishPixel, driven by the engine alpha-test state.
+// PBR_RTV_VARIANTS: color
 #define DX12_NATIVE_PS 1
 #if ENHANCED
 #define DX12_SHADOWMAPS 1
@@ -166,7 +167,11 @@ float3 PBR_FoldedLocalAmbient( PBRSurface s, float3 N, ShadowMapReceiver receive
 }
 #endif
 
+#if PBR_DEPTH_PREPASS && !PBR_RTV_MASK
+void main( DX12_PS_INPUT i )
+#else
 PBR_PSOut main( DX12_PS_INPUT i )
+#endif
 {
 	// pbr_model_vs51 interpolates no world position (see its output struct): eye - toEye rebuilds it.
 	float3 P = g_PbrModelEyePos.xyz - i.toEye;
@@ -455,10 +460,14 @@ PBR_PSOut main( DX12_PS_INPUT i )
 	// unchanged alpha). Every implicit-derivative sample happens above this line.
 	DX12AlphaTest( alpha );
 #if PBR_DEPTH_PREPASS
+#if !PBR_RTV_MASK
+	return;
+#else
 	// Preserve the ordinary alpha test and A2C alpha without evaluating the receiver light loops.
 	PBR_PSOut coverage = (PBR_PSOut)0;
 	coverage.color.a = alpha;
 	return coverage;
+#endif
 #elif LIGHTPASS == 2
 
 	// Additive realtime pass: only what the realtime lights add, through this pixel's fog transmission (the colour the
