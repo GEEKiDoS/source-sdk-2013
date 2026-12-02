@@ -61,7 +61,9 @@
 #define PBR_MODEL_LOCAL_SELECTION 1
 #define PBR_MODEL_ENVMAP_BLEND 1
 #include "pbr_lighting.hlsli"
+#if !PBR_WRITES_SSR_PAYLOAD && !PBR_DEPTH_PREPASS
 #include "pbr_forward_screenspace.hlsli"
+#endif
 #if ENHANCED
 #define PBR_PROBE_QUAD 1
 #include "pbr_probe.hlsli"
@@ -479,12 +481,14 @@ PBR_PSOut main( DX12_PS_INPUT i )
 	ShadowMapDirect direct = PBR_GatherDirect( receiver, s, specularSum, nmsInput, BumpTexture, BumpSampler );
 	result += direct.diffuse + direct.specular + PBR_FoldedLocalAmbient( s, N, receiver );
 	result += PBR_ProjectedSpots( s, P, PBR_RECEIVER_MODEL, specularSum );
+#if !PBR_WRITES_SSR_PAYLOAD
 	result *= PBR_ForwardAO( i.svPos.xy );
+#endif
 	float3 eyePosition = P + i.toEye;
 	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, cPixelFogParams, eyePosition, P, projPosZ );
 	// S and D in the units pass 1 writes E: only a capturing bracket over an envmapped material uses them.
 	const float transmission = PBR_FogTransmission( PIXELFOGTYPE, fogFactor, i.fog );
-	const bool ssrPayload = PBR_SSRCapture() && g_Flags1.x != 0.0;
+	const bool ssrPayload = PBR_WRITES_SSR_PAYLOAD && g_Flags1.x != 0.0;
 	return PBR_OutputLight( result * ( LINEAR_LIGHT_SCALE * transmission ),
 		ssrPayload ? specularSum.radiance * ( LINEAR_LIGHT_SCALE * transmission ) : 0.0, ssrPayload ? PBR_SpecularDistance( specularSum ) : 0.0 );
 #else
@@ -554,12 +558,14 @@ PBR_PSOut main( DX12_PS_INPUT i )
 	const bool hasEnvmap = g_Flags1.x != 0.0;
 #endif
 	float3 environment = 0.0, environmentResponse = 0.0;
+#if !PBR_WRITES_SSR_PAYLOAD
 	float forwardConfidence = 0.0;
+#endif
 	if ( hasEnvmap )
 	{
 		environment = PBR_Environment( EnvmapTexture, EnvmapSampler, s, P, glossFromMask ? float3( 1.0, 1.0, 1.0 ) : envMask, environmentResponse );
 		result += environment;
-#if !PBR_DEPTH_PREPASS && LIGHTPASS != 2
+#if !PBR_WRITES_SSR_PAYLOAD
 		// Translucent receivers (car glass) and the viewmodels are drawn after the opaque bracket's SSR: they trace its
 		// scene copy themselves (only they see it bound).
 		[branch] if ( PBR_ForwardSSREnabled() && any( environmentResponse > 0.0 ) )
@@ -572,7 +578,7 @@ PBR_PSOut main( DX12_PS_INPUT i )
 	}
 
 	result += emission;
-#if !PBR_DEPTH_PREPASS
+#if !PBR_WRITES_SSR_PAYLOAD
 	// Viewmodels are drawn after the scene's GTAO apply: their own term darkens them like it darkened the scene.
 	result *= PBR_ForwardAO( i.svPos.xy );
 #endif
@@ -580,10 +586,13 @@ PBR_PSOut main( DX12_PS_INPUT i )
 	float3 eyePosition = P + i.toEye;
 	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, cPixelFogParams, eyePosition, P, projPosZ );
 	float4 color = DX12FinishPixel( FinalOutput( float4( result, alpha ), fogFactor, PIXELFOGTYPE, TONEMAP_SCALE_LINEAR ), i.fog );
+#if !PBR_WRITES_SSR_PAYLOAD
 	color.rgb = PBR_ForwardSSRDebug( color.rgb, environmentResponse, forwardConfidence );
+#endif
 	float reflectionValid = 0.0, specularDistance = 0.0;
 	float3 environmentScene = 0.0, reflectionResponse = 0.0, directSpecular = 0.0;
-	[branch] if ( PBR_SSRCapture() && hasEnvmap )
+#if PBR_WRITES_SSR_PAYLOAD
+	[branch] if ( hasEnvmap )
 	{
 		float transmission = PBR_FogTransmission( PIXELFOGTYPE, fogFactor, i.fog );
 		environmentScene = environment * ( LINEAR_LIGHT_SCALE * transmission );
@@ -592,6 +601,7 @@ PBR_PSOut main( DX12_PS_INPUT i )
 		directSpecular = specularSum.radiance * ( LINEAR_LIGHT_SCALE * transmission );
 		specularDistance = PBR_SpecularDistance( specularSum );
 	}
+#endif
 #if ENHANCED && LIGHTPASS == 0
 	color = ShadowMap_Debug( receiver, direct, color );
 	if ( ShadowMap_DebugReplacesColor() ) reflectionValid = 0.0;

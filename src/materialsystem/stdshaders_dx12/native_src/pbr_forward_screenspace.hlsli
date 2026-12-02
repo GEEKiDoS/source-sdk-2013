@@ -26,13 +26,8 @@ cbuffer DX12SSRForward : register( b3, space6 )
 	float4 gForwardViewport;
 	float4 gForwardLimits; // distance, thickness, normal bias, first ray distance
 	float4 gForwardFade;   // edge fade in pixels
-	uint4 gForwardControl; // steps/refinements/flags, packed AO extent, opaque SSR payload enabled
+	uint4 gForwardControl; // steps/refinements/flags, packed AO extent
 };
-
-bool PBR_SSRCapture()
-{
-	return gForwardControl.z != 0u;
-}
 
 // gForwardControl.x: steps (bits 0-7), refinements (8-15), and these flags.
 static const uint PBR_FORWARD_SSR = 0x10000u;

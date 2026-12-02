@@ -6,6 +6,9 @@
 #define PBR_RTV_MASK 0xff
 #endif
 
+// The response attachment is only bound during the opaque SSR capture.
+#define PBR_WRITES_SSR_PAYLOAD ( PBR_RTV_MASK & 0x10 )
+
 // Depth-only draws return void rather than using this colour signature.
 struct PBR_PSOut
 {
@@ -19,7 +22,7 @@ struct PBR_PSOut
 #if PBR_RTV_MASK & 0x08
 	float4 environment : SV_Target3;
 #endif
-#if PBR_RTV_MASK & 0x10
+#if PBR_WRITES_SSR_PAYLOAD
 	float4 response : SV_Target4;
 #endif
 #if PBR_RTV_MASK & 0x20

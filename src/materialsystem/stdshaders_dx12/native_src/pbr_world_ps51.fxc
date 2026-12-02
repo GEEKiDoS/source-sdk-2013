@@ -48,7 +48,9 @@
 // DYNAMIC: "SHADOWQUALITY" "0..4"
 #include "common_ps_fxc.h"
 #include "pbr_lighting.hlsli"
+#if !PBR_WRITES_SSR_PAYLOAD && !PBR_DEPTH_PREPASS
 #include "pbr_forward_screenspace.hlsli"
+#endif
 
 Texture2D BaseTexture : register( t0 );
 SamplerState BaseSampler : register( s0 );
@@ -409,7 +411,7 @@ PBR_PSOut main( DX12_PS_INPUT i )
 	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, cPixelFogParams, eyePosition, P, i.worldPos_projPosZ.w );
 	// S and D use the same units as pass 1's environment term.
 	const float transmission = PBR_FogTransmission( PIXELFOGTYPE, fogFactor, i.fog );
-	const bool ssrPayload = PBR_SSRCapture() && g_Flags1.x != 0.0;
+	const bool ssrPayload = PBR_WRITES_SSR_PAYLOAD && g_Flags1.x != 0.0;
 #if PBR_WORLD_HIGHRES
 	HighresLightmap_Report();
 #endif
@@ -431,14 +433,15 @@ PBR_PSOut main( DX12_PS_INPUT i )
 	// multiplied by to replace it (K), both through this pixel's fog transmission, plus the direct GGX specular (S) in
 	// the same units and its luminance-weighted light distance (D). An SSR-only brush writes E = 0.
 	const bool hasEnvmap = g_Flags1.x == 1.0;
-	const bool ssrOnly = g_Flags1.x == 2.0;
 	float3 environment = 0.0, environmentResponse = 0.0;
+#if !PBR_WRITES_SSR_PAYLOAD
 	float forwardConfidence = 0.0;
+#endif
 	if ( hasEnvmap )
 	{
 		environment = PBR_Environment( EnvmapTexture, EnvmapSampler, sBump, P, glossFromMask ? float3( 1.0, 1.0, 1.0 ) : envMask, environmentResponse );
 		result += environment;
-#if !PBR_DEPTH_PREPASS && LIGHTPASS == 0
+#if !PBR_WRITES_SSR_PAYLOAD && LIGHTPASS == 0
 		// Translucent receivers (windows) trace the opaque bracket's SSR scene themselves; only they see it bound.
 		[branch] if ( PBR_ForwardSSREnabled() && any( environmentResponse > 0.0 ) )
 		{
@@ -466,10 +469,14 @@ PBR_PSOut main( DX12_PS_INPUT i )
 	float3 eyePosition = P + i.toEye;
 	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, cPixelFogParams, eyePosition, P, i.worldPos_projPosZ.w );
 	float4 color = DX12FinishPixel( FinalOutput( float4( result, alpha ), fogFactor, PIXELFOGTYPE, TONEMAP_SCALE_LINEAR ), i.fog );
+#if !PBR_WRITES_SSR_PAYLOAD
 	color.rgb = PBR_ForwardSSRDebug( color.rgb, environmentResponse, forwardConfidence );
+#endif
 	float reflectionValid = 0.0, specularDistance = 0.0;
 	float3 environmentScene = 0.0, reflectionResponse = 0.0, directSpecular = 0.0;
-	[branch] if ( PBR_SSRCapture() && ( hasEnvmap || ssrOnly ) )
+#if PBR_WRITES_SSR_PAYLOAD
+	const bool ssrOnly = g_Flags1.x == 2.0;
+	[branch] if ( hasEnvmap || ssrOnly )
 	{
 		float transmission = PBR_FogTransmission( PIXELFOGTYPE, fogFactor, i.fog );
 		if ( ssrOnly )
@@ -480,6 +487,7 @@ PBR_PSOut main( DX12_PS_INPUT i )
 		directSpecular = specularSum.radiance * ( LINEAR_LIGHT_SCALE * transmission );
 		specularDistance = PBR_SpecularDistance( specularSum );
 	}
+#endif
 #if PBR_WORLD_HIGHRES && LIGHTPASS == 0
 	color = HighresLightmap_Finish( ShadowMap_Debug( receiver, direct, color ) );
 	if ( ShadowMap_DebugReplacesColor() ) reflectionValid = 0.0;
