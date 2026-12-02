@@ -36,6 +36,7 @@ enum RenderParamVector_t
 	VECTOR_RENDERPARM_DX12_DISPLAY_TRANSFORM = 12,
 	// Read-only on DX12: the studio lighting origin shared by all surfaces of this draw.
 	VECTOR_RENDERPARM_DX12_MODEL_LIGHTING_ORIGIN = 13,
+	VECTOR_RENDERPARM_DX12_UPSCALE_JITTER = 14, // Main raster offset in render pixels, Y down.
 
 	MAX_VECTOR_RENDER_PARMS = 20
 };
@@ -55,16 +56,9 @@ enum RenderParamFloat_t
 	FLOAT_RENDERPARM_DX12_NR_LOCAL_STRUCTURE,
 	FLOAT_RENDERPARM_DX12_NR_LOCAL_TONE,
 	FLOAT_RENDERPARM_DX12_NR_SKIN_STRUCTURE,	// -1 follows local structure
-	// DLSS-NR composition of each layer's model answer back onto that layer's input (read per dispatch).
-	FLOAT_RENDERPARM_DX12_NR_WHITE_POINT,
-	FLOAT_RENDERPARM_DX12_NR_TRANSFER_STRENGTH,
-	FLOAT_RENDERPARM_DX12_NR_COLOUR_STRENGTH,
-	FLOAT_RENDERPARM_DX12_NR_MAX_RATIO,
-	FLOAT_RENDERPARM_DX12_NR_COMPARE_SPLIT,
-	FLOAT_RENDERPARM_DX12_NR_COMPARE_ZOOM,
 	// DX12 temporal upscaler input: the main 3D view's render size in pixels, at the top-left of the scene targets
 	// (submitted before every dispatch). <= 0 or >= the scene size is native-resolution AA.
-	FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_WIDTH,
+	FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_WIDTH = 13,
 	FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_HEIGHT,
 	// Material sampler mip bias requested for the current temporal-AA view. The shader API applies it only to
 	// eligible mipmapped material textures, and only after a provider has been selected.
@@ -136,7 +130,9 @@ enum DX12UpscalerCaps_t
 	DX12_UPSCALE_CAP_XESS = 1 << 2,
 	DX12_UPSCALE_CAP_NR = 1 << 3,
 	DX12_UPSCALE_CAP_READY = 1 << 4,
-	DX12_UPSCALE_CAP_NR_CHECKED = 1 << 5
+	DX12_UPSCALE_CAP_NR_CHECKED = 1 << 5,
+	DX12_UPSCALE_CAP_RR = 1 << 6,
+	DX12_UPSCALE_CAP_AUTO_XESS = 1 << 7
 };
 enum { DX12_UPSCALE_STATUS_RR = 1 | ( 6 << 8 ) };
 enum DX12ViewFlags_t
@@ -154,8 +150,8 @@ enum DX12ViewFlags_t
 #define DX12_GBUFFER_PASS_BOUNCE        2
 #define DX12_GBUFFER_PASS_VIEWMODEL     3
 #define DX12_UPSCALE_DISPATCH_RUN   1
-#define DX12_UPSCALE_DISPATCH_RESET 2
 #define DX12_UPSCALE_DISPATCH_POST_SCENE 4
+#define DX12_UPSCALE_DISPATCH_INPUTS 8
 // Provider wrote the client sampleable PostFXScene texture for this dispatch.
 #define DX12_UPSCALE_STATUS_POST_SCENE ( 1 << 16 )
 #define DX12_FRAMEGEN_DISPATCH_RUN   1
@@ -167,7 +163,7 @@ enum UpscalerDX12NrAvailability_t
 	DX12_NR_NEEDS_TEMPORAL_AA
 };
 
-// NR consumes the temporal provider's output. Scaled frames align guides in the backend.
+// NR consumes the temporal provider's output. The client aligns scaled guides before evaluation.
 inline UpscalerDX12NrAvailability_t DX12NrInputAvailability( bool bTemporalProvider )
 {
 	if ( !bTemporalProvider )
@@ -180,13 +176,8 @@ inline UpscalerDX12NrAvailability_t DX12NrInputAvailability( bool bTemporalProvi
 #define DX12_NR_CONFIG_LAYERS_SHIFT       0	// 4 bits, 0..DX12_NR_MAX_LAYERS
 #define DX12_NR_CONFIG_PRESET_SHIFT       4	// 4 bits, 0 default, 1..3 model presets
 #define DX12_NR_CONFIG_STYLE_SHIFT        8	// 2 bits, 0 standard, 1 natural, 2 cinematic
-#define DX12_NR_CONFIG_REVERSIBLE_SHIFT   10	// 3 bits, 0 soft knee, 1 Neutwo composed, 2 Neutwo replace, 3 hybrid composed, 4 hybrid replace
-#define DX12_NR_CONFIG_DEBUG_VIEW_SHIFT   13	// 2 bits, 0 off, 1 proxy, 2 model answer, 3 amplified edit
-#define DX12_NR_CONFIG_COMPARE_SHIFT      15	// 2 bits, 0 off, 1 side by side, 2 wipe
 #define DX12_NR_CONFIG_AUTO_MASK          (1 << 17)
 #define DX12_NR_CONFIG_UI_CORRECTION      (1 << 18)
-#define DX12_NR_CONFIG_APPLY_MODEL        (1 << 19)
-#define DX12_NR_CONFIG_COMPARE_SWAP       (1 << 20)
 
 enum RenderParamTexture_t
 {

@@ -78,7 +78,6 @@ public:
 	// Sampling is mode-owned, stable on the producer until the queue drains for a mode change.
 	virtual void GetSceneSampling( uint32 &samples, uint32 &quality ) const = 0;
 	virtual bool ReserveMaterialComputeDispatch( uint32 uploadBytes ) = 0;
-	virtual void SetPostSceneOutput( ShaderAPITextureHandle_t output ) = 0;
 	virtual void SetSceneProjectedLights( const DX12ProjectedLightDesc *lights, const ShaderAPITextureHandle_t *cookies,
 	    const ShaderAPITextureHandle_t *depths, uint32 count ) = 0;
 	virtual bool IsComputeSnapshot( StateSnapshot_t snapshot ) const = 0;

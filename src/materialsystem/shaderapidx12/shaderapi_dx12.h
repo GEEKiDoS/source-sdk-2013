@@ -204,7 +204,6 @@ public:
 	void BindPixelSceneTexture( uint32 slot, uint32 space, CUtlStringToken name, const TextureViewDX12 &view ) override;
 	void BindPixelSceneBuffer( uint32 slot, uint32 space, CUtlStringToken name ) override;
 	bool HasSceneTexture( CUtlStringToken name ) const override;
-	void SetPostSceneOutput( ShaderAPITextureHandle_t output ) override { m_hPostSceneOutput = output; }
 
 	void SetSceneProjectedLights( const DX12ProjectedLightDesc *lights, const ShaderAPITextureHandle_t *cookies,
 	    const ShaderAPITextureHandle_t *depths, uint32 count ) override;
@@ -964,18 +963,12 @@ private:
 	void DispatchUpscaler( int nFlags );
 	// Scaled frame rejected at record time: stretches scene colour (0, 0, render) over the scene.
 	void StretchUpscalerInput( UINT nRenderWidth, UINT nRenderHeight, UINT nWidth, UINT nHeight );
-	void ConsumeUpscalerReplays( bool bWait );
+	void ConsumeUpscalerReplays();
 	bool EnsureUpscalerOutput( UINT nWidth, UINT nHeight );
 	void ReleaseUpscalerFeature();
 	bool PrepareRayReconstructionView();
-	bool PackRayReconstructionGuides( RayReconstructionInputsDX12 &inputs );
-	bool DispatchRayReconstructionGuides( const ShaderAPITextureHandle_t ( &targets )[4], bool hasTrace,
-		ConstantBytes constants, GroupCount groups );
-	void ReleaseRayReconstructionGuides();
 	bool RayReconstructionView() const { return m_bUpscalerViewEligible && m_UpscalerKind == UpscalerKindDX12::RayReconstruction; }
-	// DLSS-NR chain after the temporal AA, configured by INT_RENDERPARM_DX12_NR_CONFIG and the NR float parameters.
-	// Returns the layer count this dispatch runs (0 when off, unavailable or failed; status says which).
-	uint32_t PrepareUpscalerNr( DlssNrComposeDX12 &compose );
+	void PrepareUpscalerNr( uint32 width, uint32 height );
 	void ReleaseUpscalerNr();
 	void ReleaseIdleUpscaler();
 	bool WaitUpscalerGpuIdle();
@@ -1008,7 +1001,6 @@ private:
 	int AdapterPerformanceTier() override;
 	bool GetVideoMemory( uint64 &nUsage, uint64 &nBudget, uint64 &nDedicated ) override;
 	void WarmPipelineBatch( unsigned budget, unsigned &done, unsigned &total ) override { m_Pipeline.WarmRecipes( budget, done, total ); }
-	void SampleUpscalerJitter();
 
 	// IShaderAPIDX12ScreenSpace (screenspace_dx12.cpp): ordered markers; each queues an immutable pooled packet that
 	// replays the matching Replay* method below on the recording owner.
@@ -1212,7 +1204,6 @@ private:
 	};
 
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> m_pClearRoot;
-	Microsoft::WRL::ComPtr<ID3DBlob> m_pClearVS, m_ClearPS[RenderTargetBindingDX12::kMaxColorTargets + 1];
 	bool EnsureClearPrograms( int colorCount );
 	CUtlVector<ClearPassDX12> m_ClearPasses;
 	void DrawMaskedClear( bool bRGB, bool bAlpha, bool bDepth, const D3D12_RECT *pRect = nullptr, bool bStencilOnly = false, bool farDepthTest = false );
@@ -1238,7 +1229,6 @@ private:
 	ResolveTextureRecord *AcquireResolveTexture( const D3D12_RESOURCE_DESC &desc, HRESULT &hrCreation );
 	CUtlVector<ResolveTextureRecord *> m_ResolveTextures;
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> m_pBlitRoot;
-	Microsoft::WRL::ComPtr<ID3DBlob> m_pBlitVS, m_BlitPS[static_cast<unsigned>( BlitEncodeDX12::HDRCubemap ) + 1];
 	bool EnsureBlitPrograms( BlitEncodeDX12 encode );
 	CUtlVector<BlitPassDX12> m_BlitPasses;
 	// bAdditive adds the (unencoded) source RGB onto a render-target destination instead of replacing it: no copy fast
@@ -1487,8 +1477,8 @@ private:
 	void TransitionGBufferTargets( uint32 mask, D3D12_RESOURCE_STATES desired );
 	// Targets a capturing pass binds: the base two, E/K/S, and D when reduced.
 	UINT GBufferPayloadTargets() const { return m_bGBufferReducedPayload ? kGBufferDistanceTarget + 1 : kGBufferSsrTargets; }
-	// Native-AA upscaler. Every field is owned by the recording thread; replay results arrive through m_UpscalerReplay.
-	static constexpr uint64_t kUpscalerReplaySlots = 4;
+	// SDK handles are owned by the recording thread and drained before feature changes.
+	friend class CUpscalerDX12;
 	CUpscalerDX12 m_Upscaler;
 	bool m_bUpscalerInitialized = false;
 	CInterlockedInt m_UpscalerProbeRequested{ 0 };
@@ -1496,22 +1486,16 @@ private:
 	int m_nUpscalerMode = 0, m_nUpscalerSelectedMode = 0;
 	uint64_t m_nUpscalerEnabledFrame = ~0ull;
 	UpscalerKindDX12 m_UpscalerKind = UpscalerKindDX12::None;
-	bool m_bUpscalerViewEligible = false, m_bUpscalerHistoryGap = true;
+	bool m_bUpscalerViewEligible = false;
 	bool m_bRrFailed = false;
-	ShaderAPITextureHandle_t m_RrDiffuse = 0, m_RrSpecular = 0, m_RrNormalRoughness = 0, m_RrHitDistance = 0;
-	IComputeShader *m_pRrGuideCompute = nullptr;
-	RayReconstructionInputsDX12 m_RrInputs[kUpscalerReplaySlots];
 	uint64_t m_nUpscalerFrameToken = ~0ull;
-	uint64_t m_nUpscalerQueuedFrame = ~0ull, m_nUpscalerLastDispatchFrame = ~0ull, m_nUpscalerLastSuccessFrame = ~0ull;
-	uint64_t m_nUpscalerPendingSerial = 0, m_nUpscalerConsumedSerial = 0, m_nUpscalerJitterIndex = 0;
+	uint64_t m_nUpscalerQueuedFrame = ~0ull;
+	uint32 m_nUpscalerReplayError = 0, m_nUpscalerNrReplayError = 0;
 	float m_UpscalerJitter[2]{};
 	float m_flUpscalerLodBias = 0.f;
 	uint64_t m_nUpscalerLodBiasEpoch = 1;
 	bool m_bUpscalerLodBiasMaterialEligible = false, m_bUpscalerLodBiasDrawEligible = false;
-	double m_flUpscalerLastDispatchTime = 0.0;
-	UpscalerReplayResultDX12 m_UpscalerReplay[kUpscalerReplaySlots]{};
 	Microsoft::WRL::ComPtr<ID3D12Resource> m_pUpscalerOutput;
-	ShaderAPITextureHandle_t m_hPostSceneOutput = 0;
 	D3D12_RESOURCE_STATES m_UpscalerOutputState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> m_pComputeRoot;
 	struct NativeComputeShaderDX12 final : IComputeShader
@@ -1613,10 +1597,9 @@ private:
 	uint64 m_NativeEffectDispatches[5]{};
 	void ReleaseNativeCompute();
 	// DLSS-NR: the failed key suppresses per-frame re-creation until the tuning, layer count or output changes.
-	bool m_bUpscalerNrHistoryGap = true, m_bUpscalerNrFailed = false, m_bUpscalerNrUnavailableLogged = false;
+	bool m_bUpscalerNrFailed = false, m_bUpscalerNrUnavailableLogged = false;
 	DlssNrTuningDX12 m_UpscalerNrFailedTuning{};
-	uint32_t m_nUpscalerNrFailedLayers = 0, m_nUpscalerNrLastReversible = 0;
-	ID3D12Resource *m_pUpscalerNrFailedSource = nullptr;
+	uint32_t m_nUpscalerNrFailedLayers = 0, m_nUpscalerNrFailedWidth = 0, m_nUpscalerNrFailedHeight = 0;
 	// Ordered provider inputs, supplied after the client resolves its velocity target.
 	ShaderAPITextureHandle_t m_hMotionResolvedHandle = 0;
 	uint64_t m_nMotionResolvedFrame = ~0ull;

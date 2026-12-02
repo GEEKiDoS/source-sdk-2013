@@ -1,10 +1,6 @@
-#pragma once
 // Upstream https://github.com/iryoku/smaa (MIT), commit 71c806a838bdd7d517df19192a20f0c61b3ca29d.
 // Original shader and its complete licence are preserved verbatim.
-namespace shaderapidx12
-{
-static const char kSmaaReferenceSourceDX12[] =
-R"SMAA(/**
+/**
  * Copyright (C) 2013 Jorge Jimenez (jorge@iryoku.com)
  * Copyright (C) 2013 Jose I. Echevarria (joseignacioechevarria@gmail.com)
  * Copyright (C) 2013 Belen Masia (bmasia@unizar.es)
@@ -1371,6 +1367,3 @@ void SMAASeparatePS(float4 position,
 
 //-----------------------------------------------------------------------------
 #endif // SMAA_INCLUDE_PS
-)SMAA"
-;
-}

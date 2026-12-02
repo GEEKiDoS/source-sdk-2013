@@ -1099,13 +1099,14 @@ Options ParseOptions( int argc, char **argv )
 void Run( const Options &options )
 {
 	const auto start = std::chrono::steady_clock::now();
-	// Native tree: hlsl\ and native_src\ flattened by file name, plus the shared projected-light limits header.
+	// Native sources are flattened by filename, including explicitly shared renderer and third-party headers.
 	SourceTree tree;
 	for ( const char *dir : { "hlsl", "native_src" } )
 		if ( fs::exists( options.root / dir ) )
 			for ( const auto &entry : fs::recursive_directory_iterator( options.root / dir ) )
 				if ( entry.is_regular_file() ) tree.Add( entry.path() );
 	tree.Add( options.root.parent_path().parent_path() / "public" / "shaderapi" / "projected_light_limits.h" );
+	tree.Add( options.root.parent_path().parent_path() / "thirdparty" / "smaa" / "SMAA_reference.hlsli" );
 	SourceTree legacyTree;
 	for ( const auto &entry : fs::directory_iterator( options.legacyRoot ) )
 		if ( entry.is_regular_file() && ( entry.path().extension() == ".fxc" || entry.path().extension() == ".h" ) ) legacyTree.Add( entry.path() );

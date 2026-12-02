@@ -916,16 +916,9 @@ void CShaderAPIDX12::WarmLevelShaderCombos()
 	m_Pipeline.WarmMaterialLayouts();
 	const double start = Plat_FloatTime();
 	ReleaseLevelShaderPins();
-	// Provider discovery (including NGX init) and native AA compilation do
-	// not need a view. Keep history, feature dimensions and jitter draw-owned.
 	ConVarRef upscaleMode( "r_upscaler", true );
 	if ( upscaleMode.IsValid() && upscaleMode.GetInt() && m_pDevice->SceneSampleCount() == 1 )
-	{
 		ProbeUpscalerCapabilities();
-		auto kind = m_Upscaler.Resolve( upscaleMode.GetInt() );
-		if ( m_Upscaler.Initialized() && ( kind == UpscalerKindDX12::SmaaT2x || kind == UpscalerKindDX12::Taau ) )
-			m_Upscaler.EnsureNativeAAPipelines( kind );
-	}
 	ConVarRef motion( "r_motionvectors", true );
 	if ( motion.IsValid() && motion.GetBool() )
 		EnsureMotionShaders();
@@ -6395,7 +6388,7 @@ void CShaderAPIDX12::BeginFrame()
 	if ( m_pDevice )
 		m_pDevice->SetGpuTimingEnabled( m_nGpuTimingEnabled != 0 );
 	m_Pipeline.BeginUploadFrame( m_nFrameCounter );
-	ConsumeUpscalerReplays( false );
+	ConsumeUpscalerReplays();
 	ConsumeFrameGenReplays( false );
 	m_UpscalerFrameJitter[0] = m_UpscalerFrameJitter[1] = 0.f;
 	if ( m_pDevice && m_pDevice->IsRecordingOwner() && m_pDevice->CommandList() )
@@ -7193,6 +7186,10 @@ int CShaderAPIDX12::GetIntRenderingParameter( int parm_number ) const
 {
 	if ( parm_number == INT_RENDERPARM_DX12_UPSCALE_CAPS )
 		return m_UpscalerCapabilities;
+	if ( parm_number == INT_RENDERPARM_DX12_UPSCALE_STATUS && m_Upscaler.TemporalError() )
+		return -6;
+	if ( parm_number == INT_RENDERPARM_DX12_NR_STATUS && m_Upscaler.NeuralError() )
+		return -6;
 	if ( parm_number == INT_RENDERPARM_DX12_FRAME_EPOCH )
 		return m_pDevice && m_pDevice->IsRecordingOwner() ? static_cast<int>( m_nFrameCounter & 0x7FFFFFFFull ) : -1;
 	return parm_number >= 0 && parm_number < (int)ARRAYSIZE( m_RenderingInts ) ? m_RenderingInts[parm_number] : 0;

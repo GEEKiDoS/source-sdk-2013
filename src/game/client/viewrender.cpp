@@ -3206,7 +3206,6 @@ void CViewRender::RenderView( const CViewSetup &viewRender, int nClearFlags, int
 		if ( bMainTemporalViewEligible )
 		{
 			pRenderContext.GetFrom( materials );
-			PostProcessDX12_SetUpscalerOutput( pRenderContext );
 			bTemporalUpscaled = UpscalerDX12_Dispatch( pRenderContext, viewRender, !MotionVectorsDX12_FrameValid( NULL ) );
 			pRenderContext.SafeRelease();
 		}

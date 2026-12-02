@@ -41,7 +41,7 @@ enum class PacketTag : uint16
 	DisableLocalLights, NonInteractiveMode, RefreshNonInteractive, SyncToken,
 	ClearSelectionNames, LoadSelectionName, PushSelectionName, PopSelectionName,
 	FlexWeights, PushDeformation, PopDeformation, MeshMarkDrawn, Print,
-	DispatchCompute, BeginSceneView, EndSceneView, PostSceneOutput,
+	DispatchCompute, BeginSceneView, EndSceneView,
 	PollQuery,
 	ProjectedLights,
 	DispatchMaterial, PassState, DepthFuncOverride, DepthAttachment, ClearDepthRect, SceneTexture, SceneBuffer,

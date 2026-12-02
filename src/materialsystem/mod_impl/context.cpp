@@ -399,7 +399,6 @@ void CMatRenderContext::BeginSceneView()
 	int width, height;
 	g_pShaderDevice->GetBackBufferDimensions( width, height );
 	ContextAccess::PublishSceneView( *this, width, height );
-	SetPostSceneOutput( nullptr );
 	TextureBackend().ReserveMaterialComputeDispatch( 0 );
 }
 
@@ -408,10 +407,6 @@ void CMatRenderContext::EndSceneView()
 	m_State->m_SceneTargets = {};
 }
 
-void CMatRenderContext::SetPostSceneOutput( ITexture *texture )
-{
-	TextureBackend().SetPostSceneOutput( TextureHandle( texture ) );
-}
 
 void CMatRenderContext::Dispatch( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants,
 	GroupCount groups )

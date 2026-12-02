@@ -1,0 +1,27 @@
+# Client upscaler materials and generic clear/blit programs.
+upscale_smaa_edges_cs51.fxc cs upscale_smaa_edges_cs51 native -
+# noparity upscale_smaa_edges_cs51 - native-only
+upscale_smaa_weights_cs51.fxc cs upscale_smaa_weights_cs51 native -
+# noparity upscale_smaa_weights_cs51 - native-only
+upscale_smaa_neighborhood_cs51.fxc cs upscale_smaa_neighborhood_cs51 native -
+# noparity upscale_smaa_neighborhood_cs51 - native-only
+upscale_smaa_temporal_cs51.fxc cs upscale_smaa_temporal_cs51 native -
+# noparity upscale_smaa_temporal_cs51 - native-only
+upscale_taau_cs51.fxc cs upscale_taau_cs51 native -
+# noparity upscale_taau_cs51 - native-only
+upscale_depth_cs51.fxc cs upscale_depth_cs51 native -
+# noparity upscale_depth_cs51 - native-only
+upscale_motion_cs51.fxc cs upscale_motion_cs51 native -
+# noparity upscale_motion_cs51 - native-only
+upscale_nr_encode_cs51.fxc cs upscale_nr_encode_cs51 native -
+# noparity upscale_nr_encode_cs51 - native-only
+upscale_nr_compose_cs51.fxc cs upscale_nr_compose_cs51 native -
+# noparity upscale_nr_compose_cs51 - native-only
+masked_clear_vs51.fxc vs masked_clear_vs51 native -
+# noparity masked_clear_vs51 - native-only
+masked_clear_ps51.fxc ps masked_clear_ps51 native -
+# noparity masked_clear_ps51 - native-only
+texture_blit_vs51.fxc vs texture_blit_vs51 native -
+# noparity texture_blit_vs51 - native-only
+texture_blit_ps51.fxc ps texture_blit_ps51 native -
+# noparity texture_blit_ps51 - native-only

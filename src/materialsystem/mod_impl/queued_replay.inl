@@ -26,7 +26,6 @@ void ReplayPacket( const PacketHeader &header, void *immediate )
 	case Tag::FrameMotion: context.PublishFrameMotion( Read<FrameMotionDX12>( header ) ); break;
 	case Tag::BeginSceneView: context.BeginSceneView(); break;
 	case Tag::EndSceneView: context.EndSceneView(); break;
-	case Tag::PostSceneOutput: context.SetPostSceneOutput( Read<ITexture *>( header ) ); break;
 	case Tag::ProjectedLights:
 	{
 		const auto &packet = Read<ProjectedLightsHeader>( header );

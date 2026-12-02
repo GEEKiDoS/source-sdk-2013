@@ -605,10 +605,9 @@ void PostProcessDX12_PrepareDOFInput( IMatRenderContext *ctx, ITexture *full, in
 	RunPostPass( *native, s_DOFInput, { s_PostScene }, { full }, nearZ, farZ, 1, {}, rect );
 }
 
-void PostProcessDX12_SetUpscalerOutput( IMatRenderContext *context )
+ITexture *PostProcessDX12_UpscalerOutput()
 {
-	if ( auto *native = PostComputeContext( context ) )
-		native->SetPostSceneOutput( s_bRenderTargetsReady ? static_cast<ITexture *>( s_PostScene ) : nullptr );
+	return s_bRenderTargetsReady ? static_cast<ITexture *>( s_PostScene ) : nullptr;
 }
 
 bool PostProcessDX12_CanFuseGrade( int x, int y, int w, int h, float flBloomScale )

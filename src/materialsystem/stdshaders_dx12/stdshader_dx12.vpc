@@ -46,6 +46,7 @@ $Project "stdshader_dx12"
         $File "cpp\dx12_detailshadowlit.cpp"
         $File "cpp\pbr_helper.cpp"
         $File "cpp\pbr_dx12.cpp"
+        $File "cpp\upscale_dx12.cpp"
     }
     $Folder "Header Files"
     {

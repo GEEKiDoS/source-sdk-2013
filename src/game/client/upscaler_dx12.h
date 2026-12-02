@@ -11,11 +11,12 @@
 
 #include "renderparm.h"
 
+class IMaterialSystem;
 class IMaterialSystemHardwareConfig;
 class IMatRenderContext;
 class CViewSetup;
 
-void UpscalerDX12_Init( IMaterialSystemHardwareConfig *pHardwareConfig );
+void UpscalerDX12_Init( IMaterialSystem *system, IMaterialSystemHardwareConfig *pHardwareConfig );
 void UpscalerDX12_Shutdown();
 // DX12, r_upscaler != 0 and a valid _rt_MotionVectors target; says nothing about provider readiness.
 bool UpscalerDX12_Enabled();
@@ -24,12 +25,12 @@ bool UpscalerDX12_Enabled();
 void UpscalerDX12_BeginFrame( IMatRenderContext *pRenderContext, bool bMainTemporalViewEligible, const CViewSetup &view );
 // The existing BeginFrame eligibility latch, before Dispatch consumes it (includes the chained NR layers).
 bool UpscalerDX12_RequiresMotionVectors();
-// The eligible view requested RR (backend capability/creation can still select SR).
+// True after the backend admits RR and before the main AA pass consumes this view.
 bool UpscalerDX12_RayReconstructionView();
-// Called right after the viewmodels of the latched main view: submits camera parameters, the render size and the
-// dispatch. Returns true when the view was rendered below its unscaled size and the dispatch was submitted: the backend
-// then leaves a full-size scene (provider output, or a bilinear stretch when it rejects the frame), so everything after
-// it runs at the unscaled viewport.
+bool UpscalerDX12_RayReconstructionView( int width, int height );
+// Exact current main-view raster position offset, in render pixels with positive Y down.
+void UpscalerDX12_RasterJitter( float &x, float &y );
+// Runs after the viewmodel; true means later post-processing uses the unscaled viewport.
 bool UpscalerDX12_Dispatch( IMatRenderContext *pRenderContext, const CViewSetup &view, bool bReset );
 // Render scale per axis for the main 3D view (r_upscaler_scale): 1 when the upscaler is off, the scale is native, or a
 // scaled feature failed on this adapter (until r_upscaler or r_upscaler_scale changes).

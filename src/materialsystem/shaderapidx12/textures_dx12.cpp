@@ -22,7 +22,6 @@
 #include "tracy_dx12.h"
 #include "tier1/convar.h"
 #include <atomic>
-#include <d3dcompiler.h>
 #include <climits>
 
 namespace shaderapidx12
@@ -2537,47 +2536,17 @@ static D3D12_STENCIL_OP StencilOperationDX12( StencilOperation_t operation )
 	return operation >= STENCILOPERATION_KEEP && operation <= STENCILOPERATION_DECR ? static_cast<D3D12_STENCIL_OP>( operation ) : D3D12_STENCIL_OP_KEEP;
 }
 
-// Shader bytecode is independent of the PSO's format, sample and stencil state.
+// Preload bytecode using the same named shader cache as ordinary draws.
 bool CShaderAPIDX12::EnsureClearPrograms( int count )
 {
-	if ( !m_pClearVS || ( count && !m_ClearPS[count] ) )
-	{
-		static const char vsSource[] = "float4 main(uint id:SV_VertexID):SV_Position { float2 p=float2((id<<1)&2,id&2); return float4(p*float2(2,-2)+float2(-1,1),1,1); }";
-		// One SV_Target per bound color target, up to RenderTargetBindingDX12::kMaxColorTargets (8).
-		static const char psSource[] = "cbuffer Color:register(b0){float4 color;}\n#if TARGET_COUNT == 0\nvoid main(){}\n#else\nstruct Output{float4 a:SV_Target0;\n#if TARGET_COUNT > 1\nfloat4 b:SV_Target1;\n#endif\n#if TARGET_COUNT > 2\nfloat4 c:SV_Target2;\n#endif\n#if TARGET_COUNT > 3\nfloat4 d:SV_Target3;\n#endif\n#if TARGET_COUNT > 4\nfloat4 e:SV_Target4;\n#endif\n#if TARGET_COUNT > 5\nfloat4 f:SV_Target5;\n#endif\n#if TARGET_COUNT > 6\nfloat4 g:SV_Target6;\n#endif\n#if TARGET_COUNT > 7\nfloat4 h:SV_Target7;\n#endif\n}; Output main(){Output o;o.a=color;\n#if TARGET_COUNT > 1\no.b=color;\n#endif\n#if TARGET_COUNT > 2\no.c=color;\n#endif\n#if TARGET_COUNT > 3\no.d=color;\n#endif\n#if TARGET_COUNT > 4\no.e=color;\n#endif\n#if TARGET_COUNT > 5\no.f=color;\n#endif\n#if TARGET_COUNT > 6\no.g=color;\n#endif\n#if TARGET_COUNT > 7\no.h=color;\n#endif\nreturn o;}\n#endif\n";
-		Microsoft::WRL::ComPtr<ID3DBlob> error;
-		if ( !m_pClearVS && FAILED( D3DCompile( vsSource, sizeof( vsSource ) - 1, nullptr, nullptr, nullptr, "main", "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &m_pClearVS, &error ) ) ) return false;
-		if ( count )
-		{
-			char value[16];
-			V_snprintf( value, sizeof( value ), "%d", count );
-			const D3D_SHADER_MACRO defines[] = { { "TARGET_COUNT", value }, { nullptr, nullptr } };
-			if ( FAILED( D3DCompile( psSource, sizeof( psSource ) - 1, nullptr, defines, nullptr, "main", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &m_ClearPS[count], &error ) ) ) return false;
-		}
-	}
-	return true;
+	return ResolveNamedShader( "masked_clear_vs51", false, 0, 0 ) &&
+		( !count || ResolveNamedShader( "masked_clear_ps51", true, count - 1, 0 ) );
 }
 
 bool CShaderAPIDX12::EnsureBlitPrograms( BlitEncodeDX12 encode )
 {
-	auto &ps = m_BlitPS[static_cast<unsigned>( encode )];
-	if ( !m_pBlitVS || !ps )
-	{
-		static const char vsSource[] = "float4 main(uint id:SV_VertexID):SV_Position { float2 p=float2((id<<1)&2,id&2); return float4(p*float2(2,-2)+float2(-1,1),0,1); }";
-		static const char psSource[] = "Texture2D image:register(t0); SamplerState sampleState:register(s0); cbuffer Region:register(b0){float4 uv;\n#if defined(PRESENT_GAMMA)||defined(PRESENT_HDR_SCALE)\nfloat4 gamma;\n#endif\n} float4 main(float4 pos:SV_Position):SV_Target {float4 color=image.SampleLevel(sampleState, pos.xy*uv.xy+uv.zw,0);\n#ifdef PRESENT_GAMMA\ncolor.rgb=pow(saturate(color.rgb),gamma.xxx); color.rgb=pow(saturate(color.rgb),gamma.yyy); color.rgb=saturate(color.rgb*gamma.z+gamma.w);\n#endif\n#ifdef PRESENT_HDR_SCALE\ncolor.rgb*=gamma.x;\n#endif\n#ifdef HDR_CUBEMAP\ncolor.rgb=pow(saturate(color.rgb),1.0/2.2);\n#endif\nreturn color;}";
-		Microsoft::WRL::ComPtr<ID3DBlob> error;
-		const char *name = encode == BlitEncodeDX12::Gamma ? "PRESENT_GAMMA" : encode == BlitEncodeDX12::HdrScale ? "PRESENT_HDR_SCALE" : "HDR_CUBEMAP";
-		const D3D_SHADER_MACRO defines[] = { { name, "1" }, { nullptr, nullptr } };
-		HRESULT hr = m_pBlitVS ? S_OK : D3DCompile( vsSource, sizeof( vsSource ) - 1, nullptr, nullptr, nullptr, "main", "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &m_pBlitVS, &error );
-		if ( SUCCEEDED( hr ) )
-			hr = D3DCompile( psSource, sizeof( psSource ) - 1, nullptr, encode == BlitEncodeDX12::None ? nullptr : defines, nullptr, "main", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &ps, &error );
-		if ( FAILED( hr ) )
-		{
-			Warning( "ShaderAPIDX12: native blit compile failed (0x%08x): %s\n", unsigned( hr ), error ? static_cast<const char *>( error->GetBufferPointer() ) : "unknown" );
-			return false;
-		}
-	}
-	return true;
+	return ResolveNamedShader( "texture_blit_vs51", false, 0, 0 ) &&
+		ResolveNamedShader( "texture_blit_ps51", true, static_cast<int>( encode ), 0 );
 }
 
 //-----------------------------------------------------------------------------
@@ -2627,14 +2596,16 @@ void CShaderAPIDX12::DrawMaskedClear( bool bRGB, bool bAlpha, bool bDepth, const
 	}
 	if ( !pPipeline )
 	{
-		if ( !EnsureClearPrograms( target.colorCount ) ) return;
-		auto &pVS = m_pClearVS;
-		auto &pPS = m_ClearPS[target.colorCount];
+		const auto *vs = ResolveNamedShader( "masked_clear_vs51", false, 0, 0 );
+		const auto *ps = target.colorCount
+			? ResolveNamedShader( "masked_clear_ps51", true, target.colorCount - 1, 0 ) : nullptr;
+		if ( !vs || ( target.colorCount && !ps ) )
+			return;
 		D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
 		desc.pRootSignature = m_pClearRoot.Get();
-		desc.VS = { pVS->GetBufferPointer(), pVS->GetBufferSize() };
-		if ( pPS )
-			desc.PS = { pPS->GetBufferPointer(), pPS->GetBufferSize() };
+		desc.VS = vs->Bytecode();
+		if ( ps )
+			desc.PS = ps->Bytecode();
 		desc.SampleMask = UINT_MAX;
 		desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
 		desc.NumRenderTargets = target.colorCount;
@@ -2981,8 +2952,7 @@ void CShaderAPIDX12::UnlockRect( ShaderAPITextureHandle_t h, int )
 
 //-----------------------------------------------------------------------------
 // Purpose: Copies a source rectangle into a destination rectangle: a plain copy when formats
-//          and sizes match, otherwise a filtered draw (optionally resolving MSAA first and
-//          applying the present gamma ramp)
+//          and sizes match, otherwise a filtered draw (optionally resolving MSAA first).
 //-----------------------------------------------------------------------------
 bool CShaderAPIDX12::BlitTexture( ID3D12Resource *pSource, D3D12_RESOURCE_STATES &sourceState, bool bSourceIsScene, ImageFormat sourceFormat, ID3D12Resource *pDestination, D3D12_RESOURCE_STATES &destinationState, bool bDestinationIsScene, ImageFormat destinationFormat, Rect_t sourceRect, Rect_t destinationRect, bool bSourceSRGB, bool bDestinationSRGB, const float *pGammaCoefficients, BlitEncodeDX12 encode, bool bAdditive )
 {
@@ -3153,13 +3123,14 @@ bool CShaderAPIDX12::BlitTexture( ID3D12Resource *pSource, D3D12_RESOURCE_STATES
 	}
 	if ( !pPSO )
 	{
-		if ( !EnsureBlitPrograms( encode ) ) return false;
-		auto &pVS = m_pBlitVS;
-		auto &pPS = m_BlitPS[static_cast<unsigned>( encode )];
+		const auto *vs = ResolveNamedShader( "texture_blit_vs51", false, 0, 0 );
+		const auto *ps = ResolveNamedShader( "texture_blit_ps51", true, static_cast<int>( encode ), 0 );
+		if ( !vs || !ps )
+			return false;
 		D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
 		desc.pRootSignature = m_pBlitRoot.Get();
-		desc.VS = { pVS->GetBufferPointer(), pVS->GetBufferSize() };
-		desc.PS = { pPS->GetBufferPointer(), pPS->GetBufferSize() };
+		desc.VS = vs->Bytecode();
+		desc.PS = ps->Bytecode();
 		desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
 		desc.NumRenderTargets = 1;
 		desc.RTVFormats[0] = renderFormat;
@@ -3270,7 +3241,8 @@ bool CShaderAPIDX12::EncodeSceneTo( ID3D12Resource *pDestination, D3D12_RESOURCE
 	const float *pGamma = m_pDevice->PresentGammaCoefficients( flGamma ) ? flGamma : nullptr;
 	const float flScale = PresentOutputScale();
 	float flScaleCoefficients[4] = { flScale, 0.f, 0.f, 0.f };
-	const BlitEncodeDX12 encode = flScale != 1.f ? BlitEncodeDX12::HdrScale : pGamma ? BlitEncodeDX12::Gamma : BlitEncodeDX12::None;
+	const BlitEncodeDX12 encode =
+		flScale != 1.f ? BlitEncodeDX12::HdrScale : pGamma ? BlitEncodeDX12::Gamma : BlitEncodeDX12::None;
 	const float *pEncodeCoefficients = flScale != 1.f ? flScaleCoefficients : pGamma;
 	const ImageFormat destinationFormat = bEightBit ? IMAGE_FORMAT_RGBA8888 : CShaderDeviceDX12::kSceneImageFormat;
 	D3D12_RESOURCE_STATES sceneState = D3D12_RESOURCE_STATE_RENDER_TARGET;

@@ -181,11 +181,6 @@ public:
 		CMatRenderContext::EndSceneView();
 		Queue( Tag::EndSceneView );
 	}
-	void SetPostSceneOutput( ITexture *texture ) override
-	{
-		RetainPacketTexture( Frame(), texture );
-		Queue( Tag::PostSceneOutput, texture );
-	}
 	void Dispatch( IMaterial *material, uint32 x, uint32 y, uint32 z ) override
 	{
 		material = BindMaterial( material, nullptr );

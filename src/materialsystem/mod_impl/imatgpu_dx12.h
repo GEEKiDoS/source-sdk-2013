@@ -96,7 +96,6 @@ public:
 	virtual const SceneTargets &GetSceneTargets() const = 0;
 	virtual void BeginSceneView() = 0;
 	virtual void EndSceneView() = 0;
-	virtual void SetPostSceneOutput( ITexture *texture ) = 0;
 	virtual void SetProjectedLights( const ProjectedLightDX12 *lights, uint32 count ) = 0;
 
 	// Like a material draw, captures the current material variables in queued mode.

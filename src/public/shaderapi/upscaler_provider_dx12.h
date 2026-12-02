@@ -1,0 +1,35 @@
+// SDK entry points for the client's ordered external-command packets.
+#pragma once
+
+#include "shaderapi/shaderpass_dx12.h"
+
+#define UPSCALER_PROVIDER_DX12_INTERFACE_VERSION "UpscalerProviderDX12_001"
+
+namespace UpscalerProviderDX12
+{
+enum TemporalTexture
+	SceneColor, SceneDepth, TypedDepth, Velocity, TypedVelocity, Output, Diffuse, Specular, NormalRoughness,
+	HitDistance, TemporalTextureCount
+	SceneColor, Depth, Velocity, Output, Diffuse, Specular, NormalRoughness, HitDistance, TemporalTextureCount
+};
+
+struct Temporal
+{
+	uint32 width, height, renderWidth, renderHeight;
+	float jitter[2], cameraNear, cameraFar, fovY, frameTimeMs;
+	bool reset;
+	float worldToView[16], viewToClip[16];
+};
+
+enum NrTexture { Proxy, NrDepth, NrVelocity, Answer, NrTextureCount };
+struct Neural
+{
+	uint32 layer, width, height;
+	bool depthInverted, reset;
+};
+
+struct EntryPoints
+{
+	ExternalCommandFnDX12 temporal, neural;
+};
+}

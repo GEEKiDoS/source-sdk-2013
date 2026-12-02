@@ -136,6 +136,19 @@ EFFECTS = [
 ]
 
 NATIVE_ONLY = [
+    native_only('upscale', 'upscale_smaa_edges_cs51.fxc', 'cs', 'upscale_smaa_edges_cs51'),
+    native_only('upscale', 'upscale_smaa_weights_cs51.fxc', 'cs', 'upscale_smaa_weights_cs51'),
+    native_only('upscale', 'upscale_smaa_neighborhood_cs51.fxc', 'cs', 'upscale_smaa_neighborhood_cs51'),
+    native_only('upscale', 'upscale_smaa_temporal_cs51.fxc', 'cs', 'upscale_smaa_temporal_cs51'),
+    native_only('upscale', 'upscale_taau_cs51.fxc', 'cs', 'upscale_taau_cs51'),
+    native_only('upscale', 'upscale_depth_cs51.fxc', 'cs', 'upscale_depth_cs51'),
+    native_only('upscale', 'upscale_motion_cs51.fxc', 'cs', 'upscale_motion_cs51'),
+    native_only('upscale', 'upscale_nr_encode_cs51.fxc', 'cs', 'upscale_nr_encode_cs51'),
+    native_only('upscale', 'upscale_nr_compose_cs51.fxc', 'cs', 'upscale_nr_compose_cs51'),
+    native_only('upscale', 'masked_clear_vs51.fxc', 'vs', 'masked_clear_vs51'),
+    native_only('upscale', 'masked_clear_ps51.fxc', 'ps', 'masked_clear_ps51'),
+    native_only('upscale', 'texture_blit_vs51.fxc', 'vs', 'texture_blit_vs51'),
+    native_only('upscale', 'texture_blit_ps51.fxc', 'ps', 'texture_blit_ps51'),
     native_only('postfx', 'l4d2_glow_composite_ps51.fxc', 'ps', 'l4d2_glow_composite_ps51'),
     native_only('postfx', 'motion_blur_mv_ps51.fxc', 'ps', 'motion_blur_mv_ps51'),
     native_only('postfx', 'motion_blur_tile_cs51.fxc', 'cs', 'motion_blur_tile_cs51'),

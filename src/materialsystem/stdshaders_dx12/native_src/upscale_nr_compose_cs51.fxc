@@ -1,0 +1,68 @@
+// Transfer the model's luminance/chroma edit to scene-linear HDR without baking in the proxy shoulder.
+#include "upscale_nr_proxy.hlsli"
+
+Texture2D<float4> gProxy : register(t0);
+Texture2D<float4> gAnswer : register(t1);
+Texture2D<float4> gScene : register(t2);
+RWTexture2D<float4> gOutput : register(u0);
+
+float Luma(float3 rgb)
+{
+    return dot(rgb, float3(0.2126, 0.7152, 0.0722));
+}
+
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= uint2(gImage.xy))) return;
+    float2 uv = (id.xy + 0.5) / gImage.xy;
+    bool edited = true;
+    if (gCompare.y == 1)
+    {
+        edited = uv.x >= 0.5;
+        uv.x = frac(uv.x * 2);
+        uv = (uv - 0.5) / float2(gCompare.w, 1) + 0.5;
+        if (gCompare.w < 1.5)
+        {
+            uv.y = (uv.y - 0.5) * 2 + 0.5;
+            if (uv.y < 0 || uv.y >= 1)
+            {
+                gOutput[id.xy] = float4(0, 0, 0, 1);
+                return;
+            }
+        }
+    }
+    else if (gCompare.y == 2)
+        edited = uv.x >= gCompare.z;
+    if (gCompare.y != 0 && gOptions.x != 0) edited = !edited;
+
+    int3 loc = int3(min(uint2(uv * gImage.xy), uint2(gImage.xy) - 1), 0);
+    float4 scene = gScene.Load(loc);
+    float3 proxy = gProxy.Load(loc).rgb;
+    float3 answer = gAnswer.Load(loc).rgb;
+    float3 color = scene.rgb;
+    if (edited)
+    {
+        if (gCompare.x == 1) color = FromSRGB(saturate(proxy));
+        else if (gCompare.x == 2) color = FromSRGB(saturate(answer));
+        else if (gCompare.x == 3) color = saturate(0.5 + 4 * (answer - proxy));
+        else if (gEdit.w != 0 && gEdit.x != 0 && any(proxy != answer))
+        {
+            float3 a = DecodeProxy(proxy);
+            float3 b = DecodeProxy(answer);
+            float floorLuma = gImage.z * 0.0001;
+            float la = Luma(a), lb = Luma(b);
+            float gain = (lb + floorLuma) / (la + floorLuma);
+            gain = clamp(pow(gain, gEdit.x), rcp(gEdit.z), gEdit.z);
+            if (gImage.w == 2 || gImage.w == 4)
+                color = lerp(scene.rgb, b, min(gEdit.x, 1));
+            else
+            {
+                float level = max(Luma(scene.rgb), 0) * gain;
+                float3 chromaDelta = (b - lb) / (lb + floorLuma) - (a - la) / (la + floorLuma);
+                color = max(scene.rgb * gain + level * gEdit.y * gEdit.x * chromaDelta, 0);
+            }
+        }
+    }
+    gOutput[id.xy] = float4(min(color, 65504.0), scene.a);
+}

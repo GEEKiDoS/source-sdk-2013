@@ -1,0 +1,57 @@
+// One output for each color target participating in the masked clear.
+// STATIC: "LAST_TARGET" "0..7"
+cbuffer ClearColor : register(b0) { float4 gColor; }
+
+struct Output
+{
+    float4 color0 : SV_Target0;
+#if LAST_TARGET >= 1
+    float4 color1 : SV_Target1;
+#endif
+#if LAST_TARGET >= 2
+    float4 color2 : SV_Target2;
+#endif
+#if LAST_TARGET >= 3
+    float4 color3 : SV_Target3;
+#endif
+#if LAST_TARGET >= 4
+    float4 color4 : SV_Target4;
+#endif
+#if LAST_TARGET >= 5
+    float4 color5 : SV_Target5;
+#endif
+#if LAST_TARGET >= 6
+    float4 color6 : SV_Target6;
+#endif
+#if LAST_TARGET >= 7
+    float4 color7 : SV_Target7;
+#endif
+};
+
+Output main()
+{
+    Output o;
+    o.color0 = gColor;
+#if LAST_TARGET >= 1
+    o.color1 = gColor;
+#endif
+#if LAST_TARGET >= 2
+    o.color2 = gColor;
+#endif
+#if LAST_TARGET >= 3
+    o.color3 = gColor;
+#endif
+#if LAST_TARGET >= 4
+    o.color4 = gColor;
+#endif
+#if LAST_TARGET >= 5
+    o.color5 = gColor;
+#endif
+#if LAST_TARGET >= 6
+    o.color6 = gColor;
+#endif
+#if LAST_TARGET >= 7
+    o.color7 = gColor;
+#endif
+    return o;
+}
