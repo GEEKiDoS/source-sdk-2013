@@ -12,16 +12,17 @@ template <int N> struct EffectMaterial
 	IMaterial *material = nullptr;
 	IMaterialVar *vars[N]{};
 
-	void Init( IMaterialSystem &system, const char *name, KeyValues *values, const char *const ( &names )[N] )
+	void Init( IMaterialSystem &system, const char *name, KeyValues *values )
 	{
 		material = system.CreateMaterial( name, values );
+		if ( material && material->IsErrorMaterial() )
+			Release();
+	}
+
+	void CacheVars( const char *const ( &names )[N] )
+	{
 		if ( !material )
 			return;
-		if ( material->IsErrorMaterial() )
-		{
-			Release();
-			return;
-		}
 		for ( int i = 0; i < N; ++i )
 		{
 			bool found;
@@ -76,6 +77,7 @@ EffectMaterial<ARRAYSIZE( kContactVars )> s_ContactMaterial;
 EffectMaterial<ARRAYSIZE( kMeasureVars )> s_BounceMeasure;
 EffectMaterial<ARRAYSIZE( kBounceVars )> s_BounceApply[2];
 EffectMaterial<ARRAYSIZE( kVolumeVars )> s_VolumePass[3];
+uint64 s_EffectMaterialVarGeneration;
 
 struct EffectCamera
 {
@@ -304,23 +306,35 @@ void PublishContactInputs( IMatRenderContextDX12 &native, bool haveDepth )
 	}
 }
 
+void CacheEffectMaterialVars()
+{
+	s_ContactMaterial.CacheVars( kContactVars );
+	s_BounceMeasure.CacheVars( kMeasureVars );
+	for ( auto &pass : s_BounceApply )
+		pass.CacheVars( kBounceVars );
+	for ( auto &pass : s_VolumePass )
+		pass.CacheVars( kVolumeVars );
+	s_EffectMaterialVarGeneration = s_pSceneSystem->GetMaterialVarGeneration();
+}
+
 void InitEffectMaterials( IMaterialSystem &system )
 {
-	s_ContactMaterial.Init( system, "dx12/contact_shadow", new KeyValues( "DX12_ContactShadow" ), kContactVars );
-	s_BounceMeasure.Init( system, "dx12/bounce_measure", new KeyValues( "DX12_FlashlightBounceMeasure" ), kMeasureVars );
+	s_ContactMaterial.Init( system, "dx12/contact_shadow", new KeyValues( "DX12_ContactShadow" ) );
+	s_BounceMeasure.Init( system, "dx12/bounce_measure", new KeyValues( "DX12_FlashlightBounceMeasure" ) );
 	for ( int i = 0; i < ARRAYSIZE( s_BounceApply ); ++i )
 	{
 		KeyValues *values = new KeyValues( "DX12_FlashlightBounceApply" );
 		values->SetInt( "$viewmodel", i );
-		s_BounceApply[i].Init( system, CFmtStr( "dx12/bounce_apply%d", i ), values, kBounceVars );
+		s_BounceApply[i].Init( system, CFmtStr( "dx12/bounce_apply%d", i ), values );
 	}
 	for ( int i = 0; i < ARRAYSIZE( s_VolumePass ); ++i )
 	{
 		KeyValues *values = new KeyValues( "DX12_Volumetrics" );
 		values->SetInt( "$pass", i );
-		s_VolumePass[i].Init( system, CFmtStr( "dx12/volume%d", i ), values, kVolumeVars );
+		s_VolumePass[i].Init( system, CFmtStr( "dx12/volume%d", i ), values );
 	}
 	s_pEffectMaterialSystem = &system;
+	CacheEffectMaterialVars();
 	system.AddReleaseFunc( InvalidateEffectHistory );
 }
 

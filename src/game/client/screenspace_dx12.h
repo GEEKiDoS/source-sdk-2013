@@ -24,6 +24,7 @@ struct DX12VolumetricSettings
 
 void ScreenSpaceDX12_Init( IMaterialSystem *pMaterialSystem, IMaterialSystemHardwareConfig *pHardwareConfig );
 void ScreenSpaceDX12_Shutdown();
+void ScreenSpaceDX12_BeginFrame();
 IMatRenderContextDX12 *ScreenSpaceDX12_NativeContext( IMatRenderContext *pRenderContext );
 bool ScreenSpaceDX12_Available();
 bool ScreenSpaceDX12_NativeEffectsAvailable();

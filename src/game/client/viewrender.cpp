@@ -3047,6 +3047,7 @@ void CViewRender::RenderView( const CViewSetup &viewRender, int nClearFlags, int
 			auto *native = nativeSystem->QueryRenderContext( pRenderContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION );
 			native->BeginSceneView();
 			SSRDX12_BeginFrame( *native );
+			ScreenSpaceDX12_BeginFrame();
 		}
 		SceneDX12_ResetGBuffer();
 		// The native integer-HDR capture sets an exposure bracket before each view and divides by it

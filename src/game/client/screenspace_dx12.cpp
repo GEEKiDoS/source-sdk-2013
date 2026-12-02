@@ -106,6 +106,12 @@ void ScreenSpaceDX12_Shutdown()
 	s_pSceneSystem = nullptr;
 }
 
+void ScreenSpaceDX12_BeginFrame()
+{
+	if ( s_pSceneSystem && s_EffectMaterialVarGeneration != s_pSceneSystem->GetMaterialVarGeneration() )
+		CacheEffectMaterialVars();
+}
+
 IMatRenderContextDX12 *ScreenSpaceDX12_NativeContext( IMatRenderContext *pRenderContext )
 {
 	return s_pSceneSystem ? s_pSceneSystem->QueryRenderContext( pRenderContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION ) : nullptr;
