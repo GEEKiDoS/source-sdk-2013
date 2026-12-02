@@ -2761,7 +2761,8 @@ void CShaderAPIDX12::ClearBuffers( bool color, bool depth, bool stencil, int wid
 		{
 			if ( !binding.colors[index] )
 				continue;
-			const TextureRecord *texture = m_RenderTargetCache.records[index];
+			// Clear preparation above uses the linear, non-coverage variant.
+			const TextureRecord *texture = m_RenderTargetCache[0].records[index];
 			const float *optimized = OptimizedColorClear( texture ? texture->flags : 0 );
 			if ( !memcmp( m_ClearColor, optimized, sizeof( m_ClearColor ) ) )
 				m_pDevice->CommandList()->ClearRenderTargetView( binding.rtvs[index], m_ClearColor, 1, &rect );
