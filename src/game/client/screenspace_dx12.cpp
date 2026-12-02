@@ -19,9 +19,11 @@
 #include "materialsystem/MaterialSystemUtil.h"
 #include "materialsystem/imaterialsystem.h"
 #include "materialsystem/imaterialsystemhardwareconfig.h"
+#include "materialsystem/itexture.h"
 #include "shaderapi/ishaderapidx12screenspace.h"
 #include "tier1/interface.h"
 #include "fmtstr.h"
+#include "winlite.h"
 #include <d3d12.h>
 
 // memdbgon must be the last include file in a .cpp file!!!
