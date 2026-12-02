@@ -23,7 +23,7 @@ struct DXSupportCapsDX12
 {
 	unsigned vendor = 0, device = 0;
 	uint64_t memory = 0; // Dedicated video memory in bytes.
-	bool fastClipping = false, centroidHack = false, disableShaderOptimizations = false;
+	bool fastClipping = false, centroidHack = false;
 };
 
 class CDXSupportDX12

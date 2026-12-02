@@ -975,8 +975,8 @@ The packer publishes `<logical>.hlight` beside each participating VCS: four litt
 `{0x544c484e, 1, lightmapSamplerMask, highresAbi}`. Ordinary/old variants carry original sampler roles;
 highres vertex variants carry mask zero and ABI one. Roles include reflective/water sampler 3 and decal
 samplers 1/2/3. The backend selects matching highres variants from this metadata, not material names.
-The packer also emits `generated/inc/highres_lightmaps_hlsl.inc` and `shadowmap_lighting_hlsl.inc` for
-backend-owned fixed-function compilation without an include handler.
+Fixed-function draws use native shader combos from the same pack. Their highres sampler roles
+come from the active snapshot rather than a named material's sampler metadata.
 Lighting interface `_005` copies explicit native generation/route and all 64 view-consistent lightstyles;
 the separate highres draw cbuffer is 320 bytes (`route`, three model rows, sixteen packed style rows).
 After generator changes run `gencommon.py`, `genmat.py`, rebuild/publish with the updated native packer,
@@ -1096,9 +1096,8 @@ Highres receiver PS variants additionally have `*_highres_earlydepth_ps51` twins
 combo directives/fold slots, material blocks, lightmap sampler roles and color/alpha calculations.
 Every conditional `main` is annotated `[earlydepthstencil]`; `DX12_EARLY_DEPTH` preprocesses the
 shared `DX12AlphaTest` kill away. Select these twins only with runtime alpha test disabled and
-effective alpha-to-coverage disabled. Fixed-function highres PS compilation must use the same
-compile-time specialization and include it in the shader cache key; a runtime alpha-test branch
-or a PSO-only change is not sufficient.
+effective alpha-to-coverage disabled. The fixed-function highres program uses an offline
+coverage combo for the same reason: a runtime alpha-test branch does not preserve early depth.
 
 The generated families are `lightmappedgeneric`, `lightmappedgeneric_decal`, `lightmappedreflective`,
 `worldtwotextureblend`, `water` and `shatteredglass`. The hand-authored

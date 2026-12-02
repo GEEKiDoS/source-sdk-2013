@@ -349,7 +349,6 @@ void CDXSupportDX12::ReadHardwareCaps( DXSupportCapsDX12 &caps, int nDXLevel ) c
 				    return;
 			    caps.fastClipping = pGroup->GetInt( "NoUserClipPlanes", caps.fastClipping ? 1 : 0 ) != 0;
 			    caps.centroidHack = pGroup->GetInt( "CentroidHack", caps.centroidHack ? 1 : 0 ) != 0;
-			    caps.disableShaderOptimizations = pGroup->GetInt( "DisableShaderOptimizations", caps.disableShaderOptimizations ? 1 : 0 ) != 0;
 		    } );
 	if ( CommandLine()->CheckParm( "-nouserclip" ) )
 		caps.fastClipping = true;

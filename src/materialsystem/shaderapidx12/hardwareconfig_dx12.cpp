@@ -39,11 +39,10 @@ void CHardwareConfigDX12::SetAdapter( const MaterialAdapterInfo_t &adapter, uint
 //-----------------------------------------------------------------------------
 // Purpose: Stores the dxsupport.cfg capability overrides
 //-----------------------------------------------------------------------------
-void CHardwareConfigDX12::SetSupportCaps( bool bFastClipping, bool bCentroidHack, bool bDisableShaderOptimizations )
+void CHardwareConfigDX12::SetSupportCaps( bool bFastClipping, bool bCentroidHack )
 {
 	m_bFastClipping = bFastClipping;
 	m_bCentroidHack = bCentroidHack;
-	m_bDisableShaderOptimizations = bDisableShaderOptimizations;
 }
 
 //-----------------------------------------------------------------------------

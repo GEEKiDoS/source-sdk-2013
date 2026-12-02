@@ -27,11 +27,9 @@ class CHardwareConfigDX12 final : public IHardwareConfigInternal
 public:
 	CHardwareConfigDX12();
 	void SetAdapter( const MaterialAdapterInfo_t &adapter, uint64_t nDedicatedVideoMemory, bool bAaEnabled );
-	void SetSupportCaps( bool bFastClipping, bool bCentroidHack, bool bDisableShaderOptimizations );
+	void SetSupportCaps( bool bFastClipping, bool bCentroidHack );
 	void SetResourceBindingTier( int tier ) { m_nResourceBindingTier = tier; }
 	int ResourceBindingTier() const { return m_nResourceBindingTier; }
-
-	bool DisableShaderOptimizations() const { return m_bDisableShaderOptimizations; }
 
 	const MaterialAdapterInfo_t &Adapter() const { return m_Adapter; }
 	uint64_t DedicatedVideoMemory() const { return m_nDedicatedVideoMemory; }
@@ -200,7 +198,6 @@ private:
 	bool m_bStreamOffsetSupport = true;
 	bool m_bFastClipping = false;
 	bool m_bCentroidHack = false;
-	bool m_bDisableShaderOptimizations = false;
 	int m_nResourceBindingTier = 0;
 };
 

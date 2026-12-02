@@ -797,10 +797,6 @@ CShaderAPIDX12::~CShaderAPIDX12()
 		delete m_NamedShaderFiles[entry];
 	}
 	m_ExtraShaderFiles.PurgeAndDeleteElements();
-	for ( uint32_t entry = m_FixedShaders.FirstInorder(); entry != m_FixedShaders.InvalidIndex(); entry = m_FixedShaders.NextInorder( entry ) )
-	{
-		delete m_FixedShaders[entry];
-	}
 	if ( m_pDebugTextureEntries )
 		m_pDebugTextureEntries->deleteThis();
 }
@@ -2459,7 +2455,8 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		        m_hBoundGS == GEOMETRY_SHADER_HANDLE_INVALID ) ||
 		      ( ActivateTranslatedVariant( memoSlot->vs, memoSlot->vsVariant ) && ( !memoSlot->ps || ActivateTranslatedVariant( memoSlot->ps, memoSlot->psVariant ) ) ) );
 	}
-	bool depthOnly = false, generatedVS = false, generatedPS = false, zeroInput = false, geometryStage = false;
+	bool depthOnly = false, fixedVS = false, fixedPS = false, zeroInput = false, geometryStage = false;
+	uint32_t fixedHighresMask = 0;
 	D3D12_SHADER_BYTECODE geometryCode{};
 	uint64_t geometryIdentity = 0, geometryVariant = 0;
 	if ( memoHit )
@@ -2468,8 +2465,9 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		psRecord = memoSlot->ps;
 		geometryStage = memoSlot->geometryStage;
 		depthOnly = memoSlot->depthOnly;
-		generatedVS = memoSlot->generatedVS;
-		generatedPS = memoSlot->generatedPS;
+		fixedVS = memoSlot->fixedVS;
+		fixedPS = memoSlot->fixedPS;
+		fixedHighresMask = memoSlot->fixedHighresMask;
 		zeroInput = memoSlot->zeroInput;
 		if ( depthPrepass )
 			++( depthOnly ? m_DrawStats.prepassNullPSDraws : m_DrawStats.prepassShadedDraws );
@@ -2496,10 +2494,18 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 			++( depthOnly ? m_DrawStats.prepassNullPSDraws : m_DrawStats.prepassShadedDraws );
 		if ( depthOnly )
 			psRecord = nullptr;
-		generatedVS = !vsRecord;
-		generatedPS = !psRecord && !depthOnly;
-		uint32_t fixedHighresMask = 0;
-		if ( highresMap && !shadowPass && !motionActive && generatedPS )
+		fixedVS = !vsRecord;
+		fixedPS = !psRecord && !depthOnly;
+		// A missing named program is an asset error, not a fixed-function snapshot.
+		if ( ( fixedVS && !m_ActiveSnapshot.vertexShaderName.empty() ) ||
+			( fixedPS && !m_ActiveSnapshot.pixelShaderName.empty() ) )
+			return;
+		if ( fixedPS && !fixedVS )
+		{
+			Warning( "ShaderAPIDX12: fixed-function pixel stage requires its matching vertex interface\n" );
+			return;
+		}
+		if ( highresMap && !shadowPass && !motionActive && fixedPS )
 		{
 			const FixedFunctionStateDX12 &fixed = m_ActiveSnapshot.fixed;
 			const unsigned count = fixed.customPipe ? unsigned( clamp( fixed.texCoordCount, 0, 16 ) ) : 16u;
@@ -2521,51 +2527,22 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 				}
 			}
 		}
-		auto fixedShader = [&]( bool pixel ) -> ShaderRecordDX12 *
+		const auto fixedShader = [&]( FixedFunctionComboDX12 combo, bool pixel )
 		{
-			uint32_t textureTypes = 0;
-			uint64_t linkage = 1469598103934665603ull;
-			if ( pixel )
+			ShaderRecordDX12 *record = ResolveNamedShader( combo.name, pixel, combo.index, 0 );
+			if ( !record || !record->dxil )
 			{
-				for ( unsigned i = 0; i < 16; ++i )
-					textureTypes |= static_cast<uint32_t>( raster.textureTypes[i] ) << ( 2 * i );
-				if ( vsRecord )
-					for ( const ShaderLinkageDX12 &output : vsRecord->translated.outputLinkage )
-					{
-						linkage ^= output.usage | ( uint64_t( output.usageIndex ) << 8 ) | ( uint64_t( output.registerIndex ) << 16 ) | ( uint64_t( output.writeMask ) << 24 );
-						linkage *= 1099511628211ull;
-					}
+				Error( "ShaderAPIDX12: fixed-function shader pack is missing DXIL for %s combo %d\n", combo.name, combo.index );
+				return static_cast<ShaderRecordDX12 *>( nullptr );
 			}
-			if ( pixel )
-			{
-				linkage ^= static_cast<uint64_t>( m_ShadeMode );
-				linkage *= 1099511628211ull;
-			}
-			const bool earlyDepth = pixel && fixedHighresMask &&
-				CanUseEarlyDepthDX12( m_ActiveSnapshot.fixed.alphaTest, m_ActiveSnapshot.alphaToCoverage, m_bAlphaToCoverage );
-			const FixedShaderKey key{ m_hActiveSnapshotId, format, pixel, textureTypes, fixedHighresMask, pixel ? linkage : 0, earlyDepth };
-			const uint32_t found = m_FixedShaders.Find( key );
-			if ( found != m_FixedShaders.InvalidIndex() )
-				return m_FixedShaders[found];
-			FixedFunctionStateDX12 state = m_ActiveSnapshot.fixed;
-			state.highresSamplerMask = fixedHighresMask;
-			state.earlyDepth = earlyDepth;
-			state.format = format;
-			state.flatShade = m_ShadeMode == SHADER_FLAT;
-			memcpy( state.textureTypes, raster.textureTypes, sizeof( state.textureTypes ) );
-			ShaderRecordDX12 *pRecord = CreateFixedFunctionShaderDX12( m_pDevice, state, pixel, vsRecord ? &vsRecord->translated.outputLinkage : nullptr );
-			if ( !pRecord )
-			{
-				if ( highresMap ) m_pDevice->Highres().DisableMap( "fixed highres shader compilation failed" );
-				Warning( "ShaderAPIDX12: unable to compile generated %s shader\n", pixel ? "pixel" : "vertex" );
-				return nullptr;
-			}
-			m_FixedShaders.Insert( key, pRecord );
-			return pRecord;
+			m_NamedShaderReferences[m_NamedShaderReferences.Insert( NamedShaderKeyView{ combo.name, combo.index, -1, pixel }, true )] = true;
+			// The highres program's lightmap stages are supplied by fixed-function state, not by shader name metadata.
+			record->samplerRolesReady = true;
+			return record;
 		};
-		if ( generatedVS )
+		if ( fixedVS )
 		{
-			vsRecord = fixedShader( false );
+			vsRecord = fixedShader( FixedFunctionVertexComboDX12( m_ActiveSnapshot.fixed, format, fixedHighresMask != 0 ), false );
 			if ( !vsRecord )
 			{
 				if ( sunCoordinateInput ) m_pDevice->Lighting().FailRecording( SHADOWMAP_ERR_SHADER_UNAVAILABLE );
@@ -2613,9 +2590,12 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 			geometryVariant = geometry->activeVariantKey;
 		}
 		geometryStage = geometryCode.BytecodeLength != 0;
-		if ( generatedPS )
+		if ( fixedPS )
 		{
-			psRecord = fixedShader( true );
+			const bool earlyDepth = fixedHighresMask &&
+				CanUseEarlyDepthDX12( m_ActiveSnapshot.fixed.alphaTest, m_ActiveSnapshot.alphaToCoverage, m_bAlphaToCoverage );
+			psRecord = fixedShader( FixedFunctionPixelComboDX12( m_ActiveSnapshot.fixed, textureTypesPacked,
+				fixedHighresMask, m_ShadeMode == SHADER_FLAT, earlyDepth ), true );
 			if ( !psRecord )
 				return;
 		}
@@ -2760,7 +2740,23 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 			return;
 		}
 	}
-	const auto constants = [&]( ShaderRecordDX12 *record, bool pixel, bool generated ) -> bool
+	if ( fixedVS && ( m_hActiveSnapshotId < 0 || m_hFixedVertexSnapshot != m_hActiveSnapshotId || m_FixedVertexFormat != format ) )
+	{
+		m_hFixedVertexSnapshot = m_hActiveSnapshotId;
+		m_FixedVertexFormat = format;
+		m_FixedVertexUniforms = FixedFunctionVertexUniforms( m_ActiveSnapshot.fixed, format );
+		++m_nFixedVSVersion;
+	}
+	if ( fixedPS && ( m_hActiveSnapshotId < 0 || m_hFixedPixelSnapshot != m_hActiveSnapshotId ||
+		m_nFixedPixelTextureTypes != textureTypesPacked || m_nFixedHighresMask != fixedHighresMask ) )
+	{
+		m_hFixedPixelSnapshot = m_hActiveSnapshotId;
+		m_nFixedPixelTextureTypes = textureTypesPacked;
+		m_nFixedHighresMask = fixedHighresMask;
+		m_FixedPixelUniforms = FixedFunctionPixelUniforms( m_ActiveSnapshot.fixed, textureTypesPacked, fixedHighresMask );
+		++m_nFixedPSVersion;
+	}
+	const auto constants = [&]( ShaderRecordDX12 *record, bool pixel, bool fixedFunction ) -> bool
 	{
 		ZoneNamedN( derivedConstants, "DX12 DerivedConstants", DX12_DRAW_ZONES_ACTIVE );
 		const unsigned first = pixel ? 3 : 0, descriptor = pixel ? 4 : 0;
@@ -2808,15 +2804,15 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		for ( unsigned bank = 0; bank < 3; ++bank )
 		{
 			uint64_t version = m_ConstantVersions[first + bank];
-			if ( generated )
+			if ( fixedFunction )
 				version += pixel ? m_nFixedPSVersion + m_ConstantVersions[0] : m_nFixedVSVersion;
-			if ( generated && !pixel && bank == 1 )
+			if ( fixedFunction && !pixel && bank == 1 )
 				version = m_nFixedVSVersion;
 			bindingInput.constantVersions[first + bank] = version;
 			// Unpatched banks are the same API register file across shaders. Inline definitions
 			// belong to the original program, not its raster/linkage translation variant.
 			const bool hasInline = ( inlineMask >> bank ) & 1;
-			bindingInput.constantShaderIds[first + bank] = ( generated || hasInline ) ? record->identity : 0;
+			bindingInput.constantShaderIds[first + bank] = ( fixedFunction || hasInline ) ? record->identity : 0;
 			bindingInput.consumedRegisters[first + bank] = counts[bank];
 			if ( bank == 0 )
 			{
@@ -2824,7 +2820,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 				const size_t available = pixel ? ARRAYSIZE( m_PsFloat ) : ARRAYSIZE( m_VsFloat );
 				if ( counts[bank] > available )
 					return false;
-				const bool patch = generated || hasInline;
+				const bool patch = fixedFunction || hasInline;
 				if ( patch )
 				{
 					const bool changed = derived.versions[bank] != version;
@@ -2837,14 +2833,14 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 						for ( const ShaderInlineConstantDX12 &constant : record->translated.inlineConstants[bank] )
 							if ( constant.registerIndex < counts[bank] )
 								memcpy( derived.floats[constant.registerIndex].Base(), constant.words, 16 );
-						if ( generated && !pixel )
+						if ( fixedFunction && !pixel )
 						{
 							if ( derived.floats.Count() > 1 )
 								derived.floats[1].Init( m_AmbientLight.x, m_AmbientLight.y, m_AmbientLight.z, 0.f );
 							for ( int face = 0; face < static_cast<int>( ARRAYSIZE( m_AmbientCube ) ) && 21 + face < derived.floats.Count(); ++face )
 								memcpy( derived.floats[21 + face].Base(), m_AmbientCube[face], sizeof( m_AmbientCube[face] ) );
 						}
-						else if ( generated )
+						else if ( fixedFunction )
 						{
 							const auto set = [&]( size_t index, float x, float y, float z, float w )
 							{
@@ -2868,9 +2864,15 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 			else if ( bank == 1 )
 			{
 				const int( *source )[4] = pixel ? m_PsInt : m_VsInt;
-				if ( generated && !pixel )
+				if ( fixedFunction && pixel )
 				{
-					if ( counts[bank] > 40 )
+					if ( counts[bank] > sizeof( m_FixedPixelUniforms ) / 16 )
+						return false;
+					bindingInput.constantData[descriptor + bank] = &m_FixedPixelUniforms;
+				}
+				else if ( fixedFunction )
+				{
+					if ( counts[bank] > 41 )
 						return false;
 					const bool changed = derived.versions[bank] != version;
 					derived.versions[bank] = version;
@@ -2883,7 +2885,15 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 								memcpy( derived.integers[stage * 4 + row].Base(), m_Matrices[MATERIAL_TEXTURE0 + stage][row], 16 );
 							const float flags[4] = { m_TextureTransformEnabled[stage] ? 1.f : 0.f, m_TextureTransformProjected[stage] ? 1.f : 0.f, static_cast<float>( m_TextureTransformDimension[stage] ), 0.f };
 							if ( 32 + stage < counts[bank] )
-								memcpy( derived.integers[32 + stage].Base(), flags, 16 );
+							{
+								memcpy( derived.integers[32 + stage].Base(), flags, 3 * sizeof( float ) );
+								memcpy( derived.integers[32 + stage].Base() + 3, &m_FixedVertexUniforms.texgen[stage], sizeof( uint32_t ) );
+							}
+						}
+						if ( counts[bank] > 40 )
+						{
+							const uint32_t state[4] = { m_FixedVertexUniforms.flags, 0, 0, 0 };
+							memcpy( derived.integers[40].Base(), state, sizeof( state ) );
 						}
 					}
 					bindingInput.constantData[descriptor + bank] = derived.integers.Base();
@@ -2939,7 +2949,7 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 		}
 		return true;
 	};
-	if ( !constants( vsRecord, false, generatedVS ) || !constants( psRecord, true, generatedPS ) )
+	if ( !constants( vsRecord, false, fixedVS ) || !constants( psRecord, true, fixedPS ) )
 	{
 		Warning( "ShaderAPIDX12: shader constant bank exceeds its source register range\n" );
 		return;
@@ -3077,16 +3087,17 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	if ( bindingInput.lightingAbi && ( ( psRecord && psRecord->propVisibilityAbi ) || ( vsRecord && vsRecord->propVisibilityAbi ) ) &&
 		!m_pDevice->Lighting().PrepareStaticPropDraw( meshToken, sunDraw, m_VsFloat[VERTEX_SHADER_MODEL], bindingInput ) )
 		return;
-	bindingInput.highresAbi = !shadowPass && psRecord && psRecord->highresAbi && psRecord->lightmapSamplerMask != 0;
+	const uint32_t lightmapSamplerMask = fixedPS ? fixedHighresMask : psRecord ? psRecord->lightmapSamplerMask : 0;
+	bindingInput.highresAbi = !shadowPass && psRecord && psRecord->highresAbi && lightmapSamplerMask != 0;
 	bindingInput.highresTable = {};
 	bindingInput.highresConstants = bindingInput.highresFailure = 0;
 	if ( bindingInput.highresAbi &&
-		!m_pDevice->Highres().PrepareDraw( psRecord->lightmapSamplerMask, m_Matrices[MATERIAL_MODEL].Base(),
+		!m_pDevice->Highres().PrepareDraw( lightmapSamplerMask, m_Matrices[MATERIAL_MODEL].Base(),
 		    { m_ActiveSnapshot.vertexShaderName.c_str(), m_ActiveSnapshot.pixelShaderName.c_str(), meshToken, uint32_t( firstIndex ), uint32_t( indexCount ) }, bindingInput ) )
 	{
 		Warning( "Highres draw rejected: vertex=%s pixel=%s samplerMask=0x%x shadow=%u motion=%u\n",
 			m_ActiveSnapshot.vertexShaderName.c_str(), m_ActiveSnapshot.pixelShaderName.c_str(),
-			psRecord->lightmapSamplerMask, unsigned(shadowPass), unsigned(motionActive) );
+			lightmapSamplerMask, unsigned(shadowPass), unsigned(motionActive) );
 		return;
 	}
 	// A stage reflecting space 4 always has the lighting ABI (the validator requires the view block beside it). Missing probe
@@ -3139,11 +3150,9 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	{
 		ZoneNamedN( pipelineSetup, "DX12 PipelineSetup", DX12_DRAW_ZONES_ACTIVE );
 		ShaderRecordDX12 *vs = vsRecord;
-		// Opaque casters have no material pixel stage; a sky-clipped sun pass runs shadow_sky_clip_ps51 instead.
-		ShaderRecordDX12 *ps = depthOnly ? m_CasterClip.pixel : psRecord;
-		// D3D12 cannot pair DXBC and DXIL stages in one pipeline. Native shaders are DXIL; translated DX9 shaders and
-		// the runtime-generated fixed-function stages are DXBC. A translated caster (spline ropes) therefore draws
-		// depth-only without the sky clip.
+		// The sky clip expects its matching material-caster VS outputs, not the fixed-function interface.
+		ShaderRecordDX12 *ps = depthOnly ? ( fixedVS ? nullptr : m_CasterClip.pixel ) : psRecord;
+		// Translated DX9 shaders are DXBC and cannot pair with native DXIL stages.
 		const auto isDxil = []( const ShaderRecordDX12 *record )
 		{
 			return record && record->dxil;
@@ -3464,8 +3473,9 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 				memoSlot->vsVariant = vsRecord->activeVariantKey;
 				memoSlot->psVariant = psRecord ? psRecord->activeVariantKey : 0;
 				memoSlot->depthOnly = depthOnly;
-				memoSlot->generatedVS = generatedVS;
-				memoSlot->generatedPS = generatedPS;
+				memoSlot->fixedVS = fixedVS;
+				memoSlot->fixedPS = fixedPS;
+				memoSlot->fixedHighresMask = fixedHighresMask;
 				memoSlot->zeroInput = zeroInput;
 				memoSlot->geometryStage = geometryStage;
 				memoSlot->epoch = m_nPipelineMemoEpoch;
@@ -5982,7 +5992,6 @@ StateSnapshot_t CShaderAPIDX12::TakeSnapshot()
 			snapshot.format = format;
 			snapshot.usage = format;
 		}
-		ff.format = snapshot.format;
 	}
 	if ( !snapshot.vertexShaderName.empty() )
 		m_NamedShaderReferences[m_NamedShaderReferences.Insert( NamedShaderKeyView{ snapshot.vertexShaderName.c_str(), snapshot.staticVertexIndex, -1, false }, true )] = true;
@@ -6638,16 +6647,11 @@ void CShaderAPIDX12::ForceHardwareSync()
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: Drops every snapshot and the generated fixed-function records built for them
+// Purpose: Drops every snapshot; prebuilt fixed programs live in the named cache.
 //-----------------------------------------------------------------------------
 void CShaderAPIDX12::ClearSnapshots()
 {
-	for ( uint32_t entry = m_FixedShaders.FirstInorder(); entry != m_FixedShaders.InvalidIndex(); entry = m_FixedShaders.NextInorder( entry ) )
-	{
-		RetireShaderPipelines( m_FixedShaders[entry] );
-		delete m_FixedShaders[entry];
-	}
-	m_FixedShaders.RemoveAll();
+	m_hFixedVertexSnapshot = m_hFixedPixelSnapshot = -2;
 	m_SnapshotIndex.RemoveAll();
 	m_Snapshots.RemoveAll();
 	m_ReplayRun.valid = false;

@@ -3910,14 +3910,11 @@ void CShaderDeviceDX12::ReleaseRecordingOwnership()
 	m_nOwnerThread = 0;
 }
 
-//-----------------------------------------------------------------------------
-// Purpose: Wraps offline shader bytecode. Only the fixed-function generator accepts source.
-//-----------------------------------------------------------------------------
-IShaderBuffer *CShaderDeviceDX12::CompileShader( const char *pProgram, size_t nBufLen, const char * )
+// ShaderDevice001 retains this ABI slot; no runtime source compiler is provided.
+IShaderBuffer *CShaderDeviceDX12::CompileShader( const char *, size_t, const char * )
 {
-	if ( !pProgram || nBufLen < 4 || memcmp( pProgram, "DXBC", 4 ) != 0 )
-		return nullptr;
-	return new CShaderBufferDX12( pProgram, nBufLen );
+	Warning( "ShaderAPIDX12: runtime shader compilation is unavailable; use offline bytecode\n" );
+	return nullptr;
 }
 
 //-----------------------------------------------------------------------------
@@ -4619,7 +4616,7 @@ CreateInterfaceFn CShaderDeviceMgrDX12::SetMode( void *hWnd, int nAdapter, const
 	if ( g_pHardwareConfigDX12 )
 	{
 		g_pHardwareConfigDX12->SetAdapter( info, caps.memory, mode.m_nAASamples > 1 );
-		g_pHardwareConfigDX12->SetSupportCaps( caps.fastClipping, caps.centroidHack, caps.disableShaderOptimizations );
+		g_pHardwareConfigDX12->SetSupportCaps( caps.fastClipping, caps.centroidHack );
 	}
 	if ( !g_pShaderAPIDX12 || !g_pShaderAPIDX12->InitializeDeviceResources( &m_Device ) )
 	{

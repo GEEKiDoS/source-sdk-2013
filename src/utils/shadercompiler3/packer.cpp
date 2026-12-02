@@ -92,21 +92,6 @@ std::string hex(uint64_t n) {
     std::ostringstream s; s << "0x" << std::hex << std::setw(16) << std::setfill('0') << n;
     return s.str();
 }
-std::string embedHlsl(const char *name, const std::string &text) {
-    // Numeric initializers avoid MSVC's individual/concatenated string limits.
-    // The consumer still gets one zero-terminated, read-only array with no assembly.
-    std::ostringstream out;
-    out << "static const char " << name << "[] = {\n";
-    size_t column = 0;
-    for (unsigned char byte : text) {
-        if (byte < 128) out << unsigned(byte);
-        else out << "char(" << unsigned(byte) << ")";
-        out << ',';
-        if (++column == 32) { out << '\n'; column = 0; }
-    }
-    out << "0};\n";
-    return out.str();
-}
 std::string stripSpace(std::string s) {
     s.erase(std::remove_if(s.begin(), s.end(), [](unsigned char c) { return std::isspace(c); }), s.end());
     return s;
@@ -1028,6 +1013,8 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
         }
     }
     if (shaders.empty()) throw std::runtime_error("No shaders in manifests");
+    for (const char *required : {"fixed_function_vs51", "fixed_function_ps51", "fixed_function_highres_ps51"})
+        if (!names.count(required)) throw std::runtime_error(std::string("Missing fixed-function manifest: ") + required);
 	loadComboFolds(root, shaders);
     // Native-only hand-authored sources live outside generated hlsl/ but participate in the same
     // cbuffer-space and @legacy annotation validation.
@@ -1054,27 +1041,6 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
     }
     std::map<std::string, Block> shared;
     std::map<std::string, std::string> output;
-	output["inc/highres_lightmaps_hlsl.inc"] = embedHlsl("kHighresLightmapsHlsl",
-		readText(root / "native_src" / "highres_lightmaps.hlsli"));
-	// Fixed-function shaders are compiled without an include handler. Embed the same
-	// authored selected-direct kernel and the space2-only constant/type declarations, preceded by the
-	// space-6 screen-space view block and the contact helper it calls (their includes flattened).
-	// The mirror is the DX12_SHADOWMAPS block of the engine header; the header ends it with three #endif
-	// (DX12_SHADOWMAPS, DX12_STAGE_PIXEL, include guard), so the slice stops before the second-to-last one.
-	const std::string engineHlsl = readText(root / "hlsl" / "common" / "dx12_engine_cbuffers.h");
-	const size_t lightingStart = engineHlsl.find("#if defined(DX12_SHADOWMAPS)");
-	const size_t guardEnd = engineHlsl.rfind("#endif");
-	const size_t outerEnd = guardEnd == std::string::npos || guardEnd == 0 ? std::string::npos : engineHlsl.rfind("#endif", guardEnd - 1);
-	if (lightingStart == std::string::npos || outerEnd == std::string::npos || outerEnd <= lightingStart)
-		throw std::runtime_error("Cannot locate standalone space2 lighting mirror");
-	output["inc/shadowmap_lighting_hlsl.inc"] = embedHlsl("kShadowmapLightingHlsl",
-		std::string("#define DX12_SHADOWMAPS 1\n") +
-		stripIncludes(readText(root / "native_src" / "screenspace_view.hlsli")) +
-		stripIncludes(readText(root / "native_src" / "screenspace_contact.hlsli")) +
-		engineHlsl.substr(lightingStart, outerEnd - lightingStart) +
-		stripIncludes(readText(root / "native_src" / "shadow_dither.hlsli")) +
-		stripIncludes(readText(root / "native_src" / "shadow_pcss_disks.hlsli")) +
-		stripIncludes(readText(root / "native_src" / "shadowmap_lighting.hlsli")));
     // Staged VCS -> published VCS with its native metadata trailer appended.
     struct Publication { fs::path source, target; std::string trailer; };
     std::vector<Publication> publish;
@@ -1233,6 +1199,7 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
             }
         }
         if (!sh.present) throw std::runtime_error("No present shader payloads: " + sh.logical);
+        validateFixedFunctionCombos(sh, total);
         // Native-only logicals have no legacy runtime record or combo-ABI comparison.
         const fs::path legacyVcs = game / "shaders" / "fxc" / (sh.legacyName + ".vcs");
         if (!nativeOnly && !sh.fold.enabled && fs::exists(legacyVcs)) {

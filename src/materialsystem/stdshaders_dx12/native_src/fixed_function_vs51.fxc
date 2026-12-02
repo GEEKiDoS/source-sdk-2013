@@ -1,0 +1,205 @@
+// INPUTS bits: normal, diffuse color, specular color, skin weights/indices.
+// STATIC: "INPUTS" "0..15"
+// STATIC: "COMPRESSED" "0..1"
+// STATIC: "TEXCOORDS" "0..8"
+// STATIC: "HIGHRES" "0..1"
+// SKIP: $COMPRESSED && ($INPUTS == 0 || $INPUTS == 2 || $INPUTS == 4 || $INPUTS == 6)
+
+cbuffer FixedFunctionVSFloat : register(b0)
+{
+    float4 vc[256];
+};
+cbuffer FixedFunctionVSTexture : register(b1)
+{
+    float4 tc[40];
+    uint vertexFlags;
+};
+cbuffer FixedFunctionVSBools : register(b2)
+{
+    uint4 vb[4];
+};
+cbuffer FixedFunctionVSClip : register(b3)
+{
+    float4 clipViewport;
+    float4 clipPoint;
+    float4 clipPlanes[6];
+    float4 clipOffset;
+    float4 clipScale;
+};
+
+struct VSIn
+{
+    float4 pos : POSITION;
+#if INPUTS & 1
+#if COMPRESSED
+    uint4 normal : NORMAL;
+#else
+    float4 normal : NORMAL;
+#endif
+#endif
+#if INPUTS & 2
+    float4 color : COLOR0;
+#endif
+#if INPUTS & 4
+    float4 specular : COLOR1;
+#endif
+#if INPUTS & 8
+#if COMPRESSED
+    int2 weights : BLENDWEIGHT;
+#else
+    float2 weights : BLENDWEIGHT;
+#endif
+    float4 indices : BLENDINDICES;
+#endif
+#if TEXCOORDS > 0
+    float4 uv[TEXCOORDS] : TEXCOORD0;
+#endif
+};
+
+struct VSOut
+{
+    float4 pos : SV_Position;
+    float4 color : COLOR0;
+    float4 specular : COLOR1;
+    float4 uv[8] : TEXCOORD0;
+#if HIGHRES
+    nointerpolation float4 baseUVFlat : TEXCOORD12;
+    float4 worldPosition : TEXCOORD13;
+    float4 worldNormal : TEXCOORD14;
+    float4 baseUV : TEXCOORD15;
+#endif
+    float4 clip0 : SV_ClipDistance0;
+    float2 clip1 : SV_ClipDistance1;
+};
+
+float4x4 Matrix(uint row)
+{
+    return float4x4(vc[row], vc[row + 1], vc[row + 2], vc[row + 3]);
+}
+
+VSOut main(VSIn v)
+{
+    VSOut o = (VSOut)0;
+    float4 p = float4(v.pos.xyz, 1);
+    float3 normal = 0;
+#if INPUTS & 1
+#if COMPRESSED
+    float2 packed = float2(v.normal.xy);
+    float2 zSign = packed < 128;
+    float2 xyAbs = abs(packed - 128) - zSign;
+    float2 xySign = xyAbs < 64;
+    float2 xy = (abs(xyAbs - 64) - xySign) / 63;
+    normal = normalize(float3(xy, 1 - xy.x - xy.y)) * float3(1 - 2 * xySign, 1 - 2 * zSign.x);
+#else
+    normal = v.normal.xyz;
+#endif
+#endif
+#if INPUTS & 8
+    float4 bp = 0;
+    float3 worldNormal = 0;
+#if COMPRESSED
+    float3 w = float3(float2(v.weights) / 32767.0, 1 - v.weights.x / 32767.0 - v.weights.y / 32767.0);
+#else
+    float3 w = float3(v.weights, 1 - v.weights.x - v.weights.y);
+#endif
+    [unroll] for (int j = 0; j < 3; ++j)
+    {
+        uint bone = (uint)(v.indices[j] * 255 + 0.5);
+        uint row = 58 + bone * 3;
+        float4x4 skin = float4x4(vc[row], vc[row + 1], vc[row + 2], float4(0, 0, 0, 1));
+        bp += mul(skin, p) * w[j];
+#if INPUTS & 1
+        worldNormal += mul((float3x3)skin, normal) * w[j];
+#endif
+    }
+    p = bp;
+    o.pos = mul(Matrix(8), p);
+    float3 worldPosition = p.xyz;
+#else
+    o.pos = mul(Matrix(4), p);
+    float3 worldPosition = mul(float4x4(vc[58], vc[59], vc[60], float4(0, 0, 0, 1)), p).xyz;
+    float3 worldNormal = mul((float3x3)Matrix(58), normal);
+#endif
+    o.color = 1;
+    o.specular = float4(0, 0, 0, 1);
+#if INPUTS & 2
+    if ((vertexFlags & 3) == 1) o.color = v.color;
+#endif
+#if INPUTS & 4
+    o.specular = v.specular;
+    if ((vertexFlags & 3) == 2) o.color = v.specular;
+#endif
+    o.clip0 = float4(dot(o.pos, clipPlanes[0]), dot(o.pos, clipPlanes[1]), dot(o.pos, clipPlanes[2]), dot(o.pos, clipPlanes[3]));
+    o.clip1 = float2(dot(o.pos, clipPlanes[4]), dot(o.pos, clipPlanes[5]));
+
+#if INPUTS & 1
+    [branch] if (vertexFlags & 4)
+    {
+        float3 n = normalize(worldNormal);
+        float3 lit = vc[1].rgb + vc[n.x >= 0 ? 21 : 22].rgb * (n.x * n.x)
+                              + vc[n.y >= 0 ? 23 : 24].rgb * (n.y * n.y)
+                              + vc[n.z >= 0 ? 25 : 26].rgb * (n.z * n.z);
+        float3 specular = 0;
+        [unroll] for (int li = 0; li < 4; ++li)
+        {
+            if (!vb[0][li]) continue;
+            float4 light = vc[27 + li * 5];
+            float3 toLight = vc[29 + li * 5].xyz - worldPosition;
+            float dist = length(toLight);
+            float3 L = light.w > 0.5 ? normalize(-vc[28 + li * 5].xyz) : toLight / max(dist, 1e-6);
+            float3 atten = vc[31 + li * 5].xyz;
+            float falloff = light.w > 0.5 ? 1 : 1 / max(dot(atten, float3(1, dist, dist * dist)), 1e-5);
+            lit += light.rgb * max(dot(n, L), 0) * falloff;
+            if (vertexFlags & 8)
+            {
+                float3 V = normalize(vc[2].xyz - worldPosition);
+                specular += light.rgb * pow(max(dot(n, normalize(L + V)), 0), 16) * falloff;
+            }
+        }
+        o.color.rgb *= lit;
+        o.specular.rgb += specular;
+    }
+#endif
+    [unroll] for (uint stage = 0; stage < 8; ++stage)
+    {
+        float4 flags = tc[32 + stage];
+        uint choice = asuint(flags.w);
+        float4 uv = float4(0, 0, 0, 1);
+        switch (choice >> 4)
+        {
+            case 1: uv = mul(Matrix(17), v.pos); break;
+#if INPUTS & 1
+            case 2: uv = float4(normalize(mul((float3x3)Matrix(17), normal)).xy * 0.5 + 0.5, 0, 1); break;
+            case 3: uv = float4(reflect(normalize(mul(Matrix(17), v.pos).xyz), normalize(mul((float3x3)Matrix(17), normal))), 1); break;
+            case 4: uv = float4(normalize(mul((float3x3)Matrix(17), normal)), 1); break;
+#endif
+            default:
+#if TEXCOORDS > 0
+                if ((choice & 15) < TEXCOORDS) uv = v.uv[choice & 15];
+#endif
+                break;
+        }
+        if (flags.x > 0.5)
+        {
+            uv = mul(float4x4(tc[stage * 4], tc[stage * 4 + 1], tc[stage * 4 + 2], tc[stage * 4 + 3]), uv);
+            if (flags.y > 0.5)
+            {
+                float q = flags.z > 3.5 ? uv.w : (flags.z > 2.5 ? uv.z : uv.y);
+                uv.xyz /= max(abs(q), 1e-6) * (q < 0 ? -1 : 1);
+            }
+        }
+        o.uv[stage] = uv;
+    }
+#if HIGHRES
+#if TEXCOORDS >= 2
+    if (vertexFlags & 16) o.baseUV = o.baseUVFlat = v.uv[1];
+#endif
+    o.worldPosition = float4(worldPosition, 1);
+#if INPUTS & 1
+    o.worldNormal = float4(normalize(worldNormal), 0);
+#endif
+#endif
+    // Fixed-function positions use jitter only, not the legacy half-pixel offset.
+    o.pos.xy = mad(clipViewport.zw, o.pos.ww, o.pos.xy);
+    return o;
+}
