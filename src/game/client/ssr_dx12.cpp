@@ -370,9 +370,9 @@ void SSRDX12_LevelShutdown()
 
 	const MaterialLock_t lock = s_Materials->Lock();
 	{
-		CMatRenderContextPtr context( s_Materials );
 		if ( s_HasRaw )
 		{
+			CMatRenderContextPtr context( s_Materials );
 			auto *native = s_System->QueryRenderContext( context, MATRENDERCONTEXT_DX12_INTERFACE_VERSION );
 			native->SetSceneTexture( kRawToken, nullptr );
 		}
@@ -382,8 +382,6 @@ void SSRDX12_LevelShutdown()
 		if ( s_MaterialVarGeneration != s_System->GetMaterialVarGeneration() )
 			CacheMaterialVars();
 		RetireRuntimeTargets();
-		// Submit the fence retaining the retired backing before the next map admits its probe grid.
-		context->Flush( true );
 	}
 	s_Materials->Unlock( lock );
 }

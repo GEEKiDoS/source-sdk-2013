@@ -4829,6 +4829,13 @@ void ShadowMapsDX12_LevelShutdown()
 	if ( g_CasterDraw ) g_CasterDraw->ResetCasterReplay();
 	g_MapGeneration=0; ShadowMapsDX12_InvalidateStatic(); g_Error[0]='\0'; ResetMapState();
 	g_MapName[0]='\0'; g_DeviceResetPending=false; g_DeviceRestoreComplete=false;
+	// The view releases its targets first. Submit their retirement together
+	// with the shadow pages before the next level can admit probe storage.
+	if ( g_ClientLevelShutdown && g_PassMaterials )
+	{
+		CMatRenderContextPtr context( materials );
+		context->Flush( true );
+	}
 }
 void ShadowMapsDX12_OnDeviceReset()
 {
