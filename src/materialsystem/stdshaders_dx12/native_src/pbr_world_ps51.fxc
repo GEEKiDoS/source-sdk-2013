@@ -402,7 +402,7 @@ PBR_PSOut main( DX12_PS_INPUT i )
 	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, cPixelFogParams, eyePosition, P, i.worldPos_projPosZ.w );
 	// S and D use the same units as pass 1's environment term.
 	const float transmission = PBR_FogTransmission( PIXELFOGTYPE, fogFactor, i.fog );
-	const bool ssrPayload = cScreenControl.w != 0 && g_Flags1.x != 0.0;
+	const bool ssrPayload = PBR_SSRCapture() && g_Flags1.x != 0.0;
 #if PBR_WORLD_HIGHRES
 	HighresLightmap_Report();
 #endif
@@ -462,7 +462,7 @@ PBR_PSOut main( DX12_PS_INPUT i )
 	color.rgb = PBR_ForwardSSRDebug( color.rgb, environmentResponse, forwardConfidence );
 	float reflectionValid = 0.0, specularDistance = 0.0;
 	float3 environmentScene = 0.0, reflectionResponse = 0.0, directSpecular = 0.0;
-	[branch] if ( cScreenControl.w != 0 && ( hasEnvmap || ssrOnly ) )
+	[branch] if ( PBR_SSRCapture() && ( hasEnvmap || ssrOnly ) )
 	{
 		float transmission = PBR_FogTransmission( PIXELFOGTYPE, fogFactor, i.fog );
 		if ( ssrOnly )

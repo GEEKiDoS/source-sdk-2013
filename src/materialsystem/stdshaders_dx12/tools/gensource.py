@@ -1309,6 +1309,9 @@ def convert(source, profile, logical, interp=None, centroid=(), engine_regs=None
         import genhighres
         text = genhighres.prepare(text, logical, stage)
     text = inline_includes(text)
+    if logical == 'l4d2_water_ps20b':
+        # The inlined game flashlight uses the same depth sampler as the shared helper.
+        text = gc.shadow_sampler_reads(text)
     if output_struct_from:
         # Several vertex shaders feeding one pixel shader must emit one output layout: this vertex shader adopts the
         # other's VS_OUTPUT declaration (its own members are a subset; the rest stay zero).

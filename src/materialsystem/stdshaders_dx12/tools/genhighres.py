@@ -220,11 +220,6 @@ def transform(text, logical, stage, folded_names):
         anchor = 'lightmap = weights.x * lightmap'
         text = gs.shadow_replace(text, anchor, 'sms = ShadowMap_ShadeBumped(' + basis +
             ', BUMPMAP == 2 ? weights * g_SsBumpMathFix : weights / dot(weights, float3(1,1,1)));\n ' + anchor)
-    elif logical == 'l4d2_water_ps20b':
-        # Inlined retail flashlight helper: retain its eight-tap weights, but
-        # translate its raw/compare depth reads as for the common helper.
-        # pixel_entry replaces main with native_src/water_pbr.hlsli.
-        text = gs.gc.shadow_sampler_reads(text)
     if logical == 'water_ps20b':
         text = gs.shadow_replace(text, 'struct DrawWater_params_t\n{',
             'struct DrawWater_params_t\n{\n#if BASETEXTURE\n HlightReceiver hlightReceiver;\n ShadowMapReceiver hlightShadow;\n float3 hlightTangentS, hlightTangentT, hlightNormal;\n#endif')

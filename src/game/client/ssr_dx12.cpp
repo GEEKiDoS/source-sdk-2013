@@ -49,7 +49,7 @@ constexpr float kDepthClear = 1.f, kNormalBias = 0.25f, kStartDistance = 0.5f, k
 constexpr uint32 kForwardSSR = 0x10000u, kForwardAO = 0x20000u, kAOPacked = 0x40000u, kForwardDebug = 0x80000u;
 constexpr auto kColorFormat = IMAGE_FORMAT_RGBA16161616F;
 
-// DX12SSRForward in pbr_forward_screenspace.hlsli; uploaded only for forward readers.
+// DX12SSRForward in pbr_forward_screenspace.hlsli; used by the opaque receivers and forward readers.
 struct alignas( 16 ) ForwardConstants
 {
 	float worldToClip[16], viewport[4], limits[4], fade[4];
@@ -127,7 +127,7 @@ ITexture *s_ForwardDepth;
 Rect_t s_PreviousRect;
 float s_PreviousWorldToClip[16];
 int s_IdleFrames = kIdleFrames, s_Next, s_PreviousFrame = -1;
-bool s_Ready, s_HasRaw, s_ForwardPublished;
+bool s_Ready, s_HasRaw, s_ForwardPublished, s_CapturePublished;
 
 const CUtlStringToken kForwardBlock = MakeStringToken( "DX12SSRForward" );
 const CUtlStringToken kForwardColorToken = MakeStringToken( kForwardColor );
@@ -311,7 +311,7 @@ void SSRDX12_Shutdown()
 	s_IdleFrames = kIdleFrames;
 	s_ForwardDepth = nullptr;
 	s_AO = {};
-	s_Ready = s_HasRaw = s_ForwardPublished = false;
+	s_Ready = s_HasRaw = s_ForwardPublished = s_CapturePublished = false;
 }
 
 bool SSRDX12_Enabled()
@@ -333,6 +333,21 @@ void SSRDX12_BeginFrame( IMatRenderContextDX12 &native )
 	s_AO = {};
 	if ( s_IdleFrames < kIdleFrames && ++s_IdleFrames == kIdleFrames )
 		ReleaseTargets();
+}
+
+void SSRDX12_SetCapture( IMatRenderContextDX12 &native, bool enable )
+{
+	if ( s_CapturePublished == enable )
+		return;
+	s_CapturePublished = enable;
+	if ( enable )
+	{
+		ForwardConstants constants{};
+		constants.control[2] = 1;
+		native.SetSceneConstants( kForwardBlock, &constants, sizeof( constants ) );
+	}
+	else
+		native.SetSceneConstants( kForwardBlock, nullptr, 0 );
 }
 
 bool SSRDX12_HasRawTrace()

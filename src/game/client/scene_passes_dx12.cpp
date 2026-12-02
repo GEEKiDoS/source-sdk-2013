@@ -1,6 +1,7 @@
 // Owns native sky admission/restoration and the opaque PBR guide attachments.
 #include "cbase.h"
 #include "scene_passes_dx12.h"
+#include "ssr_dx12.h"
 #include "materialsystem/imaterial.h"
 #include "materialsystem/imaterialvar.h"
 #include "materialsystem/imesh.h"
@@ -208,6 +209,7 @@ bool SceneDX12_BeginGBuffer( IMatRenderContext *context, IMatRenderContextDX12 *
 	auto pass = native->GetPassState();
 	pass.gbufferTargetCount = count;
 	native->SetPassState( pass );
+	SSRDX12_SetCapture( *native, ssr );
 	SceneDX12_SetGBufferStencil( native, true, true );
 	return true;
 }
@@ -219,5 +221,6 @@ void SceneDX12_EndGBuffer( IMatRenderContext *context, IMatRenderContextDX12 *na
 		context->SetRenderTargetEx( i, nullptr );
 	pass.gbufferTargetCount = 0;
 	native->SetPassState( pass );
+	SSRDX12_SetCapture( *native, false );
 	SceneDX12_SetGBufferStencil( native, false, false );
 }

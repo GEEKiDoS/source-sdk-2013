@@ -477,7 +477,7 @@ PBR_PSOut main( DX12_PS_INPUT i )
 	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, cPixelFogParams, eyePosition, P, projPosZ );
 	// S and D in the units pass 1 writes E: only a capturing bracket over an envmapped material uses them.
 	const float transmission = PBR_FogTransmission( PIXELFOGTYPE, fogFactor, i.fog );
-	const bool ssrPayload = cScreenControl.w != 0 && g_Flags1.x != 0.0;
+	const bool ssrPayload = PBR_SSRCapture() && g_Flags1.x != 0.0;
 	return PBR_OutputLight( result * ( LINEAR_LIGHT_SCALE * transmission ),
 		ssrPayload ? specularSum.radiance * ( LINEAR_LIGHT_SCALE * transmission ) : 0.0, ssrPayload ? PBR_SpecularDistance( specularSum ) : 0.0 );
 #else
@@ -576,7 +576,7 @@ PBR_PSOut main( DX12_PS_INPUT i )
 	color.rgb = PBR_ForwardSSRDebug( color.rgb, environmentResponse, forwardConfidence );
 	float reflectionValid = 0.0, specularDistance = 0.0;
 	float3 environmentScene = 0.0, reflectionResponse = 0.0, directSpecular = 0.0;
-	[branch] if ( cScreenControl.w != 0 && hasEnvmap )
+	[branch] if ( PBR_SSRCapture() && hasEnvmap )
 	{
 		float transmission = PBR_FogTransmission( PIXELFOGTYPE, fogFactor, i.fog );
 		environmentScene = environment * ( LINEAR_LIGHT_SCALE * transmission );
