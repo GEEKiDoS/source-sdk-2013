@@ -33,7 +33,8 @@ public:
 		uint64_t pack;
 		if ( !filesystem || !PackIdentity( *filesystem, pack ) )
 			return;
-		swprintf_s( m_RecipePath, L"%s\\graphics-v2-%016llx.recipes", dir, pack );
+		// The stored PSO descriptors predate the typed-null MRT layout in older generations.
+		swprintf_s( m_RecipePath, L"%s\\graphics-v3-%016llx.recipes", dir, pack );
 		Microsoft::WRL::ComPtr<ID3D12Device1> device1;
 		if ( FAILED( device->QueryInterface( IID_PPV_ARGS( &device1 ) ) ) )
 			return;

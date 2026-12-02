@@ -101,10 +101,10 @@ Partial `genmat.py <slice>...` runs retain the first pair-table slice as the uni
   matching early-test and read-only-depth PSOs. It also replays each pass with mesh declarations seen for
   its exact VS bytecode, so a stream change need not have a separately recorded full descriptor.
 - For seed capture use the release shader pack, play representative campaign sections at the supported quality/MSAA
-  settings, and quit normally. The global `%LOCALAPPDATA%/SourceDX12/graphics-v1-<pack>.recipes` accumulates the
-  union across sessions using that pack. Install the capture as a **loose** `shaders/pso/graphics-v1.recipes` in
-  the mod. Do not distribute `pipeline-v1-*.bin`: it is an adapter/driver-specific acceleration library.
-  Regenerate the seed with shader/root changes. Unseen states still take the normal draw-time path. This does not
+  settings, and quit normally. The global `%LOCALAPPDATA%/SourceDX12/graphics-v3-<pack>.recipes` accumulates the
+  union across sessions using that pack. Install the capture as a **loose** `shaders/pso/graphics-v3.recipes` in
+  the mod. Do not distribute `pipeline-*.bin`: these are adapter/driver-specific acceleration libraries.
+  Regenerate the seed after shader, root signature or render-target layout changes. Unseen states still take the normal draw-time path. This does not
   precache independent compute pipelines or feature-specific pipelines outside the material graphics cache.
 - For an A/B, `-dx12noprecache` disables both recipe collection and replay without disabling the existing driver
   library. `-dx12psotrace` logs draw-path PSO creates, named shader misses and native cbuffer reflection
