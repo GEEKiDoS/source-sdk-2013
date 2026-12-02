@@ -12,7 +12,7 @@ struct ResolvedComputeViewDX12;
 
 namespace materialsystem_mod
 {
-constexpr char kDX12HostVersion[] = "MaterialSystemDX12Host003";
+constexpr char kDX12HostVersion[] = "MaterialSystemDX12Host004";
 
 struct LightmapPageView
 {

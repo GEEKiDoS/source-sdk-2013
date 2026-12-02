@@ -8,7 +8,7 @@
 struct FrameMotionDX12;
 struct GeometryReplayDX12;
 
-#define MATSYS_BACKEND_DX12_INTERFACE_VERSION "MatSysBackendDX12_007"
+#define MATSYS_BACKEND_DX12_INTERFACE_VERSION "MatSysBackendDX12_008"
 
 namespace shaderapidx12
 {

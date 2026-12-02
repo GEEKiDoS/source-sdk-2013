@@ -3,8 +3,8 @@
 
 #include "shaderapi/shaderpass_dx12.h"
 
-#define MATERIALSYSTEM_DX12_INTERFACE_VERSION "MaterialSystemDX12_001"
-#define MATRENDERCONTEXT_DX12_INTERFACE_VERSION "MatRenderContextDX12_007"
+#define MATERIALSYSTEM_DX12_INTERFACE_VERSION "MaterialSystemDX12_002"
+#define MATRENDERCONTEXT_DX12_INTERFACE_VERSION "MatRenderContextDX12_008"
 
 class IComputeBuffer : public IRefCounted
 {
