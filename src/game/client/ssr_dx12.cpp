@@ -6,7 +6,7 @@
 #include "motionvectors_dx12.h"
 #include "shadowmaps_dx12.h"
 #include "upscaler_dx12.h"
-#include "materialsystem/MaterialSystemUtil.h"
+#include "materialsystem/imaterial.h"
 #include "materialsystem/imaterialvar.h"
 #include "materialsystem/imaterialsystemhardwareconfig.h"
 #include "materialsystem/itexture.h"
@@ -59,7 +59,7 @@ static_assert( sizeof( ForwardConstants ) == 128 );
 
 struct ComputeMaterial
 {
-	CMaterialReference material;
+	IMaterial *material;
 	IMaterialVar *frame, *scale;
 #define SSR_VAR( name, member ) IMaterialVar *member;
 	SSR_MATRIX_PARAMS( SSR_VAR )
@@ -67,13 +67,13 @@ struct ComputeMaterial
 #undef SSR_VAR
 	IMaterialVar *input[kMaxInputs], *output[kMaxOutputs];
 
-	bool Init( Pass pass )
+	bool Init( IMaterialSystem &system, Pass pass )
 	{
 		auto *kv = new KeyValues( "DX12_SSRCompute" );
 		kv->SetInt( "$pass", pass );
 		const auto &desc = kPasses[pass];
-		material.Init( desc.material, kv );
-		if ( !material.IsValid() || material->IsErrorMaterial() )
+		material = system.CreateMaterial( desc.material, kv );
+		if ( !material || material->IsErrorMaterial() )
 			return false;
 		frame = material->FindVar( "$ssrframe", nullptr );
 		scale = material->FindVar( "$scale", nullptr );
@@ -99,21 +99,30 @@ struct ComputeMaterial
 
 struct Target
 {
-	CTextureReference texture;
+	ITexture *texture;
 
 	bool Matches( int w, int h ) const
 	{
-		const ITexture *p = texture;
-		return p && p->GetActualWidth() == w && p->GetActualHeight() == h;
+		return texture && texture->GetActualWidth() == w && texture->GetActualHeight() == h;
 	}
-	operator ITexture *() const { return const_cast<ITexture *>( static_cast<const ITexture *>( texture ) ); }
+	operator ITexture *() const { return texture; }
+
+	void Release()
+	{
+		if ( texture )
+		{
+			texture->DecrementReferenceCount();
+			texture->DeleteIfUnreferenced();
+			texture = nullptr;
+		}
+	}
 };
 
 // Client render producer. Ordered scene bindings and queued dispatch snapshots lease the textures for replay.
 IMaterialSystem *s_Materials;
 IMaterialSystemDX12 *s_System;
 ComputeMaterial s_Passes[PassCount];
-CMaterialReference s_Apply;
+IMaterial *s_Apply;
 IMaterialVar *s_ApplyDelta, *s_ApplyOrigin;
 Target s_Color, s_Depth[2], s_Trace, s_Ray, s_Resolve, s_ResolveAux, s_History[2], s_HistoryAux[2];
 ForwardConstants s_Forward;
@@ -142,6 +151,15 @@ void InvalidateHistory()
 	s_Next = 0;
 }
 
+void ReleaseMaterial( IMaterial *&material )
+{
+	if ( material )
+	{
+		material->DecrementReferenceCount();
+		material = nullptr;
+	}
+}
+
 void ReleaseTargets()
 {
 	if ( s_Ready )
@@ -150,16 +168,16 @@ void ReleaseTargets()
 			s_Passes[i].ClearTextures( static_cast<Pass>( i ) );
 		s_ApplyDelta->SetTextureValue( nullptr );
 	}
-	s_Color.texture.Shutdown( true );
-	s_Trace.texture.Shutdown( true );
-	s_Ray.texture.Shutdown( true );
-	s_Resolve.texture.Shutdown( true );
-	s_ResolveAux.texture.Shutdown( true );
+	s_Color.Release();
+	s_Trace.Release();
+	s_Ray.Release();
+	s_Resolve.Release();
+	s_ResolveAux.Release();
 	for ( int i = 0; i < 2; ++i )
 	{
-		s_Depth[i].texture.Shutdown( true );
-		s_History[i].texture.Shutdown( true );
-		s_HistoryAux[i].texture.Shutdown( true );
+		s_Depth[i].Release();
+		s_History[i].Release();
+		s_HistoryAux[i].Release();
 	}
 	InvalidateHistory();
 }
@@ -175,8 +193,12 @@ bool Resize( Target &target, int w, int h, ImageFormat format, const char *name,
 	s_Materials->OverrideRenderTargetAllocation( false );
 	if ( !p || p->IsError() )
 		return false;
-	if ( target != p )
-		target.texture.Init( p );
+	if ( target.texture != p )
+	{
+		target.Release();
+		p->IncrementReferenceCount(); // CreateRenderTarget returns a borrowed texture.
+		target.texture = p;
+	}
 	return true;
 }
 
@@ -286,11 +308,12 @@ void SSRDX12_Init( IMaterialSystem *pMaterials, IMaterialSystemHardwareConfig *h
 	s_System = static_cast<IMaterialSystemDX12 *>( pMaterials->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) );
 	if ( !s_System )
 		return;
+	// The engine calls this before client app systems connect, and tears it down after they disconnect.
 	for ( int i = 0; i < PassCount; ++i )
-		if ( !s_Passes[i].Init( static_cast<Pass>( i ) ) )
+		if ( !s_Passes[i].Init( *pMaterials, static_cast<Pass>( i ) ) )
 			return;
-	s_Apply.Init( "dx12/ssr_apply", new KeyValues( "DX12_SSRApply" ) );
-	if ( !s_Apply.IsValid() || s_Apply->IsErrorMaterial() )
+	s_Apply = pMaterials->CreateMaterial( "dx12/ssr_apply", new KeyValues( "DX12_SSRApply" ) );
+	if ( !s_Apply || s_Apply->IsErrorMaterial() )
 		return;
 	s_ApplyDelta = s_Apply->FindVar( "$delta", nullptr );
 	s_ApplyOrigin = s_Apply->FindVar( "$origin", nullptr );
@@ -304,8 +327,8 @@ void SSRDX12_Shutdown()
 		s_Materials->RemoveReleaseFunc( InvalidateHistory );
 	ReleaseTargets();
 	for ( auto &pass : s_Passes )
-		pass.material.Shutdown();
-	s_Apply.Shutdown();
+		ReleaseMaterial( pass.material );
+	ReleaseMaterial( s_Apply );
 	s_System = nullptr;
 	s_Materials = nullptr;
 	s_IdleFrames = kIdleFrames;
