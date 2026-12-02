@@ -546,11 +546,17 @@ bool MotionVectorsDX12_FrameValid( float *pDeltaSeconds )
 	return bValid;
 }
 
-bool MotionVectorsDX12_BlurIsStatic( float flBlurScale, float flMaxBlurLength, int nRegionWidth, int nRegionHeight )
+MotionBlurStaticCandidateDX12 MotionVectorsDX12_BlurStaticCandidate()
 {
-	if ( r_motionvectors.GetInt() >= 2 || !s_pShaderAPI || !s_bTilesReady || !s_MotionVectorTexture.IsValid() ||
-		!IsFinite( flBlurScale ) || !IsFinite( flMaxBlurLength ) ||
-		MotionVectorsDX12_FrameEpoch() < 0 || s_nChangedFrame == gpGlobals->framecount )
+	return { s_nMotionVectorFrame, s_flQuietBound };
+}
+
+bool MotionVectorsDX12_BlurIsStatic( MotionBlurStaticCandidateDX12 candidate, float flBlurScale,
+	float flMaxBlurLength, int nRegionWidth, int nRegionHeight )
+{
+	if ( candidate.bound <= 0.f || !IsFinite( candidate.bound ) || r_motionvectors.GetInt() >= 2 || !s_bTilesReady ||
+		!s_MotionVectorTexture.IsValid() || !IsFinite( flBlurScale ) || !IsFinite( flMaxBlurLength ) ||
+		MotionVectorsDX12_FrameEpoch() < 0 || candidate.frame != s_nObjectFrame || candidate.frame == s_nChangedFrame )
 		return false;
 	const int nVelW = MIN( nRegionWidth, s_MotionVectorTexture->GetActualWidth() );
 	const int nVelH = MIN( nRegionHeight, s_MotionVectorTexture->GetActualHeight() );
@@ -561,10 +567,7 @@ bool MotionVectorsDX12_BlurIsStatic( float flBlurScale, float flMaxBlurLength, i
 	// slack at its eight-tile limit so CPU/GPU arithmetic at the boundary cannot certify it.
 	if ( flSearch * nVelW > 16.f * 6.f || flSearch * nVelH > 16.f * 6.f )
 		return false;
-	const float flBound = s_flQuietBound;
-	if ( !IsFinite( flBound ) || flBound <= 0.f )
-		return false;
-	const float flReachable = MIN( flBound * fabsf( flBlurScale ), MAX( flMaxBlurLength, 0.f ) );
+	const float flReachable = MIN( candidate.bound * fabsf( flBlurScale ), MAX( flMaxBlurLength, 0.f ) );
 	const float flSkipLimit = 0.5f / MAX( nVelW, nVelH );
 	return flReachable < flSkipLimit;
 }

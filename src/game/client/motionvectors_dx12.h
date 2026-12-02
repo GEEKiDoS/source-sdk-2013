@@ -33,9 +33,17 @@ bool MotionVectorsDX12_MainCamera( VMatrix &view, VMatrix &projection );
 // Returns whether this RenderView submitted a main motion pass in the current frame. Backend dispatches
 // still validate the ordered resolve themselves. Delta is zero after a history gap or when invalid.
 bool MotionVectorsDX12_FrameValid( float *pDeltaSeconds );
+struct MotionBlurStaticCandidateDX12
+{
+	int frame;
+	float bound;
+};
+// Capture on the producer when queuing the blur, not when replaying it.
+MotionBlurStaticCandidateDX12 MotionVectorsDX12_BlurStaticCandidate();
 // True only for a current, CPU-certified stationary resolve whose conservative velocity bound
 // guarantees that the available tile path would copy every centre pixel. No GPU readback.
-bool MotionVectorsDX12_BlurIsStatic( float flBlurScale, float flMaxBlurLength, int nRegionWidth, int nRegionHeight );
+bool MotionVectorsDX12_BlurIsStatic( MotionBlurStaticCandidateDX12 candidate, float flBlurScale,
+	float flMaxBlurLength, int nRegionWidth, int nRegionHeight );
 // Backend replay epoch on the recording owner, -1 otherwise (or on another backend).
 int MotionVectorsDX12_FrameEpoch();
 ITexture *MotionVectorsDX12_RenderTarget();

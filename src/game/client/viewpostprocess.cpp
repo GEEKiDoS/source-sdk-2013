@@ -3919,6 +3919,7 @@ struct MotionBlurReplayDX12
 	int nVelocityWidth, nVelocityHeight;
 	float flScale, flMaxBlurLength;
 	bool bWholeScreenHot, bStaticSkip;
+	MotionBlurStaticCandidateDX12 staticCandidate;
 };
 
 static void DrawVelocityMotionBlurDX12( MotionBlurReplayDX12 blur )
@@ -3932,7 +3933,8 @@ static void DrawVelocityMotionBlurDX12( MotionBlurReplayDX12 blur )
 	// Resolve, copy, tiles and gather must share the current ordered replay frame. A
 	// client-thread query in queued mode would only see the previous frame's producer.
 	if ( blur.bStaticSkip && !blur.bWholeScreenHot &&
-		MotionVectorsDX12_BlurIsStatic( blur.flScale, blur.flMaxBlurLength, blur.nVelocityWidth, blur.nVelocityHeight ) )
+		MotionVectorsDX12_BlurIsStatic( blur.staticCandidate, blur.flScale, blur.flMaxBlurLength,
+			blur.nVelocityWidth, blur.nVelocityHeight ) )
 		return;
 	float flValues[4] = { blur.flScale, blur.flMaxBlurLength, 0.f, 0.f };
 	if ( !blur.bWholeScreenHot )
@@ -3997,7 +3999,8 @@ void DoImageSpaceMotionBlur( const CViewSetup &viewBlur, int x, int y, int w, in
 		if ( flMotionBlurScale == 0.0f )
 			return;
 		const MotionBlurReplayDX12 blur = { x, y, w, h, viewBlur.width, viewBlur.height,
-			flMotionBlurScale, flMaxBlurLength, bWholeScreenHot, mat_motion_blur_static_skip.GetBool() };
+			flMotionBlurScale, flMaxBlurLength, bWholeScreenHot, mat_motion_blur_static_skip.GetBool(),
+			MotionVectorsDX12_BlurStaticCandidate() };
 		DrawVelocityMotionBlurDX12( blur );
 		return;
 	}
