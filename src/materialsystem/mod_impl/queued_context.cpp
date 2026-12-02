@@ -1186,7 +1186,12 @@ void DrainQueuedPrefix()
 	if ( s_Worker )
 		s_Worker->HandToProducer();
 	if ( s_Producer )
+	{
+		// HandToProducer joined the sealed slot. Its packet references no
+		// longer cover work in flight and may otherwise survive map teardown.
+		s_Producer->NextFrame().Recycle();
 		Replay( s_Producer->Frame() );
+	}
 }
 
 void FinishQueuedTransaction()
