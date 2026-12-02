@@ -583,7 +583,7 @@ bool ContextAccess::ResolveTextureView( ITexture *texture, const TextureViewDX12
 	using Views = shaderapidx12::SceneComputeViewsDX12;
 	using View = shaderapidx12::ResolvedComputeViewDX12;
 	static constexpr View Views::*members[SceneAttachmentCount] = {
-		&Views::color, &Views::depth, &Views::stencil, &Views::contactDepth, &Views::normal, &Views::specular,
+		&Views::color, &Views::depth, &Views::stencil, &Views::normal, &Views::specular,
 		&Views::albedo, &Views::environment, &Views::response, &Views::directSpecular, &Views::specularDistance
 	};
 	const auto plane = attachment == SceneDepth && view.plane == 1 ? SceneStencil : attachment;
