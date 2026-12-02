@@ -76,6 +76,29 @@ static const char *const s_CompositeVarNames[COMPOSITE_VAR_COUNT] =
 };
 
 
+enum PostComputeVar_t
+{
+	POST_SOURCE,
+	POST_DESTINATION,
+	POST_AUXILIARY,
+	POST_MIPS,
+	POST_SIZES,
+	POST_PARAMS0,
+	POST_PARAMS1,
+	POST_COMPUTE_VAR_COUNT
+};
+
+static const char *const s_PostComputeVarNames[POST_COMPUTE_VAR_COUNT] =
+{
+	"$source", "$destination", "$auxiliary", "$mips", "$sizes", "$params0", "$params1"
+};
+
+static const char *const s_PostPassNames[PostPassCount] =
+{
+	"downsample", "upsample", "flare_threshold", "flare", "kawase_down", "kawase_up", "glare",
+	"bloom_first", "glare_reduce", "awb", "jpeg", "dof", "dof_msaa"
+};
+
 enum RcasVar_t
 {
 	RCAS_BASE_TEXTURE,
@@ -118,9 +141,9 @@ struct PostImage
 	int mip = 0;
 };
 
-// Target setup owns the provider/combo references; the ordered post producer updates the pass layouts.
+// Target setup owns the material references; the ordered post producer updates the pass layouts.
 static IMaterialSystemDX12 *s_pPostSystem = nullptr;
-static IComputeShader *s_PostShaders[PostPassCount] = {};
+static PostMaterial_t s_PostComputeMaterials[PostPassCount];
 
 // MagicBloom's layered bloom on Froyok's pyramid: eight levels, the first at half resolution. Level n lives in mip n + 1
 // of the bloom targets.
@@ -280,20 +303,24 @@ static void RunPostPass( IMatRenderContextDX12 &native, PostComputePass &pass,
 		const Extent src = MipExtent( srcSize, srcMip ), dst = MipExtent( dstSize, dstMip );
 		layout = { srcSize, dstSize, srcMip, dstMip, src, dst, PostGroups( type, dst ) };
 	}
-	const bool secondDestination = type == PostBloomFirst;
-	const int extraMip = extra.texture ? NativePostMip( extra.texture, extra.mip ) : 0;
 	const float scale = static_cast<float>( MAX( texelScale, 1 ) );
 	const auto constants = MakePostConstants( type, layout.m_Source, layout.m_Destination, scale, p0, p1, params1, params0 );
-	const bool secondSource = PostUsesSource2( type, constants.p1 );
 	const SceneTargets *scene = type == PostDof ? &native.GetSceneTargets() : nullptr;
 	const PostPass combo = scene && scene->sampleCount > 1 ? PostDofMSAA : type;
-	const ComputeView srvs[] = { Texture( source.texture, srcMip ),
-	    scene ? Texture( scene->depth ) : Texture( extra.texture, extraMip ) };
-	const ComputeView uavs[] = { Texture( destination.texture, dstMip ),
-	    secondDestination ? Texture( extra.texture, extraMip ) : ComputeView{} };
-	native.Dispatch( s_PostShaders[combo],
-	    { srvs, uavs, scene || secondSource ? 2u : 1u, secondDestination ? 2u : 1u },
-	    { &constants, sizeof( constants ) }, layout.m_Groups );
+	auto &material = s_PostComputeMaterials[combo];
+	SetTexture( material, POST_SOURCE, source.texture );
+	SetTexture( material, POST_DESTINATION, destination.texture );
+	if ( scene || extra.texture )
+		SetTexture( material, POST_AUXILIARY, scene ? scene->depth : extra.texture );
+	GetPostVar( material, POST_MIPS )->SetVecValue( static_cast<float>( srcMip ), static_cast<float>( dstMip ),
+		static_cast<float>( extra.texture ? NativePostMip( extra.texture, extra.mip ) : 0 ) );
+	GetPostVar( material, POST_SIZES )->SetVecValue(
+		static_cast<float>( constants.srcWidth ), static_cast<float>( constants.srcHeight ),
+		static_cast<float>( constants.dstWidth ), static_cast<float>( constants.dstHeight ) );
+	GetPostVar( material, POST_PARAMS0 )->SetVecValue( constants.texelX, constants.texelY, constants.p0, constants.p1 );
+	if ( params1 )
+		GetPostVar( material, POST_PARAMS1 )->SetVecValue( constants.p2, constants.pad0, constants.pad1, constants.pad2 );
+	native.Dispatch( material.m_Material, layout.m_Groups.x, layout.m_Groups.y, layout.m_Groups.z );
 }
 }
 
@@ -476,21 +503,31 @@ void PostProcessDX12_CreateRenderTargets( IMaterialSystem *pMaterialSystem, IMat
 		return;
 	}
 
-	const bool shadersReady = Load( *s_pPostSystem, s_PostShaders, kPostShaders );
+	bool computeReady = true;
+	for ( int pass = 0; pass < PostPassCount; ++pass )
+	{
+		KeyValues *keys = new KeyValues( "DX12_PostFXCompute" );
+		keys->SetInt( "$pass", pass );
+		auto &material = s_PostComputeMaterials[pass];
+		CreateMaterial( material, pMaterialSystem, CFmtStr( "dx12/postfx_compute_%s", s_PostPassNames[pass] ), keys,
+			s_PostComputeVarNames, POST_COMPUTE_VAR_COUNT );
+		computeReady &= MaterialValid( material );
+	}
 	for ( auto &pass : s_BloomUpsample )
 		pass.m_Pass = PostUpsample;
 	CreateMaterial( s_CompositeMaterial, pMaterialSystem, "dx12/postfx_composite", new KeyValues( "DX12_PostFXComposite" ),
 		s_CompositeVarNames, ARRAYSIZE( s_CompositeVarNames ) );
 	CreateMaterial( s_RcasMaterial, pMaterialSystem, "dx12/postfx_rcas", new KeyValues( "DX12_PostFXRcas" ),
 		s_RcasVarNames, ARRAYSIZE( s_RcasVarNames ) );
-	s_bMaterialsReady = shadersReady && MaterialValid( s_CompositeMaterial ) && MaterialValid( s_RcasMaterial );
+	s_bMaterialsReady = computeReady && MaterialValid( s_CompositeMaterial ) && MaterialValid( s_RcasMaterial );
 	if ( !s_bMaterialsReady )
 		Warning( "DX12 post: materials unavailable; the legacy engine post runs instead\n" );
 }
 
 void PostProcessDX12_Shutdown()
 {
-	Release( s_PostShaders );
+	for ( auto &pass : s_PostComputeMaterials )
+		pass.m_Material.Shutdown();
 	s_pPostSystem = nullptr;
 	s_CompositeMaterial.m_Material.Shutdown();
 	s_RcasMaterial.m_Material.Shutdown();
@@ -553,7 +590,8 @@ void PostProcessDX12_SubmitFrameConfig()
 
 bool PostProcessDX12_HasDOFInput()
 {
-	return s_bDX12 && s_bRenderTargetsReady && s_PostShaders[PostDof] && s_PostShaders[PostDofMSAA];
+	return s_bDX12 && s_bRenderTargetsReady && MaterialValid( s_PostComputeMaterials[PostDof] ) &&
+		MaterialValid( s_PostComputeMaterials[PostDofMSAA] );
 }
 
 void PostProcessDX12_PrepareDOFInput( IMatRenderContext *ctx, ITexture *full, int x, int y, int w, int h, float nearZ, float farZ )

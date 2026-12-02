@@ -9,6 +9,7 @@
 #include "materialsystem/imaterialsystem.h"
 #include "materialsystem/imaterialsystemhardwareconfig.h"
 #include "materialsystem/imaterial.h"
+#include "materialsystem/imaterialvar.h"
 #include "materialsystem/itexture.h"
 #include "../../materialsystem/mod_impl/imatgpu_dx12.h"
 
@@ -24,25 +25,33 @@ static bool s_bMaterialsReady = false;
 static CTextureReference s_DebugTarget;
 static IMaterial *s_pBlit = nullptr;
 static IMaterialSystemDX12 *s_pNativeSystem = nullptr;
-static IMaterialSystem *s_pRestoreSystem = nullptr;
-static IComputeShader *s_pShaders[2];
-
-static void ReleaseShaders()
+enum GBufferVar
 {
-	for ( auto *&shader : s_pShaders )
+	Normals, Specular, Stencil, Albedo, Output, View, GBufferVarCount
+};
+static const char *const s_GBufferVarNames[GBufferVarCount] =
+{
+	"$normals", "$specular", "$stencil", "$albedo", "$output", "$view"
+};
+struct GBufferMaterial
+{
+	CMaterialReference material;
+	unsigned int tokens[GBufferVarCount] = {};
+
+	IMaterialVar *Var( GBufferVar var )
 	{
-		if ( shader )
-			shader->Release();
-		shader = nullptr;
+		return material->FindVarFast( s_GBufferVarNames[var], &tokens[var] );
 	}
-}
 
-static void RestoreShaders( int )
-{
-	ReleaseShaders();
-	for ( int msaa = 0; msaa < ARRAYSIZE( s_pShaders ); ++msaa )
-		s_pShaders[msaa] = s_pNativeSystem->LoadComputeShader( "pbr_gbuffer_debug_cs51", msaa, 0 );
-}
+	void SetTexture( GBufferVar var, ITexture *texture )
+	{
+		if ( texture )
+			Var( var )->SetTextureValue( texture );
+		else
+			Var( var )->SetUndefined();
+	}
+};
+static GBufferMaterial s_DebugMaterials[2];
 
 static void ReleaseMaterial( IMaterial *&pMaterial )
 {
@@ -78,9 +87,22 @@ void PBRDebugDX12_CreateRenderTargets( IMaterialSystem *pMaterialSystem, IMateri
 	if ( !s_DebugTarget.IsValid() )
 		return;
 
-	RestoreShaders( 0 );
-	s_pRestoreSystem = pMaterialSystem;
-	s_pRestoreSystem->AddRestoreFunc( RestoreShaders );
+	bool computeReady = true;
+	for ( int msaa = 0; msaa < ARRAYSIZE( s_DebugMaterials ); ++msaa )
+	{
+		KeyValues *keys = new KeyValues( "DX12_PBRGBufferDebug" );
+		keys->SetInt( "$msaa", msaa );
+		auto &pass = s_DebugMaterials[msaa];
+		IMaterial *created = pMaterialSystem->CreateMaterial(
+			msaa ? "dx12/pbr_gbuffer_debug_msaa" : "dx12/pbr_gbuffer_debug", keys );
+		pass.material.Init( created );
+		created->DecrementReferenceCount();
+		if ( created->IsErrorMaterial() )
+			computeReady = false;
+		else
+			for ( int var = 0; var < GBufferVarCount; ++var )
+				pass.Var( static_cast<GBufferVar>( var ) );
+	}
 
 	// The compute pass writes raw channel values: read them back without the sRGB decode.
 	KeyValues *pBlit = new KeyValues( "UnlitGeneric" );
@@ -90,16 +112,14 @@ void PBRDebugDX12_CreateRenderTargets( IMaterialSystem *pMaterialSystem, IMateri
 	pBlit->SetInt( "$gammacolorread", 1 );
 	s_pBlit = pMaterialSystem->CreateMaterial( "dx12/pbr_gbuffer_debug_blit", pBlit );
 
-	s_bMaterialsReady = s_pBlit && !s_pBlit->IsErrorMaterial();
+	s_bMaterialsReady = computeReady && s_pBlit && !s_pBlit->IsErrorMaterial();
 }
 
 void PBRDebugDX12_Shutdown()
 {
-	if ( s_pRestoreSystem )
-		s_pRestoreSystem->RemoveRestoreFunc( RestoreShaders );
-	s_pRestoreSystem = nullptr;
 	s_pNativeSystem = nullptr;
-	ReleaseShaders();
+	for ( auto &pass : s_DebugMaterials )
+		pass.material.Shutdown();
 	ReleaseMaterial( s_pBlit );
 	s_DebugTarget.Shutdown();
 	s_bMaterialsReady = false;
@@ -127,21 +147,19 @@ void PBRDebugDX12_Dispatch()
 	auto *context = s_pNativeSystem->QueryRenderContext( pRenderContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION );
 	const auto &scene = context->GetSceneTargets();
 	const auto &guides = SceneDX12_GetGBufferTargets();
-	auto *shader = s_pShaders[scene.sampleCount > 1];
-	if ( !scene.stencil || !shader )
+	if ( !scene.stencil )
 		return;
-	const auto view = []( ITexture *texture )
-	{
-		return ComputeView{ ComputeView::Kind::Texture, { texture, 0, 1, false, 0 } };
-	};
-	const uint32 constants[] = { uint32( nChannel - 1 ), uint32( s_DebugTarget->GetActualWidth() ),
-	    uint32( s_DebugTarget->GetActualHeight() ), 0 };
-	const ComputeView srvs[] = { view( guides.normal ), view( guides.specular ), {}, view( scene.stencil ),
-		nChannel == 4 && guides.albedo ? ComputeView{ ComputeView::Kind::Texture, { guides.albedo, 0, 1, true, 0 } } :
-			ComputeView{} };
-	const auto uav = view( s_DebugTarget );
-	context->Dispatch( shader, { srvs, &uav, ARRAYSIZE( srvs ), 1 }, { constants, sizeof( constants ) },
-	    { ( constants[1] + 7 ) / 8, ( constants[2] + 7 ) / 8, 1 } );
+	auto &pass = s_DebugMaterials[scene.sampleCount > 1];
+	const int targetWidth = s_DebugTarget->GetActualWidth(), targetHeight = s_DebugTarget->GetActualHeight();
+	pass.SetTexture( Normals, guides.normal );
+	pass.SetTexture( Specular, guides.specular );
+	pass.SetTexture( Stencil, scene.stencil );
+	if ( nChannel == 4 )
+		pass.SetTexture( Albedo, guides.albedo );
+	pass.SetTexture( Output, s_DebugTarget );
+	pass.Var( View )->SetVecValue( static_cast<float>( nChannel - 1 ),
+		static_cast<float>( targetWidth ), static_cast<float>( targetHeight ) );
+	context->Dispatch( pass.material, ( targetWidth + 7 ) / 8, ( targetHeight + 7 ) / 8, 1 );
 	pRenderContext->DrawScreenSpaceRectangle( s_pBlit, 0, 0, width, height, 0, 0, width - 1, height - 1,
-	    s_DebugTarget->GetActualWidth(), s_DebugTarget->GetActualHeight() );
+	    targetWidth, targetHeight );
 }

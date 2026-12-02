@@ -12,12 +12,15 @@
 #include "igamesystem.h"
 #include "materialsystem/imaterialsystem.h"
 #include "materialsystem/imaterialsystemhardwareconfig.h"
+#include "materialsystem/imaterial.h"
+#include "materialsystem/imaterialvar.h"
 #include "materialsystem/itexture.h"
 #include "materialsystem/MaterialSystemUtil.h"
 #include "rendertexture.h"
 #include "shaderapi/ishaderapi.h"
 #include "iclientrenderable.h"
 #include "tier1/interface.h"
+#include "tier1/keyvalues.h"
 #include "renderparm.h"
 #include "scene_passes_dx12.h"
 #include "../../materialsystem/mod_impl/imatgeometryreplay_dx12.h"
@@ -34,9 +37,10 @@ ConVar r_motionvectors( "r_motionvectors", "1", FCVAR_ARCHIVE,
 static CTextureReference s_MotionVectorTexture;
 static CTextureReference s_TileRaw;
 static CTextureReference s_TileDilated;
-// Target setup owns the provider/combo references; the ordered blur producer owns the cached layout.
+// Target setup owns the material references; the ordered blur producer owns the cached layout.
 static IMaterialSystemDX12 *s_pTileSystem = nullptr;
-static IComputeShader *s_TileShaders[ARRAYSIZE( kMotionTileShaders )] = {};
+static CMaterialReference s_TileReduceMaterial, s_TileDilateMaterial;
+static unsigned int s_nReduceSizes, s_nDilateSizes, s_nSearchRadius;
 static Extent s_TileVelocityExtent = {};
 static MotionTileLayout s_TileLayout = {};
 static bool s_bTilesReady = false;
@@ -373,12 +377,35 @@ void MotionVectorsDX12_CreateRenderTarget( IMaterialSystem *pMaterialSystem, IMa
 	s_TileRaw.Init( s_pTileSystem->CreateRenderTarget( desc ) );
 	desc.name = "_rt_MotionBlurTiles";
 	s_TileDilated.Init( s_pTileSystem->CreateRenderTarget( desc ) );
-	s_bTilesReady = s_TileRaw.IsValid() && s_TileDilated.IsValid() &&
-	    Load( *s_pTileSystem, s_TileShaders, kMotionTileShaders );
+	if ( !s_TileRaw.IsValid() || !s_TileDilated.IsValid() )
+		return;
+
+	const auto createTileMaterial = [&]( CMaterialReference &material, const char *name, bool dilate,
+		ITexture *source, ITexture *destination, unsigned int &sizes )
+	{
+		KeyValues *keys = new KeyValues( "DX12_MotionBlurTile" );
+		keys->SetInt( "$dilate", dilate );
+		keys->SetString( "$source", source->GetName() );
+		keys->SetString( "$destination", destination->GetName() );
+		IMaterial *created = pMaterialSystem->CreateMaterial( name, keys );
+		material.Init( created );
+		created->DecrementReferenceCount();
+		if ( !created->IsErrorMaterial() )
+			created->FindVarFast( "$sizes", &sizes );
+	};
+	createTileMaterial( s_TileReduceMaterial, "dx12/motion_blur_tile_reduce", false,
+		s_MotionVectorTexture, s_TileRaw, s_nReduceSizes );
+	createTileMaterial( s_TileDilateMaterial, "dx12/motion_blur_tile_dilate", true,
+		s_TileRaw, s_TileDilated, s_nDilateSizes );
+	s_bTilesReady = !s_TileReduceMaterial->IsErrorMaterial() && !s_TileDilateMaterial->IsErrorMaterial();
+	if ( s_bTilesReady )
+		s_TileDilateMaterial->FindVarFast( "$searchradius", &s_nSearchRadius );
 }
 
 void MotionVectorsDX12_ShutdownRenderTarget()
 {
+	s_TileReduceMaterial.Shutdown();
+	s_TileDilateMaterial.Shutdown();
 	s_MotionVectorTexture.Shutdown();
 	s_MultisampledMotion.Shutdown();
 	if ( s_pObjectMaterial )
@@ -390,7 +417,6 @@ void MotionVectorsDX12_ShutdownRenderTarget()
 	++s_nHistoryGeneration;
 	s_TileRaw.Shutdown();
 	s_TileDilated.Shutdown();
-	Release( s_TileShaders );
 	s_pTileSystem = nullptr;
 	s_TileVelocityExtent = {};
 	s_bTilesReady = false;
@@ -429,16 +455,16 @@ bool MotionVectorsDX12_BuildBlurTiles( IMatRenderContext *pRenderContext, float 
 	Assert( context );
 	if ( !context )
 		return false;
-	const ComputeView reduceSrvs[] = { Texture( s_MotionVectorTexture ) };
-	const ComputeView reduceUavs[] = { Texture( s_TileRaw ) };
+	const float sizes[4] = { static_cast<float>( nVelW ), static_cast<float>( nVelH ),
+		static_cast<float>( nTileX ), static_cast<float>( nTileY ) };
 	pRenderContext->BeginPIXEvent( PIX_VALVE_ORANGE, "Motion blur tile reduce" );
-	Dispatch( *context, s_TileShaders[0], layout.constants, layout.reduce, reduceSrvs, reduceUavs );
+	s_TileReduceMaterial->FindVarFast( "$sizes", &s_nReduceSizes )->SetVecValue( sizes, 4 );
+	context->Dispatch( s_TileReduceMaterial, layout.reduce.x, layout.reduce.y, layout.reduce.z );
 	pRenderContext->EndPIXEvent();
-	const auto constants = MakeMotionTileDilate( layout, flSearch );
-	const ComputeView dilateSrvs[] = { Texture( s_TileRaw ) };
-	const ComputeView dilateUavs[] = { Texture( s_TileDilated ) };
 	pRenderContext->BeginPIXEvent( PIX_VALVE_ORANGE, "Motion blur tile dilate" );
-	Dispatch( *context, s_TileShaders[1], constants, layout.dilate, dilateSrvs, dilateUavs );
+	s_TileDilateMaterial->FindVarFast( "$sizes", &s_nDilateSizes )->SetVecValue( sizes, 4 );
+	s_TileDilateMaterial->FindVarFast( "$searchradius", &s_nSearchRadius )->SetFloatValue( flSearch );
+	context->Dispatch( s_TileDilateMaterial, layout.dilate.x, layout.dilate.y, layout.dilate.z );
 	pRenderContext->EndPIXEvent();
 	nTileCountX = nTileX;
 	nTileCountY = nTileY;

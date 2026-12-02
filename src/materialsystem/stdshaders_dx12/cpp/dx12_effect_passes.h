@@ -203,13 +203,6 @@ enum PostPass : int
 	PostGlare, PostBloomFirst, PostGlareReduce, PostAwb, PostJpeg, PostDof, PostDofMSAA, PostPassCount
 };
 
-constexpr Combo kPostShaders[PostPassCount] = {
-	{ "postfx_downsample_cs51", 0, 0 }, { "postfx_upsample_cs51", 0, 0 }, { "postfx_downsample_cs51", 1, 0 },
-	{ "postfx_flare_cs51", 0, 0 }, { "postfx_kawase_down_cs51", 0, 0 }, { "postfx_kawase_up_cs51", 0, 0 },
-	{ "postfx_glare_cs51", 0, 0 }, { "postfx_downsample_cs51", 2, 0 }, { "postfx_glare_cs51", 1, 0 },
-	{ "postfx_glare_cs51", 2, 0 }, { "postfx_jpeg_cs51", 0, 0 }, { "postfx_dof_input_cs51", 0, 0 },
-	{ "postfx_dof_input_cs51", 1, 0 },
-};
 
 inline constexpr GroupCount PostGroups( int pass, Extent destination )
 {
@@ -268,27 +261,15 @@ struct MotionTileDilateConstantsDX12
 static_assert( sizeof( MotionTileReduceConstantsDX12 ) == 16 && sizeof( MotionTileDilateConstantsDX12 ) == 32,
 	"motion tile cbuffers" );
 
-constexpr Combo kMotionTileShaders[] = {
-	{ "motion_blur_tile_cs51", 0, 0 }, { "motion_blur_tile_dilate_cs51", 0, 0 },
-};
-
 struct MotionTileLayout
 {
-	MotionTileReduceConstantsDX12 constants;
 	GroupCount reduce, dilate;
 };
 
 inline constexpr MotionTileLayout MakeMotionTileLayout( Extent velocity )
 {
 	const GroupCount reduce = Groups( velocity, 16, 16 );
-	return { { { velocity.width, velocity.height }, { reduce.x, reduce.y } }, reduce,
-		Groups( { reduce.x, reduce.y }, 8, 8 ) };
-}
-
-inline constexpr MotionTileDilateConstantsDX12 MakeMotionTileDilate( const MotionTileLayout &layout, float radius )
-{
-	const auto &c = layout.constants;
-	return { { c.m_nVelocitySize[0], c.m_nVelocitySize[1] }, { c.m_nTileCount[0], c.m_nTileCount[1] }, radius, {} };
+	return { reduce, Groups( { reduce.x, reduce.y }, 8, 8 ) };
 }
 
 inline constexpr ComputeView Texture( ITexture *texture, uint32 mip = 0, uint32 count = 1 )
