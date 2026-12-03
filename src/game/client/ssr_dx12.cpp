@@ -140,7 +140,7 @@ Rect_t s_PreviousRect;
 float s_PreviousWorldToClip[16];
 int s_IdleFrames = kIdleFrames, s_Next, s_PreviousFrame = -1;
 uint64 s_MaterialVarGeneration;
-bool s_Ready, s_HasRaw, s_ForwardPublished;
+bool s_Ready, s_HasRaw, s_ForwardPublished, s_RestoreGraph;
 
 const CUtlStringToken kForwardBlock = MakeStringToken( "DX12SSRForward" );
 const CUtlStringToken kForwardColorToken = MakeStringToken( kForwardColor );
@@ -388,7 +388,7 @@ void SSRDX12_Shutdown()
 	s_IdleFrames = kIdleFrames;
 	s_ForwardDepth = nullptr;
 	s_AO = {};
-	s_Ready = s_HasRaw = s_ForwardPublished = false;
+	s_Ready = s_HasRaw = s_ForwardPublished = s_RestoreGraph = false;
 }
 
 void SSRDX12_LevelShutdown()
@@ -409,6 +409,7 @@ void SSRDX12_LevelShutdown()
 		s_AO = {};
 		if ( s_MaterialVarGeneration != s_System->GetMaterialVarGeneration() )
 			CacheMaterialVars();
+		s_RestoreGraph = s_Color.texture != nullptr;
 		RetireRuntimeTargets();
 	}
 	s_Materials->Unlock( lock );
@@ -488,11 +489,13 @@ void SSRDX12_EndWater( IMatRenderContextDX12 &native )
 	s_ForwardPublished = false;
 }
 
-// Allocate this view's scratch before the first PBR receiver admits probe bricks against DXGI headroom.
+// Cold admission already reserves late-view memory. Re-establish the outgoing level's active working
+// set before probe readmission, without retaining its textures or history through teardown.
 void SSRDX12_PrepareTargets( IMatRenderContextDX12 &native, const Rect_t &rect )
 {
-	if ( s_Color.texture || !SSRDX12_Enabled() || native.GetSceneTargets().sampleCount != 1 )
+	if ( !s_RestoreGraph || !SSRDX12_Enabled() || native.GetSceneTargets().sampleCount != 1 )
 		return;
+	s_RestoreGraph = false;
 	const bool raw = RawTraceView( rect );
 	ResizeGraph( rect.width, rect.height, raw,
 		SizeGraph( rect.width, rect.height, raw, kProfiles[r_ssr_quality.GetInt()], r_ssr_resolution.GetFloat() ) );
