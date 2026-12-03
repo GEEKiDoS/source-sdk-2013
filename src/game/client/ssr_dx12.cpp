@@ -307,6 +307,34 @@ bool RawTraceView( const Rect_t &rect )
 	return rect.x == 0 && rect.y == 0 && UpscalerDX12_RayReconstructionView( rect.width, rect.height );
 }
 
+struct GraphSize
+{
+	int traceWidth, traceHeight, resolveWidth, resolveHeight;
+};
+
+GraphSize SizeGraph( int w, int h, bool raw, const Profile &profile, float scale )
+{
+	const int tw = !raw && profile.half ? ( w + 1 ) / 2 : w;
+	const int th = !raw && profile.half ? ( h + 1 ) / 2 : h;
+	return { int( ceilf( tw * scale ) ), int( ceilf( th * scale ) ), int( ceilf( w * scale ) ), int( ceilf( h * scale ) ) };
+}
+
+bool ResizeGraph( int w, int h, bool raw, GraphSize size )
+{
+	const bool denseRaw = raw && size.traceWidth == w && size.traceHeight == h;
+	return Resize( s_Color, w, h, kColorFormat, "_rt_SSRColor", true ) &&
+		Resize( s_Depth[0], w, h, IMAGE_FORMAT_R32F, "_rt_SSRDepth0" ) &&
+		Resize( s_Trace, size.traceWidth, size.traceHeight, kColorFormat, "_rt_SSRTrace" ) &&
+		( denseRaw || Resize( s_Ray, size.traceWidth, size.traceHeight, IMAGE_FORMAT_RGBA32323232F, "_rt_SSRRay" ) ) &&
+		( raw || ( Resize( s_Depth[1], w, h, IMAGE_FORMAT_R32F, "_rt_SSRDepth1" ) &&
+			Resize( s_Resolve, size.resolveWidth, size.resolveHeight, kColorFormat, "_rt_SSRResolve" ) &&
+			Resize( s_ResolveAux, size.resolveWidth, size.resolveHeight, kColorFormat, "_rt_SSRResolveAux" ) &&
+			Resize( s_History[0], w, h, kColorFormat, "_rt_SSRHistory0" ) &&
+			Resize( s_History[1], w, h, kColorFormat, "_rt_SSRHistory1" ) &&
+			Resize( s_HistoryAux[0], w, h, kColorFormat, "_rt_SSRHistoryAux0" ) &&
+			Resize( s_HistoryAux[1], w, h, kColorFormat, "_rt_SSRHistoryAux1" ) ) );
+}
+
 ForwardConstants MakeForward( const Constants &c, const Profile &profile, bool debug )
 {
 	ForwardConstants f{};
@@ -460,6 +488,17 @@ void SSRDX12_EndWater( IMatRenderContextDX12 &native )
 	s_ForwardPublished = false;
 }
 
+// Allocate this view's scratch before the first PBR receiver admits probe bricks against DXGI headroom.
+void SSRDX12_PrepareTargets( IMatRenderContextDX12 &native, const Rect_t &rect )
+{
+	if ( s_Color.texture || !SSRDX12_Enabled() || native.GetSceneTargets().sampleCount != 1 )
+		return;
+	const bool raw = RawTraceView( rect );
+	ResizeGraph( rect.width, rect.height, raw,
+		SizeGraph( rect.width, rect.height, raw, kProfiles[r_ssr_quality.GetInt()], r_ssr_resolution.GetFloat() ) );
+	s_IdleFrames = 0;
+}
+
 void SSRDX12_Draw( IMatRenderContext *context, IMatRenderContextDX12 &native, bool motion )
 {
 	const int previousFrame = s_PreviousFrame;
@@ -475,11 +514,10 @@ void SSRDX12_Draw( IMatRenderContext *context, IMatRenderContextDX12 &native, bo
 	const auto &profile = kProfiles[r_ssr_quality.GetInt()];
 	const bool raw = RawTraceView( rect );
 	const int w = rect.width, h = rect.height;
-	const int profileWidth = !raw && profile.half ? ( w + 1 ) / 2 : w;
-	const int profileHeight = !raw && profile.half ? ( h + 1 ) / 2 : h;
 	const float scale = r_ssr_resolution.GetFloat();
-	const int traceWidth = int( ceilf( profileWidth * scale ) ), traceHeight = int( ceilf( profileHeight * scale ) );
-	const int resolveWidth = int( ceilf( w * scale ) ), resolveHeight = int( ceilf( h * scale ) );
+	const GraphSize size = SizeGraph( w, h, raw, profile, scale );
+	const int traceWidth = size.traceWidth, traceHeight = size.traceHeight;
+	const int resolveWidth = size.resolveWidth, resolveHeight = size.resolveHeight;
 	const bool sparse = raw && ( traceWidth != w || traceHeight != h );
 	const bool denseRaw = raw && !sparse;
 	const int current = raw ? 0 : s_Next, previous = current ^ 1;
@@ -489,17 +527,7 @@ void SSRDX12_Draw( IMatRenderContext *context, IMatRenderContextDX12 &native, bo
 		s_PreviousRect.height == h && s_Depth[previous].Matches( w, h ) && s_History[previous].Matches( w, h ) &&
 		s_HistoryAux[previous].Matches( w, h ) && s_Trace.Matches( traceWidth, traceHeight ) &&
 		s_Resolve.Matches( resolveWidth, resolveHeight );
-	if ( !Resize( s_Color, w, h, kColorFormat, "_rt_SSRColor", true ) ||
-		!Resize( s_Depth[0], w, h, IMAGE_FORMAT_R32F, "_rt_SSRDepth0" ) ||
-		!Resize( s_Trace, traceWidth, traceHeight, kColorFormat, "_rt_SSRTrace" ) ||
-		( !denseRaw && !Resize( s_Ray, traceWidth, traceHeight, IMAGE_FORMAT_RGBA32323232F, "_rt_SSRRay" ) ) ||
-		( !raw && ( !Resize( s_Depth[1], w, h, IMAGE_FORMAT_R32F, "_rt_SSRDepth1" ) ||
-			!Resize( s_Resolve, resolveWidth, resolveHeight, kColorFormat, "_rt_SSRResolve" ) ||
-			!Resize( s_ResolveAux, resolveWidth, resolveHeight, kColorFormat, "_rt_SSRResolveAux" ) ||
-			!Resize( s_History[0], w, h, kColorFormat, "_rt_SSRHistory0" ) ||
-			!Resize( s_History[1], w, h, kColorFormat, "_rt_SSRHistory1" ) ||
-			!Resize( s_HistoryAux[0], w, h, kColorFormat, "_rt_SSRHistoryAux0" ) ||
-			!Resize( s_HistoryAux[1], w, h, kColorFormat, "_rt_SSRHistoryAux1" ) ) ) )
+	if ( !ResizeGraph( w, h, raw, size ) )
 		return;
 	s_IdleFrames = 0;
 
