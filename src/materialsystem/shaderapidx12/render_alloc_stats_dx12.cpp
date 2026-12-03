@@ -59,13 +59,14 @@ thread_local RenderAllocWorkDX12 s_OwnerWork = RenderAllocWorkCountDX12;
 thread_local unsigned s_nOwnerWorkStart;
 thread_local bool s_bWorkerCounting;
 thread_local unsigned s_nWorkerCalls;
+
 void SetCountRequested( IConVar *pVar, const char *, float )
 {
 	s_nEnabled = ConVarRef( pVar ).GetBool() ? 1 : 0;
 }
 
 ConVar mat_dx12_alloc_count( "mat_dx12_alloc_count", "0", FCVAR_NONE,
-	"Count SDK tier0 Alloc/Realloc requests on the DX12 owner, with draw and dispatch scope totals.", SetCountRequested );
+    "Count SDK tier0 Alloc/Realloc requests on the DX12 owner, with draw and dispatch scope totals.", SetCountRequested );
 
 void CountRequest( const void *pCaller )
 {
@@ -74,7 +75,7 @@ void CountRequest( const void *pCaller )
 	if ( s_bWorkerCounting )
 		++s_nWorkerCalls;
 	if ( g_bCountRenderOwnerAllocDX12 && s_Current.m_nCalls++ % kSampleStride == 0 &&
-		s_Current.m_nSamples < kSamplesPerFrame )
+	    s_Current.m_nSamples < kSamplesPerFrame )
 		s_Current.m_Sites[s_Current.m_nSamples++] = pCaller;
 }
 
@@ -84,7 +85,7 @@ void *Alloc( void *pAllocator, size_t nSize )
 	const bool bCount = s_bCounting;
 	if ( bCount )
 		CountRequest( _ReturnAddress() );
-	using Fn = void *( * )( void *, size_t );
+	using Fn = void *(*)( void *, size_t );
 	void *pResult = reinterpret_cast<Fn>( s_pOriginalVtable[Slot] )( pAllocator, nSize );
 	if ( bCount )
 		s_bCounting = true;
@@ -97,7 +98,7 @@ void *Realloc( void *pAllocator, void *pMem, size_t nSize )
 	const bool bCount = s_bCounting;
 	if ( bCount )
 		CountRequest( _ReturnAddress() );
-	using Fn = void *( * )( void *, void *, size_t );
+	using Fn = void *(*)( void *, void *, size_t );
 	void *pResult = reinterpret_cast<Fn>( s_pOriginalVtable[Slot] )( pAllocator, pMem, nSize );
 	if ( bCount )
 		s_bCounting = true;
@@ -128,7 +129,7 @@ bool BindAllocator()
 	// A foreign thread can still be executing a wrapper after the vptr goes back to native.
 	// Hold a normal loader reference until shutdown, not a process-lifetime pin.
 	if ( !GetModuleHandleExA( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-			 reinterpret_cast<LPCSTR>( &BindAllocator ), &s_hBackend ) )
+	         reinterpret_cast<LPCSTR>( &BindAllocator ), &s_hBackend ) )
 		return false;
 	memcpy( s_Vtable, pVtable - 1, sizeof( s_Vtable ) ); // Include MSVC's RTTI slot.
 	s_Vtable[1] = reinterpret_cast<void *>( &Alloc<0> );
@@ -146,7 +147,7 @@ void RestoreAllocator()
 		return;
 	s_bCounting = g_bCountRenderOwnerAllocDX12 = s_bFrameOpen = false;
 	ThreadInterlockedCompareExchangePointer( reinterpret_cast<void *volatile *>( s_ppAllocatorVtable ),
-		s_pOriginalVtable, s_Vtable + 1 );
+	    s_pOriginalVtable, s_Vtable + 1 );
 	s_bInstalled = false;
 	s_nReportFrames = 0;
 }
@@ -163,6 +164,7 @@ void PrintModules( unsigned nFrames )
 		HMODULE m_hModule;
 		unsigned m_nSamples;
 	};
+
 	ModuleCount_t modules[64]{};
 	unsigned nModules = 0, nOther = 0;
 	for ( unsigned i = 0; i < nFrames; ++i )
@@ -172,7 +174,7 @@ void PrintModules( unsigned nFrames )
 		{
 			HMODULE hModule = nullptr;
 			GetModuleHandleExA( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-				static_cast<LPCSTR>( frame.m_Sites[j] ), &hModule );
+			    static_cast<LPCSTR>( frame.m_Sites[j] ), &hModule );
 			unsigned k = 0;
 			while ( k < nModules && modules[k].m_hModule != hModule )
 				++k;
@@ -225,7 +227,7 @@ CON_COMMAND( mat_dx12_alloc_stats, "Report recent DX12 recording-owner allocatio
 	const int nFrames = args.ArgC() == 2 ? atoi( args[1] ) : 120;
 	s_nReportFrames = clamp( nFrames, 1, static_cast<int>( kHistoryFrames ) );
 }
-}
+} // namespace
 
 bool COwnerRenderAllocScopeDX12::Begin( RenderAllocWorkDX12 work )
 {
@@ -256,7 +258,7 @@ void RecordOwnerAllocPacketDX12( RenderAllocWorkDX12 work )
 WorkerAllocScopeDX12 BeginWorkerAllocScope()
 {
 	const WorkerAllocScopeDX12 scope{ s_nWorkerCalls, s_bInstalled != 0 && s_nEnabled != 0, s_bCounting,
-		s_bWorkerCounting };
+	    s_bWorkerCounting };
 	if ( scope.active )
 		s_bCounting = s_bWorkerCounting = true;
 	return scope;
@@ -284,8 +286,8 @@ void BeginRenderAllocFrame()
 	if ( !s_bInstalled )
 	{
 		if ( ( !s_ppAllocatorVtable && !BindAllocator() ) ||
-			 !ThreadInterlockedAssignPointerIf( reinterpret_cast<void *volatile *>( s_ppAllocatorVtable ),
-				 s_Vtable + 1, s_pOriginalVtable ) )
+		    !ThreadInterlockedAssignPointerIf( reinterpret_cast<void *volatile *>( s_ppAllocatorVtable ),
+		        s_Vtable + 1, s_pOriginalVtable ) )
 		{
 			s_nRejected = 1;
 			Warning( "ShaderAPIDX12: tier0 allocator ABI not recognized; allocation counting not installed.\n" );
@@ -361,15 +363,15 @@ void PrintRenderAllocStats( unsigned nFrames )
 	const bool bCounting = s_bCounting;
 	s_bCounting = false;
 	Msg( "ShaderAPIDX12 render alloc/frame: min %u avg %.3f max %u total %llu (%u frames) tid %lu\n",
-		nMin, static_cast<double>( nTotal ) / nFrames, nMax, nTotal, nFrames, nThread );
+	    nMin, static_cast<double>( nTotal ) / nFrames, nMax, nTotal, nFrames, nThread );
 	static constexpr const char *names[] = { "draw", "dispatch" };
 	for ( int kind = 0; kind < RenderAllocWorkCountDX12; ++kind )
 	{
 		const auto &total = totals[kind];
 		Msg( "ShaderAPIDX12 owner alloc/%s: scopes %llu packets %llu unscoped %llu allocatingScopes %llu"
 		     " requests %llu (%u frames) tid %lu\n",
-			names[kind], total.scopes, total.packets, total.unscopedPackets, total.allocatingScopes, total.requests,
-			nFrames, nThread );
+		    names[kind], total.scopes, total.packets, total.unscopedPackets, total.allocatingScopes, total.requests,
+		    nFrames, nThread );
 	}
 	s_bCounting = bCounting;
 }
@@ -384,4 +386,4 @@ void ShutdownRenderAllocStats()
 		s_ppAllocatorVtable = nullptr;
 	}
 }
-}
+} // namespace shaderapidx12

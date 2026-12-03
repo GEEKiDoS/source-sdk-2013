@@ -75,7 +75,9 @@ public:
 	}
 
 	int SortID() const { return m_SortID; }
+
 	void SetSortID( int sortID ) { m_SortID = sortID; }
+
 	int UsedHeight() const { return m_UsedHeight; }
 
 private:
@@ -158,9 +160,13 @@ public:
 	}
 
 	int SortCount() const { return m_SortID; }
+
 	int PageCount() const { return m_LastPage + 1; }
+
 	int Width( int page ) const { return page == m_LastPage ? m_LastWidth : m_Width; }
+
 	int Height( int page ) const { return page == m_LastPage ? m_LastHeight : m_Height; }
+
 	const LightmapMaterialRange &Range( int material ) const { return m_Ranges[material]; }
 
 	void ResetRanges()

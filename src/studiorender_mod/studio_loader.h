@@ -60,6 +60,6 @@ struct CVtxLayout
 };
 
 const OptimizedModel::FileHeader_t *ValidateVtx( const studiohdr_t &hdr, const void *pData, size_t size,
-                                                 CVtxLayout &layout );
+    CVtxLayout &layout );
 IMaterial *FindModelMaterial( const studiohdr_t &hdr, const char *pName );
 } // namespace studio

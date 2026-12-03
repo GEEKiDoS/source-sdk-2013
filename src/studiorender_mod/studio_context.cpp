@@ -23,8 +23,7 @@ IFileSystem *s_pFileSystem;
 IStudioDrawDX12 *s_pStudioDraw;
 
 const Vector kAmbientDirections[kAmbientFaces] = {
-	{ 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 }
-};
+    { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
 
 class CStudioRender final : public IStudioRender
 {
@@ -62,7 +61,7 @@ public:
 	void SetColorModulation( const float *pColor ) override;
 	void SetAlphaModulation( float alpha ) override;
 	void DrawModel( DrawModelResults_t *pResults, const DrawModelInfo_t &info, matrix3x4_t *pBones,
-		float *pFlex, float *pDelayed, const Vector &origin, int flags ) override;
+	    float *pFlex, float *pDelayed, const Vector &origin, int flags ) override;
 	void DrawModelStaticProp( const DrawModelInfo_t &info, const matrix3x4_t &modelToWorld, int flags ) override;
 	void DrawStaticPropDecals( const DrawModelInfo_t &info, const matrix3x4_t &modelToWorld ) override;
 	void DrawStaticPropShadows( const DrawModelInfo_t &info, const matrix3x4_t &modelToWorld, int flags ) override;
@@ -70,22 +69,22 @@ public:
 	StudioDecalHandle_t CreateDecalList( studiohwdata_t *pHW ) override;
 	void DestroyDecalList( StudioDecalHandle_t handle ) override;
 	void AddDecal( StudioDecalHandle_t handle, studiohdr_t *, matrix3x4_t *pBones, const Ray_t &ray,
-		const Vector &up, IMaterial *pMaterial, float radius, int body, bool noPokethru, int maxLOD ) override;
+	    const Vector &up, IMaterial *pMaterial, float radius, int body, bool noPokethru, int maxLOD ) override;
 	void ComputeLighting( const Vector *pAmbient, int count, LightDesc_t *pLights,
-		const Vector &point, const Vector &normal, Vector &lighting ) override;
+	    const Vector &point, const Vector &normal, Vector &lighting ) override;
 	void ComputeLightingConstDirectional( const Vector *pAmbient, int count, LightDesc_t *pLights,
-		const Vector &point, const Vector &normal, Vector &lighting, float directionalAmount ) override;
+	    const Vector &point, const Vector &normal, Vector &lighting, float directionalAmount ) override;
 	void AddShadow( IMaterial *pMaterial, void *pProxyData, FlashlightState_t *pFlashlight,
-		VMatrix *pWorldToTexture, ITexture *pDepth ) override;
+	    VMatrix *pWorldToTexture, ITexture *pDepth ) override;
 	void ClearAllShadows() override;
 	int ComputeModelLod( studiohwdata_t *pHW, float pixelWidth, float *pMetric ) override;
 	void GetPerfStats( DrawModelResults_t *pResults, const DrawModelInfo_t &info, CUtlBuffer *pSpew ) const override;
 	void GetTriangles( const DrawModelInfo_t &info, matrix3x4_t *pBones, GetTriangles_Output_t &out ) override;
 	int GetMaterialList( studiohdr_t *pHdr, int count, IMaterial **ppMaterials ) override;
 	int GetMaterialListFromBodyAndSkin( MDLHandle_t handle, int skin, int body, int count,
-		IMaterial **ppMaterials ) override;
+	    IMaterial **ppMaterials ) override;
 	void DrawModelArray( const DrawModelInfo_t &info, int count, model_array_instance_t *pInstances,
-		int stride, int flags ) override;
+	    int stride, int flags ) override;
 	void GetMaterialOverride( IMaterial **ppMaterial, OverrideType_t *pType ) override;
 
 private:
@@ -93,7 +92,7 @@ private:
 	int Skin( int skin ) const;
 	CPreparedList SelectDrawList( const CPreparedModel &model, const DrawModelInfo_t &info, float pixels, float &metric );
 	CStudioPacket DrawPacket( const CPreparedList &list, StudioOp op, int flags, const matrix3x4_t *pBones,
-		int boneCount, int instances, const Vector &origin, float pixels ) const;
+	    int boneCount, int instances, const Vector &origin, float pixels ) const;
 	void SubmitProp( const DrawModelInfo_t &info, const matrix3x4_t &matrix, int flags, StudioOp op );
 	void ApplyAmbient();
 	void ApplyProxies( const CPreparedList &list, void *pEntity ) const;
@@ -129,7 +128,7 @@ void ResetResults( DrawModelResults_t &out )
 void GetDecalLighting( CStudioPacket &draw, const DrawModelInfo_t &info, CStudioDecalLighting &lighting )
 {
 	if ( !draw.m_pDecals || !draw.m_StaticLighting ||
-		( draw.m_Flags & ( STUDIORENDER_SHADOWDEPTHTEXTURE | STUDIORENDER_SSAODEPTHTEXTURE ) ) )
+	    ( draw.m_Flags & ( STUDIORENDER_SHADOWDEPTHTEXTURE | STUDIORENDER_SSAODEPTHTEXTURE ) ) )
 		return;
 	for ( int i = 0; i < kAmbientFaces; ++i )
 		lighting.m_AmbientCube[i] = info.m_vecAmbientCube[i];
@@ -143,7 +142,7 @@ bool CStudioRender::Connect( CreateInterfaceFn factory )
 {
 	s_pMaterials = static_cast<IMaterialSystem *>( factory( MATERIAL_SYSTEM_INTERFACE_VERSION, nullptr ) );
 	s_pHardwareConfig = static_cast<IMaterialSystemHardwareConfig *>(
-		factory( MATERIALSYSTEM_HARDWARECONFIG_INTERFACE_VERSION, nullptr ) );
+	    factory( MATERIALSYSTEM_HARDWARECONFIG_INTERFACE_VERSION, nullptr ) );
 	s_pStudioDataCache = static_cast<IStudioDataCache *>( factory( STUDIO_DATA_CACHE_INTERFACE_VERSION, nullptr ) );
 	s_pModelCache = static_cast<IMDLCache *>( factory( MDLCACHE_INTERFACE_VERSION, nullptr ) );
 	s_pFileSystem = static_cast<IFileSystem *>( factory( FILESYSTEM_INTERFACE_VERSION, nullptr ) );
@@ -237,8 +236,15 @@ void CStudioRender::Mat_Stub( IMaterialSystem *pMatSys )
 	BindCallbacks();
 }
 
-void CStudioRender::UpdateConfig( const StudioRenderConfig_t &config ) { m_State.m_Config = config; }
-void CStudioRender::GetCurrentConfig( StudioRenderConfig_t &config ) { config = m_State.m_Config; }
+void CStudioRender::UpdateConfig( const StudioRenderConfig_t &config )
+{
+	m_State.m_Config = config;
+}
+
+void CStudioRender::GetCurrentConfig( StudioRenderConfig_t &config )
+{
+	config = m_State.m_Config;
+}
 
 CPreparedModel *CStudioRender::FindModel( const studiohwdata_t *pHW ) const
 {
@@ -285,9 +291,20 @@ void CStudioRender::RefreshStudioHdr( studiohdr_t *pHdr, studiohwdata_t *pHW )
 		RefreshModelHeader( *pHdr, *pModel );
 }
 
-void CStudioRender::SetEyeViewTarget( const studiohdr_t *, int, const Vector &target ) { m_State.m_EyeTarget = target; }
-int CStudioRender::GetNumAmbientLightSamples() { return kAmbientFaces; }
-const Vector *CStudioRender::GetAmbientLightDirections() { return kAmbientDirections; }
+void CStudioRender::SetEyeViewTarget( const studiohdr_t *, int, const Vector &target )
+{
+	m_State.m_EyeTarget = target;
+}
+
+int CStudioRender::GetNumAmbientLightSamples()
+{
+	return kAmbientFaces;
+}
+
+const Vector *CStudioRender::GetAmbientLightDirections()
+{
+	return kAmbientDirections;
+}
 
 void CStudioRender::ApplyAmbient()
 {
@@ -377,7 +394,11 @@ matrix3x4_t *CStudioRender::LockBoneMatrices( int count )
 
 void CStudioRender::UnlockBoneMatrices() {}
 
-int CStudioRender::GetNumLODs( const studiohwdata_t &hw ) const { return hw.m_NumLODs; }
+int CStudioRender::GetNumLODs( const studiohwdata_t &hw ) const
+{
+	return hw.m_NumLODs;
+}
+
 float CStudioRender::GetLODSwitchValue( const studiohwdata_t &hw, int lod ) const
 {
 	return hw.m_pLODs[lod].m_SwitchPoint;
@@ -393,12 +414,18 @@ void CStudioRender::SetColorModulation( const float *pColor )
 	m_State.m_Color.Init( pColor[0], pColor[1], pColor[2] );
 }
 
-void CStudioRender::SetAlphaModulation( float alpha ) { m_State.m_Alpha = alpha; }
+void CStudioRender::SetAlphaModulation( float alpha )
+{
+	m_State.m_Alpha = alpha;
+}
 
-int CStudioRender::Skin( int skin ) const { return m_State.m_Config.skin > 0 ? m_State.m_Config.skin : skin; }
+int CStudioRender::Skin( int skin ) const
+{
+	return m_State.m_Config.skin > 0 ? m_State.m_Config.skin : skin;
+}
 
 CPreparedList CStudioRender::SelectDrawList( const CPreparedModel &model, const DrawModelInfo_t &info,
-	float pixels, float &metric )
+    float pixels, float &metric )
 {
 	int lod = info.m_Lod;
 	metric = 0;
@@ -416,7 +443,7 @@ CPreparedList CStudioRender::SelectDrawList( const CPreparedModel &model, const 
 }
 
 CStudioPacket CStudioRender::DrawPacket( const CPreparedList &list, StudioOp op, int flags,
-	const matrix3x4_t *pBones, int boneCount, int instances, const Vector &origin, float pixels ) const
+    const matrix3x4_t *pBones, int boneCount, int instances, const Vector &origin, float pixels ) const
 {
 	CStudioPacket draw{};
 	draw.m_Op = op;
@@ -464,7 +491,7 @@ void CStudioRender::ApplyProxies( const CPreparedList &list, void *pEntity ) con
 }
 
 void CStudioRender::DrawModel( DrawModelResults_t *pResults, const DrawModelInfo_t &info, matrix3x4_t *pBones,
-	float *pFlex, float *pDelayed, const Vector &origin, int flags )
+    float *pFlex, float *pDelayed, const Vector &origin, int flags )
 {
 	if ( pResults )
 		ResetResults( *pResults );
@@ -539,9 +566,9 @@ void CStudioRender::SubmitProp( const DrawModelInfo_t &info, const matrix3x4_t &
 		draw.m_StaticLighting = info.m_bStaticLighting;
 		GetDecalLighting( draw, info, decalLighting );
 		if ( ctx->GetCallQueue() )
-		ApplyProxies( list, info.m_pClientEntity );
-	else
-		draw.m_pImmediateProxyData = info.m_pClientEntity;
+			ApplyProxies( list, info.m_pClientEntity );
+		else
+			draw.m_pImmediateProxyData = info.m_pClientEntity;
 	}
 	SubmitDraw( *ctx, draw, info.m_pColorMeshes, 0 );
 }
@@ -586,7 +613,7 @@ void CStudioRender::DestroyDecalList( StudioDecalHandle_t handle )
 }
 
 void CStudioRender::AddDecal( StudioDecalHandle_t handle, studiohdr_t *, matrix3x4_t *pBones, const Ray_t &ray,
-	const Vector &up, IMaterial *pMaterial, float radius, int body, bool noPokethru, int maxLOD )
+    const Vector &up, IMaterial *pMaterial, float radius, int body, bool noPokethru, int maxLOD )
 {
 	if ( handle == STUDIORENDER_DECAL_INVALID )
 		return;
@@ -609,13 +636,13 @@ void CStudioRender::AddDecal( StudioDecalHandle_t handle, studiohdr_t *, matrix3
 }
 
 void CStudioRender::ComputeLighting( const Vector *pAmbient, int count, LightDesc_t *pLights,
-	const Vector &point, const Vector &normal, Vector &lighting )
+    const Vector &point, const Vector &normal, Vector &lighting )
 {
 	ComputeLightingConstDirectional( pAmbient, count, pLights, point, normal, lighting, -FLT_MAX );
 }
 
 void CStudioRender::ComputeLightingConstDirectional( const Vector *pAmbient, int count, LightDesc_t *pLights,
-	const Vector &point, const Vector &normal, Vector &lighting, float directionalAmount )
+    const Vector &point, const Vector &normal, Vector &lighting, float directionalAmount )
 {
 	if ( m_State.m_Config.fullbright )
 		lighting.Init( 1, 1, 1 );
@@ -624,7 +651,7 @@ void CStudioRender::ComputeLightingConstDirectional( const Vector *pAmbient, int
 }
 
 void CStudioRender::AddShadow( IMaterial *pMaterial, void *pProxyData, FlashlightState_t *pFlashlight,
-	VMatrix *pWorldToTexture, ITexture *pDepth )
+    VMatrix *pWorldToTexture, ITexture *pDepth )
 {
 	CStudioShadow shadow{};
 	shadow.m_pMaterial = pMaterial;
@@ -641,7 +668,10 @@ void CStudioRender::AddShadow( IMaterial *pMaterial, void *pProxyData, Flashligh
 	SubmitStudioShadow( shadow, pProxyData );
 }
 
-void CStudioRender::ClearAllShadows() { SubmitClearStudioShadows(); }
+void CStudioRender::ClearAllShadows()
+{
+	SubmitClearStudioShadows();
+}
 
 int CStudioRender::ComputeModelLod( studiohwdata_t *pHW, float pixelWidth, float *pMetric )
 {
@@ -675,7 +705,7 @@ int CStudioRender::GetMaterialList( studiohdr_t *pHdr, int count, IMaterial **pp
 }
 
 int CStudioRender::GetMaterialListFromBodyAndSkin( MDLHandle_t handle, int skin, int body, int count,
-	IMaterial **ppMaterials )
+    IMaterial **ppMaterials )
 {
 	if ( const auto *pModel = FindModel( ModelCache().GetHardwareData( handle ) ) )
 	{
@@ -686,7 +716,7 @@ int CStudioRender::GetMaterialListFromBodyAndSkin( MDLHandle_t handle, int skin,
 }
 
 void CStudioRender::DrawModelArray( const DrawModelInfo_t &info, int count, model_array_instance_t *pInstances,
-	int stride, int flags )
+    int stride, int flags )
 {
 	const CPreparedModel *pModel = FindModel( info.m_pHardwareData );
 	if ( !pModel || count <= 0 )
@@ -719,14 +749,37 @@ void CStudioRender::GetMaterialOverride( IMaterial **ppMaterial, OverrideType_t 
 
 } // namespace
 
-IMaterialSystem &Materials() { return *s_pMaterials; }
-IMaterialSystemHardwareConfig &HardwareConfig() { return *s_pHardwareConfig; }
-IStudioDataCache &StudioDataCache() { return *s_pStudioDataCache; }
-IMDLCache &ModelCache() { return *s_pModelCache; }
-IFileSystem &FileSystem() { return *s_pFileSystem; }
-IStudioDrawDX12 *StudioDrawDX12() { return s_pMaterials == s_pDefaultMaterials ? s_pStudioDraw : nullptr; }
+IMaterialSystem &Materials()
+{
+	return *s_pMaterials;
+}
+
+IMaterialSystemHardwareConfig &HardwareConfig()
+{
+	return *s_pHardwareConfig;
+}
+
+IStudioDataCache &StudioDataCache()
+{
+	return *s_pStudioDataCache;
+}
+
+IMDLCache &ModelCache()
+{
+	return *s_pModelCache;
+}
+
+IFileSystem &FileSystem()
+{
+	return *s_pFileSystem;
+}
+
+IStudioDrawDX12 *StudioDrawDX12()
+{
+	return s_pMaterials == s_pDefaultMaterials ? s_pStudioDraw : nullptr;
+}
 } // namespace studio
 
 using studio::CStudioRender;
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR(
-	CStudioRender, IStudioRender, STUDIO_RENDER_INTERFACE_VERSION, studio::s_StudioRender );
+    CStudioRender, IStudioRender, STUDIO_RENDER_INTERFACE_VERSION, studio::s_StudioRender );

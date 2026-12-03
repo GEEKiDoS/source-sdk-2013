@@ -44,7 +44,7 @@ StandardTextureView StandardTexture( StandardTextureId_t id, bool sampling )
 		if ( sampling && page >= 0 )
 			FlushLightmapPage( page );
 		return page == MATERIAL_SYSTEM_LIGHTMAP_PAGE_USER_DEFINED ? ImmediateLightmapTexture() :
-			ResolveLightmapTexture( id, page );
+		                                                            ResolveLightmapTexture( id, page );
 	}
 	case TEXTURE_LIGHTMAP_FULLBRIGHT:
 		return ResolveLightmapTexture( id, MATERIAL_SYSTEM_LIGHTMAP_PAGE_WHITE );
@@ -83,11 +83,11 @@ MaterialSystem_Config_t &CShaderUtil::GetConfig()
 }
 
 bool CShaderUtil::ConvertImageFormat( unsigned char *source, ImageFormat sourceFormat, unsigned char *destination,
-                                      ImageFormat destFormat, int width, int height, int sourceStride, int destStride )
+    ImageFormat destFormat, int width, int height, int sourceStride, int destStride )
 {
 	if ( sourceFormat < IMAGE_FORMAT_R8 && destFormat < IMAGE_FORMAT_R8 )
 		return ImageLoader::ConvertImageFormat( source, sourceFormat, destination, destFormat, width, height,
-		                                        sourceStride, destStride );
+		    sourceStride, destStride );
 	// Native uploads preserve authored data. No CPU transcoder for the new formats is exposed by this ABI.
 	if ( sourceFormat != destFormat || sourceFormat >= NUM_IMAGE_FORMATS || width <= 0 || height <= 0 )
 		return false;
@@ -213,7 +213,7 @@ ITexture *CShaderUtil::GetRenderTargetEx( int index )
 }
 
 void CShaderUtil::DrawClearBufferQuad( unsigned char r, unsigned char g, unsigned char b, unsigned char a,
-                                       bool clearColor, bool clearAlpha, bool clearDepth )
+    bool clearColor, bool clearAlpha, bool clearDepth )
 {
 	DrawImmediateClearQuad( r, g, b, a, clearColor, clearAlpha, clearDepth );
 }

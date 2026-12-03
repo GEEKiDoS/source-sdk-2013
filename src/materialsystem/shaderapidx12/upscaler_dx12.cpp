@@ -60,7 +60,7 @@ constexpr uint32_t kReplayNoContext = 0x10002u;
 constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 constexpr auto kUav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 static_assert( kRead == UpscalerProviderDX12::ShaderReadState && kUav == UpscalerProviderDX12::UnorderedAccessState,
-	"External SDK packet states match D3D12_RESOURCE_STATES" );
+    "External SDK packet states match D3D12_RESOURCE_STATES" );
 
 //-----------------------------------------------------------------------------
 // Purpose: Appends a whole-resource transition to `pBarriers` unless the states match
@@ -88,7 +88,6 @@ void Transition( ID3D12GraphicsCommandList *pList, ID3D12Resource *pResource, D3
 }
 
 } // namespace
-
 
 struct CUpscalerDX12::XeSSApi
 {
@@ -683,7 +682,7 @@ bool CUpscalerDX12::PrepareFeature( const UpscalerFeatureDescDX12 &desc, ID3D12C
 	                                                                                                               m_Dlss;
 	if ( bCreated )
 		Msg( "ShaderAPIDX12 upscaler: %s ready, %ux%u -> %ux%u (%s)\n", UpscalerKindNameDX12( desc.kind ), desc.renderWidth, desc.renderHeight, desc.width, desc.height,
-		desc.kind == UpscalerKindDX12::RayReconstruction ? "NGX DLSS-D, packed guides, HW depth" : provider.version.Get() );
+		    desc.kind == UpscalerKindDX12::RayReconstruction ? "NGX DLSS-D, packed guides, HW depth" : provider.version.Get() );
 	else
 		Warning( "ShaderAPIDX12 upscaler: %s feature creation failed, %ux%u -> %ux%u\n", UpscalerKindNameDX12( desc.kind ), desc.renderWidth, desc.renderHeight, desc.width, desc.height );
 	return bCreated;
@@ -731,7 +730,7 @@ bool CUpscalerDX12::CreateXeSS( const UpscalerFeatureDescDX12 &desc )
 		if ( !m_pXessApi->getOptimalInputResolution )
 			return fail( "XeSS render-resolution scaling (libxess.dll lacks xessGetOptimalInputResolution)", 0 );
 		static const xess_quality_settings_t kScaledSettings[] = { XESS_QUALITY_SETTING_ULTRA_QUALITY_PLUS, XESS_QUALITY_SETTING_ULTRA_QUALITY, XESS_QUALITY_SETTING_QUALITY,
-			                                                       XESS_QUALITY_SETTING_BALANCED, XESS_QUALITY_SETTING_PERFORMANCE, XESS_QUALITY_SETTING_ULTRA_PERFORMANCE };
+		    XESS_QUALITY_SETTING_BALANCED, XESS_QUALITY_SETTING_PERFORMANCE, XESS_QUALITY_SETTING_ULTRA_PERFORMANCE };
 		uint32_t nBestDistance = ~0u;
 		for ( xess_quality_settings_t setting : kScaledSettings )
 		{
@@ -872,7 +871,8 @@ bool CUpscalerDX12::CreateDlss( const UpscalerFeatureDescDX12 &desc, ID3D12Comma
 			Msg( "ShaderAPIDX12 upscaler: DLSS quality value %d for ratio %.3f\n", static_cast<int>( quality ), flRatio );
 	}
 	NVSDK_NGX_Parameter *p = m_pNgxApi->dlssParams;
-	if ( rr ) p->Reset();
+	if ( rr )
+		p->Reset();
 	p->Set( NVSDK_NGX_Parameter_CreationNodeMask, 1u );
 	p->Set( NVSDK_NGX_Parameter_VisibilityNodeMask, 1u );
 	p->Set( NVSDK_NGX_Parameter_Width, desc.renderWidth );
@@ -912,11 +912,12 @@ bool CUpscalerDX12::CreateDlss( const UpscalerFeatureDescDX12 &desc, ID3D12Comma
 	m_pDlssHandle = pHandle;
 	return true;
 }
+
 // Each model layer has a feature handle; the client owns its image and guide resources.
 bool CUpscalerDX12::NrReady( const DlssNrTuningDX12 &tuning, uint32_t layers, uint32_t width, uint32_t height ) const
 {
 	return m_pNrChain && m_pNrChain->layers == layers && m_pNrChain->tuning == tuning &&
-		m_pNrChain->width == width && m_pNrChain->height == height;
+	    m_pNrChain->width == width && m_pNrChain->height == height;
 }
 
 uint32_t CUpscalerDX12::NrLayers() const
@@ -925,7 +926,7 @@ uint32_t CUpscalerDX12::NrLayers() const
 }
 
 bool CUpscalerDX12::PrepareNr( const DlssNrTuningDX12 &tuning, uint32_t nLayers, uint32_t nWidth,
-	uint32_t nHeight, ID3D12CommandQueue *pQueue )
+    uint32_t nHeight, ID3D12CommandQueue *pQueue )
 {
 	Assert( !m_pNrChain && nLayers && nLayers <= kNrMaxLayersDX12 );
 	// The model requires a minimum extent, including for its internal history.
@@ -1001,7 +1002,7 @@ namespace
 {
 // Preserve the declared external states on return, so following material passes use tracked states.
 void CopyExternal( ID3D12GraphicsCommandList *list, ID3D12Resource *src, D3D12_RESOURCE_STATES srcState,
-	ID3D12Resource *dst, D3D12_RESOURCE_STATES dstState )
+    ID3D12Resource *dst, D3D12_RESOURCE_STATES dstState )
 {
 	D3D12_RESOURCE_BARRIER barriers[2];
 	UINT count = 0;
@@ -1013,10 +1014,10 @@ void CopyExternal( ID3D12GraphicsCommandList *list, ID3D12Resource *src, D3D12_R
 		V_swap( barriers[i].Transition.StateBefore, barriers[i].Transition.StateAfter );
 	list->ResourceBarrier( count, barriers );
 }
-}
+} // namespace
 
 void CUpscalerDX12::ReplayTemporal( ID3D12GraphicsCommandList *list, ID3D12Device *,
-	ID3D12Resource *const *resources, uint32 count, const void *payload ) noexcept
+    ID3D12Resource *const *resources, uint32 count, const void *payload ) noexcept
 {
 	using namespace UpscalerProviderDX12;
 	Assert( count == TemporalTextureCount );
@@ -1027,7 +1028,7 @@ void CUpscalerDX12::ReplayTemporal( ID3D12GraphicsCommandList *list, ID3D12Devic
 	memcpy( &params, payload, sizeof( params ) );
 	const auto &feature = owner.Feature();
 	if ( owner.m_State != State::Ready || feature.width != params.width || feature.height != params.height ||
-		feature.renderWidth != params.renderWidth || feature.renderHeight != params.renderHeight )
+	    feature.renderWidth != params.renderWidth || feature.renderHeight != params.renderHeight )
 		return;
 	params.reset |= owner.m_TemporalError() != 0;
 	const uint32 code = owner.Execute( list, resources, params );
@@ -1037,7 +1038,7 @@ void CUpscalerDX12::ReplayTemporal( ID3D12GraphicsCommandList *list, ID3D12Devic
 }
 
 void CUpscalerDX12::ReplayNeural( ID3D12GraphicsCommandList *list, ID3D12Device *,
-	ID3D12Resource *const *resources, uint32 count, const void *payload ) noexcept
+    ID3D12Resource *const *resources, uint32 count, const void *payload ) noexcept
 {
 	using namespace UpscalerProviderDX12;
 	Assert( count == NrTextureCount );
@@ -1066,11 +1067,11 @@ static void *GetUpscalerCommands()
 EXPOSE_INTERFACE_FN( GetUpscalerCommands, UpscalerProvider, UPSCALER_PROVIDER_DX12_INTERFACE_VERSION )
 
 uint32_t CUpscalerDX12::EvaluateNr( ID3D12GraphicsCommandList *pList, ID3D12Resource *const *resources,
-	const UpscalerProviderDX12::Neural &d ) const noexcept
+    const UpscalerProviderDX12::Neural &d ) const noexcept
 {
 	using namespace UpscalerProviderDX12;
 	if ( !m_pNrChain || d.layer >= m_pNrChain->layers || d.width != m_pNrChain->width ||
-		d.height != m_pNrChain->height || m_TemporalError )
+	    d.height != m_pNrChain->height || m_TemporalError )
 		return kReplayNoContext;
 	NVSDK_NGX_Parameter *p = m_pNgxApi->caps;
 	NrChain &chain = *m_pNrChain;
@@ -1115,11 +1116,12 @@ uint32_t CUpscalerDX12::EvaluateNr( ID3D12GraphicsCommandList *pList, ID3D12Reso
 	chain.historyMask |= mask;
 	return 0;
 }
+
 //-----------------------------------------------------------------------------
 // Purpose: Evaluates the active temporal-AA provider; 0 on success, otherwise a folded failure code
 //-----------------------------------------------------------------------------
 uint32_t CUpscalerDX12::Execute( ID3D12GraphicsCommandList *pList, ID3D12Resource *const *resources,
-	const UpscalerProviderDX12::Temporal &d ) const noexcept
+    const UpscalerProviderDX12::Temporal &d ) const noexcept
 {
 	using namespace UpscalerProviderDX12;
 	const bool rr = m_Feature.kind == UpscalerKindDX12::RayReconstruction;
@@ -1207,7 +1209,8 @@ uint32_t CUpscalerDX12::Execute( ID3D12GraphicsCommandList *pList, ID3D12Resourc
 		}
 		p->Set( NVSDK_NGX_Parameter_FrameTimeDeltaInMsec, d.frameTimeMs );
 		const NVSDK_NGX_Result result = m_pNgxApi->evaluate( pList, static_cast<const NVSDK_NGX_Handle *>( m_pDlssHandle ), p, nullptr );
-		if ( rr ) return NVSDK_NGX_SUCCEED( result ) ? 0u : unsigned( result );
+		if ( rr )
+			return NVSDK_NGX_SUCCEED( result ) ? 0u : unsigned( result );
 		return NVSDK_NGX_SUCCEED( result ) ? 0u : 0x50000u | ( static_cast<uint32_t>( result ) & 0xffffu );
 	}
 	default:
@@ -1421,7 +1424,7 @@ void CShaderAPIDX12::PrepareUpscalerNr( uint32 width, uint32 height )
 	{
 		// A failed configuration is not retried every frame; any change to it is.
 		if ( m_bUpscalerNrFailed && m_UpscalerNrFailedTuning == tuning && m_nUpscalerNrFailedLayers == nLayers &&
-			m_nUpscalerNrFailedWidth == width && m_nUpscalerNrFailedHeight == height )
+		    m_nUpscalerNrFailedWidth == width && m_nUpscalerNrFailedHeight == height )
 		{
 			nStatus = -2;
 			return;
@@ -1541,7 +1544,7 @@ void CShaderAPIDX12::ProbeUpscalerNrCapability()
 	const bool supported = m_Upscaler.ProbeNrRuntime();
 	m_UpscalerCapabilities = caps | DX12_UPSCALE_CAP_NR_CHECKED | ( supported ? DX12_UPSCALE_CAP_NR : 0 );
 	DevMsg( "ShaderAPIDX12 upscaler: DLSS-NR probe %.2f ms: %s\n", ( Plat_FloatTime() - start ) * 1000.0,
-		supported ? "available" : m_Upscaler.NrReason().Get() );
+	    supported ? "available" : m_Upscaler.NrReason().Get() );
 }
 
 //-----------------------------------------------------------------------------
@@ -1616,10 +1619,8 @@ void CShaderAPIDX12::DispatchUpscaler( int nFlags )
 	const auto width = static_cast<uint32>( m_pDevice->SceneWidth() );
 	const auto height = static_cast<uint32>( m_pDevice->SceneHeight() );
 	const float *params = m_RenderingFloats;
-	const auto renderWidth = params[FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_WIDTH] > 0.f
-		? Clamp( static_cast<uint32>( params[FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_WIDTH] ), 1u, width ) : width;
-	const auto renderHeight = params[FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_HEIGHT] > 0.f
-		? Clamp( static_cast<uint32>( params[FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_HEIGHT] ), 1u, height ) : height;
+	const auto renderWidth = params[FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_WIDTH] > 0.f ? Clamp( static_cast<uint32>( params[FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_WIDTH] ), 1u, width ) : width;
+	const auto renderHeight = params[FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_HEIGHT] > 0.f ? Clamp( static_cast<uint32>( params[FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_HEIGHT] ), 1u, height ) : height;
 	const bool scaled = renderWidth < width || renderHeight < height;
 	m_UpscalerFrameJitter[0] = m_UpscalerJitter[0];
 	m_UpscalerFrameJitter[1] = m_UpscalerJitter[1];
@@ -1629,7 +1630,7 @@ void CShaderAPIDX12::DispatchUpscaler( int nFlags )
 	{
 		status = code;
 		m_RenderingInts[INT_RENDERPARM_DX12_NR_STATUS] =
-			Field( m_RenderingInts[INT_RENDERPARM_DX12_NR_CONFIG], DX12_NR_CONFIG_LAYERS_SHIFT, 4 ) ? -3 : 0;
+		    Field( m_RenderingInts[INT_RENDERPARM_DX12_NR_CONFIG], DX12_NR_CONFIG_LAYERS_SHIFT, 4 ) ? -3 : 0;
 		if ( scaled )
 			StretchUpscalerInput( renderWidth, renderHeight, width, height );
 	};
@@ -1764,6 +1765,7 @@ bool CShaderAPIDX12::PrepareRayReconstructionView()
 		ReleaseUpscalerFeature();
 	return m_Upscaler.PrepareFeature( desc, m_pDevice->Queue() );
 }
+
 //-----------------------------------------------------------------------------
 // IShaderAPIDX12: the client thread only stores requests; BeginFrame applies them on the recording thread
 //-----------------------------------------------------------------------------
@@ -2131,7 +2133,7 @@ void CShaderAPIDX12::ReleaseFrameGenResources()
 {
 	if ( m_pDevice && m_pDevice->IsRecordingOwner() && ( m_pDevice->FrameGen().Kind() != FrameGenKindDX12::None || m_pDevice->FrameGenSelectPending() ) )
 	{
-		m_pDevice->ReleaseResources(); // drains work and releases every adopted chain, without creating a new one
+		m_pDevice->ReleaseResources();           // drains work and releases every adopted chain, without creating a new one
 		m_pDevice->FrameGen().ReleaseFeatures(); // tagged inputs may now be destroyed; queue/provider lifetime remains device-owned
 	}
 	if ( m_nFrameGenPendingSerial != m_nFrameGenConsumedSerial )

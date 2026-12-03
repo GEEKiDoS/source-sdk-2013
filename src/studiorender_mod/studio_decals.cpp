@@ -182,7 +182,10 @@ struct CDecalBasis
 
 int UVOutcode( const Vector2D &uv )
 {
-	return ( uv.x < 0.0f ? 1 : uv.x > 1.0f ? 2 : 0 ) | ( uv.y < 0.0f ? 4 : uv.y > 1.0f ? 8 : 0 );
+	return ( uv.x < 0.0f ? 1 : uv.x > 1.0f ? 2 :
+	                                         0 ) |
+	    ( uv.y < 0.0f ? 4 : uv.y > 1.0f ? 8 :
+	                                      0 );
 }
 
 int ClipPlane( CDecalPoint *pOut, const CDecalPoint *pIn, int count, int plane )
@@ -284,7 +287,7 @@ bool UsesPalette( const CStudioPacket &draw, const CPreparedStrip &strip, IMater
 }
 
 void Skin( const matrix3x4_t *pPose, const unsigned char *pBones, const float *pWeights, int count, bool tangent,
-           CStudioFlexVertex &vertex )
+    CStudioFlexVertex &vertex )
 {
 	const matrix3x4_t *pMatrix = pPose + pBones[0];
 	matrix3x4_t blended;
@@ -355,7 +358,7 @@ public:
 		{
 			const unsigned char root = 0;
 			Skin( pPose, source.m_BoneCount ? source.m_Bones : &root, source.m_BoneWeights, source.m_BoneCount,
-			      m_Tangent, out );
+			    m_Tangent, out );
 		}
 		else if ( strip.m_BoneWeights == 0 )
 		{
@@ -471,7 +474,7 @@ struct CDecalCursor
 };
 
 void WritePolygon( CMeshBuilder &builder, CDecalVertexCache &cache, const CDecalPolygon &polygon, int &first,
-                   VertexFormat_t format, float offset, unsigned char alpha )
+    VertexFormat_t format, float offset, unsigned char alpha )
 {
 	const bool tangent = UserDataSize( format ) == 4;
 	CStudioFlexVertex corners[3];
@@ -528,7 +531,7 @@ int ActiveBodyPart( const CPreparedList &list, int stripIndex )
 }
 
 void DrawSpan( IMatRenderContext &ctx, const CStudioPacket &draw, CStudioScratch &scratch, int firstHit, int stop,
-               IMaterial &material, float fade )
+    IMaterial &material, float fade )
 {
 	const auto &model = *draw.m_List.m_pModel;
 	const VertexFormat_t format =
@@ -667,9 +670,9 @@ void ProjectDecal( IMatRenderContext &, const CStudioPacket &draw, CStudioScratc
 void DrawDecals( IMatRenderContext &ctx, const CStudioPacket &draw, CStudioScratch &scratch )
 {
 	if ( !draw.m_pDecals || draw.m_pDecals->m_pModel != draw.m_List.m_pModel || draw.m_State.m_pForcedMaterial ||
-	     draw.m_State.m_OverrideType != OVERRIDE_NORMAL ||
-	     ( draw.m_Flags & ( STUDIORENDER_SHADOWDEPTHTEXTURE | STUDIORENDER_SSAODEPTHTEXTURE ) ) ||
-	     ( draw.m_Flags & STUDIORENDER_DRAW_GROUP_MASK ) == STUDIORENDER_DRAW_TRANSLUCENT_ONLY )
+	    draw.m_State.m_OverrideType != OVERRIDE_NORMAL ||
+	    ( draw.m_Flags & ( STUDIORENDER_SHADOWDEPTHTEXTURE | STUDIORENDER_SSAODEPTHTEXTURE ) ) ||
+	    ( draw.m_Flags & STUDIORENDER_DRAW_GROUP_MASK ) == STUDIORENDER_DRAW_TRANSLUCENT_ONLY )
 	{
 		return;
 	}

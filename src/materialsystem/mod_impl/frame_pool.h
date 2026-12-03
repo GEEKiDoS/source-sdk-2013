@@ -9,6 +9,7 @@ class CFrameArena
 {
 public:
 	explicit CFrameArena( size_t reservation ) : m_Reservation( reservation ) {}
+
 	~CFrameArena();
 	CFrameArena( const CFrameArena & ) = delete;
 	CFrameArena &operator=( const CFrameArena & ) = delete;
@@ -19,7 +20,9 @@ public:
 	bool Contains( const void *address, size_t bytes ) const;
 
 	struct Block;
+
 	Block *First() const { return m_First; }
+
 	Block *Last() const { return m_Current; }
 
 private:
@@ -50,7 +53,9 @@ private:
 struct CFrameSlot
 {
 	CFrameArena m_Meshes{ 4 * 1024 * 1024 }; // Only producer IMesh wrappers; distinguishes their dual ABI bases.
+
 	explicit CFrameSlot( CFrameRenderData &renderData ) : m_RenderData( renderData ) {}
+
 	~CFrameSlot();
 	void Consume( void ( *visit )( const PacketHeader &, void * ), void *context );
 	bool HasPending() const;

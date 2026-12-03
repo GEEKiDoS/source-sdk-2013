@@ -16,24 +16,26 @@ bool HasExplicitView( const TextureViewDX12 &view )
 bool SameView( const TextureViewDX12 &a, const TextureViewDX12 &b )
 {
 	return a.firstMip == b.firstMip && a.mipCount == b.mipCount && a.format == b.format && a.plane == b.plane &&
-		a.srgb == b.srgb && a.frame == b.frame;
+	    a.srgb == b.srgb && a.frame == b.frame;
 }
 
 D3D12_CPU_DESCRIPTOR_HANDLE Offset( D3D12_CPU_DESCRIPTOR_HANDLE handle, UINT slot, UINT stride )
 {
 	return { handle.ptr + SIZE_T( slot ) * stride };
 }
-}
+} // namespace
 
 void CShaderAPIDX12::SetPixelBinding( uint32 slot, uint32 space, const PixelBindingDX12 &binding )
 {
 	Assert( space == 0 || space == DX12_PBR_REGISTER_SPACE || space == DX12_SCREENSPACE_REGISTER_SPACE );
-	const uint32 bank = space == DX12_PBR_REGISTER_SPACE ? kSpace5 : space == DX12_SCREENSPACE_REGISTER_SPACE ? kSpace6 : 0;
-	Assert( slot < ( bank == kSpace5 ? DX12_PBR_TABLE_COUNT : bank == kSpace6 ? DX12_SCREENSPACE_TABLE_COUNT : 16u ) );
+	const uint32 bank = space == DX12_PBR_REGISTER_SPACE ? kSpace5 : space == DX12_SCREENSPACE_REGISTER_SPACE ? kSpace6 :
+	                                                                                                            0;
+	Assert( slot < ( bank == kSpace5 ? DX12_PBR_TABLE_COUNT : bank == kSpace6 ? DX12_SCREENSPACE_TABLE_COUNT :
+	                                                                            16u ) );
 	m_PixelBindingMasks[bank] |= 1u << slot;
 	auto &last = m_PixelBindings[bank][slot];
 	if ( last.texture != binding.texture || !SameView( last.view, binding.view ) || last.buffer.buffer != binding.buffer.buffer ||
-		last.buffer.firstElement != binding.buffer.firstElement || last.buffer.elementCount != binding.buffer.elementCount )
+	    last.buffer.firstElement != binding.buffer.firstElement || last.buffer.elementCount != binding.buffer.elementCount )
 	{
 		last = binding;
 		++m_nPixelBindingRevision;
@@ -64,7 +66,7 @@ bool CShaderAPIDX12::HasSceneTexture( CUtlStringToken name ) const
 }
 
 void CShaderAPIDX12::RememberSceneSrv( DescriptorRangeDX12 table, UINT slot, ID3D12Resource *resource,
-	const D3D12_SHADER_RESOURCE_VIEW_DESC &view, D3D12_CPU_DESCRIPTOR_HANDLE source )
+    const D3D12_SHADER_RESOURCE_VIEW_DESC &view, D3D12_CPU_DESCRIPTOR_HANDLE source )
 {
 	// A shader-visible heap cannot be a descriptor-copy source. Preserve the original CPU descriptions once.
 	if ( !slot )
@@ -78,7 +80,7 @@ void CShaderAPIDX12::RememberSceneSrv( DescriptorRangeDX12 table, UINT slot, ID3
 }
 
 bool CShaderAPIDX12::ResolvePixelBinding( const PixelBindingDX12 &input, const RenderTargetBindingDX12 &targets,
-	ResolvedComputeViewDX12 &out )
+    ResolvedComputeViewDX12 &out )
 {
 	if ( input.texture )
 	{
@@ -118,14 +120,14 @@ bool CShaderAPIDX12::ResolvePixelBinding( const PixelBindingDX12 &input, const R
 }
 
 bool CShaderAPIDX12::PrepareMaterialSceneBindings( const ShaderRecordDX12 *shader, const RenderTargetBindingDX12 &targets,
-	CPipelineCacheDX12::BindingInputDX12 &input )
+    CPipelineCacheDX12::BindingInputDX12 &input )
 {
 	const uint32 projectedMask = shader ? shader->projectedSceneMask : 0;
 	const bool sceneInputs = shader && m_nSceneInputRevision;
 	const bool reflected = sceneInputs && shader->hasSceneSrvs;
 	const bool constants = sceneInputs && shader->hasSceneConstants;
 	if ( !reflected && !constants && !projectedMask &&
-		!( m_PixelBindingMasks[0] | m_PixelBindingMasks[kSpace5] | m_PixelBindingMasks[kSpace6] ) )
+	    !( m_PixelBindingMasks[0] | m_PixelBindingMasks[kSpace5] | m_PixelBindingMasks[kSpace6] ) )
 		return true;
 
 	const uint64 fence = input.retireFence;
@@ -147,7 +149,8 @@ bool CShaderAPIDX12::PrepareMaterialSceneBindings( const ShaderRecordDX12 *shade
 		m_nDrawBindingMask |= 1u << slot;
 	}
 
-	const auto merge = [&]( uint32 bank, uint32 count, DescriptorRangeDX12 &table ) {
+	const auto merge = [&]( uint32 bank, uint32 count, DescriptorRangeDX12 &table )
+	{
 		uint32 mask = m_PixelBindingMasks[bank];
 		const bool projected = bank == kSpace5;
 		const bool authored = projected ? projectedMask != 0 : reflected;
@@ -160,31 +163,37 @@ bool CShaderAPIDX12::PrepareMaterialSceneBindings( const ShaderRecordDX12 *shade
 		const uint64 baseHandle = table.gpu.ptr;
 		const uint64 drawEpoch = mask ? m_nPixelBindingRevision : 0;
 		const uint32 hash = static_cast<uint32>( shaderIdentity ) ^
-			static_cast<uint32>( keyMasks ) ^ static_cast<uint32>( keyMasks >> 32 );
+		    static_cast<uint32>( keyMasks ) ^ static_cast<uint32>( keyMasks >> 32 );
 		auto &cache = m_PixelTableCache[bank - 1];
 		auto &cached = cache[Mix32HashFunctor()( hash ) & ( ARRAYSIZE( cache ) - 1 )];
 		if ( cached.shaderIdentity == shaderIdentity && cached.revision == m_nSceneInputRevision &&
-			cached.masks == keyMasks && cached.drawEpoch == drawEpoch )
+		    cached.masks == keyMasks && cached.drawEpoch == drawEpoch )
 		{
 			// A miss on all published names has no heap, fence, or attachment dependency.
 			if ( !cached.table.count )
 				return true;
 			if ( cached.textureEpoch == m_nTextureStateEpoch && cached.fence == fence && cached.base == baseHandle &&
-				cached.table.generation == generation && cached.dsv == targets.dsv.ptr )
+			    cached.table.generation == generation && cached.dsv == targets.dsv.ptr )
 			{
 				table = cached.table;
 				return true;
 			}
 		}
-		const auto store = [&]( const DescriptorRangeDX12 &result ) {
+		const auto store = [&]( const DescriptorRangeDX12 &result )
+		{
 			cached = { shaderIdentity, m_nSceneInputRevision, m_nTextureStateEpoch, drawEpoch, fence,
-				baseHandle, keyMasks, targets.dsv.ptr, result };
+			    baseHandle, keyMasks, targets.dsv.ptr, result };
 		};
 
 		const uint32 explicitMask = mask;
-		struct PixelSrv { ID3D12Resource *resource; D3D12_SHADER_RESOURCE_VIEW_DESC srv; };
+		struct PixelSrv
+		{
+			ID3D12Resource *resource;
+			D3D12_SHADER_RESOURCE_VIEW_DESC srv;
+		};
 		PixelSrv resolved[DX12_PBR_TABLE_COUNT]; // Only the slots in mask are read.
-		const auto resolve = [&]( UINT slot, const PixelBindingDX12 &binding ) {
+		const auto resolve = [&]( UINT slot, const PixelBindingDX12 &binding )
+		{
 			ResolvedComputeViewDX12 view;
 			if ( !ResolvePixelBinding( binding, targets, view ) )
 				return false;
@@ -270,13 +279,13 @@ bool CShaderAPIDX12::PrepareMaterialSceneBindings( const ShaderRecordDX12 *shade
 		return true;
 	};
 	if ( !merge( kSpace5, DX12_PBR_TABLE_COUNT, input.pbrSpotsTable ) ||
-		!merge( kSpace6, DX12_SCREENSPACE_TABLE_COUNT, input.screenSpaceTable ) )
+	    !merge( kSpace6, DX12_SCREENSPACE_TABLE_COUNT, input.screenSpaceTable ) )
 		return false;
 
 	if ( constants )
 	{
 		D3D12_GPU_VIRTUAL_ADDRESS *addresses[] = { &input.screenSpaceView, &input.volumetricConstants,
-			&input.shadowSkyClipConstants, &input.sceneConstants };
+		    &input.shadowSkyClipConstants, &input.sceneConstants };
 		for ( const auto &binding : shader->sceneResources )
 		{
 			if ( !binding.byteSize )
@@ -287,8 +296,7 @@ bool CShaderAPIDX12::PrepareMaterialSceneBindings( const ShaderRecordDX12 *shade
 				uint32 size = 0;
 				const void *bytes = m_pMaterialHost->GetSceneConstants( binding.name, size );
 				D3D12_GPU_VIRTUAL_ADDRESS address = 0;
-				if ( bytes && ( size != binding.byteSize || !m_Pipeline.UploadTransient( bytes, size,
-					( size + 255 ) & ~255u, 256, fence, address ) ) )
+				if ( bytes && ( size != binding.byteSize || !m_Pipeline.UploadTransient( bytes, size, ( size + 255 ) & ~255u, 256, fence, address ) ) )
 					return false;
 				cache = { binding.name, m_nSceneInputRevision, fence, address };
 			}

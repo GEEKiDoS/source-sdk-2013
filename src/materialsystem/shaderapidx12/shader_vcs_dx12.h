@@ -64,7 +64,7 @@ struct ComboFoldProjectionDX12
 
 // Pure mixed-radix projection. Input static index is already multiplied by originalDynamicCount.
 bool ProjectComboFoldDX12( const ComboFoldTableDX12 &table, int64_t staticIndex,
-	int64_t dynamicIndex, ComboFoldProjectionDX12 &projection );
+    int64_t dynamicIndex, ComboFoldProjectionDX12 &projection );
 
 // Parser for combo-fold descriptions (the native metadata trailer carries its shader's table in this text form).
 // Tables are heap-owned to keep returned pointers stable; caller owns the vector's contents.
@@ -74,11 +74,12 @@ bool ParseComboFoldTextDX12( const char *text, CUtlVector<ComboFoldTableDX12 *> 
 //   magic kVcsNativeMetadataMagic, version 1, byte size (multiple of 4, includes this header), flags,
 //   lightmap sampler mask, fold-text byte count, then the fold text (empty or one "fold ... end" table), zero-padded.
 inline constexpr uint32_t kVcsNativeMetadataMagic = 0x4d334353u; // "SC3M"
+
 enum : uint32_t
 {
-	kVcsNativeHighresAbi = 1u << 0,		// highres lightmap receiver ABI
-	kVcsNativeSamplerRoles = 1u << 1,	// lightmap sampler roles are declared (the mask may still be 0)
-	kVcsNativeEarlyDepthTwin = 1u << 2,	// a forced-early-depth PS twin is published beside this shader
+	kVcsNativeHighresAbi = 1u << 0,     // highres lightmap receiver ABI
+	kVcsNativeSamplerRoles = 1u << 1,   // lightmap sampler roles are declared (the mask may still be 0)
+	kVcsNativeEarlyDepthTwin = 1u << 2, // a forced-early-depth PS twin is published beside this shader
 };
 
 struct VcsPayload
@@ -114,6 +115,7 @@ public:
 	uint32_t Version() const { return m_nVersion; }
 
 	uint32_t DynamicComboCount() const { return m_nDynamicCount; }
+
 	uint32_t TotalComboCount() const { return m_nTotalCount; }
 
 	uint32_t Flags() const { return m_nFlags; }
@@ -121,12 +123,18 @@ public:
 	uint32_t CentroidMask() const { return m_nCentroidMask; }
 
 	uint32_t SourceCRC() const { return m_nSourceCRC; }
+
 	uint32_t LightmapSamplerMask() const { return m_nLightmapSamplerMask; }
+
 	bool HighresAbi() const { return m_bHighresAbi; }
+
 	bool SamplerRolesReady() const { return m_bSamplerRolesReady; }
+
 	bool NativeCasterTwin() const { return m_bNativeCasterTwin; }
+
 	// Optional safe PS twin, named by inserting "_earlydepth" before "_ps51".
 	bool EarlyDepthTwin() const { return m_bEarlyDepthTwin; }
+
 	// Combo fold of a folded native shader (from its metadata trailer), else nullptr.
 	const ComboFoldTableDX12 *ComboFold() const { return m_ComboFold.Count() ? m_ComboFold[0] : nullptr; }
 

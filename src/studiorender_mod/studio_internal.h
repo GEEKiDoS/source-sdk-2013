@@ -232,8 +232,7 @@ struct CStudioState
 	IMaterial *m_pForcedMaterial = nullptr;
 	OverrideType_t m_OverrideType = OVERRIDE_NORMAL;
 	Vector4D m_AmbientCube[kAmbientFaces]{
-		{ 0, 0, 0, 1 }, { 0, 0, 0, 1 }, { 0, 0, 0, 1 }, { 0, 0, 0, 1 }, { 0, 0, 0, 1 }, { 0, 0, 0, 1 }
-	};
+	    { 0, 0, 0, 1 }, { 0, 0, 0, 1 }, { 0, 0, 0, 1 }, { 0, 0, 0, 1 }, { 0, 0, 0, 1 }, { 0, 0, 0, 1 } };
 	LightDesc_t m_LocalLights[kLocalLights]{};
 	int m_LocalLightCount = 0;
 };
@@ -250,15 +249,15 @@ struct CStudioDecalList;
 struct CStudioDecalHandle
 {
 	CInterlockedInt m_Refs{ 1 };
-	CPreparedModel *m_pModel;       // stable generation retained through ordered destruction
-	CStudioDecalList *m_pList;       // recording-owner data
+	CPreparedModel *m_pModel;  // stable generation retained through ordered destruction
+	CStudioDecalList *m_pList; // recording-owner data
 };
 
 struct CStudioDecalProjection
 {
 	Ray_t m_Ray;
 	Vector m_Up;
-	IMaterial *m_pMaterial;        // already resolved through $modelmaterial
+	IMaterial *m_pMaterial; // already resolved through $modelmaterial
 	float m_Radius;
 	int m_MaxLOD;
 	bool m_NoPokethru;
@@ -333,7 +332,7 @@ void RecordPropLodDraws( int authoredIndices, const CStudioPropDrawCounts &count
 void RefreshModelHeader( studiohdr_t &hdr, const CPreparedModel &model );
 CPreparedList SelectList( const CPreparedModel &model, int lod, int body, int skin );
 void GetPerfStats( DrawModelResults_t &out, const CPreparedList &list, CUtlBuffer *pSpew,
-	IMaterial *pForcedMaterial = nullptr );
+    IMaterial *pForcedMaterial = nullptr );
 void GetTriangles( const CPreparedList &list, const matrix3x4_t *pBones, GetTriangles_Output_t &out );
 int GetMaterialList( const CPreparedList &list, int count, IMaterial **ppMaterials );
 int GetMaterialList( const studiohdr_t &hdr, int count, IMaterial **ppMaterials );
@@ -362,9 +361,9 @@ bool IsMouthMaterial( IMaterial &material );
 void InitFaceResources();
 void ShutdownFaceResources();
 bool BindFaceMaterial( IMatRenderContext &ctx, const CStudioPacket &draw, const CPreparedStrip &strip,
-	CStudioScratch &scratch, IMaterial &material );
+    CStudioScratch &scratch, IMaterial &material );
 void DrawSurface( IMatRenderContext &ctx, const CStudioPacket &draw, const CPreparedStrip &strip,
-	CStudioScratch &scratch );
+    CStudioScratch &scratch );
 void DrawDecals( IMatRenderContext &ctx, const CStudioPacket &draw, CStudioScratch &scratch );
 void DrawStudioDepth( IMatRenderContext &ctx, const CStudioPacket &draw, CStudioScratch &scratch );
 // Base ranges only; DrawSurface is the public fallback. ReplayDraw owns postpasses once per prop.
@@ -382,6 +381,6 @@ void ReplayStudioShadow( IMatRenderContext &ctx, const CStudioShadow &shadow );
 void ClearStudioShadows( IMatRenderContext &ctx );
 void ApplyStudioLighting( IMatRenderContext &ctx, const CStudioState &state );
 void ComputeLighting( const Vector *pAmbient, int lightCount, const LightDesc_t *pLights,
-	const Vector &point, const Vector &normal, Vector &lighting, float directionalAmount );
+    const Vector &point, const Vector &normal, Vector &lighting, float directionalAmount );
 
 } // namespace studio

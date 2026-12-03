@@ -53,7 +53,7 @@ int DynamicMeshSkinWeights( int boneCount )
 }
 
 VertexFormat_t DynamicMeshFormat( IMaterial *material, VertexFormat_t requested, int skinWeights,
-                                   const IMesh *vertexOverride )
+    const IMesh *vertexOverride )
 {
 	if ( vertexOverride )
 		return vertexOverride->GetVertexFormat();
@@ -78,9 +78,12 @@ int IndexStride( MaterialIndexFormat_t format )
 {
 	switch ( format )
 	{
-	case MATERIAL_INDEX_FORMAT_16BIT: return 2;
-	case MATERIAL_INDEX_FORMAT_32BIT: return 4;
-	default: return 0;
+	case MATERIAL_INDEX_FORMAT_16BIT:
+		return 2;
+	case MATERIAL_INDEX_FORMAT_32BIT:
+		return 4;
+	default:
+		return 0;
 	}
 }
 
@@ -152,7 +155,7 @@ void RebaseIndices( Index *destination, const Index *source, int count, int delt
 } // namespace
 
 void CopyLockedIndices( const IndexDesc_t &destination, const void *source, MaterialIndexFormat_t format,
-                        int count, int vertexDelta )
+    int count, int vertexDelta )
 {
 	if ( !count )
 		return;
@@ -162,7 +165,7 @@ void CopyLockedIndices( const IndexDesc_t &destination, const void *source, Mate
 		memcpy( destination.m_pIndices, source, static_cast<size_t>( count ) * stride );
 	else if ( format == MATERIAL_INDEX_FORMAT_32BIT )
 		RebaseIndices( reinterpret_cast<uint32 *>( destination.m_pIndices ), static_cast<const uint32 *>( source ),
-		               count, vertexDelta );
+		    count, vertexDelta );
 	else
 		RebaseIndices( destination.m_pIndices, static_cast<const unsigned short *>( source ), count, vertexDelta );
 }
@@ -184,13 +187,13 @@ IMesh *CMatRenderContext::GetDynamicMesh( bool buffered, IMesh *vertices, IMesh 
 }
 
 IMesh *CMatRenderContext::GetDynamicMeshEx( VertexFormat_t format, bool buffered, IMesh *vertices, IMesh *indices,
-                                           IMaterial *autoBind )
+    IMaterial *autoBind )
 {
 	if ( autoBind )
 		Bind( autoBind );
 	IMesh *mesh = g_pShaderAPI->GetDynamicMeshEx( GetCurrentMaterial(), format,
-	                                            DynamicMeshSkinWeights( GetCurrentNumBones() ),
-	                                            buffered, vertices, indices );
+	    DynamicMeshSkinWeights( GetCurrentNumBones() ),
+	    buffered, vertices, indices );
 	if ( mesh )
 	{
 		// A returned dynamic mesh starts a new build, even if the device recycled its storage.
@@ -241,7 +244,7 @@ IIndexBuffer *CMatRenderContext::GetDynamicIndexBuffer( MaterialIndexFormat_t fo
 }
 
 void CMatRenderContext::BindVertexBuffer( int stream, IVertexBuffer *buffer, int offset, int firstVertex, int count,
-                                         VertexFormat_t format, int repetitions )
+    VertexFormat_t format, int repetitions )
 {
 	Assert( stream >= 0 && stream < kContextVertexStreams );
 	ContextAccess::Logical( *this ).m_VertexBuffers[stream] =
@@ -330,7 +333,7 @@ void CMatRenderContext::DrawScreenSpaceQuad( IMaterial *material )
 }
 
 void CMatRenderContext::DrawScreenSpaceRectangle( IMaterial *material, int x, int y, int width, int height,
-	float u0, float v0, float u1, float v1, int textureWidth, int textureHeight, void *proxy, int xDice, int yDice )
+    float u0, float v0, float u1, float v1, int textureWidth, int textureHeight, void *proxy, int xDice, int yDice )
 {
 	int vx, vy, vw, vh;
 	GetViewport( vx, vy, vw, vh );

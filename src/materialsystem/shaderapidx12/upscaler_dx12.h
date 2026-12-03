@@ -35,7 +35,6 @@ enum class UpscalerKindDX12 : uint8_t
 };
 const char *UpscalerKindNameDX12( UpscalerKindDX12 kind );
 
-
 // `width`/`height` is the output (scene) size, `renderWidth`/`renderHeight` the input viewport at (0, 0) of the
 // scene-sized colour, depth and motion-vector textures; equal sizes are native AA. A different render size is a
 // different feature.
@@ -72,7 +71,6 @@ struct DlssNrTuningDX12
 	bool operator!=( const DlssNrTuningDX12 &o ) const { return !( *this == o ); }
 };
 
-
 class CUpscalerDX12
 {
 public:
@@ -96,11 +94,14 @@ public:
 	const UpscalerFeatureDescDX12 &Feature() const { return m_Feature; }
 
 	static void ReplayTemporal( ID3D12GraphicsCommandList *list, ID3D12Device *device,
-		ID3D12Resource *const *resources, uint32 count, const void *payload ) noexcept;
+	    ID3D12Resource *const *resources, uint32 count, const void *payload ) noexcept;
 	static void ReplayNeural( ID3D12GraphicsCommandList *list, ID3D12Device *device,
-		ID3D12Resource *const *resources, uint32 count, const void *payload ) noexcept;
+	    ID3D12Resource *const *resources, uint32 count, const void *payload ) noexcept;
+
 	uint32 TemporalError() const { return m_TemporalError(); }
+
 	uint32 NeuralError() const { return m_NeuralError(); }
+
 	// Destroys the current feature and the DLSS-NR chain. Only after SubmitAndWaitForGpu: no recorded callback may
 	// still name them.
 	void ReleaseFeature();
@@ -109,6 +110,7 @@ public:
 
 	// DLSS-NR: availability is decided at Initialize from the installed files; the snippet itself loads on first use.
 	bool NrAvailable() const { return m_Nr.available; }
+
 	// Reuses the lazy runtime initialization without creating a model feature.
 	bool ProbeNrRuntime() { return InitNrSnippet(); }
 
@@ -117,7 +119,7 @@ public:
 	bool NrReady( const DlssNrTuningDX12 &tuning, uint32_t layers, uint32_t width, uint32_t height ) const;
 	uint32_t NrLayers() const;
 	bool PrepareNr( const DlssNrTuningDX12 &tuning, uint32_t layers, uint32_t width, uint32_t height,
-		ID3D12CommandQueue *queue );
+	    ID3D12CommandQueue *queue );
 	void ReleaseNr();
 
 private:
@@ -142,9 +144,9 @@ private:
 	};
 
 	uint32_t Execute( ID3D12GraphicsCommandList *list, ID3D12Resource *const *resources,
-		const UpscalerProviderDX12::Temporal &params ) const noexcept;
+	    const UpscalerProviderDX12::Temporal &params ) const noexcept;
 	uint32_t EvaluateNr( ID3D12GraphicsCommandList *list, ID3D12Resource *const *resources,
-		const UpscalerProviderDX12::Neural &params ) const noexcept;
+	    const UpscalerProviderDX12::Neural &params ) const noexcept;
 	bool LoadFfx( const wchar_t *pszDir );
 
 	bool LoadXeSS( const wchar_t *pszDir );

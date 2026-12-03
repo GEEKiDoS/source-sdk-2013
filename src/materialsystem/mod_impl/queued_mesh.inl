@@ -63,7 +63,8 @@ struct StagedStream
 		if ( !readOnly )
 			m_Written = CopyFrameBytes( slot, m_Written.data, m_Written.size, kPacketAlignment );
 		return m_Written.data ? static_cast<unsigned char *>( const_cast<void *>( m_Written.data ) ) +
-		                            static_cast<size_t>( first ) * stride : nullptr;
+		        static_cast<size_t>( first ) * stride :
+		                        nullptr;
 	}
 
 	bool Valid( int first, int count ) const
@@ -71,31 +72,41 @@ struct StagedStream
 		return first >= 0 && count >= 0 && first <= m_Count && count <= m_Count - first;
 	}
 
-	void Clear() { m_Written = {}; m_Count = 0; }
+	void Clear()
+	{
+		m_Written = {};
+		m_Count = 0;
+	}
 };
 
 class CQueuedMesh final : public IMesh
 {
 public:
 	CQueuedMesh( CFrameSlot &slot, VertexFormat_t format, MaterialIndexFormat_t indexFormat,
-	             IMesh *vertices, IMesh *indices, packet::MeshRef vertexRef, packet::MeshRef indexRef )
-	    : m_Slot( slot ), m_VertexOverride( vertices ), m_IndexOverride( indices ),
-	      m_VertexRef( vertexRef ), m_IndexRef( indexRef ), m_Format( format ), m_IndexFormat( indexFormat ),
-	      m_Stride( VertexStride( format ) )
+	    IMesh *vertices, IMesh *indices, packet::MeshRef vertexRef, packet::MeshRef indexRef )
+	    : m_Slot( slot ), m_VertexOverride( vertices ), m_IndexOverride( indices ), m_VertexRef( vertexRef ), m_IndexRef( indexRef ), m_Format( format ), m_IndexFormat( indexFormat ), m_Stride( VertexStride( format ) )
 	{
 		auto &geometry = Geometry();
 		void *storage = AllocateGeometry( slot, geometry.MeshSize(), geometry.MeshAlignment() );
 		m_Native = geometry.Construct( storage, format );
-		m_Slot.Retain( m_Native, []( void *p ) { Geometry().Destroy( static_cast<IMesh *>( p ) ); } );
+		m_Slot.Retain( m_Native, []( void *p )
+		    {
+			    Geometry().Destroy( static_cast<IMesh *>( p ) );
+		    } );
 		if ( vertices || indices )
 			Upload();
 	}
 
 	packet::MeshRef Ref() const { return { nullptr, reinterpret_cast<MeshBuildId>( m_Native ) }; }
+
 	int VertexCount() const override { return m_VertexOverride ? m_VertexOverride->VertexCount() : m_Vertices.m_Count; }
+
 	int IndexCount() const override { return m_IndexOverride ? m_IndexOverride->IndexCount() : m_Indices.m_Count; }
+
 	VertexFormat_t GetVertexFormat() const override { return m_Format; }
+
 	MaterialIndexFormat_t IndexFormat() const override { return m_IndexFormat; }
+
 	bool IsDynamic() const override { return true; }
 
 	void SetPrimitiveType( MaterialPrimitiveType_t primitive ) override
@@ -117,14 +128,17 @@ public:
 		if ( IsRenderOwner() )
 			m_Native->Draw( lists, count );
 		else if ( count > 0 )
-			Emit( m_Slot, Tag::DrawMeshList, packet::MeshDrawList{ Ref(), CopyFrameBytes( m_Slot, lists,
-			    count * sizeof( CPrimList ), alignof( CPrimList ) ) } );
+			Emit( m_Slot, Tag::DrawMeshList, packet::MeshDrawList{ Ref(), CopyFrameBytes( m_Slot, lists, count * sizeof( CPrimList ), alignof( CPrimList ) ) } );
 	}
 
 	void SetColorMesh( IMesh *stream, int offset ) override { Attach( Tag::SetColorMesh, stream, offset ); }
+
 	void SetFlexMesh( IMesh *stream, int offset ) override { Attach( Tag::SetFlexMesh, stream, offset ); }
+
 	void DisableFlexMesh() override { SetFlexMesh( nullptr, 0 ); }
+
 	void MarkAsDrawn() override { Emit( m_Slot, Tag::MeshMarkDrawn, Ref() ); }
+
 	unsigned ComputeMemoryUsed() override
 	{
 		return static_cast<unsigned>( Min( m_Vertices.m_Written.size + m_Indices.m_Written.size, size_t( UINT_MAX ) ) );
@@ -148,17 +162,17 @@ public:
 	}
 
 	void EndCastBuffer() override {} // Casting only changes the next lock's layout on DX12.
+
 	int GetRoomRemaining() const override
 	{
-		return m_Format ? Max( 0, g_pShaderAPI->GetMaxVerticesToRender( nullptr ) - m_Vertices.m_Count )
-		                : Max( 0, g_pShaderAPI->GetMaxIndicesToRender() - m_Indices.m_Count );
+		return m_Format ? Max( 0, g_pShaderAPI->GetMaxVerticesToRender( nullptr ) - m_Vertices.m_Count ) : Max( 0, g_pShaderAPI->GetMaxIndicesToRender() - m_Indices.m_Count );
 	}
 
 	bool Lock( int vertices, bool append, VertexDesc_t &desc ) override
 	{
 		Assert( !m_VertexOverride && vertices >= 0 );
 		return DescribeVertices( m_Format, m_Vertices.Lock( m_Slot, vertices, m_Stride, append ), m_Vertices.m_First,
-		                         desc );
+		    desc );
 	}
 
 	bool Lock( int indices, bool append, IndexDesc_t &desc ) override
@@ -236,6 +250,7 @@ public:
 	}
 
 	void ModifyEnd( MeshDesc_t &desc ) override { ModifyEnd( static_cast<IndexDesc_t &>( desc ) ); }
+
 	void ModifyEnd( IndexDesc_t & ) override
 	{
 		if ( m_Modified )
@@ -244,7 +259,7 @@ public:
 	}
 
 	void CopyToMeshBuilder( int first, int vertices, int firstIndex, int indices, int offset,
-	                        CMeshBuilder &builder ) override
+	    CMeshBuilder &builder ) override
 	{
 		if ( m_VertexOverride || m_IndexOverride )
 		{
@@ -258,15 +273,13 @@ public:
 			Assert( builder.VertexSize() == m_Stride );
 			const auto *bytes = static_cast<const unsigned char *>( m_Vertices.m_Written.data );
 			memcpy( const_cast<float *>( builder.Position() ), bytes + static_cast<size_t>( first ) * m_Stride,
-			        static_cast<size_t>( vertices ) * m_Stride );
+			    static_cast<size_t>( vertices ) * m_Stride );
 			builder.AdvanceVertices( vertices );
 		}
 		for ( int i = 0; i < indices; ++i )
 		{
 			const int from = firstIndex + i;
-			const auto index = m_IndexFormat == MATERIAL_INDEX_FORMAT_32BIT
-			    ? static_cast<const uint32 *>( m_Indices.m_Written.data )[from]
-			    : static_cast<const uint16 *>( m_Indices.m_Written.data )[from];
+			const auto index = m_IndexFormat == MATERIAL_INDEX_FORMAT_32BIT ? static_cast<const uint32 *>( m_Indices.m_Written.data )[from] : static_cast<const uint16 *>( m_Indices.m_Written.data )[from];
 			const int64 adjusted = static_cast<int64>( index ) + offset;
 			Assert( adjusted >= 0 && adjusted <= UINT16_MAX );
 			builder.Index( static_cast<unsigned short>( adjusted ) );
@@ -278,27 +291,32 @@ public:
 	{
 		Msg( "Queued mesh: %d vertices at byte offset %u\n", count, desc.m_nOffset );
 	}
+
 	void Spew( int count, const IndexDesc_t &desc ) override
 	{
 		Msg( "Queued mesh: %d indices at byte offset %u\n", count, desc.m_nOffset );
 	}
+
 	void Spew( int vertices, int indices, const MeshDesc_t &desc ) override
 	{
 		Spew( vertices, static_cast<const VertexDesc_t &>( desc ) );
 		Spew( indices, static_cast<const IndexDesc_t &>( desc ) );
 	}
+
 	void ValidateData( int count, const VertexDesc_t &desc ) override
 	{
 		Assert( count >= 0 && ( count == 0 || desc.m_ActualVertexSize == m_Stride ) );
 		(void)count;
 		(void)desc;
 	}
+
 	void ValidateData( int count, const IndexDesc_t &desc ) override
 	{
 		Assert( count >= 0 && ( count == 0 || desc.m_nIndexSize * 2 == IndexStride( m_IndexFormat ) ) );
 		(void)count;
 		(void)desc;
 	}
+
 	void ValidateData( int vertices, int indices, const MeshDesc_t &desc ) override
 	{
 		ValidateData( vertices, static_cast<const VertexDesc_t &>( desc ) );
@@ -308,10 +326,7 @@ public:
 private:
 	void Upload()
 	{
-		Emit( m_Slot, Tag::MeshUnlock, BuildUpload{
-		    { Ref().build, m_Format, m_Primitive, m_IndexFormat, m_VertexRef.mesh, m_IndexRef.mesh,
-		      m_Vertices.m_Count, m_Indices.m_Count, 0, 0, m_Stride, m_Vertices.m_Written, m_Indices.m_Written },
-		    m_VertexRef, m_IndexRef } );
+		Emit( m_Slot, Tag::MeshUnlock, BuildUpload{ { Ref().build, m_Format, m_Primitive, m_IndexFormat, m_VertexRef.mesh, m_IndexRef.mesh, m_Vertices.m_Count, m_Indices.m_Count, 0, 0, m_Stride, m_Vertices.m_Written, m_Indices.m_Written }, m_VertexRef, m_IndexRef } );
 	}
 
 	void Attach( Tag tag, IMesh *stream, int offset );
@@ -330,8 +345,7 @@ private:
 
 packet::MeshRef MeshReference( CFrameSlot &slot, IMesh *mesh )
 {
-	return slot.m_Meshes.Contains( mesh, 1 ) ? static_cast<CQueuedMesh *>( mesh )->Ref()
-	                                        : packet::MeshRef{ mesh, 0 };
+	return slot.m_Meshes.Contains( mesh, 1 ) ? static_cast<CQueuedMesh *>( mesh )->Ref() : packet::MeshRef{ mesh, 0 };
 }
 
 void CQueuedMesh::Attach( Tag tag, IMesh *stream, int offset )
@@ -340,15 +354,18 @@ void CQueuedMesh::Attach( Tag tag, IMesh *stream, int offset )
 }
 
 IMesh *NewMesh( CFrameSlot &slot, VertexFormat_t format, MaterialIndexFormat_t indexFormat,
-                IMesh *vertices = nullptr, IMesh *indices = nullptr )
+    IMesh *vertices = nullptr, IMesh *indices = nullptr )
 {
 	PrepareGeometry();
 	void *storage = slot.m_Meshes.Allocate( sizeof( CQueuedMesh ), alignof( CQueuedMesh ) );
 	return new ( storage ) CQueuedMesh( slot, format, indexFormat, vertices, indices, MeshReference( slot, vertices ),
-	                                    MeshReference( slot, indices ) );
+	    MeshReference( slot, indices ) );
 }
 
-void CQueuedContext::DestroyStaticMesh( IMesh *mesh ) { CImmediateAccess()->DestroyStaticMesh( mesh ); }
+void CQueuedContext::DestroyStaticMesh( IMesh *mesh )
+{
+	CImmediateAccess()->DestroyStaticMesh( mesh );
+}
 
 IVertexBuffer *CQueuedContext::CreateStaticVertexBuffer( VertexFormat_t format, int count, const char *group )
 {
@@ -360,8 +377,15 @@ IIndexBuffer *CQueuedContext::CreateStaticIndexBuffer( MaterialIndexFormat_t for
 	return CImmediateAccess()->CreateStaticIndexBuffer( format, count, group );
 }
 
-void CQueuedContext::DestroyVertexBuffer( IVertexBuffer *buffer ) { CImmediateAccess()->DestroyVertexBuffer( buffer ); }
-void CQueuedContext::DestroyIndexBuffer( IIndexBuffer *buffer ) { CImmediateAccess()->DestroyIndexBuffer( buffer ); }
+void CQueuedContext::DestroyVertexBuffer( IVertexBuffer *buffer )
+{
+	CImmediateAccess()->DestroyVertexBuffer( buffer );
+}
+
+void CQueuedContext::DestroyIndexBuffer( IIndexBuffer *buffer )
+{
+	CImmediateAccess()->DestroyIndexBuffer( buffer );
+}
 
 IMesh *CQueuedContext::GetDynamicMesh( bool buffered, IMesh *vertices, IMesh *indices, IMaterial *autoBind )
 {
@@ -369,7 +393,7 @@ IMesh *CQueuedContext::GetDynamicMesh( bool buffered, IMesh *vertices, IMesh *in
 }
 
 IMesh *CQueuedContext::GetDynamicMeshEx( VertexFormat_t format, bool buffered, IMesh *vertices, IMesh *indices,
-                                       IMaterial *autoBind )
+    IMaterial *autoBind )
 {
 	(void)buffered; // Each build has its own storage, including unbuffered requests.
 	if ( autoBind )
@@ -396,13 +420,12 @@ IIndexBuffer *CQueuedContext::GetDynamicIndexBuffer( MaterialIndexFormat_t forma
 }
 
 void CQueuedContext::BindVertexBuffer( int stream, IVertexBuffer *buffer, int offset, int first, int count,
-                                      VertexFormat_t format, int repetitions )
+    VertexFormat_t format, int repetitions )
 {
 	Assert( stream >= 0 && stream < kContextVertexStreams );
 	State().m_VertexBuffers[stream] = offset >= 0 && first >= 0 && count > 0 && repetitions > 0 ? buffer : nullptr;
 	const auto build = Frame().m_Meshes.Contains( buffer, 1 ) ? static_cast<CQueuedMesh *>( buffer )->Ref().build : 0;
-	Queue( Tag::BindVertexBuffer, packet::VertexBinding{ build ? nullptr : buffer, build, format, stream, offset,
-	                                                    first, count, repetitions } );
+	Queue( Tag::BindVertexBuffer, packet::VertexBinding{ build ? nullptr : buffer, build, format, stream, offset, first, count, repetitions } );
 }
 
 void CQueuedContext::BindIndexBuffer( IIndexBuffer *buffer, int offset )
@@ -453,8 +476,7 @@ void ReplayGeometryPacket( const PacketHeader &header, CMatRenderContext &contex
 		const auto &p = Read<BuildUpload>( header );
 		const auto &m = p.mesh;
 		auto *native = ResolveMesh( { nullptr, m.build } );
-		Geometry().SetData( *native, { m.format, m.indexFormat, m.vertices.data, m.indices.data,
-		                              m.vertexCount, m.indexCount } );
+		Geometry().SetData( *native, { m.format, m.indexFormat, m.vertices.data, m.indices.data, m.vertexCount, m.indexCount } );
 		Geometry().SetOverrides( *native, ResolveMesh( p.vertexOverride ), ResolveMesh( p.indexOverride ) );
 		break;
 	}
@@ -488,7 +510,9 @@ void ReplayGeometryPacket( const PacketHeader &header, CMatRenderContext &contex
 			mesh->SetColorMesh( stream, p.byteOffset );
 		break;
 	}
-	case Tag::MeshMarkDrawn: ResolveMesh( Read<packet::MeshRef>( header ) )->MarkAsDrawn(); break;
+	case Tag::MeshMarkDrawn:
+		ResolveMesh( Read<packet::MeshRef>( header ) )->MarkAsDrawn();
+		break;
 	case Tag::BindVertexBuffer:
 	{
 		const auto &p = Read<packet::VertexBinding>( header );
@@ -509,7 +533,9 @@ void ReplayGeometryPacket( const PacketHeader &header, CMatRenderContext &contex
 		context.Draw( p.primitive, p.firstIndex, p.indexCount );
 		break;
 	}
-	case Tag::BeginBatch: context.BeginBatch( ResolveMesh( Read<packet::MeshRef>( header ) ) ); break;
+	case Tag::BeginBatch:
+		context.BeginBatch( ResolveMesh( Read<packet::MeshRef>( header ) ) );
+		break;
 	case Tag::BindBatch:
 		ContextAccess::Logical( context ).m_BatchMesh = ResolveMesh( Read<packet::MeshRef>( header ) );
 		break;
@@ -519,7 +545,10 @@ void ReplayGeometryPacket( const PacketHeader &header, CMatRenderContext &contex
 		context.DrawBatch( p.firstIndex, p.indexCount );
 		break;
 	}
-	case Tag::EndBatch: context.EndBatch(); break;
-	default: Assert( false );
+	case Tag::EndBatch:
+		context.EndBatch();
+		break;
+	default:
+		Assert( false );
 	}
 }

@@ -46,6 +46,7 @@ struct FixedFunctionPixelUniformsDX12
 	uint32_t flags, enabledStages, highresStages, stageCount;
 	uint32_t stages[16];
 };
+
 static_assert( sizeof( FixedFunctionPixelUniformsDX12 ) == 80 );
 
 struct FixedFunctionComboDX12

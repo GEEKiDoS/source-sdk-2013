@@ -27,6 +27,7 @@ class CLightmapTransaction
 {
 public:
 	CLightmapTransaction() { BeginMaterialTransaction(); }
+
 	~CLightmapTransaction() { EndMaterialTransaction(); }
 };
 
@@ -76,7 +77,7 @@ void CreateWhites()
 	for ( int role = 0; role < 2; ++role )
 	{
 		s_White[role] = g_pShaderAPI->CreateTexture( 1, 1, 1, IMAGE_FORMAT_BGRX8888, 1, 1, TEXTURE_CREATE_MANAGED,
-			names[role], TEXTURE_GROUP_LIGHTMAP );
+		    names[role], TEXTURE_GROUP_LIGHTMAP );
 		g_pShaderAPI->ModifyTexture( s_White[role] );
 		Filter( SHADER_TEXFILTERMODE_LINEAR );
 		g_pShaderAPI->TexImage2D( 0, 0, IMAGE_FORMAT_BGRX8888, 0, 1, 1, IMAGE_FORMAT_BGRX8888, false, pixel );
@@ -87,7 +88,8 @@ void CreatePages()
 {
 	s_PageHDR = HardwareCaps().GetHDRType();
 	const ImageFormat format = s_PageHDR == HDR_TYPE_NONE ? IMAGE_FORMAT_RGBA8888 :
-		s_PageHDR == HDR_TYPE_INTEGER ? IMAGE_FORMAT_RGBA16161616 : IMAGE_FORMAT_RGBA16161616F;
+	    s_PageHDR == HDR_TYPE_INTEGER                     ? IMAGE_FORMAT_RGBA16161616 :
+	                                                        IMAGE_FORMAT_RGBA16161616F;
 	const int flags = TEXTURE_CREATE_MANAGED | ( s_PageHDR == HDR_TYPE_NONE ? TEXTURE_CREATE_SRGB : 0 );
 	const auto filter = g_config.bFilterLightmaps ? SHADER_TEXFILTERMODE_LINEAR : SHADER_TEXFILTERMODE_NEAREST;
 	for ( int index = 0; index < s_Pages.Count(); ++index )
@@ -96,7 +98,7 @@ void CreatePages()
 		char name[32];
 		V_snprintf( name, sizeof( name ), "[lightmap %d]", index );
 		page.handle = g_pShaderAPI->CreateTexture( page.width, page.height, 1, format, 1, 1, flags, name,
-			TEXTURE_GROUP_LIGHTMAP );
+		    TEXTURE_GROUP_LIGHTMAP );
 		g_pShaderAPI->ModifyTexture( page.handle );
 		Filter( filter );
 		g_pShaderAPI->TexSetPriority( 1 );
@@ -120,7 +122,7 @@ void CreatePages()
 	}
 }
 
-void NormalizeBump( Vector (&colors)[4] )
+void NormalizeBump( Vector ( &colors )[4] )
 {
 	for ( int channel = 0; channel < 3; ++channel )
 	{
@@ -136,7 +138,7 @@ float Peak( const Vector &color )
 	return std::max( color.x, std::max( color.y, color.z ) );
 }
 
-void ClampLDRBump( Vector (&colors)[4] )
+void ClampLDRBump( Vector ( &colors )[4] )
 {
 	// Share a plane's excess with the other two to preserve the total directional energy.
 	const float peaks[] = { 0.0f, Peak( colors[1] ), Peak( colors[2] ), Peak( colors[3] ) };
@@ -207,10 +209,10 @@ void WriteRectangle( const packet::LightmapUpdate &update, int x, int y )
 				const auto &c = colors[plane];
 				if constexpr ( HDR == HDR_TYPE_NONE )
 					writers[plane].WritePixel( EncodeByte( c.x ), EncodeByte( c.y ), EncodeByte( c.z ),
-						EncodeByte( alpha ) );
+					    EncodeByte( alpha ) );
 				else if constexpr ( HDR == HDR_TYPE_INTEGER )
 					writers[plane].WritePixel( EncodeHDR( c.x, 4096.0f ), EncodeHDR( c.y, 4096.0f ),
-						EncodeHDR( c.z, 4096.0f ), EncodeHDR( alpha, 65536.0f ) );
+					    EncodeHDR( c.z, 4096.0f ), EncodeHDR( alpha, 65536.0f ) );
 				else
 					writers[plane].WritePixelF( c.x, c.y, c.z, alpha );
 			}
@@ -228,8 +230,8 @@ void Upload( const packet::LightmapUpdate &update )
 		FinishUpload();
 		g_pShaderAPI->ModifyTexture( page.handle );
 		const bool locked = coalesce ?
-			g_pShaderAPI->TexLock( 0, 0, 0, 0, page.width, page.height, s_LockedWriter ) :
-			g_pShaderAPI->TexLock( 0, 0, update.x, update.y, update.width * Planes, update.height, s_LockedWriter );
+		    g_pShaderAPI->TexLock( 0, 0, 0, 0, page.width, page.height, s_LockedWriter ) :
+		    g_pShaderAPI->TexLock( 0, 0, update.x, update.y, update.width * Planes, update.height, s_LockedWriter );
 		if ( !locked )
 			return;
 		s_LockedPage = update.page;
@@ -238,9 +240,15 @@ void Upload( const packet::LightmapUpdate &update )
 	const int y = coalesce ? update.y : 0;
 	switch ( s_PageHDR )
 	{
-	case HDR_TYPE_NONE: WriteRectangle<HDR_TYPE_NONE, Planes>( update, x, y ); break;
-	case HDR_TYPE_INTEGER: WriteRectangle<HDR_TYPE_INTEGER, Planes>( update, x, y ); break;
-	case HDR_TYPE_FLOAT: WriteRectangle<HDR_TYPE_FLOAT, Planes>( update, x, y ); break;
+	case HDR_TYPE_NONE:
+		WriteRectangle<HDR_TYPE_NONE, Planes>( update, x, y );
+		break;
+	case HDR_TYPE_INTEGER:
+		WriteRectangle<HDR_TYPE_INTEGER, Planes>( update, x, y );
+		break;
+	case HDR_TYPE_FLOAT:
+		WriteRectangle<HDR_TYPE_FLOAT, Planes>( update, x, y );
+		break;
 	}
 	if ( !coalesce )
 		FinishUpload();
@@ -274,7 +282,7 @@ void CMaterialSystem::BeginLightmapAllocation()
 	s_Pages.RemoveAll();
 	AssignMaterialEnumerationIDs();
 	s_Packer.Begin( std::min( kLightmapWidth, HardwareCaps().MaxTextureWidth() ),
-		std::min( kLightmapHeight, HardwareCaps().MaxTextureHeight() ), GetNumMaterials() );
+	    std::min( kLightmapHeight, HardwareCaps().MaxTextureHeight() ), GetNumMaterials() );
 }
 
 void CMaterialSystem::EndLightmapAllocation()
@@ -336,7 +344,7 @@ void CMaterialSystem::GetSortInfo( MaterialSystem_SortInfo_t *out )
 		{
 			const bool bumped = material->GetPropertyFlag( MATERIAL_PROPERTY_NEEDS_BUMPED_LIGHTMAPS );
 			out[sort++] = { material,
-				bumped ? MATERIAL_SYSTEM_LIGHTMAP_PAGE_WHITE_BUMP : MATERIAL_SYSTEM_LIGHTMAP_PAGE_WHITE };
+			    bumped ? MATERIAL_SYSTEM_LIGHTMAP_PAGE_WHITE_BUMP : MATERIAL_SYSTEM_LIGHTMAP_PAGE_WHITE };
 		}
 	}
 	Assert( sort == s_Packer.SortCount() );
@@ -377,11 +385,11 @@ void CMaterialSystem::EndUpdateLightmaps()
 }
 
 void CMaterialSystem::UpdateLightmap( int page, int size[2], int xy[2], float *base, float *bump1, float *bump2,
-	float *bump3 )
+    float *bump3 )
 {
 	const int planeCount = bump1 && bump2 && bump3 ? 4 : 1;
 	if ( !s_Pages.IsValidIndex( page ) || !base || size[0] <= 0 || size[1] <= 0 || xy[0] < 0 || xy[1] < 0 ||
-		size[0] > ( s_Pages[page].width - xy[0] ) / planeCount || size[1] > s_Pages[page].height - xy[1] )
+	    size[0] > ( s_Pages[page].width - xy[0] ) / planeCount || size[1] > s_Pages[page].height - xy[1] )
 	{
 		AssertMsg( false, "Lightmap update is outside its allocated rectangle" );
 		return;
@@ -472,7 +480,7 @@ StandardTextureView ResolveLightmapTexture( StandardTextureId_t id, int page )
 		return { entry.handle, entry.width, entry.height };
 	}
 	if ( page == MATERIAL_SYSTEM_LIGHTMAP_PAGE_WHITE_BUMP ||
-		( page == MATERIAL_SYSTEM_LIGHTMAP_PAGE_WHITE && id == TEXTURE_LIGHTMAP_BUMPED ) )
+	    ( page == MATERIAL_SYSTEM_LIGHTMAP_PAGE_WHITE && id == TEXTURE_LIGHTMAP_BUMPED ) )
 		return { s_White[1], 1, 1 };
 	if ( page == MATERIAL_SYSTEM_LIGHTMAP_PAGE_WHITE )
 		return { s_White[0], 1, 1 };

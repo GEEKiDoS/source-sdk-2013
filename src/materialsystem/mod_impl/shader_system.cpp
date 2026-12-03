@@ -61,7 +61,6 @@ bool LoadShaderModule( const char *name, CreateInterfaceFn factory )
 	return false;
 }
 
-
 // Shaderlib's modulation indices and the minimum context array size it receives before the pass count is known.
 constexpr int kColor = 0x01, kAlpha = 0x02, kFlashlight = 0x04, kBakedLighting = 0x08, kEditor = 0x10;
 constexpr int kShaderContextSlots = 4;
@@ -70,8 +69,7 @@ constexpr int kShaderContextSlots = 4;
 class CShaderPassScope
 {
 public:
-	explicit CShaderPassScope( MaterialSnapshotSet &variant, const GroupCount *groups = nullptr ) :
-		m_Variant( variant ), m_Groups( groups ), m_Previous( s_Current )
+	explicit CShaderPassScope( MaterialSnapshotSet &variant, const GroupCount *groups = nullptr ) : m_Variant( variant ), m_Groups( groups ), m_Previous( s_Current )
 	{
 		s_Current = this;
 	}
@@ -425,7 +423,7 @@ void DispatchMaterialPasses( IMaterial &material, GroupCount groups )
 		return;
 	MaterialSnapshotSet &variant = passes.variants[0];
 	if ( ( params[FLAGS]->GetIntValue() & MATERIAL_VAR_NO_DRAW ) || variant.snapshots.IsEmpty() ||
-		!TextureBackend().IsComputeSnapshot( variant.snapshots[0] ) )
+	    !TextureBackend().IsComputeSnapshot( variant.snapshots[0] ) )
 		return;
 	for ( CBasePerMaterialContextData *context : variant.contexts )
 	{

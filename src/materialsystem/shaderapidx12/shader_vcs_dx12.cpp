@@ -26,6 +26,7 @@ namespace shaderapidx12
 // size: ShaderCompile2 emits a larger single-record block for large SM5 DXBC.
 // Keep a separate admission bound for every codec instead of trusting declared sizes.
 static const uint32_t kMaxDecodedShaderBlockBytes = 16u * 1024u * 1024u;
+
 //-----------------------------------------------------------------------------
 // Purpose: Reads a little-endian uint32 at nOffset. All file integers are LE,
 //          including unaligned records in compressed blocks.
@@ -162,17 +163,17 @@ static int FindRecord( const T *pRecords, int nCount, uint32_t nId )
 }
 
 bool ProjectComboFoldDX12( const ComboFoldTableDX12 &table, int64_t staticIndex,
-	int64_t dynamicIndex, ComboFoldProjectionDX12 &projection )
+    int64_t dynamicIndex, ComboFoldProjectionDX12 &projection )
 {
 	projection = {};
 	if ( !table.originalDynamicCount || !table.nativeDynamicCount ||
-		staticIndex < 0 || dynamicIndex < 0 || staticIndex % table.originalDynamicCount ||
-		uint64_t( staticIndex ) / table.originalDynamicCount >= table.originalStaticCount ||
-		uint64_t( dynamicIndex ) >= table.originalDynamicCount )
+	    staticIndex < 0 || dynamicIndex < 0 || staticIndex % table.originalDynamicCount ||
+	    uint64_t( staticIndex ) / table.originalDynamicCount >= table.originalStaticCount ||
+	    uint64_t( dynamicIndex ) >= table.originalDynamicCount )
 		return false;
 	ComboFoldProjectionDX12 result{};
 	const auto decode = [&]( const CUtlVector<ComboFoldDimensionDX12> &dimensions, uint64_t ordinal,
-		uint32_t originalCount, uint32_t nativeCount, uint32_t &nativeOrdinal ) -> bool
+	                        uint32_t originalCount, uint32_t nativeCount, uint32_t &nativeOrdinal ) -> bool
 	{
 		uint64_t originalScale = 1, nativeScale = 1, native = 0;
 		for ( const ComboFoldDimensionDX12 &dimension : dimensions )
@@ -202,10 +203,10 @@ bool ProjectComboFoldDX12( const ComboFoldTableDX12 &table, int64_t staticIndex,
 	};
 	uint32_t staticOrdinal = 0;
 	if ( !decode( table.statics, uint64_t( staticIndex ) / table.originalDynamicCount,
-			table.originalStaticCount, table.nativeStaticCount, staticOrdinal ) ||
-		!decode( table.dynamics, uint64_t( dynamicIndex ), table.originalDynamicCount,
-			table.nativeDynamicCount, result.dynamicIndex ) ||
-		uint64_t( staticOrdinal ) * table.nativeDynamicCount > UINT32_MAX )
+	         table.originalStaticCount, table.nativeStaticCount, staticOrdinal ) ||
+	    !decode( table.dynamics, uint64_t( dynamicIndex ), table.originalDynamicCount,
+	        table.nativeDynamicCount, result.dynamicIndex ) ||
+	    uint64_t( staticOrdinal ) * table.nativeDynamicCount > UINT32_MAX )
 		return false;
 	result.staticIndex = staticOrdinal * table.nativeDynamicCount;
 	projection = result;
@@ -232,13 +233,16 @@ bool ParseComboFoldTextDX12( const char *text, CUtlVector<ComboFoldTableDX12 *> 
 	{
 		++lineNumber;
 		const char *end = strchr( line, '\n' );
-		if ( !end ) end = line + strlen( line );
+		if ( !end )
+			end = line + strlen( line );
 		const size_t length = size_t( end - line );
-		if ( length >= 1024 ) return fail();
+		if ( length >= 1024 )
+			return fail();
 		char buffer[1024];
 		memcpy( buffer, line, length );
 		buffer[length] = 0;
-		if ( char *comment = strchr( buffer, '#' ) ) *comment = 0;
+		if ( char *comment = strchr( buffer, '#' ) )
+			*comment = 0;
 		char token[256]{}, extra[2]{};
 		if ( sscanf( buffer, "%255s", token ) == 1 )
 		{
@@ -247,7 +251,7 @@ bool ParseComboFoldTextDX12( const char *text, CUtlVector<ComboFoldTableDX12 *> 
 				char name[256], stage[8];
 				unsigned os, od, ns, nd;
 				if ( current || sscanf( buffer, "%255s %255s %7s %u %u %u %u %1s", token, name, stage, &os, &od, &ns, &nd, extra ) != 7 ||
-					( V_strcmp( stage, "vs" ) && V_strcmp( stage, "ps" ) ) || !os || !od || !ns || !nd )
+				    ( V_strcmp( stage, "vs" ) && V_strcmp( stage, "ps" ) ) || !os || !od || !ns || !nd )
 					return fail();
 				for ( const ComboFoldTableDX12 *table : tables )
 					if ( !V_stricmp( table->name.Get(), name ) && table->stage == ( !V_strcmp( stage, "ps" ) ? VcsStage::Pixel : VcsStage::Vertex ) )
@@ -256,8 +260,10 @@ bool ParseComboFoldTextDX12( const char *text, CUtlVector<ComboFoldTableDX12 *> 
 				tables.AddToTail( current );
 				current->name = name;
 				current->stage = !V_strcmp( stage, "ps" ) ? VcsStage::Pixel : VcsStage::Vertex;
-				current->originalStaticCount = os; current->originalDynamicCount = od;
-				current->nativeStaticCount = ns; current->nativeDynamicCount = nd;
+				current->originalStaticCount = os;
+				current->originalDynamicCount = od;
+				current->nativeStaticCount = ns;
+				current->nativeDynamicCount = nd;
 				memset( slots, 0, sizeof( slots ) );
 				sawDynamic = false;
 			}
@@ -265,15 +271,20 @@ bool ParseComboFoldTextDX12( const char *text, CUtlVector<ComboFoldTableDX12 *> 
 			{
 				ComboFoldProjectionDX12 projection;
 				if ( !current || sscanf( buffer, "%255s %1s", token, extra ) != 1 ||
-					!ProjectComboFoldDX12( *current, 0, 0, projection ) )
+				    !ProjectComboFoldDX12( *current, 0, 0, projection ) )
 					return fail();
 				bool gap = false, any = false;
 				for ( bool slot : slots )
 				{
-					if ( slot && gap ) return fail();
-					if ( slot ) any = true; else gap = true;
+					if ( slot && gap )
+						return fail();
+					if ( slot )
+						any = true;
+					else
+						gap = true;
 				}
-				if ( !any ) return fail();
+				if ( !any )
+					return fail();
 				current = nullptr;
 			}
 			else
@@ -282,7 +293,7 @@ bool ParseComboFoldTextDX12( const char *text, CUtlVector<ComboFoldTableDX12 *> 
 				int minimum, maximum, slot = -1, consumed = 0;
 				const bool dynamic = !V_strcmp( token, "D" );
 				if ( !current || ( !dynamic && V_strcmp( token, "S" ) ) || ( !dynamic && sawDynamic ) ||
-					sscanf( buffer, "%255s %255s %d %d %79s %1s", token, name, &minimum, &maximum, destination, extra ) != 5 || maximum < minimum )
+				    sscanf( buffer, "%255s %255s %d %d %79s %1s", token, name, &minimum, &maximum, destination, extra ) != 5 || maximum < minimum )
 					return fail();
 				if ( V_strcmp( destination, "native" ) )
 				{
@@ -292,16 +303,21 @@ bool ParseComboFoldTextDX12( const char *text, CUtlVector<ComboFoldTableDX12 *> 
 				}
 				for ( const auto *dimensions : { &current->statics, &current->dynamics } )
 					for ( const ComboFoldDimensionDX12 &dimension : *dimensions )
-						if ( dimension.name == name ) return fail();
+						if ( dimension.name == name )
+							return fail();
 				auto &dimensions = dynamic ? current->dynamics : current->statics;
 				ComboFoldDimensionDX12 &dimension = dimensions[dimensions.AddToTail()];
-				dimension.name = name; dimension.minimum = minimum; dimension.maximum = maximum; dimension.slot = slot;
+				dimension.name = name;
+				dimension.minimum = minimum;
+				dimension.maximum = maximum;
+				dimension.slot = slot;
 				sawDynamic |= dynamic;
 			}
 		}
 		line = *end ? end + 1 : end;
 	}
-	if ( current ) return fail();
+	if ( current )
+		return fail();
 	return true;
 }
 
@@ -383,7 +399,7 @@ bool ShaderVcsFile::Open( IFileSystem &filesystem, const char *pszName, VcsStage
 	{
 		const int nameLength = V_strlen( pszName );
 		if ( stage != VcsStage::Pixel || !m_bHighresAbi || nameLength < 5 || V_strcmp( pszName + nameLength - 5, "_ps51" ) ||
-			V_strstr( pszName, "_earlydepth_" ) )
+		    V_strstr( pszName, "_earlydepth_" ) )
 			return Fail( "invalid native early-depth twin metadata", error );
 		char twinName[256];
 		const int length = V_snprintf( twinName, sizeof( twinName ), "%.*s_earlydepth_ps51", nameLength - 5, pszName );
@@ -401,7 +417,7 @@ bool ShaderVcsFile::Open( IFileSystem &filesystem, const char *pszName, VcsStage
 		if ( !V_strncmp( ordinarySuffix, "earlydepth_", sizeof( "earlydepth_" ) - 1 ) )
 			ordinarySuffix += sizeof( "earlydepth_" ) - 1;
 		const int length = V_snprintf( ordinary, sizeof( ordinary ), "%.*s_%s", int( highres - pszName ), pszName,
-			ordinarySuffix );
+		    ordinarySuffix );
 		if ( length > 0 && length < int( sizeof( ordinary ) ) )
 		{
 			const CUtlString twin = CUtlString( "shaders/" ) + pszDirectory + "/" + ordinary + ".vcs";
@@ -615,10 +631,10 @@ bool ShaderVcsFile::ParseNativeMetadata( const uint8_t *pBytes, size_t nStart, s
 {
 	uint32_t magic = 0, version = 0, size = 0, flags = 0, mask = 0, foldBytes = 0;
 	if ( !U32( pBytes, nLength, nStart, magic ) || !U32( pBytes, nLength, nStart + 4, version ) ||
-		!U32( pBytes, nLength, nStart + 8, size ) || !U32( pBytes, nLength, nStart + 12, flags ) ||
-		!U32( pBytes, nLength, nStart + 16, mask ) || !U32( pBytes, nLength, nStart + 20, foldBytes ) ||
-		magic != kVcsNativeMetadataMagic || version != 1 || size != nLength - nStart || ( size & 3 ) ||
-		foldBytes > size - 24 || ( ( foldBytes + 3 ) & ~3u ) != size - 24 )
+	    !U32( pBytes, nLength, nStart + 8, size ) || !U32( pBytes, nLength, nStart + 12, flags ) ||
+	    !U32( pBytes, nLength, nStart + 16, mask ) || !U32( pBytes, nLength, nStart + 20, foldBytes ) ||
+	    magic != kVcsNativeMetadataMagic || version != 1 || size != nLength - nStart || ( size & 3 ) ||
+	    foldBytes > size - 24 || ( ( foldBytes + 3 ) & ~3u ) != size - 24 )
 		return Fail( "invalid native metadata trailer", error );
 	const uint32_t known = kVcsNativeHighresAbi | kVcsNativeSamplerRoles | kVcsNativeEarlyDepthTwin;
 	if ( ( flags & ~known ) || ( mask & ~0xffffu ) || ( mask && !( flags & kVcsNativeSamplerRoles ) ) ||
@@ -701,10 +717,10 @@ bool ShaderVcsFile::ValidateTokens( const uint8_t *pData, size_t nSize, CUtlStri
 	const bool bSupported = m_Stage == VcsStage::Vertex ? ( ( nProfile >> 16 ) == 0xfffeu &&
 	                                                          ( ( nMajor == 1 && nMinor == 1 ) || ( nMajor == 2 && nMinor == 0 ) ||
 	                                                              ( nMajor == 3 && nMinor == 0 ) ) ) :
-	                         m_Stage == VcsStage::Pixel ? ( ( nProfile >> 16 ) == 0xffffu &&
+	    m_Stage == VcsStage::Pixel                      ? ( ( nProfile >> 16 ) == 0xffffu &&
 	                                                          ( ( nMajor == 1 && nMinor >= 1 && nMinor <= 4 ) ||
 	                                                              ( nMajor == 2 && nMinor <= 1 ) || ( nMajor == 3 && nMinor == 0 ) ) ) :
-	                         false;
+	                                                      false;
 	if ( !bSupported )
 		return Fail( "unsupported stage/profile in shader tokens", error );
 	return true;
@@ -794,10 +810,11 @@ bool ShaderVcsFile::DecodeBlocks( uint32_t nStaticIndex, uint32_t nRecordID, siz
 			if ( BZ2_bzDecompressInit( &stream, 0, 1 ) != BZ_OK )
 				return Fail( "bzip2 initialization failed", error );
 			int nStatus = BZ_OK;
-			for (;;)
+			for ( ;; )
 			{
 				nStatus = BZ2_bzDecompress( &stream );
-				if ( nStatus != BZ_OK || stream.avail_out || unpacked.Count() == kMaxDecodedShaderBlockBytes ) break;
+				if ( nStatus != BZ_OK || stream.avail_out || unpacked.Count() == kMaxDecodedShaderBlockBytes )
+					break;
 				const unsigned int produced = stream.total_out_lo32;
 				const unsigned int capacity = MIN( unsigned( unpacked.Count() ) * 2u, kMaxDecodedShaderBlockBytes );
 				unpacked.SetCount( capacity );

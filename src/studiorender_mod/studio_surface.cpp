@@ -118,7 +118,7 @@ struct CColorBinding
 };
 
 CColorBinding BindableColors( IMatRenderContext &ctx, const CPreparedModel &model, const CPreparedStrip &strip,
-                              const CStudioColorMesh *pColor )
+    const CStudioColorMesh *pColor )
 {
 	if ( !pColor || !pColor->m_pMesh || pColor->m_VertexCount <= 0 )
 		return {};
@@ -166,7 +166,7 @@ CColorBinding BindableColors( IMatRenderContext &ctx, const CPreparedModel &mode
 }
 
 void LoadStripPose( IMatRenderContext &ctx, const CPreparedModel &model, const CPreparedStrip &strip,
-                    CStudioScratch &scratch, bool software )
+    CStudioScratch &scratch, bool software )
 {
 	if ( software )
 	{
@@ -196,8 +196,8 @@ void LoadStripPose( IMatRenderContext &ctx, const CPreparedModel &model, const C
 		}
 	}
 	else if ( scratch.m_LoadedSoftwarePose || scratch.m_LoadedBoneWeights != strip.m_BoneWeights ||
-	          scratch.m_LoadedPaletteFirst != strip.m_Palette.m_First ||
-	          scratch.m_LoadedPaletteCount != strip.m_Palette.m_Count )
+	    scratch.m_LoadedPaletteFirst != strip.m_Palette.m_First ||
+	    scratch.m_LoadedPaletteCount != strip.m_Palette.m_Count )
 	{
 		if ( scratch.m_LoadedBoneWeights != strip.m_BoneWeights )
 			ctx.SetNumBoneWeights( strip.m_BoneWeights );
@@ -217,7 +217,7 @@ void LoadStripPose( IMatRenderContext &ctx, const CPreparedModel &model, const C
 }
 
 void SkinVertex( const CPreparedVertex &source, const matrix3x4_t *pPose, Vector &position, Vector &normal,
-                 Vector *pTangent )
+    Vector *pTangent )
 {
 	const matrix3x4_t *pMatrix = pPose;
 	matrix3x4_t weighted;
@@ -258,7 +258,7 @@ void SkinVertex( const CPreparedVertex &source, const matrix3x4_t *pPose, Vector
 }
 
 void WriteDebugLine( CMeshBuilder &builder, const Vector &a, const Vector &b, unsigned char r, unsigned char g,
-                     unsigned char blue )
+    unsigned char blue )
 {
 	builder.Position3fv( a.Base() );
 	builder.Color4ub( r, g, blue, 255 );
@@ -401,7 +401,7 @@ void DrawGeometry( IMatRenderContext &ctx, const CStudioPacket &draw, const CPre
 			Vector4D tangent = pFlex ? pFlex->m_Tangent : source.m_Tangent;
 			if ( software )
 				SkinVertex( source, scratch.m_Pose.Base(), position, normal,
-				            tangents ? &tangent.AsVector3D() : nullptr );
+				    tangents ? &tangent.AsVector3D() : nullptr );
 			builder.Position3fv( position.Base() );
 			builder.Normal3fv( normal.Base() );
 			for ( int t = 0; t < texCoords; ++t )
@@ -447,11 +447,11 @@ void DrawGeometry( IMatRenderContext &ctx, const CStudioPacket &draw, const CPre
 			{
 				Vector light;
 				ComputeLighting( ambient, draw.m_State.m_LocalLightCount, draw.m_State.m_LocalLights, position, normal,
-				                 light, -FLT_MAX );
+				    light, -FLT_MAX );
 				if ( lighting == SurfaceLight::Mouth )
 					light *= MouthLight( scratch, normal );
 				builder.Color4ub( LinearToLightmap( light.x ), LinearToLightmap( light.y ), LinearToLightmap( light.z ),
-				                  255 );
+				    255 );
 			}
 			else if ( format & VERTEX_COLOR )
 				builder.Color4ub( 255, 255, 255, 255 );
@@ -496,8 +496,8 @@ IMaterial *SurfaceMaterial( IMatRenderContext &ctx, const CStudioPacket &draw, I
 	const auto &state = draw.m_State;
 	if ( IsDepthOverride( draw ) )
 		return ResolveStudioDepthMaterial( original,
-		                                   state.m_OverrideType == OVERRIDE_SSAO_DEPTH_WRITE ||
-		                                       ( draw.m_Flags & STUDIORENDER_SSAODEPTHTEXTURE ) );
+		    state.m_OverrideType == OVERRIDE_SSAO_DEPTH_WRITE ||
+		        ( draw.m_Flags & STUDIORENDER_SSAODEPTHTEXTURE ) );
 	if ( Wireframe( draw ) && !state.m_pForcedMaterial )
 		return s_pWireframe[state.m_Config.bDrawZBufferedWireframe];
 	if ( state.m_Config.bShowEnvCubemapOnly && !state.m_pForcedMaterial )
@@ -549,7 +549,7 @@ bool DrawSurfaceGroup( IMatRenderContext &ctx, const CStudioPacket &draw, const 
 	const bool debug = pMaterial == s_pWireframe[0] || pMaterial == s_pWireframe[1] || pMaterial == s_pEnvCubemap;
 	void *pProxyData = debug ? nullptr : draw.m_pImmediateProxyData;
 	if ( pMaterial == pOriginal && pMaterial != draw.m_State.m_pForcedMaterial &&
-	     !BindFaceMaterial( ctx, draw, strip, scratch, *pMaterial ) )
+	    !BindFaceMaterial( ctx, draw, strip, scratch, *pMaterial ) )
 		return false;
 	ctx.Bind( pMaterial, pProxyData );
 	const bool translucent = !debug && pMaterial->IsTranslucent();
@@ -572,7 +572,7 @@ bool DrawSurfaceGroup( IMatRenderContext &ctx, const CStudioPacket &draw, const 
 	if ( software || ( flex && !flexStream ) ? !config.bNoSoftware : !config.bNoHardware )
 		for ( int i = 0; i < stripCount; ++i )
 			DrawGeometry( ctx, draw, ( &strip )[i], scratch, pColor, software, flex, lighting, axes,
-			              flex && flexStream );
+			    flex && flexStream );
 	return translucent;
 }
 
@@ -589,7 +589,7 @@ void DrawModelSurfaces( IMatRenderContext &ctx, const CStudioPacket &draw, CStud
 	for ( const int pass : { STUDIORENDER_DRAW_OPAQUE_ONLY, STUDIORENDER_DRAW_TRANSLUCENT_ONLY } )
 	{
 		if ( ( group != STUDIORENDER_DRAW_ENTIRE_MODEL && group != pass ) ||
-		     ( pass == STUDIORENDER_DRAW_TRANSLUCENT_ONLY && !translucent ) )
+		    ( pass == STUDIORENDER_DRAW_TRANSLUCENT_ONLY && !translucent ) )
 			continue;
 		for ( int i = 0; i < model.m_BodyParts.Count(); ++i )
 		{
@@ -655,7 +655,7 @@ void DrawModelDebug( IMatRenderContext &ctx, const CStudioPacket &draw )
 			for ( int j = 0; j < 8; ++j )
 			{
 				const Vector pos( j & 1 ? box.m_Max.x : box.m_Min.x, j & 2 ? box.m_Max.y : box.m_Min.y,
-				                  j & 4 ? box.m_Max.z : box.m_Min.z );
+				    j & 4 ? box.m_Max.z : box.m_Min.z );
 				VectorTransform( pos, draw.m_pBones[box.m_Bone], corners[j] );
 			}
 			IMesh *pMesh = ctx.GetDynamicMeshEx( VERTEX_POSITION | VERTEX_COLOR, false );
@@ -802,13 +802,13 @@ void ClearStudioShadows( IMatRenderContext & )
 }
 
 bool StudioDepthNeedsDynamicGeometry( const CStudioPacket &draw, const CPreparedStrip &strip,
-                                      const CStudioScratch &scratch, IMaterial &depth )
+    const CStudioScratch &scratch, IMaterial &depth )
 {
 	return SoftwareSkin( draw, strip, depth ) || ( FlexEnabled( draw, strip ) && scratch.m_FlexedMesh == strip.m_Mesh );
 }
 
 void DrawDepthGeometry( IMatRenderContext &ctx, const CStudioPacket &draw, const CPreparedStrip &strip,
-                        CStudioScratch &scratch, IMaterial &depth )
+    CStudioScratch &scratch, IMaterial &depth )
 {
 	const bool software = SoftwareSkin( draw, strip, depth );
 	const bool flex = FlexEnabled( draw, strip ) && scratch.m_FlexedMesh == strip.m_Mesh;
@@ -823,7 +823,7 @@ void DrawDepthGeometry( IMatRenderContext &ctx, const CStudioPacket &draw, const
 }
 
 void DrawSurface( IMatRenderContext &ctx, const CStudioPacket &draw, const CPreparedStrip &strip,
-                  CStudioScratch &scratch )
+    CStudioScratch &scratch )
 {
 	DrawSurfaceGroup( ctx, draw, strip, scratch, draw.m_Flags & STUDIORENDER_DRAW_GROUP_MASK );
 }

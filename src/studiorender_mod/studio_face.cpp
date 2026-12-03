@@ -67,7 +67,8 @@ void Projection( const Vector &axis, float scale, const Vector &origin, Vector4D
 
 float Shift( float value, float shift )
 {
-	return value + ( value > 0.0f ? shift : value < 0.0f ? -shift : 0.0f );
+	return value + ( value > 0.0f ? shift : value < 0.0f ? -shift :
+	                                                       0.0f );
 }
 
 void AimEye( const CPreparedEye &eye, const CStudioPacket &draw, CStudioEyeState &out )
@@ -76,7 +77,7 @@ void AimEye( const CPreparedEye &eye, const CStudioPacket &draw, CStudioEyeState
 	const auto &config = state.m_Config;
 	const auto &bone = draw.m_pBones[eye.m_Bone];
 	Vector origin( Shift( eye.m_Origin.x, config.fEyeShiftX ), Shift( eye.m_Origin.y, config.fEyeShiftY ),
-	               Shift( eye.m_Origin.z, config.fEyeShiftZ ) );
+	    Shift( eye.m_Origin.z, config.fEyeShiftZ ) );
 	VectorTransform( origin, bone, out.m_Origin );
 	VectorRotate( eye.m_Up, bone, out.m_Up );
 	out.m_Forward = state.m_EyeTarget - out.m_Origin;
@@ -110,7 +111,7 @@ void AimEye( const CPreparedEye &eye, const CStudioPacket &draw, CStudioEyeState
 }
 
 float LidWeight( const CUtlVector<float> &weights, const int ( &source )[3], const float ( &target )[3], float radius,
-                 float up, float forward )
+    float up, float forward )
 {
 	float angle = 0.0f;
 	for ( int i = 0; i < 3; ++i )
@@ -205,12 +206,12 @@ float GlintLight( const LightDesc_t &light, const Vector &point, Vector &directi
 }
 
 ITexture *GlintTexture( IMatRenderContext &ctx, const CStudioState &state, const CPreparedEye &eye,
-                        const CStudioEyeState &pose )
+    const CStudioEyeState &pose )
 {
 	if ( s_pRenderedEye == &pose )
 		return s_pGlintTexture;
 	if ( !state.m_LocalLightCount || ctx.GetFlashlightMode() ||
-	     ctx.ComputePixelWidthOfSphere( pose.m_Origin, eye.m_Radius ) < state.m_Config.fEyeGlintPixelWidthLODThreshold )
+	    ctx.ComputePixelWidthOfSphere( pose.m_Origin, eye.m_Radius ) < state.m_Config.fEyeGlintPixelWidthLODThreshold )
 	{
 		return s_pBlackGlint;
 	}
@@ -262,7 +263,7 @@ void InitFaceResources()
 	s_pBlackGlint->IncrementReferenceCount();
 	s_pGlintTexture =
 	    Materials().CreateNamedRenderTargetTextureEx( "_rt_studio_mod_glint", kGlintSize, kGlintSize, RT_SIZE_NO_CHANGE,
-	                                                  IMAGE_FORMAT_BGRA8888, MATERIAL_RT_DEPTH_NONE );
+	        IMAGE_FORMAT_BGRA8888, MATERIAL_RT_DEPTH_NONE );
 	s_pGlintMaterial = Materials().CreateMaterial( "__studio_mod_glint", new KeyValues( "EyeGlint" ) );
 }
 
@@ -315,7 +316,7 @@ void BeginFaceDraw( const CStudioPacket &draw, CStudioScratch &scratch )
 	}
 
 	if ( model.m_Eyes.IsEmpty() || !draw.m_State.m_Config.bFlex || ( draw.m_Flags & STUDIORENDER_DRAW_NO_FLEXES ) ||
-	     !model.m_FlexCount )
+	    !model.m_FlexCount )
 		return;
 	const int count = Min( draw.m_FlexCount, model.m_FlexCount );
 	const size_t bytes = static_cast<size_t>( count ) * sizeof( float );
@@ -502,7 +503,7 @@ float MouthLight( const CStudioScratch &scratch, const Vector &normal )
 }
 
 bool BindFaceMaterial( IMatRenderContext &ctx, const CStudioPacket &draw, const CPreparedStrip &strip,
-                       CStudioScratch &scratch, IMaterial &material )
+    CStudioScratch &scratch, IMaterial &material )
 {
 	const auto &model = *draw.m_List.m_pModel;
 	const int eyeIndex = model.m_Meshes[strip.m_Mesh].m_Eye;

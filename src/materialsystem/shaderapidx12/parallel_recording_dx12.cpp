@@ -30,8 +30,7 @@ ProcessorTopology ReadProcessorTopology()
 	topology.SetCountNonDestructively( static_cast<int>( bytes ) );
 	DWORD physical = 0;
 	auto *data = topology.Base();
-	if ( bytes && GetLogicalProcessorInformationEx( RelationProcessorCore,
-	         reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *>( data ), &bytes ) )
+	if ( bytes && GetLogicalProcessorInformationEx( RelationProcessorCore, reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *>( data ), &bytes ) )
 	{
 		for ( DWORD offset = 0; offset < bytes; ++physical )
 		{
@@ -61,12 +60,12 @@ CON_COMMAND( dx12_worker_stats, "Report active caster-worker lanes, cumulative d
 	const auto &topology = CasterProcessorTopology();
 	Msg( "Stage6 workers: owner %lu segments %llu draws %llu countedDraws %llu allocations %llu"
 	     " lanes %u physical %lu logical %lu\n",
-	     s_Owner.load(), s_Segments.load(), s_Draws.load(), s_CountedDraws.load(), s_Requests.load(),
-	     s_ActiveLanes.load(), topology.physical, topology.logical );
+	    s_Owner.load(), s_Segments.load(), s_Draws.load(), s_CountedDraws.load(), s_Requests.load(),
+	    s_ActiveLanes.load(), topology.physical, topology.logical );
 }
 
 static void EmitCasterRange( CCommandRecorderDX12 &commands, const PreparedModelViewDX12 &view,
-                             const PreparedModelDrawDX12 *draws, unsigned count )
+    const PreparedModelDrawDX12 *draws, unsigned count )
 {
 	commands.OMSetRenderTargets( view.colorCount, view.rtvs, FALSE, view.dsv.ptr ? &view.dsv : nullptr );
 	commands.RSSetViewports( 1, &view.viewport );
@@ -90,7 +89,6 @@ static void EmitCasterRange( CCommandRecorderDX12 &commands, const PreparedModel
 		draw.command.Emit( commands );
 	}
 }
-
 
 class CWorkerSegmentRefDX12 final : public CJob
 {
@@ -206,9 +204,7 @@ void CParallelRecordingDX12::Shutdown()
 
 void CParallelRecordingDX12::BeginFrame( bool queued )
 {
-	const unsigned lanes = queued && g_pThreadPool
-	    ? static_cast<unsigned>( std::min( m_Jobs.Count(), g_pThreadPool->NumThreads() ) )
-	    : 0;
+	const unsigned lanes = queued && g_pThreadPool ? static_cast<unsigned>( std::min( m_Jobs.Count(), g_pThreadPool->NumThreads() ) ) : 0;
 	if ( lanes != m_ActiveLanes )
 	{
 		m_Next = 0;

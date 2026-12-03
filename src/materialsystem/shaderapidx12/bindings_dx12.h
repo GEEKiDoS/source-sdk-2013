@@ -67,6 +67,7 @@ private:
 struct SamplerTablesDX12
 {
 	DescriptorRangeDX12 pixel, vertex;
+
 	bool Valid() const { return pixel.count == 16 && vertex.count == 16; }
 };
 
@@ -129,6 +130,7 @@ public:
 	DescriptorRangeDX12 AllocateDescriptors( uint32_t nCount, uint64_t nRetireFence ) { return m_Resources.Allocate( nCount, nRetireFence ); }
 
 	CDescriptorAllocatorDX12 &ResourceHeap() { return m_Resources; }
+
 	const CDescriptorAllocatorDX12 &ResourceHeap() const { return m_Resources; }
 
 	CDescriptorAllocatorDX12 &SamplerHeap() { return m_Samplers; }
@@ -154,9 +156,12 @@ public:
 	// ids[i] must be InternSampler(samplers[i]) or kUninternedSampler.
 	DescriptorRangeDX12 AcquireSamplerTable( const D3D12_SAMPLER_DESC ( &samplers )[kSamplerTableSize], const uint16_t ( &ids )[kSamplerTableSize], uint64_t nFence );
 	void Reclaim( uint64_t nCompletedFence );
+
 	// -dx12stats: tables created (cache misses), tables whose descriptors were recycled, cached table count.
 	uint64_t SamplerTablesCreated() const { return m_nSamplerTablesCreated; }
+
 	uint64_t SamplerTablesRecycled() const { return m_nSamplerTablesRecycled; }
+
 	int SamplerTablesCached() const { return m_SamplerCache.Count(); }
 
 private:

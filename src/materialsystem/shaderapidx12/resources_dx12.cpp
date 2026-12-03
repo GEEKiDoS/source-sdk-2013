@@ -169,11 +169,16 @@ static const char *MemoryDimensionNameDX12( D3D12_RESOURCE_DIMENSION dimension )
 {
 	switch ( dimension )
 	{
-	case D3D12_RESOURCE_DIMENSION_BUFFER: return "buffer";
-	case D3D12_RESOURCE_DIMENSION_TEXTURE1D: return "texture1D";
-	case D3D12_RESOURCE_DIMENSION_TEXTURE2D: return "texture2D";
-	case D3D12_RESOURCE_DIMENSION_TEXTURE3D: return "texture3D";
-	default: return "unknown";
+	case D3D12_RESOURCE_DIMENSION_BUFFER:
+		return "buffer";
+	case D3D12_RESOURCE_DIMENSION_TEXTURE1D:
+		return "texture1D";
+	case D3D12_RESOURCE_DIMENSION_TEXTURE2D:
+		return "texture2D";
+	case D3D12_RESOURCE_DIMENSION_TEXTURE3D:
+		return "texture3D";
+	default:
+		return "unknown";
 	}
 }
 
@@ -181,54 +186,102 @@ static const char *MemoryFormatNameDX12( DXGI_FORMAT format )
 {
 	switch ( format )
 	{
-	case DXGI_FORMAT_UNKNOWN: return "UNKNOWN";
-	case DXGI_FORMAT_R32G32B32A32_FLOAT: return "R32G32B32A32_FLOAT";
-	case DXGI_FORMAT_R32G32B32_FLOAT: return "R32G32B32_FLOAT";
-	case DXGI_FORMAT_R16G16B16A16_FLOAT: return "R16G16B16A16_FLOAT";
-	case DXGI_FORMAT_R16G16B16A16_UNORM: return "R16G16B16A16_UNORM";
-	case DXGI_FORMAT_R32G32_FLOAT: return "R32G32_FLOAT";
-	case DXGI_FORMAT_R10G10B10A2_UNORM: return "R10G10B10A2_UNORM";
-	case DXGI_FORMAT_R11G11B10_FLOAT: return "R11G11B10_FLOAT";
-	case DXGI_FORMAT_R8G8B8A8_TYPELESS: return "R8G8B8A8_TYPELESS";
-	case DXGI_FORMAT_R8G8B8A8_UNORM: return "R8G8B8A8_UNORM";
-	case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: return "R8G8B8A8_UNORM_SRGB";
-	case DXGI_FORMAT_R16G16_FLOAT: return "R16G16_FLOAT";
-	case DXGI_FORMAT_R16G16_UNORM: return "R16G16_UNORM";
-	case DXGI_FORMAT_R32_TYPELESS: return "R32_TYPELESS";
-	case DXGI_FORMAT_D32_FLOAT: return "D32_FLOAT";
-	case DXGI_FORMAT_R32_FLOAT: return "R32_FLOAT";
-	case DXGI_FORMAT_R32_UINT: return "R32_UINT";
-	case DXGI_FORMAT_R24G8_TYPELESS: return "R24G8_TYPELESS";
-	case DXGI_FORMAT_D24_UNORM_S8_UINT: return "D24_UNORM_S8_UINT";
-	case DXGI_FORMAT_R24_UNORM_X8_TYPELESS: return "R24_UNORM_X8_TYPELESS";
-	case DXGI_FORMAT_R8G8_UNORM: return "R8G8_UNORM";
-	case DXGI_FORMAT_R16_FLOAT: return "R16_FLOAT";
-	case DXGI_FORMAT_R16_UNORM: return "R16_UNORM";
-	case DXGI_FORMAT_R8_UNORM: return "R8_UNORM";
-	case DXGI_FORMAT_A8_UNORM: return "A8_UNORM";
-	case DXGI_FORMAT_BC1_TYPELESS: return "BC1_TYPELESS";
-	case DXGI_FORMAT_BC1_UNORM: return "BC1_UNORM";
-	case DXGI_FORMAT_BC1_UNORM_SRGB: return "BC1_UNORM_SRGB";
-	case DXGI_FORMAT_BC2_TYPELESS: return "BC2_TYPELESS";
-	case DXGI_FORMAT_BC2_UNORM: return "BC2_UNORM";
-	case DXGI_FORMAT_BC2_UNORM_SRGB: return "BC2_UNORM_SRGB";
-	case DXGI_FORMAT_BC3_TYPELESS: return "BC3_TYPELESS";
-	case DXGI_FORMAT_BC3_UNORM: return "BC3_UNORM";
-	case DXGI_FORMAT_BC3_UNORM_SRGB: return "BC3_UNORM_SRGB";
-	case DXGI_FORMAT_BC4_UNORM: return "BC4_UNORM";
-	case DXGI_FORMAT_BC5_UNORM: return "BC5_UNORM";
-	case DXGI_FORMAT_B5G6R5_UNORM: return "B5G6R5_UNORM";
-	case DXGI_FORMAT_B5G5R5A1_UNORM: return "B5G5R5A1_UNORM";
-	case DXGI_FORMAT_B8G8R8A8_UNORM: return "B8G8R8A8_UNORM";
-	case DXGI_FORMAT_B8G8R8X8_UNORM: return "B8G8R8X8_UNORM";
-	case DXGI_FORMAT_B8G8R8A8_TYPELESS: return "B8G8R8A8_TYPELESS";
-	case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: return "B8G8R8A8_UNORM_SRGB";
-	case DXGI_FORMAT_B8G8R8X8_TYPELESS: return "B8G8R8X8_TYPELESS";
-	case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB: return "B8G8R8X8_UNORM_SRGB";
-	case DXGI_FORMAT_BC6H_UF16: return "BC6H_UF16";
-	case DXGI_FORMAT_BC7_UNORM: return "BC7_UNORM";
-	case DXGI_FORMAT_BC7_UNORM_SRGB: return "BC7_UNORM_SRGB";
-	default: return "DXGI_FORMAT"; // numeric value is always printed alongside the name
+	case DXGI_FORMAT_UNKNOWN:
+		return "UNKNOWN";
+	case DXGI_FORMAT_R32G32B32A32_FLOAT:
+		return "R32G32B32A32_FLOAT";
+	case DXGI_FORMAT_R32G32B32_FLOAT:
+		return "R32G32B32_FLOAT";
+	case DXGI_FORMAT_R16G16B16A16_FLOAT:
+		return "R16G16B16A16_FLOAT";
+	case DXGI_FORMAT_R16G16B16A16_UNORM:
+		return "R16G16B16A16_UNORM";
+	case DXGI_FORMAT_R32G32_FLOAT:
+		return "R32G32_FLOAT";
+	case DXGI_FORMAT_R10G10B10A2_UNORM:
+		return "R10G10B10A2_UNORM";
+	case DXGI_FORMAT_R11G11B10_FLOAT:
+		return "R11G11B10_FLOAT";
+	case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+		return "R8G8B8A8_TYPELESS";
+	case DXGI_FORMAT_R8G8B8A8_UNORM:
+		return "R8G8B8A8_UNORM";
+	case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+		return "R8G8B8A8_UNORM_SRGB";
+	case DXGI_FORMAT_R16G16_FLOAT:
+		return "R16G16_FLOAT";
+	case DXGI_FORMAT_R16G16_UNORM:
+		return "R16G16_UNORM";
+	case DXGI_FORMAT_R32_TYPELESS:
+		return "R32_TYPELESS";
+	case DXGI_FORMAT_D32_FLOAT:
+		return "D32_FLOAT";
+	case DXGI_FORMAT_R32_FLOAT:
+		return "R32_FLOAT";
+	case DXGI_FORMAT_R32_UINT:
+		return "R32_UINT";
+	case DXGI_FORMAT_R24G8_TYPELESS:
+		return "R24G8_TYPELESS";
+	case DXGI_FORMAT_D24_UNORM_S8_UINT:
+		return "D24_UNORM_S8_UINT";
+	case DXGI_FORMAT_R24_UNORM_X8_TYPELESS:
+		return "R24_UNORM_X8_TYPELESS";
+	case DXGI_FORMAT_R8G8_UNORM:
+		return "R8G8_UNORM";
+	case DXGI_FORMAT_R16_FLOAT:
+		return "R16_FLOAT";
+	case DXGI_FORMAT_R16_UNORM:
+		return "R16_UNORM";
+	case DXGI_FORMAT_R8_UNORM:
+		return "R8_UNORM";
+	case DXGI_FORMAT_A8_UNORM:
+		return "A8_UNORM";
+	case DXGI_FORMAT_BC1_TYPELESS:
+		return "BC1_TYPELESS";
+	case DXGI_FORMAT_BC1_UNORM:
+		return "BC1_UNORM";
+	case DXGI_FORMAT_BC1_UNORM_SRGB:
+		return "BC1_UNORM_SRGB";
+	case DXGI_FORMAT_BC2_TYPELESS:
+		return "BC2_TYPELESS";
+	case DXGI_FORMAT_BC2_UNORM:
+		return "BC2_UNORM";
+	case DXGI_FORMAT_BC2_UNORM_SRGB:
+		return "BC2_UNORM_SRGB";
+	case DXGI_FORMAT_BC3_TYPELESS:
+		return "BC3_TYPELESS";
+	case DXGI_FORMAT_BC3_UNORM:
+		return "BC3_UNORM";
+	case DXGI_FORMAT_BC3_UNORM_SRGB:
+		return "BC3_UNORM_SRGB";
+	case DXGI_FORMAT_BC4_UNORM:
+		return "BC4_UNORM";
+	case DXGI_FORMAT_BC5_UNORM:
+		return "BC5_UNORM";
+	case DXGI_FORMAT_B5G6R5_UNORM:
+		return "B5G6R5_UNORM";
+	case DXGI_FORMAT_B5G5R5A1_UNORM:
+		return "B5G5R5A1_UNORM";
+	case DXGI_FORMAT_B8G8R8A8_UNORM:
+		return "B8G8R8A8_UNORM";
+	case DXGI_FORMAT_B8G8R8X8_UNORM:
+		return "B8G8R8X8_UNORM";
+	case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+		return "B8G8R8A8_TYPELESS";
+	case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+		return "B8G8R8A8_UNORM_SRGB";
+	case DXGI_FORMAT_B8G8R8X8_TYPELESS:
+		return "B8G8R8X8_TYPELESS";
+	case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
+		return "B8G8R8X8_UNORM_SRGB";
+	case DXGI_FORMAT_BC6H_UF16:
+		return "BC6H_UF16";
+	case DXGI_FORMAT_BC7_UNORM:
+		return "BC7_UNORM";
+	case DXGI_FORMAT_BC7_UNORM_SRGB:
+		return "BC7_UNORM_SRGB";
+	default:
+		return "DXGI_FORMAT"; // numeric value is always printed alongside the name
 	}
 }
 } // namespace
@@ -351,7 +404,7 @@ bool CResourceStateRefDX12::Transition( CCommandRecorderDX12 &list, D3D12_RESOUR
 }
 
 ResourceSegmentUseDX12 CResourceStateRefDX12::DeclareSegment( D3D12_RESOURCE_STATES entry,
-	D3D12_RESOURCE_STATES exit, bool readOnly ) const
+    D3D12_RESOURCE_STATES exit, bool readOnly ) const
 {
 	Assert( !readOnly || entry == exit );
 	return { m_Resource, m_Subresource, entry, exit, readOnly };
@@ -376,20 +429,20 @@ void CResourceStateRefDX12::CommitSegmentExit( const ResourceSegmentUseDX12 &use
 D3D12_RESOURCE_BARRIER CResourceStateRefDX12::EndSplit( const D3D12_RESOURCE_BARRIER &begin ) const
 {
 	Assert( begin.Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION &&
-		begin.Flags == D3D12_RESOURCE_BARRIER_FLAG_BEGIN_ONLY && begin.Transition.pResource == m_Resource &&
-		begin.Transition.Subresource == m_Subresource && begin.Transition.StateBefore == m_State );
+	    begin.Flags == D3D12_RESOURCE_BARRIER_FLAG_BEGIN_ONLY && begin.Transition.pResource == m_Resource &&
+	    begin.Transition.Subresource == m_Subresource && begin.Transition.StateBefore == m_State );
 	auto end = begin;
 	end.Flags = D3D12_RESOURCE_BARRIER_FLAG_END_ONLY;
 	m_State = end.Transition.StateAfter;
 	return end;
 }
 
-
 namespace
 {
 struct CComputeBufferDX12 final : IComputeBuffer
 {
 	int AddRef() override { return ++refs; }
+
 	int Release() override
 	{
 		const int count = --refs;
@@ -397,6 +450,7 @@ struct CComputeBufferDX12 final : IComputeBuffer
 			delete this;
 		return count;
 	}
+
 	CInterlockedInt refs{ 1 };
 	uint32 stride = 0, elements = 0;
 	D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_GENERIC_READ; // upload heap, recording owner
@@ -406,12 +460,12 @@ struct CComputeBufferDX12 final : IComputeBuffer
 	ID3D12Resource *upload = nullptr;
 	uint64 uploadOffset = 0;
 };
-}
+} // namespace
 
 IComputeBuffer *CShaderAPIDX12::CreateUploadBuffer( uint32 capacity, uint32 stride )
 {
 	if ( !capacity || !stride || ( stride % 4 ) || stride > D3D12_REQ_MULTI_ELEMENT_STRUCTURE_SIZE_IN_BYTES ||
-		uint64( capacity ) * stride > INT_MAX - 256 )
+	    uint64( capacity ) * stride > INT_MAX - 256 )
 		return nullptr;
 	auto *buffer = new CComputeBufferDX12;
 	buffer->stride = stride;
@@ -424,18 +478,24 @@ void CShaderAPIDX12::UpdateUploadBuffer( IComputeBuffer *handle, const void *dat
 {
 	auto &buffer = *static_cast<CComputeBufferDX12 *>( handle );
 	Assert( count <= buffer.elements && data );
+
 	struct Command final : CFunctor
 	{
 		Command( CShaderAPIDX12 &api, CComputeBufferDX12 &buffer, uint32 count )
-			: api( api ), buffer( buffer ), count( count ) { buffer.AddRef(); }
+		    : api( api ), buffer( buffer ), count( count ) { buffer.AddRef(); }
+
 		~Command() { buffer.Release(); }
+
 		int AddRef() override { return ++refs; }
+
 		int Release() override
 		{
 			const int remaining = --refs;
-			if ( !remaining ) this->~Command();
+			if ( !remaining )
+				this->~Command();
 			return remaining;
 		}
+
 		static void Apply( CShaderAPIDX12 &api, CComputeBufferDX12 &buffer, uint32 count, const void *data )
 		{
 			memcpy( buffer.uploadBytes.Base(), data, size_t( count ) * buffer.stride );
@@ -443,6 +503,7 @@ void CShaderAPIDX12::UpdateUploadBuffer( IComputeBuffer *handle, const void *dat
 			buffer.fence = 0;
 			api.SceneInputsChanged();
 		}
+
 		void operator()() override { Apply( api, buffer, count, this + 1 ); }
 
 		CShaderAPIDX12 &api;
@@ -457,7 +518,8 @@ void CShaderAPIDX12::UpdateUploadBuffer( IComputeBuffer *handle, const void *dat
 	{
 		const uint32 bytes = count * buffer.stride;
 		void *storage = context->LockRenderData( static_cast<int>( sizeof( Command ) + bytes ) );
-		if ( !storage ) Error( "Scene buffer render-data pool exhausted\n" );
+		if ( !storage )
+			Error( "Scene buffer render-data pool exhausted\n" );
 		auto *command = new ( storage ) Command( *this, buffer, count );
 		memcpy( command + 1, data, bytes );
 		queue->QueueFunctor( command );
@@ -472,13 +534,13 @@ bool CShaderAPIDX12::ResolveComputeBuffer( const ComputeBufferView &view, bool w
 {
 	auto *buffer = static_cast<CComputeBufferDX12 *>( view.buffer );
 	if ( !buffer || writable || !view.elementCount || view.firstElement >= buffer->written ||
-		view.elementCount > buffer->written - view.firstElement )
+	    view.elementCount > buffer->written - view.firstElement )
 		return false;
 	const uint64 fence = m_pDevice->NextFenceValue();
 	if ( buffer->fence != fence )
 	{
 		if ( !m_Pipeline.UploadStructured( buffer->uploadBytes.Base(), size_t( buffer->written ) * buffer->stride,
-			buffer->stride, fence, &buffer->upload, &buffer->uploadOffset ) )
+		         buffer->stride, fence, &buffer->upload, &buffer->uploadOffset ) )
 			return false;
 		buffer->fence = fence;
 	}
@@ -490,7 +552,7 @@ bool CShaderAPIDX12::ResolveComputeBuffer( const ComputeBufferView &view, bool w
 	out.srv.Format = DXGI_FORMAT_UNKNOWN;
 	out.srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 	out.srv.Buffer = { view.firstElement + buffer->uploadOffset / buffer->stride, view.elementCount, buffer->stride,
-		D3D12_BUFFER_SRV_FLAG_NONE };
+	    D3D12_BUFFER_SRV_FLAG_NONE };
 	return true;
 }
 
@@ -533,14 +595,14 @@ void PrintResourceMemoryReportDX12( ID3D12Device *device, bool detailed )
 	Msg( "  Tracked allocations are not residency: swap chains, driver/descriptor/query storage and external provider allocations may be untracked; use DXGI usage/budget below for the process.\n" );
 	if ( snapshot.Count() )
 		std::sort( snapshot.Base(), snapshot.Base() + snapshot.Count(), []( const ResourceMemoryEntryDX12 &a, const ResourceMemoryEntryDX12 &b )
-		{
-			const int categoryOrder = V_strcmp( a.category.Get(), b.category.Get() );
-			if ( categoryOrder )
-				return categoryOrder < 0;
-			if ( a.allocation.SizeInBytes != b.allocation.SizeInBytes )
-				return a.allocation.SizeInBytes > b.allocation.SizeInBytes;
-			return a.identity < b.identity;
-		} );
+		    {
+			    const int categoryOrder = V_strcmp( a.category.Get(), b.category.Get() );
+			    if ( categoryOrder )
+				    return categoryOrder < 0;
+			    if ( a.allocation.SizeInBytes != b.allocation.SizeInBytes )
+				    return a.allocation.SizeInBytes > b.allocation.SizeInBytes;
+			    return a.identity < b.identity;
+		    } );
 	for ( int first = 0; first < snapshot.Count(); )
 	{
 		int end = first;
@@ -570,10 +632,10 @@ void PrintResourceMemoryReportDX12( ID3D12Device *device, bool detailed )
 		return;
 	if ( snapshot.Count() )
 		std::sort( snapshot.Base(), snapshot.Base() + snapshot.Count(), []( const ResourceMemoryEntryDX12 &a, const ResourceMemoryEntryDX12 &b )
-		{
-			const bool aTexture = IsMemoryTextureDX12( a.desc ), bTexture = IsMemoryTextureDX12( b.desc );
-			return aTexture != bTexture ? aTexture : a.desc.Format < b.desc.Format;
-		} );
+		    {
+			    const bool aTexture = IsMemoryTextureDX12( a.desc ), bTexture = IsMemoryTextureDX12( b.desc );
+			    return aTexture != bTexture ? aTexture : a.desc.Format < b.desc.Format;
+		    } );
 	Msg( "  textures by DXGI format (all categories):\n" );
 	for ( int first = 0; first < snapshot.Count() && IsMemoryTextureDX12( snapshot[first].desc ); )
 	{
@@ -1026,7 +1088,7 @@ void CMeshDX12::Draw( int nFirstIndex, int nIndexCount )
 }
 
 static ConVar r_dx12_merge_prim_lists( "r_dx12_merge_prim_lists", "1", FCVAR_NONE,
-	"The displacements of one material are drawn together: those back to back in their index buffer as one draw, and each pass of the material for all of them before the next. 0: every displacement through the whole material on its own, for comparison." );
+    "The displacements of one material are drawn together: those back to back in their index buffer as one draw, and each pass of the material for all of them before the next. 0: every displacement through the whole material on its own, for comparison." );
 
 //-----------------------------------------------------------------------------
 // Purpose: Draws the valid primitive lists through the draw callback. The engine sends one list per visible
@@ -1071,7 +1133,9 @@ void CMeshDX12::DrawPreparedRanges( CPrimList *ranges, int nLists )
 	{
 		if ( !( g_pShaderAPIDX12 && g_pShaderAPIDX12->DrawOrderMatters() ) )
 			std::sort( ranges, ranges + count, []( const CPrimList &a, const CPrimList &b )
-			    { return a.m_FirstIndex < b.m_FirstIndex; } );
+			    {
+				    return a.m_FirstIndex < b.m_FirstIndex;
+			    } );
 		int merged = 0;
 		for ( int i = 1; i < count; ++i )
 		{

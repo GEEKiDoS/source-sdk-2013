@@ -33,6 +33,7 @@ struct SunReceiverStreamDX12
 	const CVertexBufferDX12 *buffer = nullptr;
 	uint32 byteOffset = 0, firstVertex = 0, vertexCount = 0, repetitions = 1;
 };
+
 struct SunReceiverDrawDX12
 {
 	SunReceiverStreamDX12 streams[16];
@@ -47,6 +48,7 @@ struct SunReceiverDrawDX12
 	const char *materialName = nullptr;
 	uint32 diagnosticFlags = 0, pass = ~0u;
 };
+
 struct SunReceiverCoordinatesDX12
 {
 	// Float2 values indexed by the original vertex ID. Borrowed through this Draw,
@@ -54,6 +56,7 @@ struct SunReceiverCoordinatesDX12
 	const float *values = nullptr;
 	uint32 count = 0;
 };
+
 // Device-owned control plane; mutable GPU recording state belongs exclusively to the recording owner.
 class CLightingDX12 final : public IShaderAPIDX12Lighting
 {
@@ -83,7 +86,7 @@ public:
 	bool ResolveSunReceiverDraw( const SunReceiverDrawDX12 &draw, SunReceiverCoordinatesDX12 &coordinates );
 	void ForgetSunReceiverTexture( ShaderAPITextureHandle_t texture );
 	bool PrepareStaticPropDraw( uint64 meshToken, const SunReceiverDrawDX12 &draw,
-		const float modelToWorld[12], CPipelineCacheDX12::BindingInputDX12 &input );
+	    const float modelToWorld[12], CPipelineCacheDX12::BindingInputDX12 &input );
 	void FinishPropAdmissions();
 	// Recording owner. The registered static prop this mesh draws at this pose: its lighting origin, false when there
 	// is none (or r_dx12_prop_lighting_origin is 0).
@@ -95,6 +98,7 @@ public:
 	void Reclaim();
 	void Execute( LightingPacketDX12 *packet );
 	void Recycle( LightingPacketDX12 *packet );
+
 private:
 	LightingPacketDX12 *Packet( int operation );
 	void Enqueue( LightingPacketDX12 *packet );

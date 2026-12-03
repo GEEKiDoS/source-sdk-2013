@@ -28,8 +28,7 @@ inline void CountOwnerAllocPacketDX12( RenderAllocWorkDX12 work )
 class COwnerRenderAllocScopeDX12
 {
 public:
-	explicit COwnerRenderAllocScopeDX12( RenderAllocWorkDX12 work ) :
-		m_Active( g_bCountRenderOwnerAllocDX12 && Begin( work ) )
+	explicit COwnerRenderAllocScopeDX12( RenderAllocWorkDX12 work ) : m_Active( g_bCountRenderOwnerAllocDX12 && Begin( work ) )
 	{
 	}
 
@@ -57,4 +56,4 @@ struct WorkerAllocScopeDX12
 WorkerAllocScopeDX12 BeginWorkerAllocScope();
 bool EndWorkerAllocScope( WorkerAllocScopeDX12 scope, unsigned &requests );
 void ShutdownRenderAllocStats();
-}
+} // namespace shaderapidx12

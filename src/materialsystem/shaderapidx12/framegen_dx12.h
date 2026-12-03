@@ -68,7 +68,7 @@ struct FrameGenDispatchDX12
 	IDXGISwapChain3 *swap = nullptr; // borrowed like the input textures; the device drains replay before release
 	D3D12_RESOURCE_STATES depthBefore = D3D12_RESOURCE_STATE_DEPTH_WRITE, motionBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
 	uint32_t width = 0, height = 0;
-	uint32_t frameId = 0;      // client frame id (latency markers, XeFG present id, Streamline frame token)
+	uint32_t frameId = 0;       // client frame id (latency markers, XeFG present id, Streamline frame token)
 	uint64_t presentSerial = 0; // the serial PrepareFrame will use for the present that consumes this dispatch (FSR frameID)
 	float jitter[2] = {}, motionScale[2] = {}, frameTimeMs = 16.6667f;
 	FrameGenCameraDX12 camera;
@@ -232,8 +232,10 @@ private:
 	Microsoft::WRL::ComPtr<IDXGIFactory6> m_pSlFactory;
 	bool m_bSlInitialized = false, m_bDlssgLoaded = false, m_bQueueIsProxy = false;
 	int m_nReflexMode = 0; // SHADERAPIDX12_REFLEX_*; DLSS-G forces at least low latency, XeFG hands latency to XeLL
+
 	// Reflex sleep / PCL markers run for DLSS-G and for standalone Reflex, never next to XeLL.
 	bool ReflexMarkers() const { return m_Kind != FrameGenKindDX12::XeFG && ( m_Kind == FrameGenKindDX12::DLSSG || m_nReflexMode != 0 ); }
+
 	bool m_bDlssgOptionsValid = false, m_bDlssgOn = false, m_bDlssgStatusLogged = false;
 	uint32_t m_nDlssgWidth = 0, m_nDlssgHeight = 0, m_nDlssgGenerated = 0, m_nDlssgBackBuffers = 0, m_nDlssgMax = 0;
 	IDXGISwapChain3 *m_pPresentSwap = nullptr; // chain of the present in flight (set by PrepareFrame, read on the presenting thread)

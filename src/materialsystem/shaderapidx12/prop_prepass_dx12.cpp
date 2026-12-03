@@ -29,16 +29,16 @@ bool MayDrawPbrModel( IMaterial &material )
 {
 	const char *pShader = material.GetShaderName();
 	if ( !V_stricmp( pShader, "VertexLitGeneric" ) || !V_stricmp( pShader, "PBR_VertexLitGeneric" ) ||
-		!V_stricmp( pShader, "PBR_Skin" ) )
+	    !V_stricmp( pShader, "PBR_Skin" ) )
 	{
 		// The adapter may issue unrelated extra passes after the base PBR draw. Those must stay instance-ordered.
 		static unsigned cloak, emissive, flesh;
 		return !FlagEnabled( material, "$cloakpassenabled", cloak ) &&
-			!FlagEnabled( material, "$emissiveblendenabled", emissive ) &&
-			!FlagEnabled( material, "$fleshinteriorenabled", flesh );
+		    !FlagEnabled( material, "$emissiveblendenabled", emissive ) &&
+		    !FlagEnabled( material, "$fleshinteriorenabled", flesh );
 	}
 	return !V_stricmp( pShader, "PBR" ) || !V_stricmp( pShader, "PBR_Metalness" ) ||
-		!V_stricmp( pShader, "PBR_Specular" );
+	    !V_stricmp( pShader, "PBR_Specular" );
 }
 } // namespace
 
@@ -55,17 +55,17 @@ bool CShaderAPIDX12::SubmitPropRange( const CStudioPropRange &range, const CStud
     CStudioPropDrawCounts &counts )
 {
 	if ( !m_pDevice || !g_pMaterialSystem || m_pPropRangeDraw || range.m_Pass != StudioPropPass::Surface ||
-		( m_PassState.pass != RenderPassDX12::DepthOnly && !m_bDepthPrepassResolved && !m_PassState.gbufferTargetCount ) ||
-		SkyStencilActive() || MotionPassActive() || ShadowCasterPassActive() ||
-		m_PassState.view != RenderViewDX12::Main ||
-		InFlashlightMode() || m_bStencilEnabled || m_bColorWriteOverride || m_bAlphaWriteOverride ||
-		m_bOverrideDepthEnable || m_bMorphing || m_Deformations.Count() != 0 ||
-		m_hBoundGS != GEOMETRY_SHADER_HANDLE_INVALID )
+	    ( m_PassState.pass != RenderPassDX12::DepthOnly && !m_bDepthPrepassResolved && !m_PassState.gbufferTargetCount ) ||
+	    SkyStencilActive() || MotionPassActive() || ShadowCasterPassActive() ||
+	    m_PassState.view != RenderViewDX12::Main ||
+	    InFlashlightMode() || m_bStencilEnabled || m_bColorWriteOverride || m_bAlphaWriteOverride ||
+	    m_bOverrideDepthEnable || m_bMorphing || m_Deformations.Count() != 0 ||
+	    m_hBoundGS != GEOMETRY_SHADER_HANDLE_INVALID )
 		return false;
 
 	IMaterial &material = *range.m_pMaterial;
 	if ( material.HasProxy() || material.IsTranslucent() || material.GetMaterialVarFlag( MATERIAL_VAR_DECAL ) ||
-		!MayDrawPbrModel( material ) )
+	    !MayDrawPbrModel( material ) )
 		return false;
 
 	auto &mesh = *static_cast<CMeshDX12 *>( range.m_pMesh );
@@ -118,7 +118,7 @@ bool CShaderAPIDX12::SubmitPropRange( const CStudioPropRange &range, const CStud
 		int end = i + 1;
 		const bool splitFirst = split > 0.f && inSplitRange( pInstances[i].m_ModelToWorld );
 		while ( end < count && end - i < kInstanceRows &&
-			( split <= 0.f || inSplitRange( pInstances[end].m_ModelToWorld ) == splitFirst ) )
+		    ( split <= 0.f || inSplitRange( pInstances[end].m_ModelToWorld ) == splitFirst ) )
 			++end;
 
 		ctx->LoadMatrix( pInstances[i].m_ModelToWorld );
@@ -145,13 +145,12 @@ bool CShaderAPIDX12::RenderPropPass( CMeshDX12 &mesh )
 
 	constexpr const char *kModelVS = "pbr_model_vs51";
 	if ( V_strcmp( m_ActiveSnapshot.vertexShaderName.c_str(), kModelVS ) ||
-		V_strcmp( m_ActiveSnapshot.pixelShaderName.c_str(), "pbr_model_ps51" ) )
+	    V_strcmp( m_ActiveSnapshot.pixelShaderName.c_str(), "pbr_model_ps51" ) )
 		return true; // The public fallback will run the adapter in order.
 	draw.consumed = true;
 
 	const bool depth = m_PassState.pass == RenderPassDX12::DepthOnly;
-	if ( depth && ( m_ActiveSnapshot.translucent || !m_ActiveSnapshot.depthTest || !m_ActiveSnapshot.depthWrite ||
-		m_ActiveSnapshot.polygonOffset == SHADER_POLYOFFSET_DECAL ) )
+	if ( depth && ( m_ActiveSnapshot.translucent || !m_ActiveSnapshot.depthTest || !m_ActiveSnapshot.depthWrite || m_ActiveSnapshot.polygonOffset == SHADER_POLYOFFSET_DECAL ) )
 		return true;
 
 	auto &vertices = mesh.DrawVertices();
@@ -171,7 +170,7 @@ bool CShaderAPIDX12::RenderPropPass( CMeshDX12 &mesh )
 	const ShaderRecordDX12 *pInstanced = nullptr;
 	if ( depth && draw.count > 1 && !( vertexIndex & 6 ) )
 		pInstanced = ResolveNamedShader( kModelVS, false, m_ActiveSnapshot.staticVertexIndex,
-			vertexIndex | dx12native::kPbrModelVsInstanced );
+		    vertexIndex | dx12native::kPbrModelVsInstanced );
 
 	// The callback runs inside the material dispatcher. The eye, wind, time and lighting rows have just been
 	// resolved by the real shader. Array instances have the same installed lighting, not a guessed per-model cube.
@@ -200,7 +199,7 @@ bool CShaderAPIDX12::RenderPropPass( CMeshDX12 &mesh )
 				const size_t bytes = sizeof( rows[0] ) * copies;
 				D3D12_GPU_VIRTUAL_ADDRESS address;
 				if ( m_Pipeline.UploadTransient( rows, bytes, bytes, D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT,
-					m_pDevice->NextFenceValue(), address ) )
+				         m_pDevice->NextFenceValue(), address ) )
 				{
 					m_PropInstances.instances = static_cast<UINT>( copies );
 					m_PropInstances.transforms = address;
@@ -218,7 +217,7 @@ bool CShaderAPIDX12::RenderPropPass( CMeshDX12 &mesh )
 		}
 		const uint64 drawsBefore = m_DrawStats.draws;
 		if ( copies > 1 || !m_ReplayRun.valid ||
-			!ReplayRunDraw( streams, pIndices, firstIndex, indexCount, token, &mesh ) )
+		    !ReplayRunDraw( streams, pIndices, firstIndex, indexCount, token, &mesh ) )
 			DrawBuffers( streams, pIndices, 0, MATERIAL_TRIANGLES, firstIndex, indexCount, true, token, &mesh );
 		if ( copies > 1 )
 		{

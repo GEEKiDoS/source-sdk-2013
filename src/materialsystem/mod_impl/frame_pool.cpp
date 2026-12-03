@@ -11,6 +11,7 @@ namespace
 // Commit in Windows allocation-granularity chunks. Reservations are reusable, not limits:
 // a request that won't fit starts another block, including a contiguous oversized request.
 constexpr size_t kCommitBytes = 64 * 1024;
+
 constexpr size_t RoundUp( size_t bytes, size_t alignment )
 {
 	return ( bytes + alignment - 1 ) & ~( alignment - 1 );
@@ -65,7 +66,7 @@ void *CFrameArena::Allocate( size_t bytes, size_t alignment )
 			{
 				const size_t committed = RoundUp( end, kCommitBytes );
 				if ( !VirtualAlloc( reinterpret_cast<unsigned char *>( block ) + block->m_Committed,
-				                    committed - block->m_Committed, MEM_COMMIT, PAGE_READWRITE ) )
+				         committed - block->m_Committed, MEM_COMMIT, PAGE_READWRITE ) )
 					Error( "MaterialSystem: could not commit %zu bytes of frame storage\n", committed );
 				block->m_Committed = committed;
 			}
@@ -161,7 +162,7 @@ CFrameRenderData::Generation *CFrameRenderData::Find( const void *address, size_
 	for ( Generation *generation = m_First; generation; generation = generation->m_Next )
 	{
 		if ( ( generation->m_Active || generation->m_Pins != 0 || contextPinned ) &&
-		     generation->m_Data.Contains( address, bytes ) )
+		    generation->m_Data.Contains( address, bytes ) )
 			return generation;
 	}
 	return nullptr;
@@ -180,14 +181,22 @@ void CFrameRenderData::Recycle( Generation *&generation )
 	generation = nullptr;
 }
 
-void CFrameRenderData::AddRef() { ++m_References; }
+void CFrameRenderData::AddRef()
+{
+	++m_References;
+}
+
 void CFrameRenderData::Release()
 {
 	Assert( m_References > 0 );
 	--m_References;
 }
 
-void CFrameRenderData::AddPin( Generation &generation ) { ++generation.m_Pins; }
+void CFrameRenderData::AddPin( Generation &generation )
+{
+	++generation.m_Pins;
+}
+
 void CFrameRenderData::Unpin( Generation &generation )
 {
 	Assert( generation.m_Pins > 0 );
@@ -205,10 +214,11 @@ CFrameSlot::~CFrameSlot()
 {
 	// Only an unsubmitted context can still have pending packets at destruction.
 	Consume( []( const PacketHeader &header, void * )
-		{
-			if ( header.tag == PacketTag::Invoke )
-				Payload<packet::Invoke>( header ).functor->Release();
-		}, nullptr );
+	    {
+		    if ( header.tag == PacketTag::Invoke )
+			    Payload<packet::Invoke>( header ).functor->Release();
+	    },
+	    nullptr );
 	Recycle();
 }
 
@@ -295,8 +305,11 @@ FrameSpan PinOrCopyFrameBytes( CFrameSlot &slot, const void *data, size_t size, 
 		if ( auto *generation = slot.m_RenderData.Find( data, size ) )
 		{
 			CFrameRenderData::AddPin( *generation );
-			slot.Retain( generation, []( void *p ) { CFrameRenderData::Unpin(
-			    *static_cast<CFrameRenderData::Generation *>( p ) ); } );
+			slot.Retain( generation, []( void *p )
+			    {
+				    CFrameRenderData::Unpin(
+				        *static_cast<CFrameRenderData::Generation *>( p ) );
+			    } );
 			return { data, size };
 		}
 	}
@@ -308,7 +321,10 @@ void RetainPacketMaterial( CFrameSlot &slot, IMaterial *material )
 	if ( material )
 	{
 		RetainMaterial( material );
-		slot.Retain( material, []( void *p ) { ReleaseMaterial( static_cast<IMaterial *>( p ) ); } );
+		slot.Retain( material, []( void *p )
+		    {
+			    ReleaseMaterial( static_cast<IMaterial *>( p ) );
+		    } );
 	}
 }
 
@@ -317,7 +333,10 @@ void RetainPacketTexture( CFrameSlot &slot, ITexture *texture )
 	if ( texture )
 	{
 		RetainTexture( texture );
-		slot.Retain( texture, []( void *p ) { ReleaseTexture( static_cast<ITexture *>( p ) ); } );
+		slot.Retain( texture, []( void *p )
+		    {
+			    ReleaseTexture( static_cast<ITexture *>( p ) );
+		    } );
 	}
 }
 
@@ -327,7 +346,10 @@ void *LockFrameRenderData( size_t size )
 	return slot.m_RenderData.Lock( slot.m_DataGeneration, size );
 }
 
-void UnlockFrameRenderData( void *data ) { ReleaseFrameRenderData( data ); }
+void UnlockFrameRenderData( void *data )
+{
+	ReleaseFrameRenderData( data );
+}
 
 bool IsFrameRenderData( const void *data )
 {
@@ -348,6 +370,13 @@ void ReleaseFrameRenderData( const void *data )
 	CFrameRenderData::Unpin( *generation );
 }
 
-void AddRefContextRenderData( CMatRenderContext &context ) { context.AddRefRenderData(); }
-void ReleaseContextRenderData( CMatRenderContext &context ) { context.ReleaseRenderData(); }
+void AddRefContextRenderData( CMatRenderContext &context )
+{
+	context.AddRefRenderData();
+}
+
+void ReleaseContextRenderData( CMatRenderContext &context )
+{
+	context.ReleaseRenderData();
+}
 } // namespace materialsystem_mod

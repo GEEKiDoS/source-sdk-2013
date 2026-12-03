@@ -127,13 +127,21 @@ static constexpr EngineCBufferMemberDX12 kDX12PSEngineMembers[] = {
 };
 static_assert( sizeof( DX12ComboFold ) == 256, "DX12ComboFold size" );
 static constexpr EngineCBufferMemberDX12 kDX12ComboFoldMembers[] = {
-	DX12_ENGINE_MEMBER( DX12ComboFold, cComboFold, 0 ),
+    DX12_ENGINE_MEMBER( DX12ComboFold, cComboFold, 0 ),
 };
 
 // Game shader DLLs use Set*ShaderConstant, not the native material bridge.
 // Their highres receivers bind the prefix of the actual API float bank.
-struct DX12GameRegistersVS { float gameRegisters[64][4]; };
-struct DX12GameRegistersPS { float gameRegisters[32][4]; };
+struct DX12GameRegistersVS
+{
+	float gameRegisters[64][4];
+};
+
+struct DX12GameRegistersPS
+{
+	float gameRegisters[32][4];
+};
+
 static constexpr EngineCBufferMemberDX12 kGameRegistersVS[] = { DX12_ENGINE_MEMBER( DX12GameRegistersVS, gameRegisters, 0 ) };
 static constexpr EngineCBufferMemberDX12 kGameRegistersPS[] = { DX12_ENGINE_MEMBER( DX12GameRegistersPS, gameRegisters, 0 ) };
 
@@ -177,36 +185,38 @@ static constexpr EngineCBufferMemberDX12 kDX12LightingViewConstantsV1Members[] =
     DX12_ENGINE_MEMBER( DX12LightingViewConstantsV1, cSunIdentity, 656 ),
 };
 static_assert( sizeof( DX12StaticPropDrawConstants ) == 96 && offsetof( DX12StaticPropDrawConstants, modelToWorld ) == 16 &&
-	offsetof( DX12StaticPropDrawConstants, direct ) == 64 && offsetof( DX12StaticPropDrawConstants, styles ) == 80,
-	"DX12StaticPropDrawConstants layout" );
+        offsetof( DX12StaticPropDrawConstants, direct ) == 64 && offsetof( DX12StaticPropDrawConstants, styles ) == 80,
+    "DX12StaticPropDrawConstants layout" );
 static_assert( sizeof( DX12StaticPropTriangleGpu ) == 64 && offsetof( DX12StaticPropTriangleGpu, positions ) == 16,
-	"DX12StaticPropTriangleGpu layout" );
+    "DX12StaticPropTriangleGpu layout" );
 static constexpr EngineCBufferMemberDX12 kDX12StaticPropDrawConstantsMembers[] = {
-	{ "cPropDraw", 0, sizeof( ((DX12StaticPropDrawConstants *)0)->entriesAndTriangles ) },
-	{ "cPropModelToWorld", 16, sizeof( ((DX12StaticPropDrawConstants *)0)->modelToWorld ) },
-	{ "cPropDirect", 64, sizeof( ((DX12StaticPropDrawConstants *)0)->direct ) },
-	{ "cPropStyles", 80, sizeof( ((DX12StaticPropDrawConstants *)0)->styles ) },
+    { "cPropDraw", 0, sizeof( ( (DX12StaticPropDrawConstants *)0 )->entriesAndTriangles ) },
+    { "cPropModelToWorld", 16, sizeof( ( (DX12StaticPropDrawConstants *)0 )->modelToWorld ) },
+    { "cPropDirect", 64, sizeof( ( (DX12StaticPropDrawConstants *)0 )->direct ) },
+    { "cPropStyles", 80, sizeof( ( (DX12StaticPropDrawConstants *)0 )->styles ) },
 };
+
 // ABI 4 explicit highres per-draw block, b0 space3. Styles are packed four per HLSL row.
-struct alignas(16) DX12HighresDrawConstants
+struct alignas( 16 ) DX12HighresDrawConstants
 {
 	uint32_t cHlightRoute[4];
 	float cHlightModelToWorld[3][4];
 	float cHlightStyles[16][4];
 };
-static_assert(sizeof(DX12HighresDrawConstants) == 320, "DX12HighresDrawConstants size");
+
+static_assert( sizeof( DX12HighresDrawConstants ) == 320, "DX12HighresDrawConstants size" );
 static constexpr EngineCBufferMemberDX12 kDX12HighresDrawConstantsMembers[] = {
-	DX12_ENGINE_MEMBER(DX12HighresDrawConstants, cHlightRoute, 0),
-	DX12_ENGINE_MEMBER(DX12HighresDrawConstants, cHlightModelToWorld, 16),
-	DX12_ENGINE_MEMBER(DX12HighresDrawConstants, cHlightStyles, 64),
+    DX12_ENGINE_MEMBER( DX12HighresDrawConstants, cHlightRoute, 0 ),
+    DX12_ENGINE_MEMBER( DX12HighresDrawConstants, cHlightModelToWorld, 16 ),
+    DX12_ENGINE_MEMBER( DX12HighresDrawConstants, cHlightStyles, 64 ),
 };
 // Space-4 ambient probe block (pixel stage, b0): four vectors, float/uint/float/uint.
-static_assert(sizeof(DX12ProbeConstantsV1) == 64, "DX12ProbeConstantsV1 size");
+static_assert( sizeof( DX12ProbeConstantsV1 ) == 64, "DX12ProbeConstantsV1 size" );
 static constexpr EngineCBufferMemberDX12 kDX12ProbeConstantsV1Members[] = {
-	DX12_ENGINE_MEMBER(DX12ProbeConstantsV1, cProbeOrigin, 0),
-	DX12_ENGINE_MEMBER(DX12ProbeConstantsV1, cProbeBricks, 16),
-	DX12_ENGINE_MEMBER(DX12ProbeConstantsV1, cProbeAtlas, 32),
-	DX12_ENGINE_MEMBER(DX12ProbeConstantsV1, cProbeAtlasBricks, 48),
+    DX12_ENGINE_MEMBER( DX12ProbeConstantsV1, cProbeOrigin, 0 ),
+    DX12_ENGINE_MEMBER( DX12ProbeConstantsV1, cProbeBricks, 16 ),
+    DX12_ENGINE_MEMBER( DX12ProbeConstantsV1, cProbeAtlas, 32 ),
+    DX12_ENGINE_MEMBER( DX12ProbeConstantsV1, cProbeAtlasBricks, 48 ),
 };
 #undef DX12_ENGINE_MEMBER
 #undef DX12_ENGINE_MEMBER_SIZED
@@ -216,20 +226,21 @@ static constexpr EngineCBufferLayoutDX12 kEngineCBufferLayouts[] = {
     { "DX12PSEngine", kStagePixel, 0, sizeof( DX12PSEngine ), sizeof( kDX12PSEngineMembers ) / sizeof( *kDX12PSEngineMembers ), kDX12PSEngineMembers },
     { "DX12GameRegistersVS", kStageVertex, 4, sizeof( DX12GameRegistersVS ), 1, kGameRegistersVS },
     { "DX12GameRegistersPS", kStagePixel, 4, sizeof( DX12GameRegistersPS ), 1, kGameRegistersPS },
-	{ "DX12ComboFoldPS", kStagePixel, 2, sizeof( DX12ComboFold ), 1, kDX12ComboFoldMembers },
-	{ "DX12ComboFoldVS", kStageVertex, 3, sizeof( DX12ComboFold ), 1, kDX12ComboFoldMembers },
+    { "DX12ComboFoldPS", kStagePixel, 2, sizeof( DX12ComboFold ), 1, kDX12ComboFoldMembers },
+    { "DX12ComboFoldVS", kStageVertex, 3, sizeof( DX12ComboFold ), 1, kDX12ComboFoldMembers },
     { "DX12MotionVS", kStageVertex, 7, sizeof( DX12MotionVS ), sizeof( kDX12MotionVSMembers ) / sizeof( *kDX12MotionVSMembers ), kDX12MotionVSMembers },
 };
 // Space-2 lighting block (pixel stage). shaderRegister is the register inside DX12_LIGHTING_REGISTER_SPACE.
 static constexpr EngineCBufferLayoutDX12 kLightingCBufferLayouts[] = {
     { "DX12LightingViewConstantsV1", kStagePixel, DX12_LIGHTING_B_VIEW, sizeof( DX12LightingViewConstantsV1 ), sizeof( kDX12LightingViewConstantsV1Members ) / sizeof( *kDX12LightingViewConstantsV1Members ), kDX12LightingViewConstantsV1Members },
-	{ "DX12StaticPropDrawConstants", kStagePixel, DX12_LIGHTING_B_PROP_DRAW, sizeof( DX12StaticPropDrawConstants ), sizeof( kDX12StaticPropDrawConstantsMembers ) / sizeof( *kDX12StaticPropDrawConstantsMembers ), kDX12StaticPropDrawConstantsMembers },
+    { "DX12StaticPropDrawConstants", kStagePixel, DX12_LIGHTING_B_PROP_DRAW, sizeof( DX12StaticPropDrawConstants ), sizeof( kDX12StaticPropDrawConstantsMembers ) / sizeof( *kDX12StaticPropDrawConstantsMembers ), kDX12StaticPropDrawConstantsMembers },
 };
 // Space-4 ambient probe block (pixel stage; also the detail-sprite vertex shader). shaderRegister is the register inside
 // DX12_PROBE_REGISTER_SPACE.
 static constexpr EngineCBufferLayoutDX12 kProbeCBufferLayouts[] = {
-	{ "DX12ProbeConstantsV1", kStagePixel, DX12_PROBE_B_CONSTANTS, sizeof( DX12ProbeConstantsV1 ), sizeof( kDX12ProbeConstantsV1Members ) / sizeof( *kDX12ProbeConstantsV1Members ), kDX12ProbeConstantsV1Members },
+    { "DX12ProbeConstantsV1", kStagePixel, DX12_PROBE_B_CONSTANTS, sizeof( DX12ProbeConstantsV1 ), sizeof( kDX12ProbeConstantsV1Members ) / sizeof( *kDX12ProbeConstantsV1Members ), kDX12ProbeConstantsV1Members },
 };
+
 // RuntimeShadowLightGpu (StructuredBuffer at t1026 space2) member table for reflection validation (packer + runtime).
 // valueClass / scalarType use the D3D_SHADER_VARIABLE_CLASS / D3D_SHADER_VARIABLE_TYPE numeric values
 // (D3D_SVC_SCALAR 0, D3D_SVC_VECTOR 1, D3D_SVC_MATRIX_ROWS 2; D3D_SVT_UINT 19, D3D_SVT_FLOAT 3) so this header
@@ -239,12 +250,13 @@ struct LightingStructuredMemberDX12
 	const char *name;
 	uint32_t offset, valueClass, scalarType, rows, columns, elements;
 };
-#define DX12_LSM_SCALAR		0u
-#define DX12_LSM_VECTOR		1u
-#define DX12_LSM_MATRIX_ROWS	2u
-#define DX12_LST_INT		2u
-#define DX12_LST_FLOAT		3u
-#define DX12_LST_UINT		19u
+
+#define DX12_LSM_SCALAR 0u
+#define DX12_LSM_VECTOR 1u
+#define DX12_LSM_MATRIX_ROWS 2u
+#define DX12_LST_INT 2u
+#define DX12_LST_FLOAT 3u
+#define DX12_LST_UINT 19u
 static constexpr LightingStructuredMemberDX12 kRuntimeShadowLightGpuMembers[] = {
     { "lightId", 0, DX12_LSM_SCALAR, DX12_LST_UINT, 1, 1, 0 },
     { "type", 4, DX12_LSM_SCALAR, DX12_LST_UINT, 1, 1, 0 },
@@ -276,21 +288,23 @@ static constexpr LightingStructuredMemberDX12 kRuntimeShadowLightGpuMembers[] = 
     { "reserved0", 604, DX12_LSM_SCALAR, DX12_LST_UINT, 1, 1, 0 },
 };
 static constexpr LightingStructuredMemberDX12 kDX12StaticPropTriangleGpuMembers[] = {
-	{ "vertexIndices", 0, DX12_LSM_VECTOR, DX12_LST_UINT, 1, 4, 0 },
-	{ "positions", 16, DX12_LSM_VECTOR, DX12_LST_FLOAT, 1, 4, 3 },
+    { "vertexIndices", 0, DX12_LSM_VECTOR, DX12_LST_UINT, 1, 4, 0 },
+    { "positions", 16, DX12_LSM_VECTOR, DX12_LST_FLOAT, 1, 4, 3 },
 };
 // PBRSpotGpu (StructuredBuffer at t0 space5, HLSL type name "PBRSpotGpu"): byte-identical to DX12ProjectedLightDesc.
 static_assert( sizeof( DX12ProjectedLightDesc ) == 128 && offsetof( DX12ProjectedLightDesc, origin ) == 64 &&
-	offsetof( DX12ProjectedLightDesc, color ) == 80 && offsetof( DX12ProjectedLightDesc, linearAttn ) == 96 &&
-	offsetof( DX12ProjectedLightDesc, cookieSlot ) == 112, "DX12ProjectedLightDesc layout" );
+        offsetof( DX12ProjectedLightDesc, color ) == 80 && offsetof( DX12ProjectedLightDesc, linearAttn ) == 96 &&
+        offsetof( DX12ProjectedLightDesc, cookieSlot ) == 112,
+    "DX12ProjectedLightDesc layout" );
 static constexpr LightingStructuredMemberDX12 kPBRSpotGpuMembers[] = {
-	{ "worldToTexture", 0, DX12_LSM_MATRIX_ROWS, DX12_LST_FLOAT, 4, 4, 0 },
-	{ "originFar", 64, DX12_LSM_VECTOR, DX12_LST_FLOAT, 1, 4, 0 },
-	{ "colorConst", 80, DX12_LSM_VECTOR, DX12_LST_FLOAT, 1, 4, 0 },
-	{ "attnShadow", 96, DX12_LSM_VECTOR, DX12_LST_FLOAT, 1, 4, 0 },
-	{ "slotsFlags", 112, DX12_LSM_VECTOR, DX12_LST_INT, 1, 4, 0 },
+    { "worldToTexture", 0, DX12_LSM_MATRIX_ROWS, DX12_LST_FLOAT, 4, 4, 0 },
+    { "originFar", 64, DX12_LSM_VECTOR, DX12_LST_FLOAT, 1, 4, 0 },
+    { "colorConst", 80, DX12_LSM_VECTOR, DX12_LST_FLOAT, 1, 4, 0 },
+    { "attnShadow", 96, DX12_LSM_VECTOR, DX12_LST_FLOAT, 1, 4, 0 },
+    { "slotsFlags", 112, DX12_LSM_VECTOR, DX12_LST_INT, 1, 4, 0 },
 };
 static_assert( offsetof( RuntimeShadowLightGpu, worldToClip ) == 112 && offsetof( RuntimeShadowLightGpu, faces ) == 496 &&
-	offsetof( RuntimeShadowLightGpu, realtimeWeight ) == 592 && offsetof( RuntimeShadowLightGpu, reserved0 ) == 604, "RuntimeShadowLightGpu layout" );
+        offsetof( RuntimeShadowLightGpu, realtimeWeight ) == 592 && offsetof( RuntimeShadowLightGpu, reserved0 ) == 604,
+    "RuntimeShadowLightGpu layout" );
 } // namespace dx12native
 #endif

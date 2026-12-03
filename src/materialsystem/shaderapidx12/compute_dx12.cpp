@@ -48,8 +48,8 @@ void NativeComputeReplay( ID3D12GraphicsCommandList *list, ID3D12Device *, const
 size_t NativeComputePacketBytes( uint32 barriers )
 {
 	return CCommandRecorderDX12::ExternalPacketBytes( sizeof( NativeComputePayloadDX12 ) ) +
-		( barriers / kNativeBarrierBatch ) * CCommandRecorderDX12::BarrierPacketBytes( kNativeBarrierBatch ) +
-		CCommandRecorderDX12::BarrierPacketBytes( barriers % kNativeBarrierBatch );
+	    ( barriers / kNativeBarrierBatch ) * CCommandRecorderDX12::BarrierPacketBytes( kNativeBarrierBatch ) +
+	    CCommandRecorderDX12::BarrierPacketBytes( barriers % kNativeBarrierBatch );
 }
 
 void WarnComputeOnce( const char *pszName, const char *pszReason )
@@ -80,11 +80,16 @@ DXGI_FORMAT NullComputeFormat( D3D_RESOURCE_RETURN_TYPE type )
 {
 	switch ( type )
 	{
-	case D3D_RETURN_TYPE_UINT: return DXGI_FORMAT_R32_UINT;
-	case D3D_RETURN_TYPE_SINT: return DXGI_FORMAT_R32_SINT;
-	case D3D_RETURN_TYPE_UNORM: return DXGI_FORMAT_R8G8B8A8_UNORM;
-	case D3D_RETURN_TYPE_SNORM: return DXGI_FORMAT_R8G8B8A8_SNORM;
-	default: return DXGI_FORMAT_R32_FLOAT;
+	case D3D_RETURN_TYPE_UINT:
+		return DXGI_FORMAT_R32_UINT;
+	case D3D_RETURN_TYPE_SINT:
+		return DXGI_FORMAT_R32_SINT;
+	case D3D_RETURN_TYPE_UNORM:
+		return DXGI_FORMAT_R8G8B8A8_UNORM;
+	case D3D_RETURN_TYPE_SNORM:
+		return DXGI_FORMAT_R8G8B8A8_SNORM;
+	default:
+		return DXGI_FORMAT_R32_FLOAT;
 	}
 }
 
@@ -152,12 +157,12 @@ D3D12_UNORDERED_ACCESS_VIEW_DESC NullComputeUAV( const D3D12_SHADER_INPUT_BIND_D
 }
 
 bool ReflectNativeCompute( D3D12_SHADER_BYTECODE bytecode, uint32 &constantBytes,
-	D3D12_SHADER_INPUT_BIND_DESC *srvs, D3D12_SHADER_INPUT_BIND_DESC *uavs )
+    D3D12_SHADER_INPUT_BIND_DESC *srvs, D3D12_SHADER_INPUT_BIND_DESC *uavs )
 {
 	Microsoft::WRL::ComPtr<ID3D12ShaderReflection> reflection;
 	D3D12_SHADER_DESC shader{};
 	if ( FAILED( ReflectShaderDX12( bytecode.pShaderBytecode, bytecode.BytecodeLength, &reflection ) ) ||
-		FAILED( reflection->GetDesc( &shader ) ) )
+	    FAILED( reflection->GetDesc( &shader ) ) )
 		return false;
 	for ( UINT i = 0; i < shader.BoundResources; ++i )
 	{
@@ -185,8 +190,8 @@ bool ReflectNativeCompute( D3D12_SHADER_BYTECODE bytecode, uint32 &constantBytes
 		}
 		const bool readBuffer = binding.Type == D3D_SIT_STRUCTURED || binding.Type == D3D_SIT_BYTEADDRESS;
 		const bool readTexture = binding.Type == D3D_SIT_TEXTURE &&
-			( binding.Dimension == D3D_SRV_DIMENSION_TEXTURE2D || binding.Dimension == D3D_SRV_DIMENSION_TEXTURE2DMS ||
-				binding.Dimension == D3D_SRV_DIMENSION_TEXTURE3D || binding.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE );
+		    ( binding.Dimension == D3D_SRV_DIMENSION_TEXTURE2D || binding.Dimension == D3D_SRV_DIMENSION_TEXTURE2DMS ||
+		        binding.Dimension == D3D_SRV_DIMENSION_TEXTURE3D || binding.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE );
 		const bool writeBuffer = binding.Type == D3D_SIT_UAV_RWSTRUCTURED || binding.Type == D3D_SIT_UAV_RWBYTEADDRESS;
 		const bool writeTexture = binding.Type == D3D_SIT_UAV_RWTYPED && binding.Dimension == D3D_SRV_DIMENSION_TEXTURE2D;
 		if ( !( readBuffer || readTexture || writeBuffer || writeTexture ) )
@@ -317,7 +322,7 @@ bool CShaderAPIDX12::EnsureComputeRootSignature()
 }
 
 CShaderAPIDX12::NativeComputeShaderDX12 *CShaderAPIDX12::FindOrCreateComputePipeline( InternedNameDX12 name,
-	int staticIndex, int dynamicIndex )
+    int staticIndex, int dynamicIndex )
 {
 	if ( name.empty() )
 		return nullptr;
@@ -341,8 +346,8 @@ CShaderAPIDX12::NativeComputeShaderDX12 *CShaderAPIDX12::FindOrCreateComputePipe
 	heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
 	heap.NumDescriptors = kComputeDescriptorCount;
 	if ( !ReflectNativeCompute( bytecode, shader->constantBytes, shader->srv, shader->uav ) ||
-		FAILED( device->CreateComputePipelineState( &pso, IID_PPV_ARGS( &shader->pso ) ) ) ||
-		FAILED( device->CreateDescriptorHeap( &heap, IID_PPV_ARGS( &shader->nullViews ) ) ) )
+	    FAILED( device->CreateComputePipelineState( &pso, IID_PPV_ARGS( &shader->pso ) ) ) ||
+	    FAILED( device->CreateDescriptorHeap( &heap, IID_PPV_ARGS( &shader->nullViews ) ) ) )
 	{
 		delete shader;
 		WarnComputeOnce( name.c_str(), "unsupported compute combo or pipeline creation failed" );
@@ -359,7 +364,7 @@ CShaderAPIDX12::NativeComputeShaderDX12 *CShaderAPIDX12::FindOrCreateComputePipe
 	{
 		const auto nullView = NullComputeUAV( shader->uav[i] );
 		device->CreateUnorderedAccessView( nullptr, nullptr, &nullView,
-			Offset( start, ResolvedComputeBindingsDX12::kMaxSRVs + i, stride ) );
+		    Offset( start, ResolvedComputeBindingsDX12::kMaxSRVs + i, stride ) );
 	}
 	shader->name = name;
 	shader->staticIndex = staticIndex;
@@ -411,7 +416,7 @@ void CShaderAPIDX12::BindComputeSceneTexture( uint32 slot, CUtlStringToken name,
 	TextureViewDX12 published;
 	ITexture *texture = m_pMaterialHost->GetSceneTexture( name, published );
 	const bool overrideView = view.firstMip || view.mipCount || view.format != DXGI_FORMAT_UNKNOWN || view.plane ||
-		view.srgb || view.frame;
+	    view.srgb || view.frame;
 	BindComputeTexture( slot, false, texture, overrideView ? view : published );
 }
 
@@ -435,7 +440,7 @@ void CShaderAPIDX12::DispatchMaterialPass( GroupCount groups )
 		return;
 	const COwnerRenderAllocScopeDX12 allocationScope( RenderAllocDispatchDX12 );
 	auto *shader = FindOrCreateComputePipeline( m_ActiveSnapshot.computeShaderName,
-		m_ActiveSnapshot.staticComputeIndex, compute.dynamicIndex );
+	    m_ActiveSnapshot.staticComputeIndex, compute.dynamicIndex );
 	if ( !shader )
 		return;
 	if ( ReserveMaterialComputeDispatch( compute.constantBytes ) )
@@ -449,7 +454,7 @@ void CShaderAPIDX12::DispatchMaterialPass( GroupCount groups )
 				barriers += compute.uavs[i].arrayCount * compute.uavs[i].mipCount;
 		PrepareComputeRecorder( barriers );
 		ExecuteDispatch( shader, { compute.srvs, compute.uavs, compute.srvCount, compute.uavCount },
-			{ compute.constants, compute.constantBytes }, groups );
+		    { compute.constants, compute.constantBytes }, groups );
 	}
 }
 
@@ -462,30 +467,29 @@ struct ExternalMaterialCommandDX12
 };
 
 void PlayExternalMaterialCommandDX12( ID3D12GraphicsCommandList *list, ID3D12Device *device,
-	const void *payload ) noexcept
+    const void *payload ) noexcept
 {
 	const auto &command = *static_cast<const ExternalMaterialCommandDX12 *>( payload );
 	const auto *textures = reinterpret_cast<ID3D12Resource *const *>( &command + 1 );
 	command.callback( list, device, textures, command.count, textures + command.count );
 }
-}
+} // namespace
 
 void CShaderAPIDX12::RecordExternalCommand( ExternalCommandFnDX12 callback,
-	const ExternalTextureDX12 *textures, uint32 count, const void *payload, uint32 size )
+    const ExternalTextureDX12 *textures, uint32 count, const void *payload, uint32 size )
 {
 	if ( !m_pDevice->CommandList() )
 		return;
 	ResolvedComputeViewDX12 views[kMaxExternalTexturesDX12];
 	for ( uint32 i = 0; i < count; ++i )
 	{
-		if ( textures[i].texture && ( !m_pMaterialHost->ResolveTextureView( textures[i].texture, {}, false, views[i] ) ||
-			!views[i].resource ) )
+		if ( textures[i].texture && ( !m_pMaterialHost->ResolveTextureView( textures[i].texture, {}, false, views[i] ) || !views[i].resource ) )
 			return;
 	}
 	auto &list = *m_pDevice->CommandList();
 	ID3D12Resource *resources[kMaxExternalTexturesDX12];
 	constexpr auto writes = D3D12_RESOURCE_STATE_UNORDERED_ACCESS | D3D12_RESOURCE_STATE_COPY_DEST |
-		D3D12_RESOURCE_STATE_RESOLVE_DEST | D3D12_RESOURCE_STATE_RENDER_TARGET | D3D12_RESOURCE_STATE_DEPTH_WRITE;
+	    D3D12_RESOURCE_STATE_RESOLVE_DEST | D3D12_RESOURCE_STATE_RENDER_TARGET | D3D12_RESOURCE_STATE_DEPTH_WRITE;
 	for ( uint32 i = 0; i < count; ++i )
 	{
 		auto &view = views[i];
@@ -527,7 +531,7 @@ void CShaderAPIDX12::ReleaseNativeCompute()
 bool CShaderAPIDX12::PrepareComputeDispatches( uint32 dispatchCount, uint32 uploadBytes )
 {
 	if ( !m_pDevice || !m_pDevice->IsRecordingOwner() || !m_pDevice->CommandList() || !dispatchCount ||
-		dispatchCount > INT_MAX / kComputeRetainCount || uploadBytes % kComputeAlignment )
+	    dispatchCount > INT_MAX / kComputeRetainCount || uploadBytes % kComputeAlignment )
 		return false;
 	const uint64 fence = m_pDevice->NextFenceValue();
 	const UINT descriptorCount = dispatchCount * kComputeDescriptorCount;
@@ -536,12 +540,12 @@ bool CShaderAPIDX12::PrepareComputeDispatches( uint32 dispatchCount, uint32 uplo
 	size_t offset = 0;
 	unsigned char *mapped = nullptr;
 	if ( range.count != descriptorCount ||
-		( uploadBytes && !m_Pipeline.ReserveTextureUpload( uploadBytes, fence, &upload, offset, &mapped ) ) )
+	    ( uploadBytes && !m_Pipeline.ReserveTextureUpload( uploadBytes, fence, &upload, offset, &mapped ) ) )
 		return false;
 	m_ComputeRecording = { fence, m_Pipeline.ResourceDescriptorHeap(), range.cpu, range.gpu,
-		upload ? upload->GetGPUVirtualAddress() + offset : 0, mapped, dispatchCount, uploadBytes,
-		m_pDevice->NativeDevice()->GetDescriptorHandleIncrementSize( D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV ),
-		m_pDevice->ReserveRetainedResources( static_cast<int>( dispatchCount * kComputeRetainCount ) ) };
+	    upload ? upload->GetGPUVirtualAddress() + offset : 0, mapped, dispatchCount, uploadBytes,
+	    m_pDevice->NativeDevice()->GetDescriptorHandleIncrementSize( D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV ),
+	    m_pDevice->ReserveRetainedResources( static_cast<int>( dispatchCount * kComputeRetainCount ) ) };
 	return true;
 }
 
@@ -550,7 +554,7 @@ bool CShaderAPIDX12::ReserveMaterialComputeDispatch( uint32 uploadBytes )
 	if ( !m_pDevice->CommandList() )
 		return false;
 	if ( m_ComputeRecording.fence == m_pDevice->NextFenceValue() && m_ComputeRecording.dispatches &&
-		m_ComputeRecording.uploadBytes >= ( ( uploadBytes + kComputeAlignment - 1 ) & ~( kComputeAlignment - 1 ) ) )
+	    m_ComputeRecording.uploadBytes >= ( ( uploadBytes + kComputeAlignment - 1 ) & ~( kComputeAlignment - 1 ) ) )
 		return true;
 
 	// Budget one full view's native effects, including both bloom chains and all flare levels.
@@ -562,7 +566,7 @@ bool CShaderAPIDX12::ReserveMaterialComputeDispatch( uint32 uploadBytes )
 	const bool reserved = PrepareComputeDispatches( kViewDispatches, kViewDispatches * ConstantBytes::kMaxBytes );
 	if ( uploadBytes )
 		m_nNativeComputeGrowth += ( m_Pipeline.Stats().uploadPagesCreated - uploadPages ) +
-			( m_Pipeline.ResourceDescriptorHeap() != heap ) + ( m_pDevice->RetainedResourceCapacity() != retains );
+		    ( m_Pipeline.ResourceDescriptorHeap() != heap ) + ( m_pDevice->RetainedResourceCapacity() != retains );
 	return reserved;
 }
 
@@ -576,15 +580,15 @@ void CShaderAPIDX12::PrepareComputeRecorder( uint32 barrierUpperBound )
 }
 
 bool CShaderAPIDX12::ExecuteDispatch( const NativeComputeShaderDX12 *combo, const ResolvedComputeBindingsDX12 &bindings,
-	ConstantBytes constants, GroupCount groups )
+    ConstantBytes constants, GroupCount groups )
 {
 	Assert( m_pDevice && m_pDevice->IsRecordingOwner() );
 	constexpr UINT kMaxGroups = D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION;
 	if ( combo->root.Get() != m_pComputeRoot.Get() || constants.size > ConstantBytes::kMaxBytes ||
-		( constants.size && !constants.data ) ||
-		( ( constants.size + 15 ) & ~15u ) != combo->constantBytes ||
-		!groups.x || !groups.y || !groups.z || groups.x > kMaxGroups || groups.y > kMaxGroups || groups.z > kMaxGroups ||
-		bindings.srvCount > ResolvedComputeBindingsDX12::kMaxSRVs || bindings.uavCount > ResolvedComputeBindingsDX12::kMaxUAVs )
+	    ( constants.size && !constants.data ) ||
+	    ( ( constants.size + 15 ) & ~15u ) != combo->constantBytes ||
+	    !groups.x || !groups.y || !groups.z || groups.x > kMaxGroups || groups.y > kMaxGroups || groups.z > kMaxGroups ||
+	    bindings.srvCount > ResolvedComputeBindingsDX12::kMaxSRVs || bindings.uavCount > ResolvedComputeBindingsDX12::kMaxUAVs )
 	{
 		AssertMsg( false, "Invalid native compute dispatch" );
 		return false;
@@ -604,7 +608,7 @@ bool CShaderAPIDX12::ExecuteDispatch( const NativeComputeShaderDX12 *combo, cons
 		{
 			const auto expected = NullComputeSRV( combo->srv[i] );
 			if ( expected.ViewDimension != view.srv.ViewDimension ||
-				( expected.ViewDimension == D3D12_SRV_DIMENSION_BUFFER && expected.Buffer.Flags != view.srv.Buffer.Flags ) )
+			    ( expected.ViewDimension == D3D12_SRV_DIMENSION_BUFFER && expected.Buffer.Flags != view.srv.Buffer.Flags ) )
 			{
 				AssertMsg( false, "Compute SRV differs from the reflected view shape" );
 				return false;
@@ -621,7 +625,7 @@ bool CShaderAPIDX12::ExecuteDispatch( const NativeComputeShaderDX12 *combo, cons
 		{
 			const auto expected = NullComputeUAV( combo->uav[i] );
 			if ( expected.ViewDimension != view.uav.ViewDimension ||
-				( expected.ViewDimension == D3D12_UAV_DIMENSION_BUFFER && expected.Buffer.Flags != view.uav.Buffer.Flags ) )
+			    ( expected.ViewDimension == D3D12_UAV_DIMENSION_BUFFER && expected.Buffer.Flags != view.uav.Buffer.Flags ) )
 			{
 				AssertMsg( false, "Compute UAV differs from the reflected view shape" );
 				return false;
@@ -629,11 +633,11 @@ bool CShaderAPIDX12::ExecuteDispatch( const NativeComputeShaderDX12 *combo, cons
 		}
 		bool conflicts = false;
 		ForComputeSubresources( view, [&]( UINT sub, UINT )
-		{
-			for ( UINT srv = 0; srv < bindings.srvCount; ++srv )
-				if ( bindings.srvs[srv].resource == view.resource && ContainsSubresource( bindings.srvs[srv], sub ) )
-					conflicts = true;
-		} );
+		    {
+			    for ( UINT srv = 0; srv < bindings.srvCount; ++srv )
+				    if ( bindings.srvs[srv].resource == view.resource && ContainsSubresource( bindings.srvs[srv], sub ) )
+					    conflicts = true;
+		    } );
 		if ( conflicts )
 		{
 			AssertMsg( false, "Compute SRV overlaps a UAV of the same dispatch" );
@@ -642,7 +646,7 @@ bool CShaderAPIDX12::ExecuteDispatch( const NativeComputeShaderDX12 *combo, cons
 		barrierUpperBound += view.arrayCount * view.mipCount;
 	}
 	if ( !list || !recording.dispatches || recording.fence != fence || recording.uploadBytes < cbvBytes ||
-		!list->HasBytes( NativeComputePacketBytes( barrierUpperBound ) ) )
+	    !list->HasBytes( NativeComputePacketBytes( barrierUpperBound ) ) )
 	{
 		AssertMsg( false, "Dispatch must fit its recording, descriptor and upload reservations" );
 		return false;
@@ -669,7 +673,7 @@ bool CShaderAPIDX12::ExecuteDispatch( const NativeComputeShaderDX12 *combo, cons
 	};
 	auto *device = m_pDevice->NativeDevice();
 	device->CopyDescriptorsSimple( kComputeDescriptorCount, recording.cpu,
-		combo->nullViews->GetCPUDescriptorHandleForHeapStart(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV );
+	    combo->nullViews->GetCPUDescriptorHandleForHeapStart(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV );
 	int retain = recording.retainIndex;
 	const auto writeTable = [&]( const ResolvedComputeViewDX12 *views, UINT used, UINT first, bool writable )
 	{
@@ -692,35 +696,35 @@ bool CShaderAPIDX12::ExecuteDispatch( const NativeComputeShaderDX12 *combo, cons
 			if ( firstUse )
 				m_pDevice->RetainReservedResource( retain++, view.resource );
 			ForComputeSubresources( view, [&]( UINT sub, UINT stateIndex )
-			{
-				auto &actual = view.states[stateIndex];
-				const auto needed = writable ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : view.readState;
-				if ( !writable && ( actual & needed ) == needed )
-					return;
-				if ( writable && view.gpuAuthoritative )
-					view.gpuAuthoritative[stateIndex] = 1;
-				if ( writable && actual == needed )
-				{
-					for ( UINT j = 0; j < i; ++j )
-						if ( views[j].resource == view.resource && ContainsSubresource( views[j], sub ) )
-							return; // another slot in this dispatch, not a previous pass
-					for ( UINT j = 0; j < hazardCount; ++j )
-						if ( hazards[j] == view.resource )
-							return;
-					hazards[hazardCount++] = view.resource;
-					auto &barrier = append();
-					barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-					barrier.UAV.pResource = view.resource;
-					return;
-				}
-				auto &barrier = append();
-				barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-				barrier.Transition = { view.resource, sub, actual, needed };
-				actual = needed;
-				if ( view.sampledStateValid )
-					*view.sampledStateValid = false;
-				textureStateChanged = true;
-			} );
+			    {
+				    auto &actual = view.states[stateIndex];
+				    const auto needed = writable ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : view.readState;
+				    if ( !writable && ( actual & needed ) == needed )
+					    return;
+				    if ( writable && view.gpuAuthoritative )
+					    view.gpuAuthoritative[stateIndex] = 1;
+				    if ( writable && actual == needed )
+				    {
+					    for ( UINT j = 0; j < i; ++j )
+						    if ( views[j].resource == view.resource && ContainsSubresource( views[j], sub ) )
+							    return; // another slot in this dispatch, not a previous pass
+					    for ( UINT j = 0; j < hazardCount; ++j )
+						    if ( hazards[j] == view.resource )
+							    return;
+					    hazards[hazardCount++] = view.resource;
+					    auto &barrier = append();
+					    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+					    barrier.UAV.pResource = view.resource;
+					    return;
+				    }
+				    auto &barrier = append();
+				    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+				    barrier.Transition = { view.resource, sub, actual, needed };
+				    actual = needed;
+				    if ( view.sampledStateValid )
+					    *view.sampledStateValid = false;
+				    textureStateChanged = true;
+			    } );
 		}
 	};
 	writeTable( bindings.srvs, bindings.srvCount, 0, false );
@@ -736,8 +740,8 @@ bool CShaderAPIDX12::ExecuteDispatch( const NativeComputeShaderDX12 *combo, cons
 	// The device retains the shared root signature until all recordings have drained.
 	m_pDevice->RetainReservedResource( retain, combo->pso.Get() );
 	const NativeComputePayloadDX12 pass{ combo->root.Get(), combo->pso.Get(), recording.heap, recording.gpu,
-		Offset( recording.gpu, ResolvedComputeBindingsDX12::kMaxSRVs, recording.stride ),
-		cbvBytes ? recording.cbv : 0, groups };
+	    Offset( recording.gpu, ResolvedComputeBindingsDX12::kMaxSRVs, recording.stride ),
+	    cbvBytes ? recording.cbv : 0, groups };
 	list->ExternalCommand( NativeComputeReplay, pass, false );
 	recording.cpu = Offset( recording.cpu, kComputeDescriptorCount, recording.stride );
 	recording.gpu = Offset( recording.gpu, kComputeDescriptorCount, recording.stride );
@@ -753,9 +757,9 @@ bool CShaderAPIDX12::ExecuteDispatch( const NativeComputeShaderDX12 *combo, cons
 	++m_nNativeComputeDispatches;
 	CountOwnerAllocPacketDX12( RenderAllocDispatchDX12 );
 	m_nNativeComputeGrowth += ( m_pDevice->RecordingChunkCount() - chunksBefore ) +
-		( m_Pipeline.Stats().uploadPagesCreated - uploadPagesBefore ) +
-		( m_Pipeline.ResourceDescriptorHeap() != heapBefore ) +
-		( m_pDevice->RetainedResourceCapacity() != retainsBefore );
+	    ( m_Pipeline.Stats().uploadPagesCreated - uploadPagesBefore ) +
+	    ( m_Pipeline.ResourceDescriptorHeap() != heapBefore ) +
+	    ( m_pDevice->RetainedResourceCapacity() != retainsBefore );
 	return true;
 }
 } // namespace shaderapidx12

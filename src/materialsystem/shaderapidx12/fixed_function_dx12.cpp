@@ -48,7 +48,7 @@ FixedFunctionComboDX12 FixedFunctionVertexComboDX12( const FixedFunctionStateDX1
 	const bool skin = state.vertexBlend && NumBoneWeights( format );
 	const bool normal = ( format & VERTEX_NORMAL ) != 0;
 	const int inputs = ( normal ? 1 : 0 ) | ( ( format & VERTEX_COLOR ) && ( state.drawFlags & SHADER_DRAW_COLOR ) ? 2 : 0 ) |
-		( format & VERTEX_SPECULAR ? 4 : 0 ) | ( skin ? 8 : 0 );
+	    ( format & VERTEX_SPECULAR ? 4 : 0 ) | ( skin ? 8 : 0 );
 	int texcoords = VERTEX_MAX_TEXTURE_COORDINATES;
 	while ( texcoords && !TexCoordSize( texcoords - 1, format ) )
 		--texcoords;
@@ -61,7 +61,7 @@ FixedFunctionComboDX12 FixedFunctionVertexComboDX12( const FixedFunctionStateDX1
 }
 
 FixedFunctionComboDX12 FixedFunctionPixelComboDX12( const FixedFunctionStateDX12 &state, uint32_t textureTypes,
-	uint32_t highresMask, bool flatShade, bool earlyDepth )
+    uint32_t highresMask, bool flatShade, bool earlyDepth )
 {
 	const unsigned count = StageCount( state );
 	bool typedTextures = false;
@@ -71,8 +71,10 @@ FixedFunctionComboDX12 FixedFunctionPixelComboDX12( const FixedFunctionStateDX12
 			typedTextures = true;
 			break;
 		}
-	const int pipe = count == 0 ? 0 : state.customPipe ? 2 : 1;
-	const int coverage = state.alphaTest ? 1 : earlyDepth ? 2 : 0;
+	const int pipe = count == 0 ? 0 : state.customPipe ? 2 :
+	                                                     1;
+	const int coverage = state.alphaTest ? 1 : earlyDepth ? 2 :
+	                                                        0;
 	if ( highresMask )
 		return { "fixed_function_highres_ps51", PixelIndex<fixed_function_highres_ps51_Static_Index>( pipe, typedTextures, flatShade, coverage ) };
 	return { "fixed_function_ps51", PixelIndex<fixed_function_ps51_Static_Index>( pipe, typedTextures, flatShade, coverage ) };
@@ -109,19 +111,20 @@ FixedFunctionPixelUniformsDX12 FixedFunctionPixelUniforms( const FixedFunctionSt
 {
 	FixedFunctionPixelUniformsDX12 out{};
 	out.flags = ( state.constantColor ? 1u : 0u ) | ( state.alphaPipe ? 2u : 0u ) |
-		( state.vertexAlpha && ( state.drawFlags & SHADER_DRAW_COLOR ) ? 4u : 0u ) | ( state.constantAlpha ? 8u : 0u ) |
-		( state.specular ? 16u : 0u ) | ( state.fogMode != SHADER_FOGMODE_DISABLED ? 32u : 0u ) |
-		( static_cast<uint32_t>( state.alphaFunction ) << 6 );
+	    ( state.vertexAlpha && ( state.drawFlags & SHADER_DRAW_COLOR ) ? 4u : 0u ) | ( state.constantAlpha ? 8u : 0u ) |
+	    ( state.specular ? 16u : 0u ) | ( state.fogMode != SHADER_FOGMODE_DISABLED ? 32u : 0u ) |
+	    ( static_cast<uint32_t>( state.alphaFunction ) << 6 );
 	out.highresStages = highresMask;
 	out.stageCount = StageCount( state );
 	for ( unsigned stage = 0; stage < out.stageCount; ++stage )
 	{
 		if ( state.textureEnabled[stage] )
 			out.enabledStages |= 1u << stage;
-		const unsigned overbright = state.overbright[stage] < 2.f ? 0 : state.overbright[stage] < 4.f ? 1 : 2;
+		const unsigned overbright = state.overbright[stage] < 2.f ? 0 : state.overbright[stage] < 4.f ? 1 :
+		                                                                                                2;
 		out.stages[stage] = Operation( state.colorOp[stage], state.colorArg1[stage], state.colorArg2[stage] ) |
-			( Operation( state.alphaOp[stage], state.alphaArg1[stage], state.alphaArg2[stage] ) << 12 ) |
-			( ( ( textureTypes >> ( stage * 2 ) ) & 3u ) << 24 ) | ( state.textureAlpha[stage] ? 1u << 26 : 0u ) | ( overbright << 27 );
+		    ( Operation( state.alphaOp[stage], state.alphaArg1[stage], state.alphaArg2[stage] ) << 12 ) |
+		    ( ( ( textureTypes >> ( stage * 2 ) ) & 3u ) << 24 ) | ( state.textureAlpha[stage] ? 1u << 26 : 0u ) | ( overbright << 27 );
 	}
 	return out;
 }

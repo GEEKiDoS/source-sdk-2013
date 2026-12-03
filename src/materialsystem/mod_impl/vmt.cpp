@@ -91,7 +91,7 @@ public:
 	{
 		char path[kMaterialNameLength + 16];
 		if ( ++m_Reads > kMaxIncludeReads || !NormalizeMountedPath( name, path, sizeof( path ) ) ||
-		     V_strncmp( MaterialMountContents( path ), "materials/", 10 ) )
+		    V_strncmp( MaterialMountContents( path ), "materials/", 10 ) )
 		{
 			m_Failed = true;
 			return FILESYSTEM_INVALID_HANDLE;

@@ -21,31 +21,141 @@ using MeshBuildId = uint64; // Zero denotes no build. Never reuse an ID while re
 
 enum class PacketTag : uint16
 {
-	BeginFrame, EndFrame, Present, BeginRender, EndRender, Flush, Invoke,
-	BindMaterial, MaterialVarDelta, MaterialFlags, MaterialModulation, BindTexture, BindLightmapPage,
-	UpdateLightmap, BeginLightmapUpdates, EndLightmapUpdates, TextureUpload,
-	PushTargets, PopTargets, SetTarget, Viewport, DepthRange, CopyTargetToTexture, CopyTextureToTarget,
-	Clear, ClearStencilRect, ClearColor, FrameBufferCopy, FullScreenDepthValid,
-	MatrixMode, PushMatrix, PopMatrix, LoadMatrix, MultMatrix, MultMatrixLocal, LoadIdentity, LoadBoneMatrix,
-	CullMode, ClipMode, ClipHeight, PushClipPlane, PopClipPlane, EnableClipping, ClipTransformEnable, ClipTransform,
-	FogMode, FogStart, FogEnd, FogZ, FogColor, FogMaxDensity, FogRadial,
-	AmbientLight, AmbientCube, LocalLight, LightingOrigin, BoneWeights, FlashlightMode, FlashlightState,
-	StencilEnable, StencilFail, StencilZFail, StencilPass, StencilCompare, StencilRef, StencilTestMask,
-	StencilWriteMask, FullScreenStencil, DepthOverride, AlphaOverride, ColorOverride, Scissor, DepthBias,
-	ResetToneMapping, GoalToneMapping, ToneMappingEnable, ToneMappingScale, FloatParam, IntParam, VectorParam,
-	BeginQuery, EndQuery, ResetQuery, BeginMarker, EndMarker, SetMarker,
-	MeshUnlock, DrawMesh, DrawMeshList, SetMeshPrimitive, SetFlexMesh, SetColorMesh,
-	BindVertexBuffer, BindIndexBuffer, DrawBuffers, BeginBatch, BindBatch, DrawBatch, EndBatch,
-	ColorCorrectionEnable, ColorCorrectionWeight, ResetColorCorrectionWeights, ColorCorrectionResettable,
-	ColorCorrectionUpload, PacifierTexture, TempFullscreenBuffer,
-	DisableLocalLights, NonInteractiveMode, RefreshNonInteractive, SyncToken,
-	ClearSelectionNames, LoadSelectionName, PushSelectionName, PopSelectionName,
-	FlexWeights, PushDeformation, PopDeformation, MeshMarkDrawn, Print,
-	BeginSceneView, EndSceneView,
+	BeginFrame,
+	EndFrame,
+	Present,
+	BeginRender,
+	EndRender,
+	Flush,
+	Invoke,
+	BindMaterial,
+	MaterialVarDelta,
+	MaterialFlags,
+	MaterialModulation,
+	BindTexture,
+	BindLightmapPage,
+	UpdateLightmap,
+	BeginLightmapUpdates,
+	EndLightmapUpdates,
+	TextureUpload,
+	PushTargets,
+	PopTargets,
+	SetTarget,
+	Viewport,
+	DepthRange,
+	CopyTargetToTexture,
+	CopyTextureToTarget,
+	Clear,
+	ClearStencilRect,
+	ClearColor,
+	FrameBufferCopy,
+	FullScreenDepthValid,
+	MatrixMode,
+	PushMatrix,
+	PopMatrix,
+	LoadMatrix,
+	MultMatrix,
+	MultMatrixLocal,
+	LoadIdentity,
+	LoadBoneMatrix,
+	CullMode,
+	ClipMode,
+	ClipHeight,
+	PushClipPlane,
+	PopClipPlane,
+	EnableClipping,
+	ClipTransformEnable,
+	ClipTransform,
+	FogMode,
+	FogStart,
+	FogEnd,
+	FogZ,
+	FogColor,
+	FogMaxDensity,
+	FogRadial,
+	AmbientLight,
+	AmbientCube,
+	LocalLight,
+	LightingOrigin,
+	BoneWeights,
+	FlashlightMode,
+	FlashlightState,
+	StencilEnable,
+	StencilFail,
+	StencilZFail,
+	StencilPass,
+	StencilCompare,
+	StencilRef,
+	StencilTestMask,
+	StencilWriteMask,
+	FullScreenStencil,
+	DepthOverride,
+	AlphaOverride,
+	ColorOverride,
+	Scissor,
+	DepthBias,
+	ResetToneMapping,
+	GoalToneMapping,
+	ToneMappingEnable,
+	ToneMappingScale,
+	FloatParam,
+	IntParam,
+	VectorParam,
+	BeginQuery,
+	EndQuery,
+	ResetQuery,
+	BeginMarker,
+	EndMarker,
+	SetMarker,
+	MeshUnlock,
+	DrawMesh,
+	DrawMeshList,
+	SetMeshPrimitive,
+	SetFlexMesh,
+	SetColorMesh,
+	BindVertexBuffer,
+	BindIndexBuffer,
+	DrawBuffers,
+	BeginBatch,
+	BindBatch,
+	DrawBatch,
+	EndBatch,
+	ColorCorrectionEnable,
+	ColorCorrectionWeight,
+	ResetColorCorrectionWeights,
+	ColorCorrectionResettable,
+	ColorCorrectionUpload,
+	PacifierTexture,
+	TempFullscreenBuffer,
+	DisableLocalLights,
+	NonInteractiveMode,
+	RefreshNonInteractive,
+	SyncToken,
+	ClearSelectionNames,
+	LoadSelectionName,
+	PushSelectionName,
+	PopSelectionName,
+	FlexWeights,
+	PushDeformation,
+	PopDeformation,
+	MeshMarkDrawn,
+	Print,
+	BeginSceneView,
+	EndSceneView,
 	PollQuery,
-	DispatchMaterial, PassState, DepthFuncOverride, DepthAttachment, ClearDepthRect, SceneTexture, SceneBuffer,
-	ExternalCommand, SceneConstants, NativeStencilOverride,
-	GeometryReplay, GeometryReplayObject, FrameMotion,
+	DispatchMaterial,
+	PassState,
+	DepthFuncOverride,
+	DepthAttachment,
+	ClearDepthRect,
+	SceneTexture,
+	SceneBuffer,
+	ExternalCommand,
+	SceneConstants,
+	NativeStencilOverride,
+	GeometryReplay,
+	GeometryReplayObject,
+	FrameMotion,
 };
 
 struct alignas( kPacketAlignment ) PacketHeader
@@ -57,32 +167,98 @@ struct alignas( kPacketAlignment ) PacketHeader
 namespace packet
 {
 // Scalar tags of the same shape share these payloads. Span is for copied arrays, strings and image bytes.
-struct Bool { bool value; };
-struct Int { int value; };
-struct Float { float value; };
-struct Vector { float value[3]; };
-struct Matrix { float value[16]; };
-struct Rect { int x, y, w, h; };
-struct Color { uint8 rgba[4]; };
-struct IndexedInt { int index, value; };
-struct IndexedFloat { int index; float value; };
-struct IndexedVector { int index; float value[3]; };
-struct IndexedMatrix { int index; Matrix matrix; };
-struct Range { float min, max;
+struct Bool
+{
+	bool value;
 };
 
-struct Override { bool enabled, value; };
-struct Query { OcclusionQueryObjectHandle_t handle; };
+struct Int
+{
+	int value;
+};
+
+struct Float
+{
+	float value;
+};
+
+struct Vector
+{
+	float value[3];
+};
+
+struct Matrix
+{
+	float value[16];
+};
+
+struct Rect
+{
+	int x, y, w, h;
+};
+
+struct Color
+{
+	uint8 rgba[4];
+};
+
+struct IndexedInt
+{
+	int index, value;
+};
+
+struct IndexedFloat
+{
+	int index;
+	float value;
+};
+
+struct IndexedVector
+{
+	int index;
+	float value[3];
+};
+
+struct IndexedMatrix
+{
+	int index;
+	Matrix matrix;
+};
+
+struct Range
+{
+	float min, max;
+};
+
+struct Override
+{
+	bool enabled, value;
+};
+
+struct Query
+{
+	OcclusionQueryObjectHandle_t handle;
+};
+
 // SDK enqueues an already-owned reference. Invoke and Release exactly once at its ordered position;
 // cancellation before submission releases without invoking.
-struct Invoke { CFunctor *functor; };
-struct Bind { IMaterial *material; }; // Proxies ran on the producer; never capture the opaque game proxy pointer.
+struct Invoke
+{
+	CFunctor *functor;
+};
+
+struct Bind
+{
+	IMaterial *material;
+}; // Proxies ran on the producer; never capture the opaque game proxy pointer.
+
 struct MaterialVarDelta
 {
 	IMaterial *material;
 	int paramIndex;
 	MaterialVarType_t type;
 	uint8 components;
+
 	union
 	{
 		int integer;
@@ -90,13 +266,41 @@ struct MaterialVarDelta
 		FrameSpan bytes;
 		ITexture *texture;
 		IMaterial *materialValue;
-		struct { IMaterialVar::FourCC type; void *value; } fourCC;
+
+		struct
+		{
+			IMaterialVar::FourCC type;
+			void *value;
+		} fourCC;
 	};
 };
-struct MaterialFlags { IMaterial *material; uint32 mask, values; };
-struct MaterialModulation { IMaterial *material; float rgba[4]; uint8 channels; };
-struct Texture { ITexture *texture; int index; };
-struct Targets { ITexture *color, *depth; Rect viewport; bool explicitViewport; };
+
+struct MaterialFlags
+{
+	IMaterial *material;
+	uint32 mask, values;
+};
+
+struct MaterialModulation
+{
+	IMaterial *material;
+	float rgba[4];
+	uint8 channels;
+};
+
+struct Texture
+{
+	ITexture *texture;
+	int index;
+};
+
+struct Targets
+{
+	ITexture *color, *depth;
+	Rect viewport;
+	bool explicitViewport;
+};
+
 struct CopyTarget
 {
 	ITexture *texture;
@@ -104,12 +308,46 @@ struct CopyTarget
 	Rect source, destination;
 	bool hasSource, hasDestination;
 };
-struct Clear { bool color, alpha, depth, stencil, obeyStencil; };
-struct Light { int index; FrameSpan description; };
-struct Flashlight { FrameSpan state; Matrix worldToTexture; ITexture *depthTexture; };
-struct LightmapUpdate { int page, width, height, x, y; FrameSpan planes[4]; };
-struct TextureUpload { ITexture *texture; Rect region; ImageFormat format; int stride; const void *bytes; };
-struct MeshRef { IMesh *mesh; MeshBuildId build; }; // Real device mesh or logical build, not a replay-time guess.
+
+struct Clear
+{
+	bool color, alpha, depth, stencil, obeyStencil;
+};
+
+struct Light
+{
+	int index;
+	FrameSpan description;
+};
+
+struct Flashlight
+{
+	FrameSpan state;
+	Matrix worldToTexture;
+	ITexture *depthTexture;
+};
+
+struct LightmapUpdate
+{
+	int page, width, height, x, y;
+	FrameSpan planes[4];
+};
+
+struct TextureUpload
+{
+	ITexture *texture;
+	Rect region;
+	ImageFormat format;
+	int stride;
+	const void *bytes;
+};
+
+struct MeshRef
+{
+	IMesh *mesh;
+	MeshBuildId build;
+}; // Real device mesh or logical build, not a replay-time guess.
+
 struct MeshUnlock
 {
 	MeshBuildId build;
@@ -120,10 +358,31 @@ struct MeshUnlock
 	int vertexCount, indexCount, firstVertex, firstIndex, vertexStride;
 	FrameSpan vertices, indices;
 };
-struct MeshDraw { MeshRef mesh; int firstIndex, indexCount; };
-struct MeshDrawList { MeshRef mesh; FrameSpan lists; }; // Byte span of CPrimList.
-struct MeshPrimitive { MeshRef mesh; MaterialPrimitiveType_t primitive; };
-struct MeshAttachment { MeshRef mesh, stream; int byteOffset; };
+
+struct MeshDraw
+{
+	MeshRef mesh;
+	int firstIndex, indexCount;
+};
+
+struct MeshDrawList
+{
+	MeshRef mesh;
+	FrameSpan lists;
+}; // Byte span of CPrimList.
+
+struct MeshPrimitive
+{
+	MeshRef mesh;
+	MaterialPrimitiveType_t primitive;
+};
+
+struct MeshAttachment
+{
+	MeshRef mesh, stream;
+	int byteOffset;
+};
+
 struct VertexBinding
 {
 	IVertexBuffer *buffer;
@@ -131,20 +390,93 @@ struct VertexBinding
 	VertexFormat_t format;
 	int stream, byteOffset, firstVertex, vertexCount, repetitions;
 };
-struct IndexBinding { IIndexBuffer *buffer; MeshBuildId build; int byteOffset; };
-struct BufferDraw { MaterialPrimitiveType_t primitive; int firstIndex, indexCount; };
-struct BatchBind { MeshRef mesh; IMaterial *material; };
-struct LookupWeight { ColorCorrectionHandle_t handle; float weight; };
-struct LookupResettable { ColorCorrectionHandle_t handle; bool resettable; };
-struct LookupUpload { ColorCorrectionHandle_t handle; FrameSpan colors; };
-struct DispatchMaterial { IMaterial *material; GroupCount groups; };
-struct DepthFuncOverride { bool enable; ShaderDepthFunc_t func; };
-struct DepthAttachment { ITexture *texture; DepthAccessDX12 access; };
-struct ClearDepthRect { Rect_t rect; float depth; };
-struct SceneTexture { CUtlStringToken name; ITexture *texture; TextureViewDX12 view; };
-struct SceneBuffer { CUtlStringToken name; ComputeBufferView view; };
-struct SceneConstants { CUtlStringToken name; uint32 size; }; // Followed by size bytes.
-struct NativeStencilOverride { bool enabled; StencilStateDX12 state; };
+
+struct IndexBinding
+{
+	IIndexBuffer *buffer;
+	MeshBuildId build;
+	int byteOffset;
+};
+
+struct BufferDraw
+{
+	MaterialPrimitiveType_t primitive;
+	int firstIndex, indexCount;
+};
+
+struct BatchBind
+{
+	MeshRef mesh;
+	IMaterial *material;
+};
+
+struct LookupWeight
+{
+	ColorCorrectionHandle_t handle;
+	float weight;
+};
+
+struct LookupResettable
+{
+	ColorCorrectionHandle_t handle;
+	bool resettable;
+};
+
+struct LookupUpload
+{
+	ColorCorrectionHandle_t handle;
+	FrameSpan colors;
+};
+
+struct DispatchMaterial
+{
+	IMaterial *material;
+	GroupCount groups;
+};
+
+struct DepthFuncOverride
+{
+	bool enable;
+	ShaderDepthFunc_t func;
+};
+
+struct DepthAttachment
+{
+	ITexture *texture;
+	DepthAccessDX12 access;
+};
+
+struct ClearDepthRect
+{
+	Rect_t rect;
+	float depth;
+};
+
+struct SceneTexture
+{
+	CUtlStringToken name;
+	ITexture *texture;
+	TextureViewDX12 view;
+};
+
+struct SceneBuffer
+{
+	CUtlStringToken name;
+	ComputeBufferView view;
+};
+
+struct SceneConstants
+{
+	CUtlStringToken name;
+	uint32 size;
+}; // Followed by size bytes.
+
+struct NativeStencilOverride
+{
+	bool enabled;
+	StencilStateDX12 state;
+};
+
 struct ExternalCommand
 {
 	ExternalCommandFnDX12 callback;

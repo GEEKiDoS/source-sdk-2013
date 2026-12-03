@@ -110,13 +110,15 @@ private:
 
 CStudioPacketPool s_PacketPool;
 
-template<typename T> void Retain( T *p )
+template <typename T>
+void Retain( T *p )
 {
 	if ( p )
 		p->AddRef();
 }
 
-template<typename T> void Release( T *p )
+template <typename T>
+void Release( T *p )
 {
 	if ( p )
 		p->Release();
@@ -149,14 +151,17 @@ void ReleaseShadow( const CStudioShadow &shadow )
 }
 
 // Only queued packets need a releasable functor. The queue may execute it or just release it.
-template<typename T> class CStudioFunctor final : public CFunctor
+template <typename T>
+class CStudioFunctor final : public CFunctor
 {
 public:
 	template <typename U>
 	CStudioFunctor( CStudioSlab &slab, const U &data ) : m_Slab( slab ), m_Data( data )
 	{
 	}
+
 	int AddRef() override { return ++m_Refs; }
+
 	int Release() override
 	{
 		const int refs = --m_Refs;
@@ -168,6 +173,7 @@ public:
 		}
 		return refs;
 	}
+
 	void operator()() override
 	{
 		CMatRenderContextPtr ctx( &Materials() );
@@ -197,6 +203,7 @@ struct CDrawCommand
 				Retain( m_Draw.m_pColors[i].m_pLightmap );
 		}
 	}
+
 	~CDrawCommand()
 	{
 		if ( m_Draw.m_pColors )
@@ -210,6 +217,7 @@ struct CDrawCommand
 		ReleaseDecal( m_Draw.m_pDecals );
 		ReleaseModel( *m_Draw.m_List.m_pModel );
 	}
+
 	void Replay( IMatRenderContext &ctx ) const { ReplayDraw( ctx, m_Draw ); }
 
 private:
@@ -219,15 +227,20 @@ private:
 struct CFrameCommand
 {
 	bool m_Begin;
+
 	void Replay( IMatRenderContext &ctx ) const { ReplayStudioFrame( ctx, m_Begin ); }
 };
 
 struct CShadowCommand
 {
 	explicit CShadowCommand( const CStudioShadow &shadow ) : m_Shadow( shadow ) { RetainShadow( m_Shadow ); }
+
 	CShadowCommand( const CShadowCommand &other ) : CShadowCommand( other.m_Shadow ) {}
+
 	~CShadowCommand() { ReleaseShadow( m_Shadow ); }
+
 	void Replay( IMatRenderContext &ctx ) const { ReplayStudioShadow( ctx, m_Shadow ); }
+
 	CStudioShadow m_Shadow;
 };
 
@@ -240,24 +253,32 @@ struct CRetireModelCommand
 {
 	// Takes the registry's reference, including if the command is discarded without replay.
 	explicit CRetireModelCommand( const CPreparedModel &model ) : m_Model( model ) {}
+
 	CRetireModelCommand( const CRetireModelCommand & ) = delete;
 
 	~CRetireModelCommand() { ReleaseModel( m_Model ); }
+
 	void Replay( IMatRenderContext &ctx ) const { ctx.Flush( false ); }
+
 	const CPreparedModel &m_Model;
 };
 
 struct CDestroyDecalsCommand
 {
 	explicit CDestroyDecalsCommand( CStudioDecalHandle &handle ) : m_Handle( handle ) { ++handle.m_Refs; }
+
 	CDestroyDecalsCommand( const CDestroyDecalsCommand &other ) : CDestroyDecalsCommand( other.m_Handle ) {}
+
 	~CDestroyDecalsCommand() { ReleaseDecal( &m_Handle ); }
+
 	void Replay( IMatRenderContext & ) const {} // Final release is the ordered operation, including on discard.
+
 	CStudioDecalHandle &m_Handle;
 };
 
 // Align each span relative to the aligned packet base.
-template<typename T> size_t Reserve( size_t &size, size_t count = 1 )
+template <typename T>
+size_t Reserve( size_t &size, size_t count = 1 )
 {
 	size = ( size + alignof( T ) - 1 ) & ~( alignof( T ) - 1 );
 	const size_t offset = size;
@@ -292,14 +313,19 @@ public:
 		pCommand->Release();
 	}
 
-	template<typename T> T *At( size_t offset ) const { return reinterpret_cast<T *>( m_pStorage + offset ); }
+	template <typename T>
+	T *At( size_t offset ) const
+	{
+		return reinterpret_cast<T *>( m_pStorage + offset );
+	}
 
 private:
 	CStudioSlab *m_pSlab = nullptr;
 	byte *m_pStorage = nullptr;
 };
 
-template<typename T> void SubmitCommand( const T &data )
+template <typename T>
+void SubmitCommand( const T &data )
 {
 	CMatRenderContextPtr ctx( &Materials() );
 	if ( ICallQueue *pQueue = ctx->GetCallQueue() )
@@ -441,10 +467,10 @@ void SubmitDraw( IMatRenderContext &ctx, CStudioPacket &draw, const ColorMeshInf
 	}
 	if ( projection )
 		draw.m_pProjection = new ( storage.At<CStudioDecalProjection>( projection ) )
-			CStudioDecalProjection( *draw.m_pProjection );
+		    CStudioDecalProjection( *draw.m_pProjection );
 	if ( decalLights )
 		draw.m_pDecalLighting = new ( storage.At<CStudioDecalLighting>( decalLights ) )
-			CStudioDecalLighting( *draw.m_pDecalLighting );
+		    CStudioDecalLighting( *draw.m_pDecalLighting );
 	if ( pQueue )
 		storage.Enqueue<CDrawCommand>( *pQueue, draw );
 	else

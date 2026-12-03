@@ -319,18 +319,28 @@ void CShaderAPIDX12::BeginCasterDepth( ITexture *clipMap, int chartX, int chartY
 	struct ClipCommand final : CFunctor
 	{
 		ClipCommand( CShaderAPIDX12 &owner, ITexture *texture, int x, int y, float bias )
-			: owner( owner ), texture( texture ), x( x ), y( y ), bias( bias )
+		    : owner( owner ), texture( texture ), x( x ), y( y ), bias( bias )
 		{
-			if ( texture ) texture->AddRef();
+			if ( texture )
+				texture->AddRef();
 		}
-		~ClipCommand() { if ( texture ) texture->Release(); }
+
+		~ClipCommand()
+		{
+			if ( texture )
+				texture->Release();
+		}
+
 		int AddRef() override { return ++refs; }
+
 		int Release() override
 		{
 			const int remaining = --refs;
-			if ( !remaining ) this->~ClipCommand();
+			if ( !remaining )
+				this->~ClipCommand();
 			return remaining;
 		}
+
 		void operator()() override { owner.ApplyCasterDepth( texture, x, y, bias ); }
 
 		CShaderAPIDX12 &owner;
@@ -345,7 +355,8 @@ void CShaderAPIDX12::BeginCasterDepth( ITexture *clipMap, int chartX, int chartY
 	if ( ICallQueue *queue = context->GetCallQueue() )
 	{
 		void *storage = context->LockRenderData( sizeof( ClipCommand ) );
-		if ( !storage ) Error( "Shadow caster render-data pool exhausted\n" );
+		if ( !storage )
+			Error( "Shadow caster render-data pool exhausted\n" );
 		auto *command = new ( storage ) ClipCommand( *this, clipMap, chartX, chartY, bias );
 		queue->QueueFunctor( command );
 		command->Release();
@@ -383,7 +394,8 @@ void CShaderAPIDX12::EndCasterDepth()
 void CShaderAPIDX12::EndCasterDepthOnOwner()
 {
 	Assert( ShadowCasterPassActive() && !m_CasterBatch.active );
-	if ( m_CasterClip.texture ) m_CasterClip.texture->Release();
+	if ( m_CasterClip.texture )
+		m_CasterClip.texture->Release();
 	m_CasterClip = {};
 	m_CasterClipExempt = false;
 	++m_nPipelineMemoEpoch;
@@ -397,7 +409,8 @@ bool CShaderAPIDX12::PrepareCasterClipDraw( CPipelineCacheDX12::BindingInputDX12
 		return true;
 	const uint64 fence = m_pDevice->NextFenceValue();
 	if ( !m_Pipeline.ReserveResourceDescriptors( DX12_SCREENSPACE_TABLE_COUNT + 8 + DX12_PBR_TABLE_COUNT +
-		DX12_PROBE_TABLE_COUNT + DX12_SCREENSPACE_TABLE_COUNT + 32 + 16, fence ) )
+	             DX12_PROBE_TABLE_COUNT + DX12_SCREENSPACE_TABLE_COUNT + 32 + 16,
+	         fence ) )
 		return false;
 	if ( clip.fence != fence )
 	{
@@ -411,8 +424,7 @@ bool CShaderAPIDX12::PrepareCasterClipDraw( CPipelineCacheDX12::BindingInputDX12
 		if ( !m_pMaterialHost->ResolveTextureView( clip.texture, {}, false, view ) )
 			return false;
 		m_Pipeline.RetainExternalResource( view.resource, fence );
-		CResourceStateRefDX12( view.resource, view.firstSubresource, *view.states ).Transition(
-			*m_pDevice->CommandList(), view.readState );
+		CResourceStateRefDX12( view.resource, view.firstSubresource, *view.states ).Transition( *m_pDevice->CommandList(), view.readState );
 		ID3D12Device *device = m_pDevice->NativeDevice();
 		clip.table = m_Pipeline.AllocateTransientResources( DX12_SCREENSPACE_TABLE_COUNT, fence );
 		if ( clip.table.count != DX12_SCREENSPACE_TABLE_COUNT )
@@ -442,8 +454,10 @@ void CShaderAPIDX12::SubmitCasterControl( CasterControl op, uint64 key, int fram
 	struct Command final : CFunctor
 	{
 		Command( CShaderAPIDX12 &owner, CasterControl op, uint64 key, int frame )
-			: owner( owner ), op( op ), key( key ), frame( frame ) {}
+		    : owner( owner ), op( op ), key( key ), frame( frame ) {}
+
 		int AddRef() override { return ++refs; }
+
 		int Release() override
 		{
 			const int remaining = --refs;
@@ -451,6 +465,7 @@ void CShaderAPIDX12::SubmitCasterControl( CasterControl op, uint64 key, int fram
 				this->~Command();
 			return remaining;
 		}
+
 		void operator()() override { owner.ExecuteCasterControl( op, key, frame ); }
 
 		CShaderAPIDX12 &owner;
@@ -516,15 +531,35 @@ void CShaderAPIDX12::ExecuteCasterControl( CasterControl op, uint64 key, int fra
 		m_CasterReplayStates.Insert( tagged.key, state );
 }
 
-void CShaderAPIDX12::BeginCasterBatch() { SubmitCasterControl( CasterControl::BatchBegin ); }
-void CShaderAPIDX12::EndCasterBatch() { SubmitCasterControl( CasterControl::BatchEnd ); }
+void CShaderAPIDX12::BeginCasterBatch()
+{
+	SubmitCasterControl( CasterControl::BatchBegin );
+}
+
+void CShaderAPIDX12::EndCasterBatch()
+{
+	SubmitCasterControl( CasterControl::BatchEnd );
+}
+
 void CShaderAPIDX12::SetCasterClipExempt( bool exempt )
 {
 	SubmitCasterControl( exempt ? CasterControl::ClipExempt : CasterControl::ClipEnabled );
 }
-void CShaderAPIDX12::BeginCasterCapture( uint64 key, int frame ) { SubmitCasterControl( CasterControl::CaptureBegin, key, frame ); }
-void CShaderAPIDX12::EndCasterCapture() { SubmitCasterControl( CasterControl::CaptureEnd ); }
-void CShaderAPIDX12::ReplayCaster( uint64 key ) { SubmitCasterControl( CasterControl::Replay, key ); }
+
+void CShaderAPIDX12::BeginCasterCapture( uint64 key, int frame )
+{
+	SubmitCasterControl( CasterControl::CaptureBegin, key, frame );
+}
+
+void CShaderAPIDX12::EndCasterCapture()
+{
+	SubmitCasterControl( CasterControl::CaptureEnd );
+}
+
+void CShaderAPIDX12::ReplayCaster( uint64 key )
+{
+	SubmitCasterControl( CasterControl::Replay, key );
+}
 
 int CShaderAPIDX12::CasterReplayState( uint64 key, int frame )
 {
@@ -555,7 +590,8 @@ void CShaderAPIDX12::ClearStudioCasters()
 {
 	ClearCasterBatch();
 	m_CasterBatch.active = false;
-	if ( m_CasterClip.texture ) m_CasterClip.texture->Release();
+	if ( m_CasterClip.texture )
+		m_CasterClip.texture->Release();
 	m_CasterClip = {};
 	m_CasterClipExempt = false;
 	ClearTaggedCasters();

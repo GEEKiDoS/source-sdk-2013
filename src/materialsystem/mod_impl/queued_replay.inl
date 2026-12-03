@@ -6,33 +6,61 @@ void ReplayPacket( const PacketHeader &header, void *immediate )
 	auto &context = *static_cast<CMatRenderContext *>( immediate );
 	switch ( header.tag )
 	{
-#define Q_VALUE( tag, method, type, field ) \
-	case Tag::tag: context.method( Read<type>( header ) ); break;
+#define Q_VALUE( tag, method, type, field )     \
+	case Tag::tag:                              \
+		context.method( Read<type>( header ) ); \
+		break;
 #define Q_ARG( tag, method, type ) Q_VALUE( tag, method, type, unused )
 #define Q_EMPTY( tag, method ) \
-	case Tag::tag: context.method(); break;
+	case Tag::tag:             \
+		context.method();      \
+		break;
 #include "queued_setters.inl"
 #undef Q_EMPTY
 #undef Q_ARG
 #undef Q_VALUE
-	case Tag::BeginFrame: ReplayBeginFrame( Read<packet::Float>( header ).value ); break;
-	case Tag::EndFrame: ReplayEndFrame(); break;
-	case Tag::Present: ReplayPresent(); break;
-	case Tag::BeginRender: context.BeginRender(); break;
-	case Tag::EndRender: context.EndRender(); break;
-	case Tag::Flush: context.Flush( Read<bool>( header ) ); break;
-	case Tag::GeometryReplay: context.SetGeometryReplay( Read<GeometryReplayDX12>( header ) ); break;
-	case Tag::GeometryReplayObject: context.SetGeometryReplayObject( Read<uint32>( header ) ); break;
-	case Tag::FrameMotion: context.PublishFrameMotion( Read<FrameMotionDX12>( header ) ); break;
-	case Tag::BeginSceneView: context.BeginSceneView(); break;
-	case Tag::EndSceneView: context.EndSceneView(); break;
+	case Tag::BeginFrame:
+		ReplayBeginFrame( Read<packet::Float>( header ).value );
+		break;
+	case Tag::EndFrame:
+		ReplayEndFrame();
+		break;
+	case Tag::Present:
+		ReplayPresent();
+		break;
+	case Tag::BeginRender:
+		context.BeginRender();
+		break;
+	case Tag::EndRender:
+		context.EndRender();
+		break;
+	case Tag::Flush:
+		context.Flush( Read<bool>( header ) );
+		break;
+	case Tag::GeometryReplay:
+		context.SetGeometryReplay( Read<GeometryReplayDX12>( header ) );
+		break;
+	case Tag::GeometryReplayObject:
+		context.SetGeometryReplayObject( Read<uint32>( header ) );
+		break;
+	case Tag::FrameMotion:
+		context.PublishFrameMotion( Read<FrameMotionDX12>( header ) );
+		break;
+	case Tag::BeginSceneView:
+		context.BeginSceneView();
+		break;
+	case Tag::EndSceneView:
+		context.EndSceneView();
+		break;
 	case Tag::DispatchMaterial:
 	{
 		const auto &p = Read<packet::DispatchMaterial>( header );
 		ContextAccess::DispatchResolved( p.material, p.groups );
 		break;
 	}
-	case Tag::PassState: context.SetPassState( Read<RenderPassStateDX12>( header ) ); break;
+	case Tag::PassState:
+		context.SetPassState( Read<RenderPassStateDX12>( header ) );
+		break;
 	case Tag::DepthFuncOverride:
 	{
 		const auto &p = Read<packet::DepthFuncOverride>( header );
@@ -95,7 +123,9 @@ void ReplayPacket( const PacketHeader &header, void *immediate )
 	case Tag::BindMaterial:
 		ContextAccess::BindResolved( context, Read<packet::Bind>( header ).material, nullptr );
 		break;
-	case Tag::MaterialVarDelta: ReplayMaterialVarDelta( Read<packet::MaterialVarDelta>( header ) ); break;
+	case Tag::MaterialVarDelta:
+		ReplayMaterialVarDelta( Read<packet::MaterialVarDelta>( header ) );
+		break;
 	case Tag::BindTexture:
 	{
 		const auto &p = Read<packet::Texture>( header );
@@ -105,7 +135,9 @@ void ReplayPacket( const PacketHeader &header, void *immediate )
 			context.BindLocalCubemap( p.texture );
 		break;
 	}
-	case Tag::BindLightmapPage: context.BindLightmapPage( Read<int>( header ) ); break;
+	case Tag::BindLightmapPage:
+		context.BindLightmapPage( Read<int>( header ) );
+		break;
 	case Tag::FrameBufferCopy:
 	{
 		const auto &p = Read<packet::Texture>( header );
@@ -128,7 +160,9 @@ void ReplayPacket( const PacketHeader &header, void *immediate )
 			context.PushRenderTargetAndViewport();
 		break;
 	}
-	case Tag::PopTargets: context.PopRenderTargetAndViewport(); break;
+	case Tag::PopTargets:
+		context.PopRenderTargetAndViewport();
+		break;
 	case Tag::Viewport:
 	{
 		const auto &p = Read<packet::Rect>( header );
@@ -177,22 +211,42 @@ void ReplayPacket( const PacketHeader &header, void *immediate )
 		context.ClearStencilBufferRectangle( p.x0, p.y0, p.x1, p.y1, p.value );
 		break;
 	}
-	case Tag::PushMatrix: context.PushMatrix(); break;
-	case Tag::PopMatrix: context.PopMatrix(); break;
-	case Tag::LoadMatrix: context.LoadMatrix( Read<VMatrix>( header ) ); break;
-	case Tag::MultMatrix: context.MultMatrix( Read<VMatrix>( header ) ); break;
-	case Tag::MultMatrixLocal: context.MultMatrixLocal( Read<VMatrix>( header ) ); break;
-	case Tag::LoadIdentity: context.LoadIdentity(); break;
+	case Tag::PushMatrix:
+		context.PushMatrix();
+		break;
+	case Tag::PopMatrix:
+		context.PopMatrix();
+		break;
+	case Tag::LoadMatrix:
+		context.LoadMatrix( Read<VMatrix>( header ) );
+		break;
+	case Tag::MultMatrix:
+		context.MultMatrix( Read<VMatrix>( header ) );
+		break;
+	case Tag::MultMatrixLocal:
+		context.MultMatrixLocal( Read<VMatrix>( header ) );
+		break;
+	case Tag::LoadIdentity:
+		context.LoadIdentity();
+		break;
 	case Tag::LoadBoneMatrix:
 	{
 		const auto &p = Read<BoneMatrix>( header );
 		context.LoadBoneMatrix( p.bone, p.value );
 		break;
 	}
-	case Tag::ClipTransform: context.UserClipTransform( Read<VMatrix>( header ) ); break;
-	case Tag::PushClipPlane: context.PushCustomClipPlane( Read<ClipPlane>( header ).plane ); break;
-	case Tag::PopClipPlane: context.PopCustomClipPlane(); break;
-	case Tag::EnableClipping: context.EnableClipping( Read<bool>( header ) ); break;
+	case Tag::ClipTransform:
+		context.UserClipTransform( Read<VMatrix>( header ) );
+		break;
+	case Tag::PushClipPlane:
+		context.PushCustomClipPlane( Read<ClipPlane>( header ).plane );
+		break;
+	case Tag::PopClipPlane:
+		context.PopCustomClipPlane();
+		break;
+	case Tag::EnableClipping:
+		context.EnableClipping( Read<bool>( header ) );
+		break;
 	case Tag::FogColor:
 	{
 		const auto &c = Read<packet::Color>( header ).rgba;
@@ -214,15 +268,19 @@ void ReplayPacket( const PacketHeader &header, void *immediate )
 		context.SetLight( p.index, *static_cast<const LightDesc_t *>( p.description.data ) );
 		break;
 	}
-	case Tag::DisableLocalLights: context.DisableAllLocalLights(); break;
-	case Tag::LightingOrigin: context.SetLightingOrigin( Read<Vector>( header ) ); break;
+	case Tag::DisableLocalLights:
+		context.DisableAllLocalLights();
+		break;
+	case Tag::LightingOrigin:
+		context.SetLightingOrigin( Read<Vector>( header ) );
+		break;
 	case Tag::FlashlightState:
 	{
 		const auto &p = Read<packet::Flashlight>( header );
 		VMatrix transform;
 		memcpy( transform.Base(), p.worldToTexture.value, sizeof( p.worldToTexture ) );
 		context.SetFlashlightStateEx( *static_cast<const FlashlightState_t *>( p.state.data ), transform,
-		                              p.depthTexture );
+		    p.depthTexture );
 		break;
 	}
 	case Tag::DepthOverride:
@@ -250,7 +308,9 @@ void ReplayPacket( const PacketHeader &header, void *immediate )
 		context.SetShadowDepthBiasFactors( p.min, p.max );
 		break;
 	}
-	case Tag::ResetToneMapping: context.ResetToneMappingScale( Read<float>( header ) ); break;
+	case Tag::ResetToneMapping:
+		context.ResetToneMappingScale( Read<float>( header ) );
+		break;
 	case Tag::ToneMappingEnable:
 	{
 		const auto &p = Read<Tone>( header );
@@ -258,7 +318,9 @@ void ReplayPacket( const PacketHeader &header, void *immediate )
 		context.SetToneMappingScaleLinear( p.scale );
 		break;
 	}
-	case Tag::ToneMappingScale: context.SetToneMappingScaleLinear( Read<Vector>( header ) ); break;
+	case Tag::ToneMappingScale:
+		context.SetToneMappingScaleLinear( Read<Vector>( header ) );
+		break;
 	case Tag::IntParam:
 	{
 		const auto &p = Read<packet::IndexedInt>( header );
@@ -298,7 +360,9 @@ void ReplayPacket( const PacketHeader &header, void *immediate )
 	case Tag::PushDeformation:
 		context.PushDeformation( static_cast<const DeformationBase_t *>( Read<FrameSpan>( header ).data ) );
 		break;
-	case Tag::PopDeformation: context.PopDeformation(); break;
+	case Tag::PopDeformation:
+		context.PopDeformation();
+		break;
 	case Tag::BeginMarker:
 	case Tag::SetMarker:
 	case Tag::SyncToken:
@@ -312,18 +376,26 @@ void ReplayPacket( const PacketHeader &header, void *immediate )
 			context.SyncToken( p.name );
 		break;
 	}
-	case Tag::Print: context.Printf( "%s", Read<const char *>( header ) ); break;
+	case Tag::Print:
+		context.Printf( "%s", Read<const char *>( header ) );
+		break;
 	case Tag::ColorCorrectionEnable:
 		ContextAccess::Logical( context ).m_ColorCorrectionEnabled = Read<packet::Bool>( header ).value;
 		[[fallthrough]];
 	case Tag::ColorCorrectionWeight:
 	case Tag::ResetColorCorrectionWeights:
 	case Tag::ColorCorrectionResettable:
-	case Tag::ColorCorrectionUpload: ReplayColorCorrectionPacket( header ); break;
+	case Tag::ColorCorrectionUpload:
+		ReplayColorCorrectionPacket( header );
+		break;
 	case Tag::UpdateLightmap:
 	case Tag::BeginLightmapUpdates:
-	case Tag::EndLightmapUpdates: ReplayLightmapPacket( header ); break;
-	case Tag::TextureUpload: ReplayTextureUpload( Read<packet::TextureUpload>( header ) ); break;
+	case Tag::EndLightmapUpdates:
+		ReplayLightmapPacket( header );
+		break;
+	case Tag::TextureUpload:
+		ReplayTextureUpload( Read<packet::TextureUpload>( header ) );
+		break;
 	case Tag::MeshUnlock:
 	case Tag::DrawMesh:
 	case Tag::DrawMeshList:
@@ -337,8 +409,11 @@ void ReplayPacket( const PacketHeader &header, void *immediate )
 	case Tag::BeginBatch:
 	case Tag::BindBatch:
 	case Tag::DrawBatch:
-	case Tag::EndBatch: ReplayGeometryPacket( header, context ); break;
-	default: Error( "MaterialSystem: unexpected material queue packet %u\n", static_cast<unsigned>( header.tag ) );
+	case Tag::EndBatch:
+		ReplayGeometryPacket( header, context );
+		break;
+	default:
+		Error( "MaterialSystem: unexpected material queue packet %u\n", static_cast<unsigned>( header.tag ) );
 	}
 }
 

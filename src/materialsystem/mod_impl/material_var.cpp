@@ -344,7 +344,7 @@ void CMaterialVarBank::Set( CMaterialVar &var, const packet::MaterialVarDelta &i
 			break;
 		case MATERIAL_VAR_TYPE_VECTOR:
 			if ( target.VectorSizeFast() == input.components &&
-			     !memcmp( target.m_VecVal.Base(), input.floats, sizeof( input.floats ) ) )
+			    !memcmp( target.m_VecVal.Base(), input.floats, sizeof( input.floats ) ) )
 				return;
 			break;
 		case MATERIAL_VAR_TYPE_MATRIX:

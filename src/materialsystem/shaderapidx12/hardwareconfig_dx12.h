@@ -28,10 +28,13 @@ public:
 	CHardwareConfigDX12();
 	void SetAdapter( const MaterialAdapterInfo_t &adapter, uint64_t nDedicatedVideoMemory, bool bAaEnabled );
 	void SetSupportCaps( bool bFastClipping, bool bCentroidHack );
+
 	void SetResourceBindingTier( int tier ) { m_nResourceBindingTier = tier; }
+
 	int ResourceBindingTier() const { return m_nResourceBindingTier; }
 
 	const MaterialAdapterInfo_t &Adapter() const { return m_Adapter; }
+
 	uint64_t DedicatedVideoMemory() const { return m_nDedicatedVideoMemory; }
 
 	const char *GetHWSpecificShaderDLLName() const override { return "stdshader_dx12.dll"; }

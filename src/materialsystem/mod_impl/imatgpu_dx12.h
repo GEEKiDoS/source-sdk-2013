@@ -43,6 +43,7 @@ struct RenderTargetDescDX12
 		ClearAlphaZero = 16,
 		ClearDepthZero = 32, // Optimized clear value for depth targets cleared to zero.
 	};
+
 	const char *name;
 	int width, height;
 	RenderTargetSizeMode_t sizeMode;
@@ -77,7 +78,7 @@ public:
 	virtual void SetSceneBuffer( CUtlStringToken name, const ComputeBufferView &view ) = 0;
 	// Textures are retained and arrays/payload copied before return. The callback executes on native submission.
 	virtual void ExternalCommand( ExternalCommandFnDX12 callback, const ExternalTextureDX12 *textures,
-		uint32 textureCount, const void *payload, uint32 payloadSize ) = 0;
+	    uint32 textureCount, const void *payload, uint32 payloadSize ) = 0;
 	virtual void SetSceneTextureView( CUtlStringToken name, ITexture *texture, const TextureViewDX12 &view ) = 0;
 	// Published bytes match the reflected size of a pixel cbuffer in space6. Zero bytes unpublish it.
 	virtual void SetSceneConstants( CUtlStringToken name, const void *data, uint32 size ) = 0;

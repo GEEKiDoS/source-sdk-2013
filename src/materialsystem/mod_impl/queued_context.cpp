@@ -34,30 +34,36 @@ struct ClipPlane
 {
 	float plane[4];
 };
+
 struct TextureVector
 {
 	ITexture *texture;
 	Vector value;
 };
+
 struct Scissor
 {
 	int left, top, right, bottom;
 	bool enabled;
 };
+
 struct StencilRect
 {
 	int x0, y0, x1, y1, value;
 };
+
 struct Marker
 {
 	unsigned long color;
 	const char *name;
 };
+
 struct Weights
 {
 	int first, count;
 	FrameSpan values;
 };
+
 struct Tone
 {
 	float current;
@@ -91,7 +97,9 @@ class CImmediateAccess
 {
 public:
 	CImmediateAccess() { BeginMaterialTransaction(); }
+
 	~CImmediateAccess() { EndMaterialTransaction(); }
+
 	IMatRenderContext *operator->() const { return ImmediateContext(); }
 };
 
@@ -111,6 +119,7 @@ public:
 	CQueuedContext() : CMatRenderContext( MATERIAL_QUEUED_CONTEXT ) {}
 
 	int AddRef() override { return ++m_Refs; }
+
 	int Release() override
 	{
 		const int refs = --m_Refs;
@@ -120,9 +129,13 @@ public:
 	}
 
 	ContextState &State() { return ContextAccess::Logical( *this ); }
+
 	CFrameSlot &Frame() { return m_Frames[m_WriteSlot]; }
+
 	CFrameSlot &NextFrame() { return m_Frames[m_WriteSlot ^ 1]; }
+
 	void Advance() { m_WriteSlot ^= 1; }
+
 	void Seed( CMatRenderContext &from, bool keepProxy );
 	void BeginFrame( float frameTime );
 
@@ -131,13 +144,14 @@ public:
 	{
 		Emit( Frame(), tag, value );
 	}
+
 	void Queue( Tag tag ) { AppendPacket( Frame(), tag, 0 ); }
 
 #define Q_VALUE( tag, method, type, field ) \
-	void method( type value ) override \
-	{ \
-		State().field = value; \
-		Queue( Tag::tag, value ); \
+	void method( type value ) override      \
+	{                                       \
+		State().field = value;              \
+		Queue( Tag::tag, value );           \
 	}
 #define Q_ARG( tag, method, type ) \
 	void method( type value ) override { Queue( Tag::tag, value ); }
@@ -154,7 +168,9 @@ public:
 			RetainPacketMaterial( Frame(), replay.material );
 		Queue( Tag::GeometryReplay, replay );
 	}
+
 	void SetGeometryReplayObject( uint32 object ) override { Queue( Tag::GeometryReplayObject, object ); }
+
 	void PublishFrameMotion( const FrameMotionDX12 &motion ) override
 	{
 		RetainPacketTexture( Frame(), motion.vectors );
@@ -167,53 +183,66 @@ public:
 		ContextAccess::PublishSceneView( *this, m_BackWidth, m_BackHeight );
 		Queue( Tag::BeginSceneView );
 	}
+
 	void EndSceneView() override
 	{
 		CMatRenderContext::EndSceneView();
 		Queue( Tag::EndSceneView );
 	}
+
 	void Dispatch( IMaterial *material, uint32 x, uint32 y, uint32 z ) override
 	{
 		material = BindMaterial( material, nullptr );
 		RetainPacketMaterial( Frame(), material );
 		Queue( Tag::DispatchMaterial, packet::DispatchMaterial{ material, { x, y, z } } );
 	}
+
 	void SetPassState( const RenderPassStateDX12 &state ) override
 	{
 		State().m_Pass = state;
 		Queue( Tag::PassState, state );
 	}
+
 	void OverrideDepthFunc( bool enable, ShaderDepthFunc_t func ) override
 	{
 		Queue( Tag::DepthFuncOverride, packet::DepthFuncOverride{ enable, func } );
 	}
+
 	void SetDepthAttachment( ITexture *page, DepthAccessDX12 access ) override
 	{
 		RetainPacketTexture( Frame(), page );
 		Queue( Tag::DepthAttachment, packet::DepthAttachment{ page, access } );
 	}
+
 	void ClearDepthRect( const Rect_t &rect, float depth ) override
 	{
 		Queue( Tag::ClearDepthRect, packet::ClearDepthRect{ rect, depth } );
 	}
+
 	void SetSceneTexture( CUtlStringToken name, ITexture *texture ) override
 	{
 		SetSceneTextureView( name, texture, {} );
 	}
+
 	void SetSceneTextureView( CUtlStringToken name, ITexture *texture, const TextureViewDX12 &view ) override
 	{
 		RetainPacketTexture( Frame(), texture );
 		Queue( Tag::SceneTexture, packet::SceneTexture{ name, texture, view } );
 	}
+
 	void SetSceneBuffer( CUtlStringToken name, const ComputeBufferView &view ) override
 	{
 		if ( view.buffer )
 		{
 			view.buffer->AddRef();
-			Frame().Retain( view.buffer, []( void *p ) { static_cast<IComputeBuffer *>( p )->Release(); } );
+			Frame().Retain( view.buffer, []( void *p )
+			    {
+				    static_cast<IComputeBuffer *>( p )->Release();
+			    } );
 		}
 		Queue( Tag::SceneBuffer, packet::SceneBuffer{ name, view } );
 	}
+
 	void SetSceneConstants( CUtlStringToken name, const void *data, uint32 size ) override
 	{
 		if ( size > kMaxSceneConstantBytesDX12 || ( size && !data ) )
@@ -222,21 +251,24 @@ public:
 			return;
 		}
 		auto *entry = new ( AppendPacket( Frame(), Tag::SceneConstants, sizeof( packet::SceneConstants ) + size ) )
-			packet::SceneConstants{ name, size };
+		    packet::SceneConstants{ name, size };
 		if ( size )
 			memcpy( entry + 1, data, size );
 	}
+
 	void OverrideStencil( const StencilStateDX12 *state ) override
 	{
-		Queue( Tag::NativeStencilOverride, packet::NativeStencilOverride{ state != nullptr,
-			state ? *state : StencilStateDX12{} } );
+		Queue( Tag::NativeStencilOverride, packet::NativeStencilOverride{ state != nullptr, state ? *state : StencilStateDX12{} } );
 	}
+
 	void ExternalCommand( ExternalCommandFnDX12 callback, const ExternalTextureDX12 *textures,
-		uint32 count, const void *payload, uint32 size ) override;
+	    uint32 count, const void *payload, uint32 size ) override;
 
 	void BeginRender() override;
 	void EndRender() override;
+
 	void Flush( bool hardware ) override { Queue( Tag::Flush, hardware ); }
+
 	void Bind( IMaterial *material, void *proxy ) override;
 	void BindLocalCubemap( ITexture *texture ) override;
 	void BindLightmapPage( int page ) override;
@@ -295,7 +327,9 @@ public:
 	void SetFlexWeights( int first, int count, const MorphWeight_t *weights ) override;
 	void PushDeformation( const DeformationBase_t *deformation ) override;
 	void PopDeformation() override;
+
 	int GetNumActiveDeformations() const override { return m_Deformations; }
+
 	void SyncToken( const char *name ) override;
 	void BeginPIXEvent( unsigned long color, const char *name ) override;
 	void SetPIXMarker( unsigned long color, const char *name ) override;
@@ -309,12 +343,12 @@ public:
 	void DestroyIndexBuffer( IIndexBuffer *buffer ) override;
 	IMesh *GetDynamicMesh( bool buffered, IMesh *vertices, IMesh *indices, IMaterial *autoBind ) override;
 	IMesh *GetDynamicMeshEx( VertexFormat_t format, bool buffered, IMesh *vertices, IMesh *indices,
-	                         IMaterial *autoBind ) override;
+	    IMaterial *autoBind ) override;
 	IMesh *GetFlexMesh() override;
 	IVertexBuffer *GetDynamicVertexBuffer( int stream, VertexFormat_t format, bool buffered ) override;
 	IIndexBuffer *GetDynamicIndexBuffer( MaterialIndexFormat_t format, bool buffered ) override;
 	void BindVertexBuffer( int stream, IVertexBuffer *buffer, int offset, int first, int count, VertexFormat_t format,
-	                       int repetitions ) override;
+	    int repetitions ) override;
 	void BindIndexBuffer( IIndexBuffer *buffer, int offset ) override;
 	void Draw( MaterialPrimitiveType_t primitive, int first, int count ) override;
 	void BeginBatch( IMesh *indices ) override;
@@ -330,12 +364,16 @@ public:
 	int SelectionMode( bool enabled ) override;
 	void SelectionBuffer( unsigned int *buffer, int size ) override;
 	void AsyncCreateTextureFromRenderTarget( ITexture *source, const char *name, ImageFormat format, bool genMips,
-	                                         int flags, IAsyncTextureOperationReceiver *receiver, void *args ) override;
+	    int flags, IAsyncTextureOperationReceiver *receiver, void *args ) override;
 	void *LockRenderData( int bytes ) override;
 	void UnlockRenderData( void *data ) override;
+
 	void AddRefRenderData() override { m_RenderData.AddRef(); }
+
 	void ReleaseRenderData() override { m_RenderData.Release(); }
+
 	bool IsRenderData( const void *data ) const override { return !data || m_RenderData.Find( data ); }
+
 	ICallQueue *GetCallQueue() override { return &m_CallQueue; }
 
 private:
@@ -349,6 +387,7 @@ private:
 		{
 			m_Context.Queue( Tag::Invoke, packet::Invoke{ functor } );
 		}
+
 		CQueuedContext &m_Context;
 	};
 
@@ -367,10 +406,10 @@ private:
 };
 
 void CQueuedContext::ExternalCommand( ExternalCommandFnDX12 callback, const ExternalTextureDX12 *textures,
-	uint32 count, const void *payload, uint32 size )
+    uint32 count, const void *payload, uint32 size )
 {
 	if ( !callback || count > kMaxExternalTexturesDX12 || size > kMaxExternalPayloadDX12 ||
-		( count && !textures ) || ( size && !payload ) )
+	    ( count && !textures ) || ( size && !payload ) )
 	{
 		Assert( false );
 		return;
@@ -380,7 +419,7 @@ void CQueuedContext::ExternalCommand( ExternalCommandFnDX12 callback, const Exte
 		RetainPacketTexture( frame, textures[i].texture );
 	const size_t textureBytes = count * sizeof( *textures );
 	auto *entry = new ( AppendPacket( frame, Tag::ExternalCommand,
-		sizeof( packet::ExternalCommand ) + textureBytes + size ) ) packet::ExternalCommand{ callback, count, size };
+	    sizeof( packet::ExternalCommand ) + textureBytes + size ) ) packet::ExternalCommand{ callback, count, size };
 	auto *data = reinterpret_cast<unsigned char *>( entry + 1 );
 	if ( count )
 		memcpy( data, textures, textureBytes );
@@ -551,8 +590,10 @@ void CQueuedContext::GetWindowSize( int &width, int &height ) const
 
 void CQueuedContext::SetCopy( Tag tag, ITexture *texture, int index, Rect_t *src, Rect_t *dst )
 {
-	const auto rect = []( const Rect_t *r ) { return r ? packet::Rect{ r->x, r->y, r->width, r->height }
-	                                                   : packet::Rect{}; };
+	const auto rect = []( const Rect_t *r )
+	{
+		return r ? packet::Rect{ r->x, r->y, r->width, r->height } : packet::Rect{};
+	};
 	RetainPacketTexture( Frame(), texture );
 	Queue( tag, packet::CopyTarget{ texture, index, rect( src ), rect( dst ), src != nullptr, dst != nullptr } );
 }
@@ -709,8 +750,7 @@ void CQueuedContext::SetLight( int index, const LightDesc_t &light )
 		stored.m_Type = MATERIAL_LIGHT_DISABLE;
 	else
 		stored = light;
-	Queue( Tag::LocalLight, packet::Light{ index,
-	    CopyFrameBytes( Frame(), &stored, sizeof( stored ), alignof( LightDesc_t ) ) } );
+	Queue( Tag::LocalLight, packet::Light{ index, CopyFrameBytes( Frame(), &stored, sizeof( stored ), alignof( LightDesc_t ) ) } );
 }
 
 void CQueuedContext::DisableAllLocalLights()
@@ -735,7 +775,7 @@ void CQueuedContext::SetFlashlightStateEx( const FlashlightState_t &state, const
 	RetainPacketTexture( Frame(), state.m_pSpotlightTexture );
 	RetainPacketTexture( Frame(), depth );
 	packet::Flashlight payload{ CopyFrameBytes( Frame(), &state, sizeof( state ), alignof( FlashlightState_t ) ),
-	                            {}, depth };
+	    {}, depth };
 	memcpy( payload.worldToTexture.value, matrix.Base(), sizeof( payload.worldToTexture ) );
 	Queue( Tag::FlashlightState, payload );
 }
@@ -835,8 +875,7 @@ void CQueuedContext::SetNonInteractiveTempFullscreenBuffer( ITexture *texture, M
 
 void CQueuedContext::SetFlexWeights( int first, int count, const MorphWeight_t *weights )
 {
-	Queue( Tag::FlexWeights, Weights{ first, count, PinOrCopyFrameBytes( Frame(), weights,
-	    count * sizeof( MorphWeight_t ), alignof( MorphWeight_t ) ) } );
+	Queue( Tag::FlexWeights, Weights{ first, count, PinOrCopyFrameBytes( Frame(), weights, count * sizeof( MorphWeight_t ), alignof( MorphWeight_t ) ) } );
 }
 
 void CQueuedContext::PushDeformation( const DeformationBase_t *deformation )
@@ -844,7 +883,7 @@ void CQueuedContext::PushDeformation( const DeformationBase_t *deformation )
 	Assert( deformation->m_eType == DEFORMATION_CLAMP_TO_BOX_IN_WORLDSPACE );
 	++m_Deformations;
 	Queue( Tag::PushDeformation,
-	       CopyFrameBytes( Frame(), deformation, sizeof( BoxDeformation_t ), alignof( BoxDeformation_t ) ) );
+	    CopyFrameBytes( Frame(), deformation, sizeof( BoxDeformation_t ), alignof( BoxDeformation_t ) ) );
 }
 
 void CQueuedContext::PopDeformation()
@@ -859,11 +898,16 @@ void CQueuedContext::QueueMarker( Tag tag, unsigned long color, const char *name
 	Queue( tag, Marker{ color, static_cast<const char *>( bytes.data ) } );
 }
 
-void CQueuedContext::SyncToken( const char *name ) { QueueMarker( Tag::SyncToken, 0, name ); }
+void CQueuedContext::SyncToken( const char *name )
+{
+	QueueMarker( Tag::SyncToken, 0, name );
+}
+
 void CQueuedContext::BeginPIXEvent( unsigned long color, const char *name )
 {
 	QueueMarker( Tag::BeginMarker, color, name );
 }
+
 void CQueuedContext::SetPIXMarker( unsigned long color, const char *name )
 {
 	QueueMarker( Tag::SetMarker, color, name );
@@ -881,7 +925,10 @@ void CQueuedContext::PrintfVA( char *format, va_list args )
 	}
 }
 
-float CQueuedContext::Knob( char *name, float *value ) { return CImmediateAccess()->Knob( name, value ); }
+float CQueuedContext::Knob( char *name, float *value )
+{
+	return CImmediateAccess()->Knob( name, value );
+}
 
 void CQueuedContext::ReadPixels( int x, int y, int w, int h, unsigned char *data, ImageFormat format )
 {
@@ -889,7 +936,7 @@ void CQueuedContext::ReadPixels( int x, int y, int w, int h, unsigned char *data
 }
 
 void CQueuedContext::ReadPixelsAndStretch( Rect_t *src, Rect_t *dst, unsigned char *data, ImageFormat format,
-                                            int stride )
+    int stride )
 {
 	CImmediateAccess()->ReadPixelsAndStretch( src, dst, data, format, stride );
 }
@@ -912,15 +959,19 @@ int CQueuedContext::OcclusionQuery_GetNumPixelsRendered( OcclusionQueryObjectHan
 	return ContextAccess::CachedOcclusionQueryResult( query );
 }
 
-int CQueuedContext::SelectionMode( bool enabled ) { return CImmediateAccess()->SelectionMode( enabled ); }
+int CQueuedContext::SelectionMode( bool enabled )
+{
+	return CImmediateAccess()->SelectionMode( enabled );
+}
+
 void CQueuedContext::SelectionBuffer( unsigned int *buffer, int size )
 {
 	CImmediateAccess()->SelectionBuffer( buffer, size );
 }
 
 void CQueuedContext::AsyncCreateTextureFromRenderTarget( ITexture *source, const char *name, ImageFormat format,
-                                                         bool genMips, int flags,
-                                                         IAsyncTextureOperationReceiver *receiver, void *args )
+    bool genMips, int flags,
+    IAsyncTextureOperationReceiver *receiver, void *args )
 {
 	CImmediateAccess()->AsyncCreateTextureFromRenderTarget( source, name, format, genMips, flags, receiver, args );
 }
@@ -1003,7 +1054,12 @@ public:
 	}
 
 private:
-	enum class Work { Replay, Release, Stop };
+	enum class Work
+	{
+		Replay,
+		Release,
+		Stop
+	};
 
 	void Dispatch( Work work )
 	{
@@ -1064,8 +1120,7 @@ CQueuedContext *s_Default = nullptr, *s_Producer = nullptr;
 CQueuedContext *SelectedQueue()
 {
 	auto *context = static_cast<CMatRenderContext *>( ThreadContext() );
-	return context && context->GetContextType() == MATERIAL_QUEUED_CONTEXT
-	    ? static_cast<CQueuedContext *>( context ) : nullptr;
+	return context && context->GetContextType() == MATERIAL_QUEUED_CONTEXT ? static_cast<CQueuedContext *>( context ) : nullptr;
 }
 
 void SelectProducer( CQueuedContext &context )
@@ -1091,8 +1146,15 @@ CQueuedContext &Producer()
 }
 } // namespace
 
-CFrameSlot &ProducerFrame() { return Producer().Frame(); }
-CFrameRenderData &ProducerRenderData() { return ProducerFrame().m_RenderData; }
+CFrameSlot &ProducerFrame()
+{
+	return Producer().Frame();
+}
+
+CFrameRenderData &ProducerRenderData()
+{
+	return ProducerFrame().m_RenderData;
+}
 
 bool IsRenderOwner()
 {
@@ -1181,8 +1243,15 @@ void ShutdownQueue()
 	s_Geometry = nullptr;
 }
 
-void QueuePresent() { Producer().Queue( Tag::Present ); }
-void QueueFlush() { Producer().Flush( false ); }
+void QueuePresent()
+{
+	Producer().Queue( Tag::Present );
+}
+
+void QueueFlush()
+{
+	Producer().Flush( false );
+}
 
 // Static mesh identity is unchanged. The device's destroy and writable lock entry points drain
 // the producer prefix before touching storage, so no per-draw reference count is needed.
@@ -1197,23 +1266,20 @@ void QueueStaticDraw( IMesh *mesh, const CPrimList *lists, int count )
 	if ( count > 0 )
 	{
 		auto &slot = ProducerFrame();
-		Emit( slot, Tag::DrawMeshList, packet::MeshDrawList{ MeshReference( slot, mesh ),
-		    CopyFrameBytes( slot, lists, count * sizeof( CPrimList ), alignof( CPrimList ) ) } );
+		Emit( slot, Tag::DrawMeshList, packet::MeshDrawList{ MeshReference( slot, mesh ), CopyFrameBytes( slot, lists, count * sizeof( CPrimList ), alignof( CPrimList ) ) } );
 	}
 }
 
 void QueueStaticFlexMesh( IMesh *mesh, IMesh *flex, int byteOffset )
 {
 	auto &slot = ProducerFrame();
-	Emit( slot, Tag::SetFlexMesh, packet::MeshAttachment{ MeshReference( slot, mesh ),
-	                                                   MeshReference( slot, flex ), byteOffset } );
+	Emit( slot, Tag::SetFlexMesh, packet::MeshAttachment{ MeshReference( slot, mesh ), MeshReference( slot, flex ), byteOffset } );
 }
 
 void QueueStaticColorMesh( IMesh *mesh, IMesh *color, int byteOffset )
 {
 	auto &slot = ProducerFrame();
-	Emit( slot, Tag::SetColorMesh, packet::MeshAttachment{ MeshReference( slot, mesh ),
-	                                                    MeshReference( slot, color ), byteOffset } );
+	Emit( slot, Tag::SetColorMesh, packet::MeshAttachment{ MeshReference( slot, mesh ), MeshReference( slot, color ), byteOffset } );
 }
 
 void QueueStaticPrimitive( IMesh *mesh, MaterialPrimitiveType_t primitive )

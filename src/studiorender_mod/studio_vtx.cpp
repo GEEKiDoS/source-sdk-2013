@@ -17,20 +17,20 @@ bool Covers( int first, int count, int limit )
 }
 
 bool ValidateGroup( const studiohdr_t &hdr, const mstudiomesh_t &mesh, int lod, const CStudioBytes &bytes,
-                    const CVtxLayout &layout, const StripGroupHeader_t &group )
+    const CVtxLayout &layout, const StripGroupHeader_t &group )
 {
 	if ( group.numVerts > 65536 || group.numStrips < 0 ||
-	     !bytes.Array<Vertex_t>( &group, group.vertOffset, group.numVerts ) ||
-	     !bytes.Array<unsigned short>( &group, group.indexOffset, group.numIndices ) ||
-	     ( group.numStrips && group.stripOffset < layout.m_GroupStride ) ||
-	     !bytes.Span( &group, group.stripOffset, size_t( group.numStrips ) * layout.m_StripStride ) )
+	    !bytes.Array<Vertex_t>( &group, group.vertOffset, group.numVerts ) ||
+	    !bytes.Array<unsigned short>( &group, group.indexOffset, group.numIndices ) ||
+	    ( group.numStrips && group.stripOffset < layout.m_GroupStride ) ||
+	    !bytes.Span( &group, group.stripOffset, size_t( group.numStrips ) * layout.m_StripStride ) )
 		return false;
 
 	for ( int i = 0; i < group.numVerts; ++i )
 	{
 		const Vertex_t &vertex = *group.pVertex( i );
 		if ( vertex.numBones > MAX_NUM_BONES_PER_VERT || vertex.origMeshVertID >= mesh.vertexdata.numLODVertexes[lod] ||
-		     ( lod >= hdr.rootLOD && vertex.origMeshVertID >= mesh.numvertices ) )
+		    ( lod >= hdr.rootLOD && vertex.origMeshVertID >= mesh.numvertices ) )
 			return false;
 	}
 	for ( int i = 0; i < group.numIndices; ++i )
@@ -42,11 +42,11 @@ bool ValidateGroup( const studiohdr_t &hdr, const mstudiomesh_t &mesh, int lod, 
 	{
 		const StripHeader_t &strip = layout.Strip( group, i );
 		if ( !Covers( strip.indexOffset, strip.numIndices, group.numIndices ) ||
-		     !Covers( strip.vertOffset, strip.numVerts, group.numVerts ) || strip.numBones < 0 ||
-		     ( strip.numIndices && strip.flags != 0 && strip.flags != STRIP_IS_TRILIST &&
-		       strip.flags != STRIP_IS_TRISTRIP ) ||
-		     ( strip.flags != STRIP_IS_TRISTRIP && strip.numIndices % 3 != 0 ) ||
-		     !bytes.Array<BoneStateChangeHeader_t>( &strip, strip.boneStateChangeOffset, strip.numBoneStateChanges ) )
+		    !Covers( strip.vertOffset, strip.numVerts, group.numVerts ) || strip.numBones < 0 ||
+		    ( strip.numIndices && strip.flags != 0 && strip.flags != STRIP_IS_TRILIST &&
+		        strip.flags != STRIP_IS_TRISTRIP ) ||
+		    ( strip.flags != STRIP_IS_TRISTRIP && strip.numIndices % 3 != 0 ) ||
+		    !bytes.Array<BoneStateChangeHeader_t>( &strip, strip.boneStateChangeOffset, strip.numBoneStateChanges ) )
 			return false;
 
 		for ( int change = 0; change < strip.numBoneStateChanges; ++change )
@@ -55,7 +55,7 @@ bool ValidateGroup( const studiohdr_t &hdr, const mstudiomesh_t &mesh, int lod, 
 			if ( state.newBoneID == -1 )
 				break;
 			if ( state.hardwareID < 0 || state.hardwareID >= MAXSTUDIOBONES || state.newBoneID < 0 ||
-			     state.newBoneID >= hdr.numbones )
+			    state.newBoneID >= hdr.numbones )
 				return false;
 		}
 	}
@@ -63,7 +63,7 @@ bool ValidateGroup( const studiohdr_t &hdr, const mstudiomesh_t &mesh, int lod, 
 }
 
 bool ValidateTree( const studiohdr_t &hdr, const CStudioBytes &bytes, const FileHeader_t &file,
-                   const CVtxLayout &layout, int &strideEvidence )
+    const CVtxLayout &layout, int &strideEvidence )
 {
 	const byte *pPreviousGroup = nullptr;
 	for ( int b = 0; b < file.numBodyParts; ++b )
@@ -71,7 +71,7 @@ bool ValidateTree( const studiohdr_t &hdr, const CStudioBytes &bytes, const File
 		const BodyPartHeader_t &body = *file.pBodyPart( b );
 		const mstudiobodyparts_t &mdlBody = *hdr.pBodypart( b );
 		if ( body.numModels != mdlBody.nummodels ||
-		     !bytes.Array<ModelHeader_t>( &body, body.modelOffset, body.numModels ) )
+		    !bytes.Array<ModelHeader_t>( &body, body.modelOffset, body.numModels ) )
 			return false;
 
 		for ( int m = 0; m < body.numModels; ++m )
@@ -79,14 +79,14 @@ bool ValidateTree( const studiohdr_t &hdr, const CStudioBytes &bytes, const File
 			const ModelHeader_t &model = *body.pModel( m );
 			const mstudiomodel_t &mdlModel = *mdlBody.pModel( m );
 			if ( model.numLODs != file.numLODs ||
-			     !bytes.Array<ModelLODHeader_t>( &model, model.lodOffset, model.numLODs ) )
+			    !bytes.Array<ModelLODHeader_t>( &model, model.lodOffset, model.numLODs ) )
 				return false;
 
 			for ( int l = 0; l < model.numLODs; ++l )
 			{
 				const ModelLODHeader_t &lod = *model.pLOD( l );
 				if ( lod.numMeshes != mdlModel.nummeshes || !IsFinite( lod.switchPoint ) ||
-				     !bytes.Array<MeshHeader_t>( &lod, lod.meshOffset, lod.numMeshes ) )
+				    !bytes.Array<MeshHeader_t>( &lod, lod.meshOffset, lod.numMeshes ) )
 					return false;
 
 				for ( int k = 0; k < lod.numMeshes; ++k )
@@ -95,7 +95,7 @@ bool ValidateTree( const studiohdr_t &hdr, const CStudioBytes &bytes, const File
 					if ( mesh.numStripGroups < 0 || ( mesh.numStripGroups && mesh.stripGroupHeaderOffset <= 0 ) )
 						return false;
 					const byte *pFirstGroup = bytes.Span( &mesh, mesh.stripGroupHeaderOffset,
-					                                      size_t( mesh.numStripGroups ) * layout.m_GroupStride );
+					    size_t( mesh.numStripGroups ) * layout.m_GroupStride );
 					if ( !pFirstGroup )
 						return false;
 					if ( mesh.numStripGroups == 0 )
@@ -121,7 +121,7 @@ bool ValidateTree( const studiohdr_t &hdr, const CStudioBytes &bytes, const File
 } // namespace
 
 const OptimizedModel::FileHeader_t *ValidateVtx( const studiohdr_t &hdr, const void *pData, size_t size,
-                                                 CVtxLayout &layout )
+    CVtxLayout &layout )
 {
 	using namespace OptimizedModel;
 	if ( size < sizeof( FileHeader_t ) )
@@ -129,9 +129,9 @@ const OptimizedModel::FileHeader_t *ValidateVtx( const studiohdr_t &hdr, const v
 	const auto &file = *static_cast<const FileHeader_t *>( pData );
 	const CStudioBytes bytes( pData, size );
 	if ( file.version != OPTIMIZED_MODEL_FILE_VERSION || file.checkSum != hdr.checksum || file.numLODs <= 0 ||
-	     file.numLODs > MAX_NUM_LODS || file.numBodyParts != hdr.numbodyparts || file.maxBonesPerVert < 0 ||
-	     file.maxBonesPerVert > MAX_NUM_BONES_PER_VERT ||
-	     !bytes.Array<BodyPartHeader_t>( &file, file.bodyPartOffset, file.numBodyParts ) )
+	    file.numLODs > MAX_NUM_LODS || file.numBodyParts != hdr.numbodyparts || file.maxBonesPerVert < 0 ||
+	    file.maxBonesPerVert > MAX_NUM_BONES_PER_VERT ||
+	    !bytes.Array<BodyPartHeader_t>( &file, file.bodyPartOffset, file.numBodyParts ) )
 		return nullptr;
 
 	if ( file.materialReplacementListOffset )
@@ -147,7 +147,7 @@ const OptimizedModel::FileHeader_t *ValidateVtx( const studiohdr_t &hdr, const v
 			{
 				const auto &replacement = *list.pMaterialReplacement( r );
 				if ( replacement.materialID < 0 || replacement.materialID >= hdr.numtextures ||
-				     !bytes.String( &replacement, replacement.replacementMaterialNameOffset ) )
+				    !bytes.String( &replacement, replacement.replacementMaterialNameOffset ) )
 					return nullptr;
 			}
 		}

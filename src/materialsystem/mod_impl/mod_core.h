@@ -54,7 +54,8 @@ int MaterialFlagCount();
 const char *MaterialFlagName( int index );
 IMaterial &ErrorMaterial();
 IMaterial *BindMaterial( IMaterial *material, void *proxyData ); // Resolves a replacement and runs proxies now.
-IMaterial *BackingMaterial( IMaterial *material ); // Unwrap subrects; null stays null.
+IMaterial *BackingMaterial( IMaterial *material );               // Unwrap subrects; null stays null.
+
 // Shader system fills these at snapshot time; material owns their lifetime and increments varChangeID
 // on replay writes. Drain before invalidation; destroy contexts before unloading their shader DLL.
 struct MaterialSnapshotSet
@@ -72,6 +73,7 @@ struct MaterialPasses
 	uint32 varChangeID = 0;
 	bool translucent = false, alphaTested = false;
 };
+
 MaterialPasses &ReplayMaterialPasses( IMaterial &material );
 MaterialPasses &ReplayMaterialPasses( IMaterial &material, IMaterialVar **&params );
 void RetainMaterial( IMaterial *material );
@@ -84,7 +86,7 @@ void ShutdownShaders();
 IShader *FindShader( const char *name );
 void InitMaterialShaderParams( IShader &shader, IMaterialVar **params, const char *materialName );
 void InitMaterialShaderInstance( IShader &shader, IMaterialVar **params, const char *materialName,
-	const char *textureGroup );
+    const char *textureGroup );
 bool BuildMaterialSnapshots( IMaterial &material, IShader &shader );
 void DrawMaterialPasses( IMaterial &material, VertexCompressionType_t compression );
 void DispatchMaterialPasses( IMaterial &material, GroupCount groups );
@@ -96,6 +98,7 @@ struct StandardTextureView
 	ShaderAPITextureHandle_t handle;
 	int width, height;
 };
+
 bool InitTextures();
 void ShutdownTextures();
 void CollectUnusedTextures();
@@ -151,5 +154,5 @@ MorphFormat_t ImmediateMorphFormat();
 bool ImmediateFullFrameDepthValid();
 ITexture *ImmediateRenderTarget( int index );
 void DrawImmediateClearQuad( unsigned char r, unsigned char g, unsigned char b, unsigned char a,
-	bool clearColor, bool clearAlpha, bool clearDepth );
+    bool clearColor, bool clearAlpha, bool clearDepth );
 } // namespace materialsystem_mod

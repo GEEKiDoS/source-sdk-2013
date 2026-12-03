@@ -34,17 +34,20 @@ public:
 		m_Requested.store( enabled, std::memory_order_relaxed );
 		m_Refresh.store( true, std::memory_order_relaxed );
 	}
+
 	bool Pending() const override
 	{
 		return m_Refresh.load( std::memory_order_relaxed ) ||
-			m_Requested.load( std::memory_order_relaxed ) != Enabled();
+		    m_Requested.load( std::memory_order_relaxed ) != Enabled();
 	}
+
 	bool Commit() override
 	{
 		const bool requested = m_Requested.load( std::memory_order_relaxed );
 		const bool refresh = m_Refresh.exchange( false, std::memory_order_relaxed );
 		return m_Committed.exchange( requested, std::memory_order_relaxed ) != requested || refresh;
 	}
+
 	bool Enabled() const override { return m_Committed.load( std::memory_order_relaxed ); }
 
 private:
@@ -57,15 +60,16 @@ class CQueueGeometryDX12 final : public IMatSysQueueGeometryDX12
 {
 public:
 	size_t MeshSize() const override { return sizeof( CMeshDX12 ); }
+
 	size_t MeshAlignment() const override { return alignof( CMeshDX12 ); }
 
 	IMesh *Construct( void *storage, VertexFormat_t format ) override
 	{
-		return new ( storage ) CMeshDX12( format, 0, true,
-		    []( void *, CMeshDX12 *mesh, int first, int count, const CPrimList *lists, int nLists )
+		return new ( storage ) CMeshDX12( format, 0, true, []( void *, CMeshDX12 *mesh, int first, int count, const CPrimList *lists, int nLists )
 		    {
 			    s_ShaderAPI.DrawMaterialMesh( mesh, first, count, lists, nLists );
-		    }, nullptr );
+		    },
+		    nullptr );
 	}
 
 	void Destroy( IMesh *mesh ) override { static_cast<CMeshDX12 *>( mesh )->~CMeshDX12(); }
@@ -85,7 +89,9 @@ public:
 	}
 
 	IVertexBuffer *VertexBuffer( IMesh &mesh ) override { return &static_cast<CMeshDX12 &>( mesh ).DrawVertices(); }
+
 	IIndexBuffer *IndexBuffer( IMesh &mesh ) override { return &static_cast<CMeshDX12 &>( mesh ).DrawIndices(); }
+
 	void DrawRanges( IMesh &mesh, CPrimList *scratch, int count ) override
 	{
 		static_cast<CMeshDX12 &>( mesh ).DrawPreparedRanges( scratch, count );

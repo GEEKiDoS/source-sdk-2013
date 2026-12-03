@@ -141,7 +141,7 @@ public:
 
 	// Loading/configuration barrier. Shader bytecode and layout elements are borrowed only during this call.
 	std::shared_ptr<const CWarmPipelinesDX12> PrewarmGraphics( const WarmInput *inputs, int count,
-	                                                           uint64_t nRetireFence );
+	    uint64_t nRetireFence );
 
 	ID3D12RootSignature *GraphicsRoot( const PipelineKeyDX12 &key ) const
 	{
@@ -151,28 +151,38 @@ public:
 	}
 
 	bool ReserveWorkerSlices( uint32_t descriptors, size_t bytes, uint64_t nRetireFence,
-	                          DescriptorSliceDX12 &descriptorSlice, UploadSliceDX12 &uploadSlice );
+	    DescriptorSliceDX12 &descriptorSlice, UploadSliceDX12 &uploadSlice );
 
 	bool Initialize( ID3D12Device *pDevice, bool lowTier, IFileSystem *filesystem );
 	void Shutdown();
 	void WarmRecipes( unsigned budget, unsigned &done, unsigned &total );
-	bool ObservedShader( const unsigned char *data, size_t bytes ) const { std::lock_guard<std::mutex> lock( m_RecipeMutex ); return m_Recipes.ObservedShader( data, bytes ); }
+
+	bool ObservedShader( const unsigned char *data, size_t bytes ) const
+	{
+		std::lock_guard<std::mutex> lock( m_RecipeMutex );
+		return m_Recipes.ObservedShader( data, bytes );
+	}
+
 	void WarmMaterialLayouts()
 	{
 		std::lock_guard<std::mutex> lock( m_RecipeMutex );
 		ID3D12RootSignature *roots[] = { m_pRoot.Get(), m_pLightingRoot.Get(), m_pHighresRoot.Get() };
 		m_Recipes.WarmLayouts( m_pDevice, roots, m_Library );
 	}
+
 	void WarmPixelVariant( D3D12_SHADER_BYTECODE from, D3D12_SHADER_BYTECODE to, bool readOnlyDepth )
 	{
 		std::lock_guard<std::mutex> lock( m_RecipeMutex );
 		ID3D12RootSignature *roots[] = { m_pRoot.Get(), m_pLightingRoot.Get(), m_pHighresRoot.Get() };
 		m_Recipes.WarmPixelVariant( from, to, readOnlyDepth, m_pDevice, roots, m_Library );
 	}
+
 	void BindDrawState( CCommandRecorderDX12 *pList, const D3D12_VIEWPORT &viewport, const D3D12_RECT &scissor, uint64_t nRetireFence );
 
 	D3D12_CPU_DESCRIPTOR_HANDLE NullShaderResourceView() const { return m_NullSrv; }
+
 	bool LightingRootAvailable() const { return m_pLightingRoot.Get() != nullptr; }
+
 	bool HighresRootAvailable() const { return m_pHighresRoot.Get() != nullptr; }
 
 	// Renderer frame counter, independent of recording/retirement fences.
@@ -183,6 +193,7 @@ public:
 	// Borrowed upload resource, retained through nRetireFence; offset is a multiple of nStride.
 	bool UploadStructured( const void *pData, size_t nBytes, uint32_t nStride, uint64_t nRetireFence, ID3D12Resource **ppResource, uint64_t *pOffset );
 	void RetainExternalResource( ID3D12Resource *pResource, uint64_t nRetireFence );
+
 	// Recording-owner append cursors only. Each consumer owns the backing resource,
 	// retains it through its draw fence, and binds the returned slice address.
 	struct StaticBufferPage
@@ -190,9 +201,10 @@ public:
 		Microsoft::WRL::ComPtr<ID3D12Resource> resource;
 		size_t used = 0;
 	};
+
 	bool CopyStaticBuffer( CCommandRecorderDX12 *list, StaticBufferPage *page, ID3D12Resource *source,
-		size_t sourceOffset, size_t bytes, D3D12_RESOURCE_STATES drawState, const char *name,
-		Microsoft::WRL::ComPtr<ID3D12Resource> &resource, D3D12_GPU_VIRTUAL_ADDRESS &address );
+	    size_t sourceOffset, size_t bytes, D3D12_RESOURCE_STATES drawState, const char *name,
+	    Microsoft::WRL::ComPtr<ID3D12Resource> &resource, D3D12_GPU_VIRTUAL_ADDRESS &address );
 	bool EnsureGeometryBuffer( CCommandRecorderDX12 *pList, CVertexBufferDX12 &buffer, size_t nUsedBytes, uint64_t nRetireFence, D3D12_GPU_VIRTUAL_ADDRESS &nGpuAddress, const uint32_t *pSwapOffsets = nullptr, size_t nSwapCount = 0, size_t nVertexStride = 0 );
 	bool EnsureIndexBuffer( CCommandRecorderDX12 *pList, CIndexBufferDX12 &buffer, size_t nUsedBytes, uint64_t nRetireFence, D3D12_GPU_VIRTUAL_ADDRESS &nGpuAddress );
 
@@ -242,11 +254,11 @@ public:
 		D3D12_GPU_VIRTUAL_ADDRESS probeConstants = 0;
 		// Space-6 screen-space inputs, bound on every root. Zero range / zero address = backend-owned neutral
 		// (typed-null table, zero-filled constants).
-		DescriptorRangeDX12 screenSpaceTable{};            // 5 descriptors: t0 Texture2D<float>, t1 Texture2DMS<float>, t2 Texture2D<float>, t3 Texture2DMS<float>, t4 Texture2D<float>
-		D3D12_GPU_VIRTUAL_ADDRESS screenSpaceView = 0;     // b0 space6, DX12ScreenSpaceViewConstants
-		D3D12_GPU_VIRTUAL_ADDRESS volumetricConstants = 0; // b1 space6, DX12VolumetricConstants
+		DescriptorRangeDX12 screenSpaceTable{};               // 5 descriptors: t0 Texture2D<float>, t1 Texture2DMS<float>, t2 Texture2D<float>, t3 Texture2DMS<float>, t4 Texture2D<float>
+		D3D12_GPU_VIRTUAL_ADDRESS screenSpaceView = 0;        // b0 space6, DX12ScreenSpaceViewConstants
+		D3D12_GPU_VIRTUAL_ADDRESS volumetricConstants = 0;    // b1 space6, DX12VolumetricConstants
 		D3D12_GPU_VIRTUAL_ADDRESS shadowSkyClipConstants = 0; // b2 space6, DX12ShadowSkyClipConstants
-		D3D12_GPU_VIRTUAL_ADDRESS sceneConstants = 0;          // b3 space6, reflected scene constants.
+		D3D12_GPU_VIRTUAL_ADDRESS sceneConstants = 0;         // b3 space6, reflected scene constants.
 		// VS space-7 root SRV of batched shadow-caster instance rows; 0 = draw is not instanced (parameter left stale,
 		// the shader never declares it).
 		D3D12_GPU_VIRTUAL_ADDRESS instanceTransforms = 0;
@@ -266,11 +278,19 @@ public:
 	{
 		commands.SetGraphicsRootShaderResourceView( kRootInstanceTransforms, transforms );
 	}
+
 	// A caster batch run (CShaderAPIDX12::FlushShadowCasterBatch): the bindings of the previous PrepareBindings with only
 	// the instance-transform root SRV moved. False when there was no previous packet in this fence and heap generation.
 	bool RebindInstanceTransforms( CCommandRecorderDX12 *pList, D3D12_GPU_VIRTUAL_ADDRESS transforms,
 	    uint64_t nRetireFence, bool publish = false );
-	void BeginNativeCapture() { m_bLastSrvTableIsPrevious = false; m_nCaptureRemaining = 0; memset( m_LastNativeSlots, 0, sizeof( m_LastNativeSlots ) ); memset( m_NativeTableCache, 0, sizeof( m_NativeTableCache ) ); }
+
+	void BeginNativeCapture()
+	{
+		m_bLastSrvTableIsPrevious = false;
+		m_nCaptureRemaining = 0;
+		memset( m_LastNativeSlots, 0, sizeof( m_LastNativeSlots ) );
+		memset( m_NativeTableCache, 0, sizeof( m_NativeTableCache ) );
+	}
 
 	// Typed null view matching the space-6 declaration of slot t0..t11: Texture2D<float> even slots below the SSR pair,
 	// Texture2DMS<float> odd ones, Texture2D<float4> SSR scene colour, Texture2D<float> SSR depth, AO term and the four
@@ -403,8 +423,10 @@ public:
 
 	// Shader-visible transient descriptors retired with the recording fence, plus a persistent linear-clamp sampler.
 	DescriptorRangeDX12 AllocateTransientResources( uint32_t nCount, uint64_t nRetireFence ) { return m_Bindings.AllocateDescriptors( nCount, nRetireFence ); }
+
 	// Call before building related tables; subsequent allocations totaling nCount cannot roll over.
 	bool ReserveResourceDescriptors( uint32_t nCount, uint64_t nRetireFence ) { return m_Bindings.ResourceHeap().EnsureCapacity( nCount, nRetireFence ); }
+
 	uint64_t ResourceHeapGeneration() const { return m_Bindings.ResourceHeap().Generation(); }
 
 	D3D12_GPU_DESCRIPTOR_HANDLE LinearClampSampler() const { return m_LinearClampSampler; }
@@ -412,6 +434,7 @@ public:
 	ID3D12DescriptorHeap *ResourceDescriptorHeap() { return m_Bindings.ResourceHeap().Heap(); }
 
 	ID3D12DescriptorHeap *SamplerDescriptorHeap() { return m_Bindings.SamplerHeap().Heap(); }
+
 	const CBindingCacheDX12 &Bindings() const { return m_Bindings; }
 
 	void BindPipelineState( CCommandRecorderDX12 *pList, ID3D12PipelineState *pPipeline, UINT nStencilReference, uint64_t nRetireFence )
@@ -442,9 +465,12 @@ public:
 	void NotifyShaderDestroyed( uint64_t nShaderIdentity );
 	RecordedPipelineDX12 *CapturePipeline( const PipelineKeyDX12 &key, const GraphicsStagesDX12 &stages,
 	    const D3D12_INPUT_LAYOUT_DESC &layout, uint64_t nRetireFence );
+
 	void InvalidateDirectPipeline() { m_pBoundPipeline = nullptr; }
+
 	// Memo indices are valid only while PipelineEpoch matches. Reuse is a new GPU use, not just a CPU lookup.
 	int LastPipelineIndex() const { return m_nLastPipelineIndex; }
+
 	RecordedPipelineDX12 *UseCachedPipeline( int index, uint64_t nRetireFence )
 	{
 		Entry &entry = m_Entries[index];
@@ -459,6 +485,7 @@ private:
 	{
 		CPipelineCacheDX12 *owner;
 		PipelineKeyDX12 key;
+
 		struct Source
 		{
 			std::vector<unsigned char> stages[5];
@@ -472,14 +499,16 @@ private:
 				};
 				return { bytes( 0 ), bytes( 1 ), bytes( 2 ), bytes( 3 ), bytes( 4 ) };
 			}
+
 			std::vector<D3D12_INPUT_ELEMENT_DESC> elements;
 			std::vector<std::string> semantics;
 		};
+
 		std::unique_ptr<Source> source; // Guarded by resolveMutex; released once the pipeline is resolved.
 		std::mutex resolveMutex;
 		std::atomic<bool> ready{ false }, queued{ false };
 		std::atomic<ID3D12PipelineState *> fallback{ nullptr }; // Owned by the cache's fallback list.
-		Microsoft::WRL::ComPtr<ID3D12PipelineState> pso; // Written once under resolveMutex before ready.
+		Microsoft::WRL::ComPtr<ID3D12PipelineState> pso;        // Written once under resolveMutex before ready.
 		ID3D12PipelineState *Resolve() override;
 		ID3D12PipelineState *ResolveForDraw() override;
 
@@ -498,17 +527,24 @@ private:
 	void AsyncWorker();
 	void StopAsync();
 	ID3D12PipelineState *FallbackPipeline( const PipelineKeyDX12 &key, const D3D12_SHADER_BYTECODE &vs, const D3D12_SHADER_BYTECODE &gs,
-		const D3D12_INPUT_LAYOUT_DESC &layout );
+	    const D3D12_INPUT_LAYOUT_DESC &layout );
 	bool m_bSyncPipelines = false; // -dx12syncpso: draws wait for their pipeline, as before.
 	std::mutex m_AsyncMutex;
 	std::condition_variable m_AsyncWake;
 	std::deque<std::shared_ptr<PipelineRequest>> m_AsyncQueue;
 	std::vector<std::thread> m_AsyncWorkers;
 	bool m_bAsyncStop = false;
-	struct FallbackEntry { PipelineKeyDX12 key; Microsoft::WRL::ComPtr<ID3D12PipelineState> pso; };
+
+	struct FallbackEntry
+	{
+		PipelineKeyDX12 key;
+		Microsoft::WRL::ComPtr<ID3D12PipelineState> pso;
+	};
+
 	std::mutex m_FallbackMutex;
 	std::vector<FallbackEntry> m_Fallbacks;
 	std::vector<unsigned char> m_FallbackPixelShader;
+
 public:
 	// pso_fallback_ps51 from the shader pack; without it, draws whose pipeline is still compiling are dropped.
 	void SetFallbackPixelShader( const D3D12_SHADER_BYTECODE &ps )
@@ -517,11 +553,14 @@ public:
 		const auto *bytes = static_cast<const unsigned char *>( ps.pShaderBytecode );
 		m_FallbackPixelShader.assign( bytes, bytes + ps.BytecodeLength );
 	}
+
 private:
 	mutable std::mutex m_RecipeMutex; // Portable recipe/library publication; never taken on a realized draw.
-	std::atomic<uint64_t> m_ReplayCreates{0};
+	std::atomic<uint64_t> m_ReplayCreates{ 0 };
+
 public:
 	uint64_t TakeCreatedPipelines() { return m_ReplayCreates.exchange( 0, std::memory_order_relaxed ); }
+
 private:
 	struct Entry
 	{
@@ -543,7 +582,9 @@ private:
 		uint64_t fence = 0, idleSinceFrame = ~0ull;
 		bool drawPage = false; // Standard-sized direct-read pages form the reusable graphics working set.
 	};
+
 	size_t StandardUploadPageBytes() const { return ( m_bVramFit ? 2u : 4u ) * 1024u * 1024u; }
+
 	UploadPage *CreateUploadPage( size_t bytes );
 	void MarkDrawUploadPage( UploadPage &page );
 
@@ -570,16 +611,18 @@ private:
 	static constexpr UINT kHighresRootParameterCount = 38;
 	// Typed-null space-6 table for draws without screen-space inputs; rebuilt per recording fence / heap generation.
 	bool PrepareScreenSpaceNullTable( uint64_t nRetireFence );
+
 	struct SceneCBVTableDX12
 	{
 		DescriptorRangeDX12 table{};
 		D3D12_GPU_VIRTUAL_ADDRESS sky = 0, scene = 0;
 		uint64 fence = 0;
 	} m_SceneCBVTables[4]{};
+
 	uint32 m_nSceneCBVTable = 0;
 	bool AllocateUploadLocked( const void *pData, size_t nBytes, size_t nAllocationBytes, size_t nAlignment, uint64_t nRetireFence, D3D12_GPU_VIRTUAL_ADDRESS &nGpuAddress, ID3D12Resource **ppSource, size_t *pSourceOffset, const uint32_t *pSwapOffsets, size_t nSwapCount, size_t nVertexStride, unsigned char **ppMapped = nullptr );
 	bool CaptureConstant( CCommandRecorderDX12 *list, UINT slot, const void *source,
-		size_t bytes, size_t copyBytes, uint64_t fence );
+	    size_t bytes, size_t copyBytes, uint64_t fence );
 	uint64_t m_nCaptureFence = 0;
 	UINT m_nCaptureRemaining = 0;
 	void RetainGeometryLocked( ID3D12Resource *pResource, uint64_t nRetireFence );
@@ -625,8 +668,8 @@ private:
 	LastConstantSlot m_RecentConstants[10][kRecentConstants];
 	D3D12_GPU_DESCRIPTOR_HANDLE m_BoundRootTables[4] = {};
 	D3D12_GPU_DESCRIPTOR_HANDLE m_BoundNativeTables[2] = {}; // like m_BoundPbrSpots: only draws with a native stage bind its space-1 table
-	D3D12_GPU_DESCRIPTOR_HANDLE m_BoundPbrSpots{}; // valid for the bound root only; cleared with every root/heap rebind in PrepareBindings
-	D3D12_GPU_DESCRIPTOR_HANDLE m_BoundProbeTable{}; // like m_BoundPbrSpots: only probe draws bind the space-4 pair
+	D3D12_GPU_DESCRIPTOR_HANDLE m_BoundPbrSpots{};           // valid for the bound root only; cleared with every root/heap rebind in PrepareBindings
+	D3D12_GPU_DESCRIPTOR_HANDLE m_BoundProbeTable{};         // like m_BoundPbrSpots: only probe draws bind the space-4 pair
 	D3D12_GPU_VIRTUAL_ADDRESS m_nBoundProbeConstants = 0;
 	D3D12_GPU_DESCRIPTOR_HANDLE m_BoundScreenSpaceTable{}; // like m_BoundPbrSpots: space 6 exists on every root
 	D3D12_GPU_VIRTUAL_ADDRESS m_nBoundScreenSpaceView = 0, m_nBoundVolumetricConstants = 0, m_nBoundShadowSkyClipConstants = 0;
@@ -695,6 +738,7 @@ private:
 	uint32_t m_PipelineHints[256] = {};
 	// m_LastSrvTable was produced or matched by the most recent PrepareBindings call.
 	bool m_bLastSrvTableIsPrevious = false;
+
 	// The root signature and heaps of the last captured bindings packet (RebindInstanceTransforms).
 	struct
 	{

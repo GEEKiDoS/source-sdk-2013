@@ -117,7 +117,7 @@ void InitStudioDepth()
 	if ( const auto factory = Sys_GetFactory( "materialsystem_mod" ) )
 		if ( factory( MATERIAL_SYSTEM_INTERFACE_VERSION, nullptr ) == &Materials() )
 			s_pMaterialVars = static_cast<IStudioMaterialVarsDX12 *>(
-				factory( kStudioMaterialVarsVersion, nullptr ) );
+			    factory( kStudioMaterialVarsVersion, nullptr ) );
 	for ( int ssao = 0; ssao < 2; ++ssao )
 		for ( int sway = 0; sway < 3; ++sway )
 			for ( int alpha = 0; alpha < 2; ++alpha )

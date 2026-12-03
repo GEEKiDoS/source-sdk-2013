@@ -13,23 +13,39 @@
 // cells (including grazing faces) always use the normal, individually clipped ray.
 namespace shaderapidx12
 {
-enum class ModelCellResult : char { Mixed, Clear, Blocked };
+enum class ModelCellResult : char
+{
+	Mixed,
+	Clear,
+	Blocked
+};
+
 struct ModelRayInterval
 {
 	double lo, hi;
+
 	void Clip( double a, double b ) // parameter range in which a + t * (b-a) >= 0
 	{
 		if ( a < 0.0 )
 		{
-			if ( b < 0.0 ) hi = -1.0;
-			else lo = std::max( lo, a / ( a - b ) );
+			if ( b < 0.0 )
+				hi = -1.0;
+			else
+				lo = std::max( lo, a / ( a - b ) );
 		}
-		else if ( b < 0.0 ) hi = std::min( hi, a / ( a - b ) );
+		else if ( b < 0.0 )
+			hi = std::min( hi, a / ( a - b ) );
 	}
 };
+
 inline ModelCellResult ClassifyModelLightCell( const CUtlVector<DX12ModelLightNode> &nodes, const Vector &center, const Vector &light )
 {
-	struct Part { int node; ModelRayInterval possible, certain; };
+	struct Part
+	{
+		int node;
+		ModelRayInterval possible, certain;
+	};
+
 	Part stack[64] = { { 0, { 0, 1 }, { 0, 1 } } };
 	int count = 1;
 	bool mixed = false;
@@ -41,27 +57,34 @@ inline ModelCellResult ClassifyModelLightCell( const CUtlVector<DX12ModelLightNo
 			if ( part.node == -2 )
 			{
 				// At this t every ray is strictly inside the same solid leaf.
-				if ( part.certain.lo < part.certain.hi ) return ModelCellResult::Blocked;
+				if ( part.certain.lo < part.certain.hi )
+					return ModelCellResult::Blocked;
 				mixed = true;
 			}
 			continue;
 		}
 		const auto &n = nodes[part.node];
-		const auto distance = [&]( const Vector &p ) { return double(n.plane[0])*p.x + double(n.plane[1])*p.y + double(n.plane[2])*p.z - n.plane[3]; };
-		const double a = distance(center), b = distance(light);
+		const auto distance = [&]( const Vector &p )
+		{
+			return double( n.plane[0] ) * p.x + double( n.plane[1] ) * p.y + double( n.plane[2] ) * p.z - n.plane[3];
+		};
+		const double a = distance( center ), b = distance( light );
 		// Support of an axis-aligned box on this plane. Both endpoints include headroom
 		// for the 1/32-unit bias and floating-point BSP clipping at Source world scale.
-		const double norm = fabs(n.plane[0]) + fabs(n.plane[1]) + fabs(n.plane[2]);
+		const double norm = fabs( n.plane[0] ) + fabs( n.plane[1] ) + fabs( n.plane[2] );
 		const double r0 = 16.5 * norm, r1 = 0.5 * norm;
 		for ( int side = 0; side < 2; ++side )
 		{
-			if ( n.children[side] == -1 ) continue;
-			Part child = {n.children[side], part.possible, part.certain};
+			if ( n.children[side] == -1 )
+				continue;
+			Part child = { n.children[side], part.possible, part.certain };
 			const double sa = side ? -a : a, sb = side ? -b : b;
-			child.possible.Clip(sa+r0,sb+r1);
-			if ( child.possible.lo > child.possible.hi ) continue;
-			child.certain.Clip(sa-r0,sb-r1);
-			if ( count == ARRAYSIZE( stack ) ) return ModelCellResult::Mixed;
+			child.possible.Clip( sa + r0, sb + r1 );
+			if ( child.possible.lo > child.possible.hi )
+				continue;
+			child.certain.Clip( sa - r0, sb - r1 );
+			if ( count == ARRAYSIZE( stack ) )
+				return ModelCellResult::Mixed;
 			stack[count++] = child;
 		}
 	}
@@ -75,7 +98,7 @@ class ModelLightCellsDX12
 public:
 	struct Cell
 	{
-		std::atomic<bool> ready{true};
+		std::atomic<bool> ready{ true };
 		bool valid = false;
 		Vector center;
 		int count = 0;
@@ -144,6 +167,7 @@ public:
 			}
 		}
 	}
+
 private:
 	int Locate( const Vector &origin, Vector &center ) const
 	{
@@ -158,26 +182,28 @@ private:
 
 	struct Lane
 	{
-		std::atomic<bool> busy{false};
+		std::atomic<bool> busy{ false };
 		PTP_WORK work = nullptr;
 		Cell *cell = nullptr;
 		const CUtlVector<DX12ModelLightNode> *nodes = nullptr;
 		const CUtlVector<DX12LightingSelectedLight> *lights = nullptr;
 	};
+
 	static void CALLBACK Build( PTP_CALLBACK_INSTANCE, void *context, PTP_WORK )
 	{
-		Lane &lane = *static_cast<Lane *>(context);
+		Lane &lane = *static_cast<Lane *>( context );
 		Cell &cell = *lane.cell;
 		for ( int i = 0; i < cell.count; ++i )
 		{
 			const auto &p = ( *lane.lights )[i].origin;
 			cell.result[i] = ClassifyModelLightCell( *lane.nodes, cell.center, Vector( p[0], p[1], p[2] ) );
 		}
-		cell.ready.store(true,std::memory_order_release);
-		lane.busy.store(false,std::memory_order_release);
+		cell.ready.store( true, std::memory_order_release );
+		lane.busy.store( false, std::memory_order_release );
 	}
-	std::array<Cell,1024> m_Cells;
+
+	std::array<Cell, 1024> m_Cells;
 	Lane m_Lanes[2];
 	int m_Count = 0;
 };
-}
+} // namespace shaderapidx12

@@ -21,6 +21,7 @@ static constexpr int kModelRowsVar = kDX12NativeCBufferPointerVar + 1;
 // Index weight of pbr_model_vs51's last DYNAMIC combo, INSTANCED (native_src/pbr_model_vs51.fxc): the backend adds it
 // to a captured draw's vertex index when it instances the depth prepass of replayed static props.
 static constexpr int kPbrModelVsInstanced = 128;
+
 // Private stdshader/backend bridge. A null destination requests the exact
 // current draw; otherwise the caller needs the last staged rows on the CPU.
 struct ModelRowsCall

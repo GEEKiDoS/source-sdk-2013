@@ -22,11 +22,13 @@ namespace shaderapidx12
 // native list and device; it must not call the recorder, the shader API, the pipeline cache or any
 // recording-thread container. `payload` points at the bytes copied at record time.
 typedef void ( *ExternalFnDX12 )( ID3D12GraphicsCommandList *, ID3D12Device *, const void * ) noexcept;
+
 // Callbacks recorded with submitThread=false must be pure: list commands from the payload only.
 
 struct RecordedPipelineDX12
 {
 	virtual ID3D12PipelineState *Resolve() = 0;
+
 	// Replayed draws: never waits for a pipeline creation. May return a fallback pipeline, or NULL to drop the draw.
 	virtual ID3D12PipelineState *ResolveForDraw() { return Resolve(); }
 
@@ -101,11 +103,13 @@ public:
 	void *m_pChunkContext = nullptr;
 	// ResourceBarrier calls recorded (each is a potential GPU synchronization point); monotonic, for -dx12stats.
 	uint64_t m_nBarrierCalls = 0;
+
 	struct SrvSet
 	{
 		D3D12_CPU_DESCRIPTOR_HANDLE sources[32];
 		ID3D12Resource *textures[32];
 	};
+
 	struct SrvPacket
 	{
 		SrvSet set;
@@ -120,15 +124,26 @@ public:
 	    D3D12_GPU_DESCRIPTOR_HANDLE gpu, uint64_t fence, uint64_t generation, uint64_t epoch, bool pinned = false )
 	{
 		unsigned n = 0;
-		for ( UINT mask = missing; mask; mask &= mask - 1 ) ++n;
+		for ( UINT mask = missing; mask; mask &= mask - 1 )
+			++n;
 		const Op op = pinned ? Op::ResolvePinnedSrvTable : Op::ResolveSrvTable;
 		auto *out = reinterpret_cast<SrvPacket *>( Begin( op, sizeof( SrvPacket ) + n * sizeof( views[0] ) ) );
-		out->epoch = epoch; out->generation = generation; out->fence = fence; out->cpu = cpu; out->gpu = gpu;
-		out->stride = stride; out->missing = missing;
-		memcpy( out->set.sources, src, sizeof( src ) ); memcpy( out->set.textures, textures, sizeof( textures ) );
+		out->epoch = epoch;
+		out->generation = generation;
+		out->fence = fence;
+		out->cpu = cpu;
+		out->gpu = gpu;
+		out->stride = stride;
+		out->missing = missing;
+		memcpy( out->set.sources, src, sizeof( src ) );
+		memcpy( out->set.textures, textures, sizeof( textures ) );
 		auto *descs = reinterpret_cast<D3D12_SHADER_RESOURCE_VIEW_DESC *>( out + 1 );
 		for ( unsigned i = 0; missing; ++i )
-			if ( missing & ( 1u << i ) ) { *descs++ = views[i]; missing &= ~( 1u << i ); }
+			if ( missing & ( 1u << i ) )
+			{
+				*descs++ = views[i];
+				missing &= ~( 1u << i );
+			}
 	}
 
 	struct DrawBindings
@@ -136,14 +151,27 @@ public:
 		ID3D12RootSignature *root;
 		ID3D12DescriptorHeap *heaps[2];
 		uint64_t used, tables, srvs, uavs, values[38];
-		void Set( unsigned slot, uint64_t value ) { used |= uint64_t( 1 ) << slot; values[slot] = value; }
+
+		void Set( unsigned slot, uint64_t value )
+		{
+			used |= uint64_t( 1 ) << slot;
+			values[slot] = value;
+		}
 	};
+
 	struct ConstantState
 	{
 		unsigned char *mapped = nullptr;
 		D3D12_GPU_VIRTUAL_ADDRESS cursor = 0, addresses[16]{};
 		UINT sizes[16]{};
-		struct SrvEntry { SrvSet set; uint64_t fence, generation, epoch; D3D12_GPU_DESCRIPTOR_HANDLE gpu; };
+
+		struct SrvEntry
+		{
+			SrvSet set;
+			uint64_t fence, generation, epoch;
+			D3D12_GPU_DESCRIPTOR_HANDLE gpu;
+		};
+
 		SrvEntry entries[128]{};
 		D3D12_GPU_DESCRIPTOR_HANDLE srv{};
 		UINT stride = 0;
@@ -153,13 +181,27 @@ public:
 		ID3D12PipelineState *drawPipeline = nullptr;
 		UINT drawStencil = UINT_MAX;
 	};
+
 	DrawBindings &CaptureBindings()
 	{
 		auto &packet = *reinterpret_cast<DrawBindings *>( Begin( Op::DrawBindings, sizeof( DrawBindings ) ) );
 		packet.used = 0;
 		return packet;
 	}
-	enum BindCounter { Root, Heaps, Tables, Cbvs, Srvs, Pipelines, SrvHits, SrvCopies, BindCounterCount };
+
+	enum BindCounter
+	{
+		Root,
+		Heaps,
+		Tables,
+		Cbvs,
+		Srvs,
+		Pipelines,
+		SrvHits,
+		SrvCopies,
+		BindCounterCount
+	};
+
 	uint64_t TakeBindCount( BindCounter counter ) { return m_BindCounts[counter].exchange( 0, std::memory_order_relaxed ); }
 
 	void Flush()
@@ -173,6 +215,7 @@ public:
 		m_nUsed = 0;
 		m_bExternal = false;
 	}
+
 	bool ChunkHasExternal() const { return m_bExternal; }
 
 	// Returns an unused chunk to the caller on shutdown paths; null when the current chunk holds data.
@@ -242,6 +285,7 @@ public:
 		Put( p, index );
 		Put( p, address );
 	}
+
 	void SetGraphicsRootShaderResourceView( UINT index, D3D12_GPU_VIRTUAL_ADDRESS address )
 	{
 		unsigned char *p = Begin( Op::SetGraphicsRootShaderResourceView, 4 + sizeof( address ) );
@@ -298,7 +342,12 @@ public:
 	void PipelineDraw( RecordedPipelineDX12 *pipeline, UINT stencil, bool indexed, UINT count, UINT instances, UINT first )
 	{
 		auto *p = Begin( Op::PipelineDraw, sizeof( pipeline ) + 5 * sizeof( UINT ) );
-		Put( p, pipeline ); Put( p, stencil ); Put( p, UINT( indexed ) ); Put( p, count ); Put( p, instances ); Put( p, first );
+		Put( p, pipeline );
+		Put( p, stencil );
+		Put( p, UINT( indexed ) );
+		Put( p, count );
+		Put( p, instances );
+		Put( p, first );
 	}
 
 	void DrawInstanced( UINT vertices, UINT instances, UINT startVertex, UINT startInstance )
@@ -342,6 +391,7 @@ public:
 	}
 
 	bool HasBytes( size_t bytes ) const { return m_pChunk && bytes <= kChunkBytes - m_nUsed; }
+
 	const unsigned char *CurrentChunk() const { return m_pChunk; }
 
 	static constexpr size_t BarrierPacketBytes( size_t count )
@@ -413,7 +463,7 @@ public:
 		const size_t payloadBytes = sizeof( dsv ) + 20 + stored * sizeof( D3D12_RECT );
 		const size_t commandBytes = ( sizeof( Header ) + payloadBytes + 7 ) & ~size_t( 7 );
 		if ( m_pLastHeader && m_pLastHeader->op == Op::ClearDepthStencilView &&
-		     m_pLastHeader->size == commandBytes )
+		    m_pLastHeader->size == commandBytes )
 		{
 			const unsigned char *previous = reinterpret_cast<const unsigned char *>( m_pLastHeader + 1 );
 			auto same = [&]( const auto &value )
@@ -424,8 +474,8 @@ public:
 			};
 			const UINT stencilValue = stencil;
 			if ( same( dsv ) && same( flags ) && same( depth ) && same( stencilValue ) &&
-				same( rectCount ) && same( stored ) &&
-				( !stored || memcmp( previous, rects, stored * sizeof( D3D12_RECT ) ) == 0 ) )
+			    same( rectCount ) && same( stored ) &&
+			    ( !stored || memcmp( previous, rects, stored * sizeof( D3D12_RECT ) ) == 0 ) )
 				return;
 		}
 		unsigned char *p = Begin( Op::ClearDepthStencilView, sizeof( dsv ) + 20 + stored * sizeof( D3D12_RECT ) );
@@ -482,14 +532,18 @@ public:
 		auto *p = Begin( Op::WriteNativeCbvTable, sizeof( dst ) + 3 * sizeof( UINT ) + sizeof( zero ) );
 		Put( p, dst );
 		Put( p, stride );
-		Put( p, stage ); Put( p, live ); Put( p, zero );
+		Put( p, stage );
+		Put( p, live );
+		Put( p, zero );
 	}
 
 	void ConstantArena( unsigned char *mapped, D3D12_GPU_VIRTUAL_ADDRESS gpu )
 	{
 		auto *p = Begin( Op::ConstantArena, sizeof( mapped ) + sizeof( gpu ) );
-		Put( p, mapped ); Put( p, gpu );
+		Put( p, mapped );
+		Put( p, gpu );
 	}
+
 	// The CPU source is draw-local; never give its pointer to the workers.
 	// The mapped destination is reserved exclusively through the list fence. `bytes` are copied into a slice of
 	// `reserve` bytes; a shorter copy leaves the tail unwritten for a draw that never reads it.
@@ -497,7 +551,8 @@ public:
 	{
 		auto *p = Begin( Op::UploadConstant, 3 * sizeof( UINT ) + bytes );
 		Put( p, slot );
-		Put( p, bytes ); Put( p, reserve );
+		Put( p, bytes );
+		Put( p, reserve );
 		memcpy( p, source, bytes );
 	}
 
@@ -524,8 +579,11 @@ public:
 	}
 
 	void BeginEvent( const char *name ) { WriteEvent( Op::BeginEvent, name ); }
+
 	void EndEvent() { Begin( Op::EndEvent, 0 ); }
+
 	void SetMarker( const char *name ) { WriteEvent( Op::SetMarker, name ); }
+
 	// GPU hang breadcrumbs (CShaderDeviceDX12::GpuBreadcrumbBegin): one 32-bit write into a CPU-readable buffer.
 	void WriteBufferImmediate( D3D12_GPU_VIRTUAL_ADDRESS address, UINT value, D3D12_WRITEBUFFERIMMEDIATE_MODE mode )
 	{
@@ -534,7 +592,6 @@ public:
 		Put( p, parameter );
 		Put( p, mode );
 	}
-
 
 	template <class T>
 	void ExternalCommand( ExternalFnDX12 fn, const T &payload, bool submitThread = true )
@@ -545,10 +602,11 @@ public:
 
 	// Replays [data, data+size) onto the native list; device performs descriptor copies.
 	void Replay( ID3D12GraphicsCommandList *list, ID3D12Device *device, const unsigned char *data, size_t size,
-	             ConstantState &constants, bool warmPipelinesOnly = false );
+	    ConstantState &constants, bool warmPipelinesOnly = false );
 
 private:
 	std::atomic<uint64_t> m_BindCounts[BindCounterCount]{};
+
 	struct Header
 	{
 		Op op;
@@ -635,7 +693,7 @@ class CWorkerRecordingLaneDX12
 {
 public:
 	void Begin( ID3D12GraphicsCommandList *list, ID3D12Device *device, DescriptorSliceDX12 descriptors,
-	            UploadSliceDX12 upload )
+	    UploadSliceDX12 upload )
 	{
 		Assert( !m_pList && !m_nBarriers );
 		m_pList = list;
@@ -733,7 +791,7 @@ public:
 		{
 			// CPU writes to disjoint destination ranges are independent, even on the same descriptor heap.
 			m_pDevice->CopyDescriptors( 1, &range.cpu, &count, count, sources, nullptr,
-			                            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV );
+			    D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV );
 			m_Memo.Store( key, range );
 		}
 		return range;

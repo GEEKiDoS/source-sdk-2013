@@ -25,6 +25,7 @@ public:
 	{
 		m_Scratch = nullptr;
 	}
+
 	~CProceduralStaging()
 	{
 		// A nested regenerator can have returned its own scratch image since we borrowed this one.
@@ -175,8 +176,8 @@ bool UploadImage( int mip, int face, TextureExtent size, ImageFormat src, ImageF
 			byte *normalized = integerHDR + slice;
 			if ( !ImageLoader::ConvertImageFormat( source, src, integerHDR, IMAGE_FORMAT_RGBA16161616,
 			         size.width, size.height ) ||
-			     !ImageLoader::ConvertImageFormat( integerHDR, IMAGE_FORMAT_RGBA16161616, normalized, dst,
-			         size.width, size.height ) )
+			    !ImageLoader::ConvertImageFormat( integerHDR, IMAGE_FORMAT_RGBA16161616, normalized, dst,
+			        size.width, size.height ) )
 				return false;
 			source = normalized;
 		}
@@ -303,8 +304,8 @@ bool QueueProceduralSubrect( CTexture &texture, const Rect_t &rect )
 	// Only an update to existing storage can be asynchronous; creation and multi-subresource downloads
 	// keep their current result and upload semantics.
 	if ( state.m_Source != TextureState::Source::Procedural || !state.m_Regenerator || state.m_Handles.IsEmpty() ||
-	     state.m_Actual.depth != 1 || texture.IsCubeMap() || state.m_Mips != 1 || state.m_Frames != 1 ||
-	     state.m_SourceFormat >= IMAGE_FORMAT_R8 || MipSkip( state ) != state.m_MipBias )
+	    state.m_Actual.depth != 1 || texture.IsCubeMap() || state.m_Mips != 1 || state.m_Frames != 1 ||
+	    state.m_SourceFormat >= IMAGE_FORMAT_R8 || MipSkip( state ) != state.m_MipBias )
 		return false;
 
 	const auto layout = TextureLayout( state.m_SourceFormat );
@@ -337,7 +338,7 @@ bool QueueProceduralSubrect( CTexture &texture, const Rect_t &rect )
 	auto *upload = static_cast<packet::TextureUpload *>( AppendPacket(
 	    slot, PacketTag::TextureUpload, sizeof( packet::TextureUpload ) ) );
 	*upload = { &texture, { region.x, region.y, region.width, region.height }, state.m_SourceFormat,
-		static_cast<int>( stride ), bytes };
+	    static_cast<int>( stride ), bytes };
 	return true;
 }
 
@@ -454,7 +455,7 @@ bool UploadFileTexture( CTexture &texture, const CVtfReader &reader, uint32 flag
 	// Keep the decoded asset immutable and reuse two slice buffers across all frames, faces and mips.
 	CUtlVector<uint16> integerHDR;
 	if ( info.m_Format == IMAGE_FORMAT_RGBA16161616F && state.m_Format == IMAGE_FORMAT_RGBA16161616F &&
-	     HardwareCaps().GetHDRType() == HDR_TYPE_INTEGER )
+	    HardwareCaps().GetHDRType() == HDR_TYPE_INTEGER )
 		integerHDR.SetCount( static_cast<int>( TextureLayout( info.m_Format ).Slice( state.m_Actual ) ) );
 
 	ReadNativeTextureExtent( state );
@@ -465,8 +466,7 @@ bool UploadFileTexture( CTexture &texture, const CVtfReader &reader, uint32 flag
 		bool uploaded = true;
 		const auto emit = [&]( int mip, int face, TextureExtent size, VtfBytes_t bytes )
 		{
-			uploaded = uploaded && UploadImage( mip, face, size, info.m_Format, state.m_Format, bytes.m_pData,
-			                          reinterpret_cast<byte *>( integerHDR.Base() ) );
+			uploaded = uploaded && UploadImage( mip, face, size, info.m_Format, state.m_Format, bytes.m_pData, reinterpret_cast<byte *>( integerHDR.Base() ) );
 		};
 		if ( !VisitVtfFrame( reader, range, frame, emit ) || !uploaded )
 		{

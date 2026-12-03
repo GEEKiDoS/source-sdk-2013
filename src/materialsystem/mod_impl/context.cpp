@@ -22,12 +22,14 @@ CMatRenderContext *s_Immediate = nullptr;
 struct ThreadSelection
 {
 	IMatRenderContext *m_Context = nullptr;
+
 	~ThreadSelection()
 	{
 		if ( m_Context )
 			m_Context->Release();
 	}
 };
+
 thread_local ThreadSelection s_Selection;
 
 // Studio returns unlocked bone and flex inputs that it reads later. Match the SDK's two
@@ -105,10 +107,12 @@ public:
 private:
 	static constexpr size_t kSlabBytes = 256 * 1024;
 	static constexpr size_t kAlignment = 32;
+
 	struct alignas( kAlignment ) Slab
 	{
 		Slab *m_Next;
 		size_t m_Capacity, m_Used;
+
 		unsigned char *Bytes() { return reinterpret_cast<unsigned char *>( this + 1 ); }
 	};
 
@@ -145,7 +149,7 @@ struct ContextQuery
 	}
 
 	ShaderAPIOcclusionQuery_t m_Handles[kSlots]{};
-	unsigned m_Next = 0, m_Pending = 0; // Recording owner only.
+	unsigned m_Next = 0, m_Pending = 0;                             // Recording owner only.
 	CInterlockedInt m_LastResult{ OCCLUSION_QUERY_RESULT_PENDING }; // Published to the queued producer.
 };
 
@@ -238,7 +242,8 @@ void ApplyMatrix( ContextState &state, int mode )
 template <typename T>
 int Compare( const T &lhs, const T &rhs )
 {
-	return lhs < rhs ? -1 : rhs < lhs ? 1 : 0;
+	return lhs < rhs ? -1 : rhs < lhs ? 1 :
+	                                    0;
 }
 } // namespace
 
@@ -312,10 +317,10 @@ struct CMatRenderContext::State
 	~State()
 	{
 		for ( auto i = m_NamedTextures.FirstInorder(); i != m_NamedTextures.InvalidIndex();
-			i = m_NamedTextures.NextInorder( i ) )
+		    i = m_NamedTextures.NextInorder( i ) )
 			ReleaseTexture( m_NamedTextures[i].texture );
 		for ( auto i = m_NamedBuffers.FirstInorder(); i != m_NamedBuffers.InvalidIndex();
-			i = m_NamedBuffers.NextInorder( i ) )
+		    i = m_NamedBuffers.NextInorder( i ) )
 			m_NamedBuffers[i].buffer->Release();
 		ReleaseTexture( m_DepthPage );
 	}
@@ -327,8 +332,19 @@ struct CMatRenderContext::State
 	// Producer and immediate contexts each own their view-facing ITexture identities.
 	CTexture m_SceneAliases[SceneAttachmentCount];
 	SceneTargets m_SceneTargets{};
-	struct SceneTexture { ITexture *texture; TextureViewDX12 view; };
-	struct SceneConstants { uint32 size; unsigned char bytes[kMaxSceneConstantBytesDX12]; };
+
+	struct SceneTexture
+	{
+		ITexture *texture;
+		TextureViewDX12 view;
+	};
+
+	struct SceneConstants
+	{
+		uint32 size;
+		unsigned char bytes[kMaxSceneConstantBytesDX12];
+	};
+
 	// Published references and their views belong to the immediate recording owner.
 	CUtlMap<uint32, SceneTexture> m_NamedTextures{ 0, 96, DefLessFunc( uint32 ) };
 	CUtlMap<uint32, ComputeBufferView> m_NamedBuffers{ 0, 16, DefLessFunc( uint32 ) };
@@ -536,10 +552,10 @@ ConstantBytes ContextAccess::GetSceneConstants( CUtlStringToken name )
 }
 
 void CMatRenderContext::ExternalCommand( ExternalCommandFnDX12 callback, const ExternalTextureDX12 *textures,
-	uint32 count, const void *payload, uint32 size )
+    uint32 count, const void *payload, uint32 size )
 {
 	if ( !callback || count > kMaxExternalTexturesDX12 || size > kMaxExternalPayloadDX12 ||
-		( count && !textures ) || ( size && !payload ) )
+	    ( count && !textures ) || ( size && !payload ) )
 	{
 		Assert( false );
 		return;
@@ -549,7 +565,7 @@ void CMatRenderContext::ExternalCommand( ExternalCommandFnDX12 callback, const E
 }
 
 bool ContextAccess::ResolveTextureView( ITexture *texture, const TextureViewDX12 &view, bool writable,
-	shaderapidx12::ResolvedComputeViewDX12 &out )
+    shaderapidx12::ResolvedComputeViewDX12 &out )
 {
 	auto &backend = TextureBackend();
 	const auto attachment = TextureAccess::Data( *texture ).m_SceneAttachment;
@@ -560,8 +576,7 @@ bool ContextAccess::ResolveTextureView( ITexture *texture, const TextureViewDX12
 	using Views = shaderapidx12::SceneComputeViewsDX12;
 	using View = shaderapidx12::ResolvedComputeViewDX12;
 	static constexpr View Views::*members[SceneAttachmentCount] = {
-		&Views::color, &Views::depth, &Views::stencil
-	};
+	    &Views::color, &Views::depth, &Views::stencil };
 	const auto plane = attachment == SceneDepth && view.plane == 1 ? SceneStencil : attachment;
 	out = backend.ResolveSceneComputeViews().*members[plane];
 	if ( view.format != DXGI_FORMAT_UNKNOWN )
@@ -716,7 +731,7 @@ void ResetImmediateState()
 	g_pShaderAPI->OverrideAlphaWriteEnable( state.m_OverrideAlpha.m_Enabled, state.m_OverrideAlpha.m_Value );
 	const Rect_t &scissor = state.m_Scissor;
 	g_pShaderAPI->SetScissorRect( scissor.x, scissor.y, scissor.x + scissor.width, scissor.y + scissor.height,
-	                            state.m_ScissorEnabled );
+	    state.m_ScissorEnabled );
 	g_pShaderAPI->SetShadowDepthBiasFactors( state.m_SlopeDepthBias, state.m_DepthBias );
 	const auto &clear = state.m_ClearColor;
 	g_pShaderAPI->ClearColor4ub( clear[0], clear[1], clear[2], clear[3] );
@@ -761,8 +776,7 @@ int ImmediateLightmapPage()
 StandardTextureView ImmediateLightmapTexture()
 {
 	ITexture *texture = s_Immediate ? ImmediateState().m_UserLightmap : nullptr;
-	return texture ? StandardTextureView{ TextureHandle( texture ), texture->GetActualWidth(), texture->GetActualHeight() }
-	               : ResolveLightmapTexture( TEXTURE_LIGHTMAP_FULLBRIGHT, MATERIAL_SYSTEM_LIGHTMAP_PAGE_WHITE );
+	return texture ? StandardTextureView{ TextureHandle( texture ), texture->GetActualWidth(), texture->GetActualHeight() } : ResolveLightmapTexture( TEXTURE_LIGHTMAP_FULLBRIGHT, MATERIAL_SYSTEM_LIGHTMAP_PAGE_WHITE );
 }
 
 MorphFormat_t ImmediateMorphFormat()
@@ -782,7 +796,7 @@ bool ImmediateFullFrameDepthValid()
 }
 
 void DrawImmediateClearQuad( unsigned char r, unsigned char g, unsigned char b, unsigned char a,
-                            bool color, bool alpha, bool depth )
+    bool color, bool alpha, bool depth )
 {
 	auto &clear = ImmediateState().m_ClearColor;
 	g_pShaderAPI->ClearColor4ub( r, g, b, a );
@@ -947,7 +961,7 @@ void CMatRenderContext::PushRenderTargetAndViewport( ITexture *texture, int x, i
 }
 
 void CMatRenderContext::PushRenderTargetAndViewport( ITexture *texture, ITexture *depth, int x, int y,
-                                                   int width, int height )
+    int width, int height )
 {
 	PushRenderTargetAndViewport();
 	Flush();
@@ -1010,7 +1024,7 @@ void CMatRenderContext::ReadPixels( int x, int y, int width, int height, unsigne
 }
 
 void CMatRenderContext::ReadPixelsAndStretch( Rect_t *source, Rect_t *destination, unsigned char *data,
-                                            ImageFormat format, int stride )
+    ImageFormat format, int stride )
 {
 	Flush();
 	g_pShaderAPI->ReadPixels( source, destination, data, format, stride );
@@ -1158,7 +1172,7 @@ void CMatRenderContext::PerspectiveX( double fovx, double aspect, double nearZ, 
 }
 
 void CMatRenderContext::PerspectiveOffCenterX( double fovx, double aspect, double nearZ, double farZ,
-                                              double bottom, double top, double left, double right )
+    double bottom, double top, double left, double right )
 {
 	VMatrix matrix;
 	MatrixBuildPerspectiveOffCenterX( matrix, fovx, aspect, nearZ, farZ, bottom, top, left, right );
@@ -1453,8 +1467,8 @@ bool CMatRenderContext::GetFogRadial()
 void CMatRenderContext::FogColor3f( float r, float g, float b )
 {
 	FogColor3ub( static_cast<unsigned char>( clamp( r, 0.0f, 1.0f ) * 255.0f ),
-	             static_cast<unsigned char>( clamp( g, 0.0f, 1.0f ) * 255.0f ),
-	             static_cast<unsigned char>( clamp( b, 0.0f, 1.0f ) * 255.0f ) );
+	    static_cast<unsigned char>( clamp( g, 0.0f, 1.0f ) * 255.0f ),
+	    static_cast<unsigned char>( clamp( b, 0.0f, 1.0f ) * 255.0f ) );
 }
 
 void CMatRenderContext::FogColor3fv( const float *rgb )
@@ -1798,13 +1812,25 @@ int CMatRenderContext::GetNumActiveDeformations() const
 }
 
 // DX12 advertises no GPU morph accumulation. Flex vertex streams remain supported by IMesh.
-IMorph *CMatRenderContext::CreateMorph( MorphFormat_t, const char * ) { return nullptr; }
+IMorph *CMatRenderContext::CreateMorph( MorphFormat_t, const char * )
+{
+	return nullptr;
+}
+
 void CMatRenderContext::DestroyMorph( IMorph * ) {}
+
 void CMatRenderContext::BindMorph( IMorph * ) {}
+
 void CMatRenderContext::BeginMorphAccumulation() {}
+
 void CMatRenderContext::EndMorphAccumulation() {}
+
 void CMatRenderContext::AccumulateMorph( IMorph *, int, const MorphWeight_t * ) {}
-bool CMatRenderContext::GetMorphAccumulatorTexCoord( Vector2D *, IMorph *, int ) { return false; }
+
+bool CMatRenderContext::GetMorphAccumulatorTexCoord( Vector2D *, IMorph *, int )
+{
+	return false;
+}
 
 void CMatRenderContext::SetFlexWeights( int first, int count, const MorphWeight_t *weights )
 {
@@ -1887,7 +1913,7 @@ void CMatRenderContext::EnableNonInteractiveMode( MaterialNonInteractiveMode_t m
 	if ( ITexture *pacifier = state.m_Pacifier )
 	{
 		info.m_nPacifierCount = Min( pacifier->GetNumAnimationFrames(),
-		                            static_cast<int>( ARRAYSIZE( info.m_pPacifierTextures ) ) );
+		    static_cast<int>( ARRAYSIZE( info.m_pPacifierTextures ) ) );
 		for ( int frame = 0; frame < info.m_nPacifierCount; ++frame )
 			info.m_pPacifierTextures[frame] = TextureHandle( pacifier, frame );
 	}
@@ -1932,14 +1958,14 @@ bool CMatRenderContext::IsRenderData( const void *data ) const
 }
 
 void CMatRenderContext::AsyncCreateTextureFromRenderTarget( ITexture *source, const char *name, ImageFormat format,
-                                                          bool genMips, int flags,
-                                                          IAsyncTextureOperationReceiver *receiver, void *args )
+    bool genMips, int flags,
+    IAsyncTextureOperationReceiver *receiver, void *args )
 {
 	// Mode 0 is already on the main thread. The queue's synchronous prefix join supplies this same readback.
 	Assert( ThreadInMainThread() );
 	ITexture *result = nullptr;
 	if ( source && source->IsRenderTarget() && format >= 0 && format < NUM_IMAGE_FORMATS &&
-	     ( !genMips || format < IMAGE_FORMAT_R8 ) )
+	    ( !genMips || format < IMAGE_FORMAT_R8 ) )
 	{
 		const int width = source->GetActualWidth(), height = source->GetActualHeight();
 		const int bytes = ShaderUtil()->GetMemRequired( width, height, 1, format, genMips );
@@ -1955,13 +1981,13 @@ void CMatRenderContext::AsyncCreateTextureFromRenderTarget( ITexture *source, co
 				ReadPixels( 0, 0, width, height, rgba.Base(), IMAGE_FORMAT_RGBA8888 );
 				mips = ImageLoader::GetNumMipMapLevels( width, height, 1 );
 				ImageLoader::GenerateMipmapLevels( rgba.Base(), output.Base(), width, height, 1, format,
-				                                  1.0f, 1.0f, mips );
+				    1.0f, 1.0f, mips );
 			}
 			else
 				ReadPixels( 0, 0, width, height, output.Base(), format );
 			PopRenderTargetAndViewport();
 			result = MaterialSystem().CreateNamedTextureFromBitsEx( name, TEXTURE_GROUP_OTHER, width, height, mips,
-			                                                       format, bytes, output.Base(), flags );
+			    format, bytes, output.Base(), flags );
 		}
 	}
 	receiver->OnAsyncCreateComplete( result ? result : &ErrorTexture(), args );

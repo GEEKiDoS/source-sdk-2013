@@ -219,16 +219,16 @@ void GetPerfStats( DrawModelResults_t &out, const CPreparedList &list, CUtlBuffe
 					out.m_Materials.AddToTail( pMaterial );
 				if ( pSpew )
 					pSpew->Printf( "    material: %s\n        numPasses:%d\n        texture memory: %d\n",
-					               pMaterial->GetName(), passes, bytes );
+					    pMaterial->GetName(), passes, bytes );
 			}
 			const int tris = strip.m_SourceIndices.m_Count / 3;
 			out.m_ActualTriCount += tris * passes;
 			++out.m_NumBatches;
 			if ( pSpew )
 				pSpew->Printf( "        %s%s: %d tris, %d palette slots\n",
-				               strip.m_Flags & ( MESHGROUP_IS_FLEXED | MESHGROUP_IS_DELTA_FLEXED ) ? "flexed " : "",
-				               strip.m_Flags & MESHGROUP_IS_HWSKINNED ? "hwskinned" : "swskinned", tris,
-				               strip.m_Palette.m_Count );
+				    strip.m_Flags & ( MESHGROUP_IS_FLEXED | MESHGROUP_IS_DELTA_FLEXED ) ? "flexed " : "",
+				    strip.m_Flags & MESHGROUP_IS_HWSKINNED ? "hwskinned" : "swskinned", tris,
+				    strip.m_Palette.m_Count );
 			for ( int p = strip.m_Palette.m_First; p < strip.m_Palette.m_First + strip.m_Palette.m_Count; ++p )
 			{
 				const auto bone = model.m_Palettes[p];

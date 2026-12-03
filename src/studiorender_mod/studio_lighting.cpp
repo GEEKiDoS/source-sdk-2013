@@ -74,7 +74,7 @@ float LightStrength( const LightDesc_t &light, const Vector &point, const Vector
 } // namespace
 
 void ComputeLighting( const Vector *pAmbient, int lightCount, const LightDesc_t *pLights, const Vector &point,
-                      const Vector &normal, Vector &lighting, float directionalAmount )
+    const Vector &normal, Vector &lighting, float directionalAmount )
 {
 	VectorScale( pAmbient[normal.x > 0.0f ? 0 : 1], normal.x * normal.x, lighting );
 	VectorMA( lighting, normal.y * normal.y, pAmbient[normal.y > 0.0f ? 2 : 3], lighting );

@@ -19,8 +19,8 @@ namespace shaderapidx12
 enum class ShaderBytecodeKindDX12
 {
 	Invalid,
-	Dxbc,	// container with an SHDR/SHEX program
-	Dxil,	// container with a DXIL program
+	Dxbc, // container with an SHDR/SHEX program
+	Dxil, // container with a DXIL program
 };
 
 // Program kind from the SM4+ version token (DXBC) or the DXIL program header: 0 pixel, 1 vertex, 5 compute.
@@ -46,6 +46,6 @@ bool ReflectExtraStageDX12( ID3D12ShaderReflection &reflection, const D3D12_SHAD
 // True when dxcompiler.dll beside the calling module loaded and created its IDxcUtils.
 bool DxilReflectionAvailableDX12();
 
-}
+} // namespace shaderapidx12
 
 #endif // SHADER_REFLECT_DX12_H

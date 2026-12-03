@@ -121,7 +121,7 @@ struct ContextAccess
 	static void BindResolved( CMatRenderContext &context, IMaterial *material, void *proxyData );
 	static void DispatchResolved( IMaterial *material, GroupCount groups );
 	static bool ResolveTextureView( ITexture *texture, const TextureViewDX12 &view, bool writable,
-		shaderapidx12::ResolvedComputeViewDX12 &out );
+	    shaderapidx12::ResolvedComputeViewDX12 &out );
 	static ITexture *GetSceneTexture( CUtlStringToken name, TextureViewDX12 &view );
 	static ComputeBufferView GetSceneBuffer( CUtlStringToken name );
 	static ConstantBytes GetSceneConstants( CUtlStringToken name );
@@ -132,12 +132,12 @@ struct ContextAccess
 // Only read the backend's pure layout queries. These helpers never take recording ownership.
 int DynamicMeshSkinWeights( int boneCount );
 VertexFormat_t DynamicMeshFormat( IMaterial *material, VertexFormat_t requested, int skinWeights,
-                                   const IMesh *vertexOverride );
+    const IMesh *vertexOverride );
 int VertexStride( VertexFormat_t format );
 int IndexStride( MaterialIndexFormat_t format );
 bool DescribeVertices( VertexFormat_t format, void *bytes, int firstVertex, VertexDesc_t &desc );
 void DescribeIndices( MaterialIndexFormat_t format, void *bytes, int firstIndex, IndexDesc_t &desc );
 unsigned char *LockedVertexBytes( const VertexDesc_t &desc );
 void CopyLockedIndices( const IndexDesc_t &destination, const void *source, MaterialIndexFormat_t format,
-                        int count, int vertexDelta );
+    int count, int vertexDelta );
 } // namespace materialsystem_mod

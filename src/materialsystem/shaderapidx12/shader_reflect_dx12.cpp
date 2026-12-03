@@ -37,35 +37,35 @@ DxcLibrary &Dxc()
 	static DxcLibrary s_Library;
 	static std::once_flag s_Once;
 	std::call_once( s_Once, []
-	{
-		HMODULE self = nullptr;
-		wchar_t path[MAX_PATH] = {};
-		if ( !GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-		         reinterpret_cast<LPCWSTR>( &ReflectShaderDX12 ), &self ) ||
-		     !GetModuleFileNameW( self, path, MAX_PATH ) )
-			return;
-		wchar_t *slash = wcsrchr( path, L'\\' );
-		if ( !slash || size_t( slash - path ) + 16 >= MAX_PATH )
-			return;
-		wcscpy( slash + 1, L"dxcompiler.dll" );
-		s_Library.module = LoadLibraryExW( path, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH );
-		if ( !s_Library.module )
-			return;
-		auto create = reinterpret_cast<DxcCreateInstanceProc>( GetProcAddress( s_Library.module, "DxcCreateInstance" ) );
-		if ( create )
-			create( CLSID_DxcUtils, IID_PPV_ARGS( &s_Library.utils ) );
-	} );
+	    {
+		    HMODULE self = nullptr;
+		    wchar_t path[MAX_PATH] = {};
+		    if ( !GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+		             reinterpret_cast<LPCWSTR>( &ReflectShaderDX12 ), &self ) ||
+		        !GetModuleFileNameW( self, path, MAX_PATH ) )
+			    return;
+		    wchar_t *slash = wcsrchr( path, L'\\' );
+		    if ( !slash || size_t( slash - path ) + 16 >= MAX_PATH )
+			    return;
+		    wcscpy( slash + 1, L"dxcompiler.dll" );
+		    s_Library.module = LoadLibraryExW( path, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH );
+		    if ( !s_Library.module )
+			    return;
+		    auto create = reinterpret_cast<DxcCreateInstanceProc>( GetProcAddress( s_Library.module, "DxcCreateInstance" ) );
+		    if ( create )
+			    create( CLSID_DxcUtils, IID_PPV_ARGS( &s_Library.utils ) );
+	    } );
 	return s_Library;
 }
 
-}
+} // namespace
 
 ShaderBytecodeKindDX12 ClassifyShaderBytecodeDX12( const void *pData, size_t nBytes, uint32_t *pProgramKind )
 {
 	const uint8_t *pBytes = static_cast<const uint8_t *>( pData );
 	uint32_t nTotal = 0, nParts = 0;
 	if ( !pBytes || nBytes < 32 || memcmp( pBytes, "DXBC", 4 ) || !ReadU32( pBytes, nBytes, 24, nTotal ) ||
-	     nTotal != nBytes || !ReadU32( pBytes, nBytes, 28, nParts ) || !nParts || nParts > ( nBytes - 32 ) / 4 )
+	    nTotal != nBytes || !ReadU32( pBytes, nBytes, 28, nParts ) || !nParts || nParts > ( nBytes - 32 ) / 4 )
 		return ShaderBytecodeKindDX12::Invalid;
 	ShaderBytecodeKindDX12 kind = ShaderBytecodeKindDX12::Invalid;
 	uint32_t nProgramKind = 0;
@@ -73,7 +73,7 @@ ShaderBytecodeKindDX12 ClassifyShaderBytecodeDX12( const void *pData, size_t nBy
 	{
 		uint32_t nOffset = 0, nLength = 0;
 		if ( !ReadU32( pBytes, nBytes, 32 + part * 4, nOffset ) || ( nOffset & 3 ) ||
-		     !ReadU32( pBytes, nBytes, size_t( nOffset ) + 4, nLength ) || nLength > nBytes - nOffset - 8 )
+		    !ReadU32( pBytes, nBytes, size_t( nOffset ) + 4, nLength ) || nLength > nBytes - nOffset - 8 )
 			return ShaderBytecodeKindDX12::Invalid;
 		const bool dxbc = !memcmp( pBytes + nOffset, "SHDR", 4 ) || !memcmp( pBytes + nOffset, "SHEX", 4 );
 		const bool dxil = !memcmp( pBytes + nOffset, "DXIL", 4 );
@@ -146,4 +146,4 @@ bool ReflectExtraStageDX12( ID3D12ShaderReflection &reflection, const D3D12_SHAD
 	}
 	return true;
 }
-}
+} // namespace shaderapidx12

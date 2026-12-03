@@ -40,18 +40,27 @@ static void TracePipelinePresent()
 	{
 		FILE *file = nullptr;
 		double milliseconds = 0;
+
 		Writer()
 		{
 			wchar_t path[MAX_PATH];
-			if ( !CommandLine()->CheckParm( "-dx12psotrace" ) ) return;
+			if ( !CommandLine()->CheckParm( "-dx12psotrace" ) )
+				return;
 			const DWORD n = GetEnvironmentVariableW( L"SOURCE_DX12_PRESENT_TRACE", path, ARRAYSIZE( path ) );
-			if ( !n || n >= ARRAYSIZE( path ) ) return;
+			if ( !n || n >= ARRAYSIZE( path ) )
+				return;
 			LARGE_INTEGER hz;
 			if ( QueryPerformanceFrequency( &hz ) && !_wfopen_s( &file, path, L"wb" ) )
 				milliseconds = 1000.0 / hz.QuadPart;
 		}
-		~Writer() { if ( file ) fclose( file ); }
+
+		~Writer()
+		{
+			if ( file )
+				fclose( file );
+		}
 	};
+
 	static Writer writer;
 	if ( writer.file )
 	{
@@ -365,9 +374,9 @@ static int ClassifyPerformanceTier( ID3D12Device *pDevice, IDXGIAdapter1 *pAdapt
 	D3D12_FEATURE_DATA_D3D12_OPTIONS7 options7{};
 	const bool bUma = SUCCEEDED( pDevice->CheckFeatureSupport( D3D12_FEATURE_ARCHITECTURE, &architecture, sizeof( architecture ) ) ) && architecture.UMA;
 	const bool bRaytracing11 = SUCCEEDED( pDevice->CheckFeatureSupport( D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof( options5 ) ) ) &&
-	                           options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1;
+	    options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1;
 	const bool bMeshShaders = SUCCEEDED( pDevice->CheckFeatureSupport( D3D12_FEATURE_D3D12_OPTIONS7, &options7, sizeof( options7 ) ) ) &&
-	                          options7.MeshShaderTier >= D3D12_MESH_SHADER_TIER_1;
+	    options7.MeshShaderTier >= D3D12_MESH_SHADER_TIER_1;
 	// 6 GB boards report slightly less than 6 GiB of dedicated memory.
 	const uint64_t nDedicatedMB = static_cast<uint64_t>( desc.DedicatedVideoMemory ) >> 20;
 	const bool bMemory = nDedicatedMB >= 5600;
@@ -445,7 +454,8 @@ bool CShaderDeviceDX12::Initialize( void *hWnd, int nAdapter, const ShaderDevice
 	pSelectedAdapter->QueryInterface( IID_PPV_ARGS( &m_pMemoryReportAdapter ) );
 	D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
 	const int bindingTier = SUCCEEDED( m_pDevice->CheckFeatureSupport( D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof( options ) ) ) ? int( options.ResourceBindingTier ) : 0;
-	if ( g_pHardwareConfigDX12 ) g_pHardwareConfigDX12->SetResourceBindingTier( bindingTier );
+	if ( g_pHardwareConfigDX12 )
+		g_pHardwareConfigDX12->SetResourceBindingTier( bindingTier );
 	m_nPerformanceTier = ClassifyPerformanceTier( m_pDevice.Get(), pSelectedAdapter );
 	if ( ( bDebug || bGpuValidation ) && SUCCEEDED( m_pDevice.As( &m_pInfoQueue ) ) )
 		m_pInfoQueue->SetMuteDebugOutput( FALSE );
@@ -458,7 +468,7 @@ bool CShaderDeviceDX12::Initialize( void *hWnd, int nAdapter, const ShaderDevice
 	// Native shaders are SM 6.0 DXIL (ShaderCompiler3): the device must run them and dxcompiler.dll must reflect them.
 	D3D12_FEATURE_DATA_SHADER_MODEL shaderModel{ D3D_SHADER_MODEL_6_0 };
 	if ( FAILED( m_pDevice->CheckFeatureSupport( D3D12_FEATURE_SHADER_MODEL, &shaderModel, sizeof( shaderModel ) ) ) ||
-	     shaderModel.HighestShaderModel < D3D_SHADER_MODEL_6_0 )
+	    shaderModel.HighestShaderModel < D3D_SHADER_MODEL_6_0 )
 	{
 		Warning( "ShaderAPIDX12: the adapter driver does not support shader model 6.0, required by the native shaders\n" );
 		ShutdownDevice();
@@ -907,8 +917,8 @@ D3D12_CPU_DESCRIPTOR_HANDLE CShaderDeviceDX12::NullColorRTV( int samples ) const
 D3D12_CPU_DESCRIPTOR_HANDLE CShaderDeviceDX12::SceneDSV( DepthAccessDX12 access ) const
 {
 	return m_pCurrentView && m_pCurrentView->sceneDSVHeap ?
-		D3D12_CPU_DESCRIPTOR_HANDLE{ m_pCurrentView->sceneDSVStart.ptr + static_cast<UINT>( access ) * m_nDsvStride } :
-		D3D12_CPU_DESCRIPTOR_HANDLE{};
+	    D3D12_CPU_DESCRIPTOR_HANDLE{ m_pCurrentView->sceneDSVStart.ptr + static_cast<UINT>( access ) * m_nDsvStride } :
+	    D3D12_CPU_DESCRIPTOR_HANDLE{};
 }
 
 D3D12_CPU_DESCRIPTOR_HANDLE CShaderDeviceDX12::SceneReadOnlyDSV() const
@@ -1075,7 +1085,7 @@ bool CShaderDeviceDX12::CreateViewTargets( View &view )
 	{
 		dsv.Flags = static_cast<D3D12_DSV_FLAGS>( access );
 		m_pDevice->CreateDepthStencilView( view.sceneDepth.Get(), &dsv,
-			{ view.sceneDSVStart.ptr + access * m_nDsvStride } );
+		    { view.sceneDSVStart.ptr + access * m_nDsvStride } );
 	}
 	return true;
 }
@@ -1085,17 +1095,22 @@ static const char *ShaderApiDX12ColorSpaceName( DXGI_COLOR_SPACE_TYPE colorSpace
 {
 	switch ( colorSpace )
 	{
-	case DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709: return "scRGB";
-	case DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709: return "sRGB";
-	case DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020: return "PQ/P2020";
-	default: return "other";
+	case DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709:
+		return "scRGB";
+	case DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709:
+		return "sRGB";
+	case DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020:
+		return "PQ/P2020";
+	default:
+		return "other";
 	}
 }
 
 static const char *ShaderApiDX12FormatName( DXGI_FORMAT format )
 {
 	return format == DXGI_FORMAT_R16G16B16A16_FLOAT ? "R16G16B16A16_FLOAT" :
-		format == DXGI_FORMAT_R8G8B8A8_UNORM ? "R8G8B8A8_UNORM" : "other";
+	    format == DXGI_FORMAT_R8G8B8A8_UNORM        ? "R8G8B8A8_UNORM" :
+	                                                  "other";
 }
 
 //-----------------------------------------------------------------------------
@@ -1117,19 +1132,20 @@ void CShaderDeviceDX12::QueryDisplayHdr( View &view )
 	DXGI_SWAP_CHAIN_DESC1 swapDesc{};
 	view.swap->GetDesc1( &swapDesc );
 	DXGI_COLOR_SPACE_TYPE swapColorSpace = swapDesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT ?
-		DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709 : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+	    DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709 :
+	    DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
 	const int nStatus = bHdr ? SHADERAPIDX12_HDR_DISPLAY_HDR : SHADERAPIDX12_HDR_DISPLAY_SDR;
 	const float flPresentScale = g_pShaderAPIDX12 ? g_pShaderAPIDX12->PresentOutputScale() : 1.f;
 	if ( m_nHdrLogFormat != static_cast<int>( swapDesc.Format ) || m_nHdrLogColorSpace != static_cast<int>( swapColorSpace ) ||
-		m_nHdrLogStatus != nStatus || fabsf( m_flHdrLogPresentScale - flPresentScale ) > 0.0001f )
+	    m_nHdrLogStatus != nStatus || fabsf( m_flHdrLogPresentScale - flPresentScale ) > 0.0001f )
 	{
 		m_nHdrLogFormat = static_cast<int>( swapDesc.Format );
 		m_nHdrLogColorSpace = static_cast<int>( swapColorSpace );
 		m_nHdrLogStatus = nStatus;
 		m_flHdrLogPresentScale = flPresentScale;
 		Msg( "ShaderAPIDX12: HDR chain format=%s colorSpace=%s display=%s maxNits=%d presentScale=%.4f\n",
-			ShaderApiDX12FormatName( swapDesc.Format ), ShaderApiDX12ColorSpaceName( swapColorSpace ),
-			nStatus == SHADERAPIDX12_HDR_DISPLAY_HDR ? "HDR" : "SDR", nits, flPresentScale );
+		    ShaderApiDX12FormatName( swapDesc.Format ), ShaderApiDX12ColorSpaceName( swapColorSpace ),
+		    nStatus == SHADERAPIDX12_HDR_DISPLAY_HDR ? "HDR" : "SDR", nits, flPresentScale );
 	}
 }
 
@@ -1167,8 +1183,9 @@ bool CShaderDeviceDX12::CreateView( View &view, HWND hWnd, int nWidth, int nHeig
 		// E_ACCESSDENIED: the HWND still owns a flip-model chain, typically one this device released while an
 		// injected overlay/capture hook kept a reference to it.
 		Warning( hr == E_ACCESSDENIED ?
-			"ShaderAPIDX12: CreateSwapChainForHwnd failed (0x%08x): the window still has a swap chain (an overlay or capture hook holds the previous one)\n" :
-			"ShaderAPIDX12: CreateSwapChainForHwnd failed (0x%08x)\n", static_cast<unsigned>( hr ) );
+		        "ShaderAPIDX12: CreateSwapChainForHwnd failed (0x%08x): the window still has a swap chain (an overlay or capture hook holds the previous one)\n" :
+		        "ShaderAPIDX12: CreateSwapChainForHwnd failed (0x%08x)\n",
+		    static_cast<unsigned>( hr ) );
 		return false;
 	}
 	if ( FAILED( swap.As( &view.swap ) ) )
@@ -1199,8 +1216,7 @@ bool CShaderDeviceDX12::CreateView( View &view, HWND hWnd, int nWidth, int nHeig
 	}
 	// Flip-model chains must ResizeBuffers after every fullscreen transition before presenting; no back buffer
 	// has been acquired yet, so the chain is resized in place at its creation size.
-	if ( !m_bWindowed && ( !CheckDevice( "SetFullscreenState", view.swap->SetFullscreenState( TRUE, nullptr ) ) ||
-		!CheckDevice( "ResizeBuffers", view.swap->ResizeBuffers( kBackBufferCount, nWidth, nHeight, m_PresentFormat, desc.Flags ) ) ) )
+	if ( !m_bWindowed && ( !CheckDevice( "SetFullscreenState", view.swap->SetFullscreenState( TRUE, nullptr ) ) || !CheckDevice( "ResizeBuffers", view.swap->ResizeBuffers( kBackBufferCount, nWidth, nHeight, m_PresentFormat, desc.Flags ) ) ) )
 		return false;
 	const bool bTargetsCreated = CreateViewTargets( view );
 	if ( bTargetsCreated )
@@ -1225,7 +1241,7 @@ bool CShaderDeviceDX12::ResizeView( View &view, int nWidth, int nHeight, bool bF
 	// resizes from the queued material thread while that main thread waits on it, so listeners run only on the
 	// window's own thread; the engine already handles a resize it sees there.
 	if ( !m_bChangingMode && g_pShaderDeviceDX12 == this && view.swap && ( nWidth != view.width || nHeight != view.height ) &&
-		GetWindowThreadProcessId( view.hwnd, NULL ) == GetCurrentThreadId() )
+	    GetWindowThreadProcessId( view.hwnd, NULL ) == GetCurrentThreadId() )
 	{
 		m_bChangingMode = true;
 		if ( g_pShaderDeviceMgrDX12 )
@@ -1474,7 +1490,7 @@ void CShaderDeviceDX12::SetFrameGenFpsLimit( float flFps )
 // Purpose: Replays recorded commands onto the native list; the device performs descriptor copies
 //-----------------------------------------------------------------------------
 void CCommandRecorderDX12::Replay( ID3D12GraphicsCommandList *list, ID3D12Device *device, const unsigned char *data,
-                                   size_t size, ConstantState &constants, bool warmPipelinesOnly )
+    size_t size, ConstantState &constants, bool warmPipelinesOnly )
 {
 	ZoneNamedN( replayZone, "DX12 CommandReplay", DX12_ZONES_ACTIVE );
 	size_t offset = 0;
@@ -1496,8 +1512,10 @@ void CCommandRecorderDX12::Replay( ID3D12GraphicsCommandList *list, ID3D12Device
 	{
 		Header header;
 		memcpy( &header, data + offset, sizeof( header ) );
-		if ( header.op == Op::ExternalCommand || header.op == Op::SetPipelineState ) drawPipeline = nullptr;
-		if ( header.op == Op::ExternalCommand || header.op == Op::OMSetStencilRef ) drawStencil = UINT_MAX;
+		if ( header.op == Op::ExternalCommand || header.op == Op::SetPipelineState )
+			drawPipeline = nullptr;
+		if ( header.op == Op::ExternalCommand || header.op == Op::OMSetStencilRef )
+			drawStencil = UINT_MAX;
 		const unsigned char *p = data + offset + sizeof( Header );
 		offset += header.size;
 		const auto get = [&]( auto &value )
@@ -1506,7 +1524,7 @@ void CCommandRecorderDX12::Replay( ID3D12GraphicsCommandList *list, ID3D12Device
 			p += sizeof( value );
 		};
 		if ( ( header.op >= Op::SetGraphicsRootSignature && header.op <= Op::SetGraphicsRoot32BitConstants ) ||
-			header.op == Op::SetDescriptorHeaps || header.op == Op::ExternalCommand )
+		    header.op == Op::SetDescriptorHeaps || header.op == Op::ExternalCommand )
 			bound.root = nullptr;
 		if ( header.op == Op::SetDescriptorHeaps || header.op == Op::ExternalCommand )
 			bound.heaps[0] = bound.heaps[1] = nullptr;
@@ -1538,11 +1556,25 @@ void CCommandRecorderDX12::Replay( ID3D12GraphicsCommandList *list, ID3D12Device
 				uint64_t value = next.values[slot];
 				if ( !value && ( slot == 0 || slot == 2 ) )
 					value = constants.srv.ptr + ( slot == 2 ? 16u * constants.stride : 0 );
-				if ( ( bound.used & bit ) && bound.values[slot] == value ) continue;
-				if ( next.tables & bit ) { list->SetGraphicsRootDescriptorTable( slot, { value } ); ++binds[Tables]; }
-				else if ( next.srvs & bit ) { list->SetGraphicsRootShaderResourceView( slot, value ); ++binds[Srvs]; }
-				else if ( next.uavs & bit ) list->SetGraphicsRootUnorderedAccessView( slot, value );
-				else { list->SetGraphicsRootConstantBufferView( slot, value ); ++binds[Cbvs]; }
+				if ( ( bound.used & bit ) && bound.values[slot] == value )
+					continue;
+				if ( next.tables & bit )
+				{
+					list->SetGraphicsRootDescriptorTable( slot, { value } );
+					++binds[Tables];
+				}
+				else if ( next.srvs & bit )
+				{
+					list->SetGraphicsRootShaderResourceView( slot, value );
+					++binds[Srvs];
+				}
+				else if ( next.uavs & bit )
+					list->SetGraphicsRootUnorderedAccessView( slot, value );
+				else
+				{
+					list->SetGraphicsRootConstantBufferView( slot, value );
+					++binds[Cbvs];
+				}
 				bound.values[slot] = value;
 			}
 			bound.used |= next.used;
@@ -1689,14 +1721,28 @@ void CCommandRecorderDX12::Replay( ID3D12GraphicsCommandList *list, ID3D12Device
 		{
 			RecordedPipelineDX12 *request;
 			UINT stencil, indexed, count, instances, first;
-			get( request ); get( stencil ); get( indexed ); get( count ); get( instances ); get( first );
+			get( request );
+			get( stencil );
+			get( indexed );
+			get( count );
+			get( instances );
+			get( first );
 			ID3D12PipelineState *pso = warmPipelinesOnly ? request->ResolveWarmForDraw() : request->ResolveForDraw();
-			if ( !pso ) break; // A refusal, or a pipeline still compiling without a fallback, drops this draw.
-			if ( drawPipeline != pso ) { list->SetPipelineState( pso ); ++binds[Pipelines]; }
-			if ( drawStencil != stencil ) list->OMSetStencilRef( stencil );
-			drawPipeline = pso; drawStencil = stencil;
-			if ( indexed ) list->DrawIndexedInstanced( count, instances, first, 0, 0 );
-			else list->DrawInstanced( count, instances, first, 0 );
+			if ( !pso )
+				break; // A refusal, or a pipeline still compiling without a fallback, drops this draw.
+			if ( drawPipeline != pso )
+			{
+				list->SetPipelineState( pso );
+				++binds[Pipelines];
+			}
+			if ( drawStencil != stencil )
+				list->OMSetStencilRef( stencil );
+			drawPipeline = pso;
+			drawStencil = stencil;
+			if ( indexed )
+				list->DrawIndexedInstanced( count, instances, first, 0, 0 );
+			else
+				list->DrawInstanced( count, instances, first, 0 );
 			break;
 		}
 		case Op::DrawInstanced:
@@ -1837,18 +1883,23 @@ void CCommandRecorderDX12::Replay( ID3D12GraphicsCommandList *list, ID3D12Device
 			break;
 		}
 		case Op::ConstantArena:
-			get( constants.mapped ); get( constants.cursor );
+			get( constants.mapped );
+			get( constants.cursor );
 			break;
 		case Op::UploadConstant:
 		{
 			UINT slot, bytes, reserve;
-			get( slot ); get( bytes ); get( reserve );
+			get( slot );
+			get( bytes );
+			get( reserve );
 			const UINT padded = ( reserve + 255 ) & ~255u;
 			memcpy( constants.mapped, p, bytes );
-			if ( bytes == reserve && padded != bytes ) memset( constants.mapped + bytes, 0, padded - bytes );
+			if ( bytes == reserve && padded != bytes )
+				memset( constants.mapped + bytes, 0, padded - bytes );
 			constants.addresses[slot] = constants.cursor;
 			constants.sizes[slot] = padded;
-			constants.mapped += padded; constants.cursor += padded;
+			constants.mapped += padded;
+			constants.cursor += padded;
 			break;
 		}
 		case Op::WriteNativeCbvTable:
@@ -1856,7 +1907,11 @@ void CCommandRecorderDX12::Replay( ID3D12GraphicsCommandList *list, ID3D12Device
 			D3D12_CPU_DESCRIPTOR_HANDLE dst;
 			UINT stride, stage, live;
 			D3D12_GPU_VIRTUAL_ADDRESS zero;
-			get( dst ); get( stride ); get( stage ); get( live ); get( zero );
+			get( dst );
+			get( stride );
+			get( stage );
+			get( live );
+			get( zero );
 			for ( unsigned i = 0; i < 8; ++i, dst.ptr += stride )
 			{
 				const UINT slot = stage * 8 + i;
@@ -1875,7 +1930,8 @@ void CCommandRecorderDX12::Replay( ID3D12GraphicsCommandList *list, ID3D12Device
 			if ( !in.missing )
 			{
 				uint64_t hash = 0;
-				for ( unsigned i = 0; i < 16; ++i ) hash = ( hash ^ in.set.sources[i].ptr ) * 1099511628211ull;
+				for ( unsigned i = 0; i < 16; ++i )
+					hash = ( hash ^ in.set.sources[i].ptr ) * 1099511628211ull;
 				auto &entry = constants.entries[Mix32HashFunctor()( uint32_t( hash ) ^ uint32_t( hash >> 32 ) ) % ARRAYSIZE( constants.entries )];
 				if ( header.op != Op::ResolvePinnedSrvTable && entry.fence == in.fence &&
 				    entry.generation == in.generation && entry.epoch == in.epoch &&
@@ -1899,16 +1955,23 @@ void CCommandRecorderDX12::Replay( ID3D12GraphicsCommandList *list, ID3D12Device
 				const D3D12_CPU_DESCRIPTOR_HANDLE address{ in.cpu.ptr + SIZE_T( i ) * in.stride };
 				if ( !( in.missing & ( 1u << i ) ) )
 				{
-					dest[count] = address; src[count++] = in.set.sources[i]; continue;
+					dest[count] = address;
+					src[count++] = in.set.sources[i];
+					continue;
 				}
 				auto srv = *view++;
-				if ( !srv.Shader4ComponentMapping ) srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-				if ( !srv.ViewDimension ) srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-				if ( srv.Format == DXGI_FORMAT_UNKNOWN ) srv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-				if ( srv.ViewDimension == D3D12_SRV_DIMENSION_TEXTURE2D && !srv.Texture2D.MipLevels ) srv.Texture2D.MipLevels = 1;
+				if ( !srv.Shader4ComponentMapping )
+					srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+				if ( !srv.ViewDimension )
+					srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+				if ( srv.Format == DXGI_FORMAT_UNKNOWN )
+					srv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+				if ( srv.ViewDimension == D3D12_SRV_DIMENSION_TEXTURE2D && !srv.Texture2D.MipLevels )
+					srv.Texture2D.MipLevels = 1;
 				device->CreateShaderResourceView( in.set.textures[i], &srv, address );
 			}
-			if ( count ) device->CopyDescriptors( count, dest, nullptr, count, src, nullptr, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV );
+			if ( count )
+				device->CopyDescriptors( count, dest, nullptr, count, src, nullptr, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV );
 			break;
 		}
 		case Op::CopyDescriptorTable:
@@ -1985,7 +2048,8 @@ void CCommandRecorderDX12::Replay( ID3D12GraphicsCommandList *list, ID3D12Device
 		}
 	}
 	for ( unsigned i = 0; i < BindCounterCount; ++i )
-		if ( binds[i] ) m_BindCounts[i].fetch_add( binds[i], std::memory_order_relaxed );
+		if ( binds[i] )
+			m_BindCounts[i].fetch_add( binds[i], std::memory_order_relaxed );
 	if ( list2 )
 		list2->Release();
 }
@@ -2055,7 +2119,8 @@ HRESULT CShaderDeviceDX12::RunSubmission( const SubmitOpDX12 &op )
 		{
 			m_RecordLanes[i].Wait( op.laneEnds[i] );
 			const HRESULT closed = op.extraLists[i]->Close();
-			if ( FAILED( closed ) ) hr = closed;
+			if ( FAILED( closed ) )
+				hr = closed;
 			serialLists[count++] = op.extraLists[i];
 		}
 		if ( op.segmentCount )
@@ -2168,7 +2233,8 @@ void CShaderDeviceDX12::FlushCommandChunk( unsigned char *pChunk, size_t nBytes 
 void CShaderDeviceDX12::RecordLane::Push( const SubmitOpDX12 &op )
 {
 	AcquireSRWLockExclusive( &lock );
-	while ( head - tail == ARRAYSIZE( ops ) ) SleepConditionVariableSRW( &changed, &lock, INFINITE, 0 );
+	while ( head - tail == ARRAYSIZE( ops ) )
+		SleepConditionVariableSRW( &changed, &lock, INFINITE, 0 );
 	ops[head++ % ARRAYSIZE( ops )] = op;
 	WakeAllConditionVariable( &changed );
 	ReleaseSRWLockExclusive( &lock );
@@ -2182,12 +2248,15 @@ uintp CShaderDeviceDX12::RecordThreadMain( void *context )
 	AcquireSRWLockExclusive( &lane.lock );
 	for ( ;; )
 	{
-		while ( lane.tail == lane.head && !lane.exit ) SleepConditionVariableSRW( &lane.changed, &lane.lock, INFINITE, 0 );
-		if ( lane.exit ) break;
+		while ( lane.tail == lane.head && !lane.exit )
+			SleepConditionVariableSRW( &lane.changed, &lane.lock, INFINITE, 0 );
+		if ( lane.exit )
+			break;
 		const SubmitOpDX12 &op = lane.ops[lane.tail % ARRAYSIZE( lane.ops )];
 		ReleaseSRWLockExclusive( &lane.lock );
 		const HRESULT hr = lane.owner->RunSubmission( op );
-		if ( FAILED( hr ) ) lane.owner->m_nSubmitError.AssignIf( S_OK, hr );
+		if ( FAILED( hr ) )
+			lane.owner->m_nSubmitError.AssignIf( S_OK, hr );
 		lane.owner->m_SubmitDoneEvent.Set();
 		AcquireSRWLockExclusive( &lane.lock );
 		++lane.tail;
@@ -2199,7 +2268,8 @@ uintp CShaderDeviceDX12::RecordThreadMain( void *context )
 
 bool CShaderDeviceDX12::BeginSceneDrawList()
 {
-	if ( !m_bSceneBoundaryPending ) return false;
+	if ( !m_bSceneBoundaryPending )
+		return false;
 	m_bSceneBoundaryPending = false;
 	if ( m_nSceneList >= ARRAYSIZE( m_RecordLanes ) || !m_RecordLanes[m_nSceneList].thread || !CanSplitGraphicsList() )
 		return false;
@@ -2208,9 +2278,15 @@ bool CShaderDeviceDX12::BeginSceneDrawList()
 	auto &list = frame.extraLists[m_nSceneList];
 	if ( !list )
 	{
-		if ( !allocator && FAILED( m_pDevice->CreateCommandAllocator( D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS( &allocator ) ) ) ) return false;
-		if ( FAILED( m_pDevice->CreateCommandList( 0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS( &list ) ) ) ) return false;
-		if ( FAILED( list->Close() ) ) { list.Reset(); return false; }
+		if ( !allocator && FAILED( m_pDevice->CreateCommandAllocator( D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS( &allocator ) ) ) )
+			return false;
+		if ( FAILED( m_pDevice->CreateCommandList( 0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS( &list ) ) ) )
+			return false;
+		if ( FAILED( list->Close() ) )
+		{
+			list.Reset();
+			return false;
+		}
 	}
 	SuspendGpuPIXEvents();
 	m_Recorder.Flush();
@@ -2233,7 +2309,7 @@ bool CShaderDeviceDX12::PrepareWorkerRecording( unsigned lanes, unsigned segment
 		if ( FAILED( m_pDevice->CreateCommandAllocator( D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS( &allocator ) ) ) )
 			return false;
 		return SUCCEEDED( m_pDevice->CreateCommandList( 0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr,
-		                                                IID_PPV_ARGS( &list ) ) ) &&
+		           IID_PPV_ARGS( &list ) ) ) &&
 		    SUCCEEDED( list->Close() );
 	};
 	for ( FrameContext &frame : m_Frames )
@@ -2244,7 +2320,7 @@ bool CShaderDeviceDX12::PrepareWorkerRecording( unsigned lanes, unsigned segment
 			auto *segment = new WorkerSegment;
 			frame.workerSlots.AddToTail( segment );
 			if ( !makeList( segment->allocator, segment->list ) ||
-			     !makeList( segment->continuationAllocator, segment->continuation ) )
+			    !makeList( segment->continuationAllocator, segment->continuation ) )
 			{
 				ReleaseWorkerRecording();
 				return false;
@@ -2259,8 +2335,8 @@ bool CShaderDeviceDX12::PrepareWorkerRecording( unsigned lanes, unsigned segment
 
 CShaderDeviceDX12::WorkerSegment *
 CShaderDeviceDX12::ReserveWorkerSegment( CPipelineCacheDX12 &pipeline,
-                                         const std::shared_ptr<const CWarmPipelinesDX12> &pipelines,
-                                         uint32_t descriptors, size_t uploadBytes )
+    const std::shared_ptr<const CWarmPipelinesDX12> &pipelines,
+    uint32_t descriptors, size_t uploadBytes )
 {
 	Assert( IsRecordingOwner() && m_bRecording );
 	// Exclusive timestamp/statistics scopes and PIX overflow cannot be moved across a direct-list boundary.
@@ -2271,7 +2347,7 @@ CShaderDeviceDX12::ReserveWorkerSegment( CPipelineCacheDX12 &pipeline,
 		return nullptr;
 	WorkerSegment &segment = *frame.workerSlots[frame.workerUsed];
 	if ( !pipeline.ReserveWorkerSlices( descriptors, uploadBytes, NextFenceValue(), segment.descriptors,
-	                                    segment.upload ) )
+	         segment.upload ) )
 		return nullptr;
 	++frame.workerUsed;
 	segment.pipelines = pipelines;
@@ -2394,7 +2470,8 @@ void CShaderDeviceDX12::StartSubmitThread()
 			lane.owner = this;
 			lane.exit = false;
 			lane.thread = CreateSimpleThread( RecordThreadMain, &lane );
-			if ( !lane.thread ) break;
+			if ( !lane.thread )
+				break;
 		}
 }
 
@@ -2405,7 +2482,8 @@ void CShaderDeviceDX12::StopSubmitThread()
 	FlushSubmissions();
 	for ( auto &lane : m_RecordLanes )
 	{
-		if ( !lane.thread ) continue;
+		if ( !lane.thread )
+			continue;
 		AcquireSRWLockExclusive( &lane.lock );
 		lane.exit = true;
 		WakeAllConditionVariable( &lane.changed );
@@ -2481,7 +2559,8 @@ void CShaderDeviceDX12::ShutdownDevice()
 			frame.workerSlots[i]->ready.Wait();
 	m_Highres.ReleaseDevice();
 	m_Lighting.Shutdown();
-	if ( g_pHardwareConfigDX12 ) g_pHardwareConfigDX12->SetResourceBindingTier( 0 );
+	if ( g_pHardwareConfigDX12 )
+		g_pHardwareConfigDX12->SetResourceBindingTier( 0 );
 	ReleaseViews();
 	// The provider outlives its chains (released above) but not the queue it may have created: drop the queue,
 	// then the provider (Streamline/FFX/XeFG contexts), before the remaining device objects.
@@ -2563,8 +2642,10 @@ void CShaderDeviceDX12::ShutdownDevice()
 	{
 		FrameContext &frame = m_Frames[nFrame];
 		frame.list.Reset();
-		for ( auto &list : frame.extraLists ) list.Reset();
-		for ( auto &allocator : frame.extraAllocators ) allocator.Reset();
+		for ( auto &list : frame.extraLists )
+			list.Reset();
+		for ( auto &allocator : frame.extraAllocators )
+			allocator.Reset();
 		for ( ID3D12Pageable *resource : frame.retained )
 			if ( resource )
 				resource->Release();
@@ -3197,14 +3278,14 @@ void CShaderDeviceDX12::ResolveGpuEventQueriesForSubmit()
 	const uint64_t fence = NextFenceValue();
 	const uint32_t first = MIN( count, kGpuEventSlots - start );
 	m_Recorder.ResolveQueryData( m_pGpuEventHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, start * 2, first * 2,
-		m_pGpuEventReadback.Get(), static_cast<UINT64>( start * 2 ) * sizeof( uint64_t ) );
+	    m_pGpuEventReadback.Get(), static_cast<UINT64>( start * 2 ) * sizeof( uint64_t ) );
 	for ( uint32_t i = 0; i < first; ++i )
 		m_GpuEventFences[start + i] = fence;
 	if ( first < count )
 	{
 		const uint32_t second = count - first;
 		m_Recorder.ResolveQueryData( m_pGpuEventHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, second * 2,
-			m_pGpuEventReadback.Get(), 0 );
+		    m_pGpuEventReadback.Get(), 0 );
 		for ( uint32_t i = 0; i < second; ++i )
 			m_GpuEventFences[i] = fence;
 	}
@@ -3377,7 +3458,7 @@ void CShaderDeviceDX12::InitBreadcrumbs()
 	desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 	void *pData = nullptr;
 	if ( FAILED( m_pDevice->CreateCommittedResource( &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS( &m_pBreadcrumbs ) ) ) ||
-	     FAILED( m_pBreadcrumbs->Map( 0, nullptr, &pData ) ) )
+	    FAILED( m_pBreadcrumbs->Map( 0, nullptr, &pData ) ) )
 	{
 		Warning( "ShaderAPIDX12: -dx12breadcrumbs: readback buffer unavailable\n" );
 		m_pBreadcrumbs.Reset();
@@ -3419,7 +3500,9 @@ void CShaderDeviceDX12::DumpBreadcrumbs()
 	const uint32_t nFirst = nCompleted > 8 ? nCompleted - 8 : 1;
 	const uint32_t nLast = MIN( MAX( nStarted, nCompleted ) + 8, m_nBreadcrumbSequence );
 	for ( uint32_t n = nFirst; n <= nLast && n - nFirst < 64; ++n )
-		Warning( "  %s %u: %s\n", n <= nCompleted ? "done   " : n <= nStarted ? "STARTED" : "pending", n, m_pBreadcrumbText[n % kBreadcrumbRing] );
+		Warning( "  %s %u: %s\n", n <= nCompleted ? "done   " : n <= nStarted ? "STARTED" :
+		                                                                        "pending",
+		    n, m_pBreadcrumbText[n % kBreadcrumbRing] );
 }
 
 void CShaderDeviceDX12::SetGpuTimingEnabled( bool bEnabled )
@@ -3928,7 +4011,7 @@ static bool NativeShaderForcesEarlyDepth( const unsigned char *pBits, size_t nBy
 	{
 		Microsoft::WRL::ComPtr<ID3D12ShaderReflection> reflection;
 		return SUCCEEDED( ReflectShaderDX12( pBits, nBytes, &reflection ) ) &&
-		       ( reflection->GetRequiresFlags() & D3D_SHADER_REQUIRES_EARLY_DEPTH_STENCIL ) != 0;
+		    ( reflection->GetRequiresFlags() & D3D_SHADER_REQUIRES_EARLY_DEPTH_STENCIL ) != 0;
 	}
 	if ( !pBits || nBytes < 36 || memcmp( pBits, "DXBC", 4 ) )
 		return false;
@@ -3941,7 +4024,7 @@ static bool NativeShaderForcesEarlyDepth( const unsigned char *pBits, size_t nBy
 	};
 	uint32_t total = 0, chunks = 0;
 	if ( !u32( 24, total ) || total != nBytes || !u32( 28, chunks ) || !chunks || chunks > 128 ||
-		chunks > ( nBytes - 32 ) / sizeof( uint32_t ) )
+	    chunks > ( nBytes - 32 ) / sizeof( uint32_t ) )
 		return false;
 	static constexpr uint32_t kOpcodeMask = 0x000007ffu;
 	static constexpr uint32_t kInstructionLengthMask = 0x7f000000u;
@@ -3952,7 +4035,7 @@ static bool NativeShaderForcesEarlyDepth( const unsigned char *pBits, size_t nBy
 	{
 		uint32_t offset = 0, bytes = 0;
 		if ( !u32( 32 + chunk * sizeof( uint32_t ), offset ) || offset > nBytes - 8 ||
-			!u32( offset + 4, bytes ) || bytes > nBytes - offset - 8 )
+		    !u32( offset + 4, bytes ) || bytes > nBytes - offset - 8 )
 			return false;
 		if ( memcmp( pBits + offset, "SHDR", 4 ) && memcmp( pBits + offset, "SHEX", 4 ) )
 			continue;
@@ -4252,11 +4335,11 @@ bool CShaderDeviceMgrDX12::Connect( CreateInterfaceFn factory )
 	auto *filesystem = static_cast<IFileSystem *>( factory( FILESYSTEM_INTERFACE_VERSION, nullptr ) );
 	auto *shaderUtil = static_cast<IShaderUtil *>( factory( SHADER_UTIL_INTERFACE_VERSION, nullptr ) );
 	auto *materialHost = static_cast<materialsystem_mod::IMaterialSystemDX12Host *>(
-		factory( materialsystem_mod::kDX12HostVersion, nullptr ) );
+	    factory( materialsystem_mod::kDX12HostVersion, nullptr ) );
 	if ( !materialHost )
 	{
 		Warning( "ShaderAPIDX12: required owned material system interface %s is missing\n",
-			materialsystem_mod::kDX12HostVersion );
+		    materialsystem_mod::kDX12HostVersion );
 		return false;
 	}
 	if ( !filesystem || !shaderUtil )

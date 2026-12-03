@@ -74,18 +74,18 @@ int MaterialFlags( IMaterial &material )
 bool ValidateMdl( const studiohdr_t &hdr )
 {
 	if ( hdr.length < int( sizeof( hdr ) ) || hdr.numbones < 0 || hdr.numbones > MAXSTUDIOBONES ||
-	     hdr.numflexdesc < 0 || hdr.numskinref < 0 || hdr.numskinfamilies < 0 )
+	    hdr.numflexdesc < 0 || hdr.numskinref < 0 || hdr.numskinfamilies < 0 )
 		return false;
 	const CStudioBytes bytes( &hdr, hdr.length );
 	const int64 skinRefs = int64( hdr.numskinref ) * hdr.numskinfamilies;
 	if ( skinRefs > hdr.length / int( sizeof( short ) ) ||
-	     !bytes.Array<short>( &hdr, hdr.skinindex, int( skinRefs ) ) ||
-	     !bytes.Array<mstudiobone_t>( &hdr, hdr.boneindex, hdr.numbones ) ||
-	     !bytes.Array<mstudioflexdesc_t>( &hdr, hdr.flexdescindex, hdr.numflexdesc ) ||
-	     !bytes.Array<mstudiobodyparts_t>( &hdr, hdr.bodypartindex, hdr.numbodyparts ) ||
-	     !bytes.Array<mstudiomouth_t>( &hdr, hdr.mouthindex, hdr.nummouths ) ||
-	     ( hdr.studiohdr2index && !bytes.Array<studiohdr2_t>( &hdr, hdr.studiohdr2index ) ) ||
-	     !ValidateMaterials( hdr, bytes ) )
+	    !bytes.Array<short>( &hdr, hdr.skinindex, int( skinRefs ) ) ||
+	    !bytes.Array<mstudiobone_t>( &hdr, hdr.boneindex, hdr.numbones ) ||
+	    !bytes.Array<mstudioflexdesc_t>( &hdr, hdr.flexdescindex, hdr.numflexdesc ) ||
+	    !bytes.Array<mstudiobodyparts_t>( &hdr, hdr.bodypartindex, hdr.numbodyparts ) ||
+	    !bytes.Array<mstudiomouth_t>( &hdr, hdr.mouthindex, hdr.nummouths ) ||
+	    ( hdr.studiohdr2index && !bytes.Array<studiohdr2_t>( &hdr, hdr.studiohdr2index ) ) ||
+	    !ValidateMaterials( hdr, bytes ) )
 		return false;
 	for ( int i = 0; i < skinRefs; ++i )
 	{
@@ -97,15 +97,15 @@ bool ValidateMdl( const studiohdr_t &hdr )
 	{
 		const auto &body = *hdr.pBodypart( b );
 		if ( body.base <= 0 || body.nummodels <= 0 ||
-		     !bytes.Array<mstudiomodel_t>( &body, body.modelindex, body.nummodels ) )
+		    !bytes.Array<mstudiomodel_t>( &body, body.modelindex, body.nummodels ) )
 			return false;
 		for ( int m = 0; m < body.nummodels; ++m )
 		{
 			const auto &model = *body.pModel( m );
 			if ( model.numvertices < 0 || model.vertexindex < 0 || model.vertexindex % sizeof( mstudiovertex_t ) ||
-			     model.tangentsindex < 0 || model.tangentsindex % sizeof( Vector4D ) ||
-			     !bytes.Array<mstudiomesh_t>( &model, model.meshindex, model.nummeshes ) ||
-			     !bytes.Array<mstudioeyeball_t>( &model, model.eyeballindex, model.numeyeballs ) )
+			    model.tangentsindex < 0 || model.tangentsindex % sizeof( Vector4D ) ||
+			    !bytes.Array<mstudiomesh_t>( &model, model.meshindex, model.nummeshes ) ||
+			    !bytes.Array<mstudioeyeball_t>( &model, model.eyeballindex, model.numeyeballs ) )
 				return false;
 			for ( int k = 0; k < model.nummeshes; ++k )
 			{
@@ -113,9 +113,9 @@ bool ValidateMdl( const studiohdr_t &hdr )
 				const auto mdlOffset =
 				    reinterpret_cast<const byte *>( &model ) - reinterpret_cast<const byte *>( &mesh );
 				if ( mesh.modelindex != mdlOffset || mesh.vertexoffset < 0 || mesh.vertexoffset > model.numvertices ||
-				     mesh.numvertices < 0 || mesh.numvertices > model.numvertices - mesh.vertexoffset ||
-				     mesh.material < 0 || mesh.material >= hdr.numskinref || hdr.numskinfamilies == 0 ||
-				     !bytes.Array<mstudioflex_t>( &mesh, mesh.flexindex, mesh.numflexes ) )
+				    mesh.numvertices < 0 || mesh.numvertices > model.numvertices - mesh.vertexoffset ||
+				    mesh.material < 0 || mesh.material >= hdr.numskinref || hdr.numskinfamilies == 0 ||
+				    !bytes.Array<mstudioflex_t>( &mesh, mesh.flexindex, mesh.numflexes ) )
 					return false;
 			}
 		}
@@ -173,9 +173,9 @@ bool CopyFlexes( const studiohdr_t &hdr, const mstudiomesh_t &mesh, CPreparedMod
 	{
 		const auto &flex = *mesh.pFlex( i );
 		if ( flex.flexdesc < 0 || flex.flexdesc >= hdr.numflexdesc || flex.flexpair >= hdr.numflexdesc ||
-		     flex.vertanimtype > STUDIO_VERT_ANIM_WRINKLE || flex.numverts < 0 ||
-		     ( flex.numverts && flex.vertindex <= 0 ) ||
-		     !bytes.Span( &flex, flex.vertindex, size_t( flex.numverts ) * flex.VertAnimSizeBytes() ) )
+		    flex.vertanimtype > STUDIO_VERT_ANIM_WRINKLE || flex.numverts < 0 ||
+		    ( flex.numverts && flex.vertindex <= 0 ) ||
+		    !bytes.Span( &flex, flex.vertindex, size_t( flex.numverts ) * flex.VertAnimSizeBytes() ) )
 			return false;
 		const int first = model.m_FlexDeltas.Count();
 		for ( int j = 0; j < flex.numverts; ++j )
@@ -197,9 +197,9 @@ bool CopyFlexes( const studiohdr_t &hdr, const mstudiomesh_t &mesh, CPreparedMod
 		if ( model.m_FlexDeltas.Count() == first )
 			continue;
 		model.m_Flexes.AddToTail( { TailRange( model.m_FlexDeltas, first ),
-		                            flex.flexdesc,
-		                            flex.flexpair > 0 ? flex.flexpair : -1,
-		                            { flex.target0, flex.target1, flex.target2, flex.target3 } } );
+		    flex.flexdesc,
+		    flex.flexpair > 0 ? flex.flexpair : -1,
+		    { flex.target0, flex.target1, flex.target2, flex.target3 } } );
 	}
 	return true;
 }
@@ -211,27 +211,27 @@ bool CopyEyes( const studiohdr_t &hdr, mstudiomodel_t &sub, CPreparedModel &mode
 	{
 		const auto &eye = *sub.pEyeball( i );
 		if ( eye.bone < 0 || eye.bone >= hdr.numbones || !IsFinite( eye.radius ) || eye.radius <= 0 ||
-		     !IsFinite( eye.iris_scale ) || eye.iris_scale == 0 )
+		    !IsFinite( eye.iris_scale ) || eye.iris_scale == 0 )
 			return false;
 		const auto flexIndex = [&]( int index )
 		{
 			return index >= 0 && index < hdr.numflexdesc ? index : -1;
 		};
 		CPreparedEye copy{ eye.bone,
-		                   eye.texture,
-		                   eye.org,
-		                   eye.up,
-		                   eye.forward,
-		                   eye.zoffset,
-		                   eye.radius,
-		                   eye.iris_scale,
-		                   {},
-		                   {},
-		                   flexIndex( eye.upperlidflexdesc ),
-		                   flexIndex( eye.lowerlidflexdesc ),
-		                   {},
-		                   {},
-		                   eye.m_bNonFACS };
+		    eye.texture,
+		    eye.org,
+		    eye.up,
+		    eye.forward,
+		    eye.zoffset,
+		    eye.radius,
+		    eye.iris_scale,
+		    {},
+		    {},
+		    flexIndex( eye.upperlidflexdesc ),
+		    flexIndex( eye.lowerlidflexdesc ),
+		    {},
+		    {},
+		    eye.m_bNonFACS };
 		for ( int j = 0; j < 3; ++j )
 		{
 			copy.m_UpperFlex[j] = flexIndex( eye.upperflexdesc[j] );
@@ -267,7 +267,7 @@ bool CopyVertices( const studiohdr_t &hdr, const vertexFileHeader_t *pVvd, int r
 			if ( sub.numvertices )
 			{
 				if ( !hasVvd || vertexBase > vvdVertices || sub.numvertices > vvdVertices - vertexBase ||
-				     ( pTangents && ( tangentBase > vvdVertices || sub.numvertices > vvdVertices - tangentBase ) ) )
+				    ( pTangents && ( tangentBase > vvdVertices || sub.numvertices > vvdVertices - tangentBase ) ) )
 					return false;
 			}
 			for ( int k = 0; k < sub.nummeshes; ++k )
@@ -287,16 +287,16 @@ bool CopyVertices( const studiohdr_t &hdr, const vertexFileHeader_t *pVvd, int r
 					if ( weights.numbones > MAX_NUM_BONES_PER_VERT )
 						return false;
 					CPreparedVertex copy{ vert.m_vecPosition,
-					                      vert.m_vecNormal,
-					                      pTangents ? pTangents[tangentBase + index] : Vector4D( 1, 0, 0, 1 ),
-					                      vert.m_vecTexCoord,
-					                      {},
-					                      {},
-					                      weights.numbones };
+					    vert.m_vecNormal,
+					    pTangents ? pTangents[tangentBase + index] : Vector4D( 1, 0, 0, 1 ),
+					    vert.m_vecTexCoord,
+					    {},
+					    {},
+					    weights.numbones };
 					for ( int w = 0; w < weights.numbones; ++w )
 					{
 						if ( !IsFinite( weights.weight[w] ) || weights.weight[w] < 0 ||
-						     ( weights.weight[w] > 0 && weights.bone[w] >= hdr.numbones ) )
+						    ( weights.weight[w] > 0 && weights.bone[w] >= hdr.numbones ) )
 							return false;
 						copy.m_BoneWeights[w] = weights.weight[w];
 						copy.m_Bones[w] = weights.bone[w] < hdr.numbones ? weights.bone[w] : 0;
@@ -306,7 +306,7 @@ bool CopyVertices( const studiohdr_t &hdr, const vertexFileHeader_t *pVvd, int r
 				if ( !CopyFlexes( hdr, mesh, model ) )
 					return false;
 				CPreparedMesh prepared{ TailRange( model.m_Vertices, firstVertex ),
-				                        TailRange( model.m_Flexes, firstFlex ), mesh.material, eye };
+				    TailRange( model.m_Flexes, firstFlex ), mesh.material, eye };
 				for ( int l = 0; l < MAX_NUM_LODS; ++l )
 					prepared.m_LodVertexCount[l] = MIN( mesh.numvertices, mesh.vertexdata.numLODVertexes[l] );
 				model.m_Meshes.AddToTail( prepared );
@@ -405,7 +405,7 @@ VertexFormat_t VertexFormatFor( const CPreparedModel &model, int lod, int materi
 
 template <VertexCompressionType_t Compression>
 void WriteVertex( CMeshBuilder &builder, VertexFormat_t format, const CPreparedVertex &src,
-                  const CPreparedSkinVertex &skin )
+    const CPreparedSkinVertex &skin )
 {
 	builder.Position3fv( src.m_Position.Base() );
 	builder.CompressedNormal3fv<Compression>( src.m_Normal.Base() );
@@ -456,7 +456,7 @@ void WriteVertex( CMeshBuilder &builder, VertexFormat_t format, const CPreparedV
 }
 
 IMesh *CreateMesh( IMatRenderContext &ctx, VertexFormat_t format, const CPreparedVertex *pSource,
-                   const CPreparedModel &model, CStudioRange vertices, const unsigned short *pIndices, int indexCount )
+    const CPreparedModel &model, CStudioRange vertices, const unsigned short *pIndices, int indexCount )
 {
 	if ( indexCount == 0 )
 		return nullptr;
@@ -563,7 +563,7 @@ class CGroupBuilder
 {
 public:
 	CGroupBuilder( IMatRenderContext &ctx, CPreparedModel &model, const CVtxLayout &layout,
-	               bool ( &poseBones )[MAXSTUDIOBONES] )
+	    bool ( &poseBones )[MAXSTUDIOBONES] )
 	    : m_Ctx( ctx ),
 	      m_Model( model ),
 	      m_Layout( layout ),
@@ -670,7 +670,7 @@ bool CGroupBuilder::EmitCompact( CPreparedStrip strip, const CPreparedVertex *pS
 			pDrawIndices = m_ChunkIndices.Base();
 		}
 		chunk.m_pMesh = CreateMesh( m_Ctx, chunk.m_VertexFormat, pSource, m_Model, chunk.m_VertexRemap, pDrawIndices,
-		                            chunk.m_IndexCount );
+		    chunk.m_IndexCount );
 		if ( !chunk.m_pMesh )
 			return false;
 		m_Model.m_Strips.AddToTail( chunk );
@@ -680,7 +680,7 @@ bool CGroupBuilder::EmitCompact( CPreparedStrip strip, const CPreparedVertex *pS
 }
 
 bool CGroupBuilder::Build( const StripGroupHeader_t &group, studiomeshgroup_t &hw, int lod, int mesh, int groupID,
-                           bool compress )
+    bool compress )
 {
 	const auto &mdlMesh = m_Model.m_Meshes[mesh];
 	const auto *pSource = m_Model.m_Vertices.Base() + mdlMesh.m_Vertices.m_First;
@@ -809,7 +809,7 @@ bool CGroupBuilder::Build( const StripGroupHeader_t &group, studiomeshgroup_t &h
 }
 
 bool BuildLod( IMatRenderContext &ctx, const studiohdr_t &hdr, const FileHeader_t &vtx, const CVtxLayout &layout,
-               int lod, CPreparedModel &model, bool compress )
+    int lod, CPreparedModel &model, bool compress )
 {
 	studioloddata_t &hw = model.m_Hardware.m_pLODs[lod];
 	auto &lodData = model.m_Lods[lod];
@@ -851,7 +851,7 @@ bool BuildLod( IMatRenderContext &ctx, const studiohdr_t &hdr, const FileHeader_
 				for ( int g = 0; g < mesh.numStripGroups; ++g )
 				{
 					if ( !builder.Build( layout.Group( mesh, g ), meshData.m_pMeshGroup[g], lod, preparedMesh, g,
-					                     compress ) )
+					         compress ) )
 						return false;
 				}
 			}
@@ -874,7 +874,7 @@ IMaterial *FindModelMaterial( const studiohdr_t &hdr, const char *pName )
 {
 	if ( hdr.flags & STUDIOHDR_FLAGS_OBSOLETE )
 		return Materials().FindMaterialEx( "models/obsolete/obsolete", TEXTURE_GROUP_MODEL,
-		                                   MATERIAL_FINDCONTEXT_ISONAMODEL, false );
+		    MATERIAL_FINDCONTEXT_ISONAMODEL, false );
 	while ( *pName && ( *pName == '/' || *pName == '\\' ) )
 		++pName;
 	IMaterial *pMaterial = nullptr;

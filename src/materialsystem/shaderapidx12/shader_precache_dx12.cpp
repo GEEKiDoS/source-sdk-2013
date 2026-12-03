@@ -28,7 +28,7 @@ static ID3D12ShaderReflectionType *StructuredElementType( ID3D12ShaderReflection
 
 // Matches the authored layout, including row-major matrices and arrays.
 static bool MatchStructuredMembers( ID3D12ShaderReflectionType *elementType, const D3D12_SHADER_TYPE_DESC &type, const char *typeName,
-	const dx12native::LightingStructuredMemberDX12 *members, UINT memberCount )
+    const dx12native::LightingStructuredMemberDX12 *members, UINT memberCount )
 {
 	if ( type.Class != D3D_SVC_STRUCT || !type.Name || V_strcmp( type.Name, typeName ) || type.Members != memberCount )
 		return false;
@@ -39,10 +39,10 @@ static bool MatchStructuredMembers( ID3D12ShaderReflectionType *elementType, con
 		auto *memberType = elementType->GetMemberTypeByIndex( member );
 		D3D12_SHADER_TYPE_DESC memberDesc{};
 		if ( !name || V_strcmp( name, expected.name ) || !memberType ||
-		     FAILED( memberType->GetDesc( &memberDesc ) ) || memberDesc.Offset != expected.offset ||
-		     UINT( memberDesc.Class ) != expected.valueClass || UINT( memberDesc.Type ) != expected.scalarType ||
-		     memberDesc.Rows != expected.rows || memberDesc.Columns != expected.columns ||
-		     memberDesc.Elements != expected.elements )
+		    FAILED( memberType->GetDesc( &memberDesc ) ) || memberDesc.Offset != expected.offset ||
+		    UINT( memberDesc.Class ) != expected.valueClass || UINT( memberDesc.Type ) != expected.scalarType ||
+		    memberDesc.Rows != expected.rows || memberDesc.Columns != expected.columns ||
+		    memberDesc.Elements != expected.elements )
 			return false;
 	}
 	return true;
@@ -58,10 +58,11 @@ static bool ValidateLightingStructuredType( ID3D12ShaderReflection *reflection, 
 		return MatchStructuredMembers( elementType, type, "RuntimeShadowLightGpu", dx12native::kRuntimeShadowLightGpuMembers, UINT( ARRAYSIZE( dx12native::kRuntimeShadowLightGpuMembers ) ) );
 	if ( binding.BindPoint == DX12_LIGHTING_T_PROP_TRIANGLES )
 		return MatchStructuredMembers( elementType, type, "DX12StaticPropTriangleGpu", dx12native::kDX12StaticPropTriangleGpuMembers, UINT( ARRAYSIZE( dx12native::kDX12StaticPropTriangleGpuMembers ) ) );
-	const UINT columns = binding.BindPoint == DX12_LIGHTING_T_TILE_RANGES ? 2 :
-		binding.BindPoint == DX12_LIGHTING_T_VISIBILITY_FACES || binding.BindPoint == DX12_LIGHTING_T_VISIBILITY_ENTRIES || binding.BindPoint == DX12_LIGHTING_T_PROP_MESHES || binding.BindPoint == DX12_LIGHTING_T_TILE_SPECULAR ? 4 : 1;
+	const UINT columns = binding.BindPoint == DX12_LIGHTING_T_TILE_RANGES                                                                                                                                                          ? 2 :
+	    binding.BindPoint == DX12_LIGHTING_T_VISIBILITY_FACES || binding.BindPoint == DX12_LIGHTING_T_VISIBILITY_ENTRIES || binding.BindPoint == DX12_LIGHTING_T_PROP_MESHES || binding.BindPoint == DX12_LIGHTING_T_TILE_SPECULAR ? 4 :
+	                                                                                                                                                                                                                                 1;
 	return type.Type == D3D_SVT_UINT && type.Rows == 1 && type.Columns == columns &&
-	       type.Class == ( columns > 1 ? D3D_SVC_VECTOR : D3D_SVC_SCALAR );
+	    type.Class == ( columns > 1 ? D3D_SVC_VECTOR : D3D_SVC_SCALAR );
 }
 
 // Space 5 (PBR projected lights, pixel stage): every retained binding must be exactly the declared register, count and
@@ -76,23 +77,23 @@ static bool ValidatePbrSpotBinding( ID3D12ShaderReflection *reflection, const D3
 		D3D12_SHADER_TYPE_DESC type{};
 		auto *elementType = StructuredElementType( reflection, binding, type );
 		valid = binding.Type == D3D_SIT_STRUCTURED && binding.Dimension == D3D_SRV_DIMENSION_BUFFER && binding.BindPoint == DX12_PBR_T_LIGHTS &&
-		        binding.BindCount == 1 && binding.NumSamples == sizeof( DX12ProjectedLightDesc ) && elementType &&
-		        MatchStructuredMembers( elementType, type, "PBRSpotGpu", dx12native::kPBRSpotGpuMembers, UINT( ARRAYSIZE( dx12native::kPBRSpotGpuMembers ) ) );
+		    binding.BindCount == 1 && binding.NumSamples == sizeof( DX12ProjectedLightDesc ) && elementType &&
+		    MatchStructuredMembers( elementType, type, "PBRSpotGpu", dx12native::kPBRSpotGpuMembers, UINT( ARRAYSIZE( dx12native::kPBRSpotGpuMembers ) ) );
 	}
 	else if ( !V_strcmp( binding.Name, "ProjectedLightCookie" ) || !V_strcmp( binding.Name, "ProjectedLightDepth" ) )
 	{
 		const bool depth = !V_strcmp( binding.Name, "ProjectedLightDepth" );
 		bit = depth ? 4 : 2;
 		valid = binding.Type == D3D_SIT_TEXTURE && binding.Dimension == D3D_SRV_DIMENSION_TEXTURE2D && binding.ReturnType == D3D_RETURN_TYPE_FLOAT &&
-		        binding.BindPoint == UINT( depth ? DX12_PBR_T_DEPTH_FIRST : DX12_PBR_T_COOKIE_FIRST ) && binding.BindCount == DX12_PBR_MAX_PROJECTED_LIGHTS &&
-		        ( binding.uFlags & D3D_SIF_TEXTURE_COMPONENTS ) == ( depth ? 0u : UINT( D3D_SIF_TEXTURE_COMPONENTS ) );
+		    binding.BindPoint == UINT( depth ? DX12_PBR_T_DEPTH_FIRST : DX12_PBR_T_COOKIE_FIRST ) && binding.BindCount == DX12_PBR_MAX_PROJECTED_LIGHTS &&
+		    ( binding.uFlags & D3D_SIF_TEXTURE_COMPONENTS ) == ( depth ? 0u : UINT( D3D_SIF_TEXTURE_COMPONENTS ) );
 	}
 	else if ( !V_strcmp( binding.Name, "g_CookieSampler" ) || !V_strcmp( binding.Name, "g_ProjectedCmpSampler" ) )
 	{
 		const bool comparison = !V_strcmp( binding.Name, "g_ProjectedCmpSampler" );
 		bit = comparison ? 16 : 8;
 		valid = binding.Type == D3D_SIT_SAMPLER && binding.BindPoint == UINT( comparison ? DX12_PBR_S_COMPARISON : DX12_PBR_S_LINEAR ) &&
-		        binding.BindCount == 1 && ( ( binding.uFlags & D3D_SIF_COMPARISON_SAMPLER ) != 0 ) == comparison;
+		    binding.BindCount == 1 && ( ( binding.uFlags & D3D_SIF_COMPARISON_SAMPLER ) != 0 ) == comparison;
 	}
 	if ( !valid || ( pbrSeen & bit ) )
 		return false;
@@ -111,12 +112,13 @@ static bool ValidateProbeBinding( ID3D12ShaderReflection *reflection, const D3D1
 		UINT reg, count, components;
 		D3D_RESOURCE_RETURN_TYPE returnType;
 	};
+
 	static const Texture textures[] = {
-		{ "ProbeIndirection", DX12_PROBE_T_INDIRECTION, 1, 1, D3D_RETURN_TYPE_UINT },
-		{ "ProbeDC", DX12_PROBE_T_DC, 1, 3, D3D_RETURN_TYPE_FLOAT },
-		{ "ProbeBands", DX12_PROBE_T_BANDS_FIRST, DX12_PROBE_T_VALIDITY - DX12_PROBE_T_BANDS_FIRST, 4, D3D_RETURN_TYPE_FLOAT },
-		{ "ProbeValidity", DX12_PROBE_T_VALIDITY, 1, 1, D3D_RETURN_TYPE_FLOAT },
-		{ "ProbeFreeDistance", DX12_PROBE_T_FREE_DISTANCE, 1, 1, D3D_RETURN_TYPE_UINT },
+	    { "ProbeIndirection", DX12_PROBE_T_INDIRECTION, 1, 1, D3D_RETURN_TYPE_UINT },
+	    { "ProbeDC", DX12_PROBE_T_DC, 1, 3, D3D_RETURN_TYPE_FLOAT },
+	    { "ProbeBands", DX12_PROBE_T_BANDS_FIRST, DX12_PROBE_T_VALIDITY - DX12_PROBE_T_BANDS_FIRST, 4, D3D_RETURN_TYPE_FLOAT },
+	    { "ProbeValidity", DX12_PROBE_T_VALIDITY, 1, 1, D3D_RETURN_TYPE_FLOAT },
+	    { "ProbeFreeDistance", DX12_PROBE_T_FREE_DISTANCE, 1, 1, D3D_RETURN_TYPE_UINT },
 	};
 	unsigned bit = 0;
 	bool valid = false;
@@ -127,7 +129,7 @@ static bool ValidateProbeBinding( ID3D12ShaderReflection *reflection, const D3D1
 		auto *buffer = reflection->GetConstantBufferByName( binding.Name );
 		D3D12_SHADER_BUFFER_DESC bd{};
 		valid = binding.Type == D3D_SIT_CBUFFER && binding.BindPoint == layout.shaderRegister && binding.BindCount == 1 &&
-		        buffer && SUCCEEDED( buffer->GetDesc( &bd ) ) && bd.Type == D3D_CT_CBUFFER && bd.Size == layout.byteSize && bd.Variables == layout.memberCount;
+		    buffer && SUCCEEDED( buffer->GetDesc( &bd ) ) && bd.Type == D3D_CT_CBUFFER && bd.Size == layout.byteSize && bd.Variables == layout.memberCount;
 		for ( UINT member = 0; valid && member < layout.memberCount; ++member )
 		{
 			// cProbeOrigin and cProbeAtlas are float4, cProbeBricks and cProbeAtlasBricks uint4.
@@ -135,16 +137,16 @@ static bool ValidateProbeBinding( ID3D12ShaderReflection *reflection, const D3D1
 			D3D12_SHADER_TYPE_DESC type{};
 			auto *variable = buffer->GetVariableByIndex( member );
 			valid = variable && SUCCEEDED( variable->GetDesc( &vd ) ) && vd.Name && !V_strcmp( vd.Name, layout.members[member].name ) &&
-			        vd.StartOffset == layout.members[member].offset && vd.Size == layout.members[member].size &&
-			        variable->GetType() && SUCCEEDED( variable->GetType()->GetDesc( &type ) ) && type.Class == D3D_SVC_VECTOR &&
-			        type.Rows == 1 && type.Columns == 4 && !type.Elements && type.Type == ( member & 1 ? D3D_SVT_UINT : D3D_SVT_FLOAT );
+			    vd.StartOffset == layout.members[member].offset && vd.Size == layout.members[member].size &&
+			    variable->GetType() && SUCCEEDED( variable->GetType()->GetDesc( &type ) ) && type.Class == D3D_SVC_VECTOR &&
+			    type.Rows == 1 && type.Columns == 4 && !type.Elements && type.Type == ( member & 1 ? D3D_SVT_UINT : D3D_SVT_FLOAT );
 		}
 	}
 	else if ( !V_strcmp( binding.Name, "ProbeLinear" ) )
 	{
 		bit = 1u << 6;
 		valid = binding.Type == D3D_SIT_SAMPLER && binding.BindPoint == DX12_PROBE_S_LINEAR && binding.BindCount == 1 &&
-		        !( binding.uFlags & D3D_SIF_COMPARISON_SAMPLER );
+		    !( binding.uFlags & D3D_SIF_COMPARISON_SAMPLER );
 	}
 	else
 	{
@@ -153,9 +155,9 @@ static bool ValidateProbeBinding( ID3D12ShaderReflection *reflection, const D3D1
 			{
 				bit = 2u << i;
 				valid = binding.Type == D3D_SIT_TEXTURE && binding.Dimension == D3D_SRV_DIMENSION_TEXTURE3D &&
-				        binding.ReturnType == textures[i].returnType && binding.BindPoint == textures[i].reg &&
-				        binding.BindCount == textures[i].count &&
-				        ( binding.uFlags & D3D_SIF_TEXTURE_COMPONENTS ) == ( ( textures[i].components - 1 ) << 2 );
+				    binding.ReturnType == textures[i].returnType && binding.BindPoint == textures[i].reg &&
+				    binding.BindCount == textures[i].count &&
+				    ( binding.uFlags & D3D_SIF_TEXTURE_COMPONENTS ) == ( ( textures[i].components - 1 ) << 2 );
 			}
 	}
 	if ( !valid || ( probeSeen & bit ) )
@@ -177,18 +179,18 @@ static bool ValidateScreenSpaceBinding( ID3D12ShaderReflection *reflection, cons
 		auto *buffer = reflection->GetConstantBufferByName( binding.Name );
 		D3D12_SHADER_BUFFER_DESC desc{};
 		if ( !buffer || FAILED( buffer->GetDesc( &desc ) ) || desc.Type != D3D_CT_CBUFFER || !desc.Size ||
-			desc.Size > SceneConstantLimitDX12( binding.BindPoint ) )
+		    desc.Size > SceneConstantLimitDX12( binding.BindPoint ) )
 			return false;
 		mask = 1u << binding.BindPoint;
 	}
 	else
 	{
 		if ( binding.BindPoint >= DX12_SCREENSPACE_TABLE_COUNT ||
-			binding.BindCount > DX12_SCREENSPACE_TABLE_COUNT - binding.BindPoint )
+		    binding.BindCount > DX12_SCREENSPACE_TABLE_COUNT - binding.BindPoint )
 			return false;
 		if ( binding.Type != D3D_SIT_STRUCTURED && binding.Type != D3D_SIT_BYTEADDRESS &&
-			( binding.Type != D3D_SIT_TEXTURE ||
-				( binding.Dimension != D3D_SRV_DIMENSION_TEXTURE2D && binding.Dimension != D3D_SRV_DIMENSION_TEXTURE2DMS ) ) )
+		    ( binding.Type != D3D_SIT_TEXTURE ||
+		        ( binding.Dimension != D3D_SRV_DIMENSION_TEXTURE2D && binding.Dimension != D3D_SRV_DIMENSION_TEXTURE2DMS ) ) )
 			return false;
 		mask = ( ( 1u << binding.BindCount ) - 1 ) << ( 4 + binding.BindPoint );
 	}
@@ -201,29 +203,35 @@ static bool ValidateScreenSpaceBinding( ID3D12ShaderReflection *reflection, cons
 bool RequiresStaticPropReceiverShaderDX12( const char *logical )
 {
 	static const char *const models[] = {
-		"vertexlit_and_unlit_generic_shadowmap_ps51", "vertexlit_and_unlit_generic_bump_shadowmap_ps51",
-		"skin_shadowmap_ps51", "eyes_shadowmap_ps51", "eye_refract_shadowmap_ps51",
-		"teeth_shadowmap_ps51", "teeth_bump_shadowmap_ps51", "treeleaf_shadowmap_ps51",
-		"cable_shadowmap_ps51", "vortwarp_shadowmap_ps51"
-	};
-	for ( const char *model : models ) if ( logical && !V_strcmp(logical,model) ) return true;
+	    "vertexlit_and_unlit_generic_shadowmap_ps51", "vertexlit_and_unlit_generic_bump_shadowmap_ps51",
+	    "skin_shadowmap_ps51", "eyes_shadowmap_ps51", "eye_refract_shadowmap_ps51",
+	    "teeth_shadowmap_ps51", "teeth_bump_shadowmap_ps51", "treeleaf_shadowmap_ps51",
+	    "cable_shadowmap_ps51", "vortwarp_shadowmap_ps51" };
+	for ( const char *model : models )
+		if ( logical && !V_strcmp( logical, model ) )
+			return true;
 	return false;
 }
+
 // Optimized shaders retain only the resources they use. The view block is the ABI marker;
 // every retained binding must match, but unused textures/samplers may disappear.
 bool ValidateLightingShaderDX12( const D3D12_SHADER_BYTECODE &bytecode, bool pixelStage, bool *lightingAbi, CUtlString &error, bool *sunVisibility, bool *propVisibility, bool *pbrSpots, bool *probeAbi )
 {
 	if ( lightingAbi )
 		*lightingAbi = false;
-	if ( sunVisibility ) *sunVisibility = false;
-	if ( propVisibility ) *propVisibility = false;
-	if ( pbrSpots ) *pbrSpots = false;
-	if ( probeAbi ) *probeAbi = false;
+	if ( sunVisibility )
+		*sunVisibility = false;
+	if ( propVisibility )
+		*propVisibility = false;
+	if ( pbrSpots )
+		*pbrSpots = false;
+	if ( probeAbi )
+		*probeAbi = false;
 	Microsoft::WRL::ComPtr<ID3D12ShaderReflection> reflection;
 	D3D12_SHADER_DESC desc{};
 	if ( !bytecode.pShaderBytecode || !bytecode.BytecodeLength ||
-	     FAILED( ReflectShaderDX12( bytecode.pShaderBytecode, bytecode.BytecodeLength, &reflection ) ) ||
-	     FAILED( reflection->GetDesc( &desc ) ) )
+	    FAILED( ReflectShaderDX12( bytecode.pShaderBytecode, bytecode.BytecodeLength, &reflection ) ) ||
+	    FAILED( reflection->GetDesc( &desc ) ) )
 	{
 		error = "lighting shader reflection failed";
 		return false;
@@ -259,8 +267,7 @@ bool ValidateLightingShaderDX12( const D3D12_SHADER_BYTECODE &bytecode, bool pix
 			// a vertex shader, exists only beside the lighting view block and selects the lighting root signature; space 5
 			// alone keeps the ordinary signature.
 			const bool stageOk = pixel || ( vertex && binding.Space == DX12_PROBE_REGISTER_SPACE );
-			if ( !stageOk || !( binding.Space == DX12_PBR_REGISTER_SPACE ? ValidatePbrSpotBinding( reflection.Get(), binding, pbrSeen ) :
-			                                                               ValidateProbeBinding( reflection.Get(), binding, probeSeen ) ) )
+			if ( !stageOk || !( binding.Space == DX12_PBR_REGISTER_SPACE ? ValidatePbrSpotBinding( reflection.Get(), binding, pbrSeen ) : ValidateProbeBinding( reflection.Get(), binding, probeSeen ) ) )
 			{
 				error = CUtlString( "PBR/probe resource binding/layout mismatch: " ) + binding.Name;
 				return false;
@@ -282,10 +289,10 @@ bool ValidateLightingShaderDX12( const D3D12_SHADER_BYTECODE &bytecode, bool pix
 			auto *buffer = reflection->GetConstantBufferByName( binding.Name );
 			D3D12_SHADER_BUFFER_DESC bd{};
 			valid = valid && binding.Type == D3D_SIT_CBUFFER &&
-			        binding.BindPoint == layout->shaderRegister && binding.BindCount == 1 &&
-			        buffer && SUCCEEDED( buffer->GetDesc( &bd ) ) && bd.Type == D3D_CT_CBUFFER &&
-			        bd.Name && !V_strcmp( bd.Name, layout->name ) &&
-			        bd.Size == layout->byteSize && bd.Variables == layout->memberCount;
+			    binding.BindPoint == layout->shaderRegister && binding.BindCount == 1 &&
+			    buffer && SUCCEEDED( buffer->GetDesc( &bd ) ) && bd.Type == D3D_CT_CBUFFER &&
+			    bd.Name && !V_strcmp( bd.Name, layout->name ) &&
+			    bd.Size == layout->byteSize && bd.Variables == layout->memberCount;
 			if ( valid )
 			{
 				for ( UINT member = 0; member < layout->memberCount; ++member )
@@ -294,7 +301,7 @@ bool ValidateLightingShaderDX12( const D3D12_SHADER_BYTECODE &bytecode, bool pix
 					D3D12_SHADER_VARIABLE_DESC vd{};
 					auto *variable = buffer->GetVariableByIndex( member );
 					if ( !variable || FAILED( variable->GetDesc( &vd ) ) || !vd.Name ||
-					     V_strcmp( vd.Name, expected.name ) || vd.StartOffset != expected.offset || vd.Size != expected.size )
+					    V_strcmp( vd.Name, expected.name ) || vd.StartOffset != expected.offset || vd.Size != expected.size )
 					{
 						valid = false;
 						break;
@@ -303,14 +310,18 @@ bool ValidateLightingShaderDX12( const D3D12_SHADER_BYTECODE &bytecode, bool pix
 					{
 						D3D12_SHADER_TYPE_DESC type{};
 						auto *shape = variable->GetType();
-						if ( !shape || FAILED(shape->GetDesc(&type)) || type.Class != D3D_SVC_VECTOR ||
-							type.Rows != 1 || type.Columns != 4 || type.Type != (member == 1 || member == 3 ? D3D_SVT_FLOAT : D3D_SVT_UINT) ||
-							type.Elements != (member == 1 ? 3u : 0u) )
-						{ valid = false; break; }
+						if ( !shape || FAILED( shape->GetDesc( &type ) ) || type.Class != D3D_SVC_VECTOR ||
+						    type.Rows != 1 || type.Columns != 4 || type.Type != ( member == 1 || member == 3 ? D3D_SVT_FLOAT : D3D_SVT_UINT ) ||
+						    type.Elements != ( member == 1 ? 3u : 0u ) )
+						{
+							valid = false;
+							break;
+						}
 					}
 				}
 			}
-			if ( layout->shaderRegister == DX12_LIGHTING_B_VIEW ) marker = true;
+			if ( layout->shaderRegister == DX12_LIGHTING_B_VIEW )
+				marker = true;
 		}
 		else if ( binding.Type == D3D_SIT_SAMPLER )
 		{
@@ -326,20 +337,21 @@ bool ValidateLightingShaderDX12( const D3D12_SHADER_BYTECODE &bytecode, bool pix
 				const char *name;
 				UINT reg, count, stride;
 			};
+
 			static const Resource resources[] = {
-				{ "g_ShadowLocalAtlas", DX12_LIGHTING_T_LOCAL_ATLAS_FIRST, DX12_SHADOW_MAX_LOCAL_PAGES, 0 },
-				{ "g_ShadowCascadeAtlas", DX12_LIGHTING_T_CASCADE_ATLAS, 1, 0 },
-				{ "g_ShadowStaticSun", DX12_LIGHTING_T_STATIC_SUN, 1, 0 },
-				{ "g_ShadowLights", DX12_LIGHTING_T_LIGHTS, 1, sizeof( RuntimeShadowLightGpu ) },
-				{ "g_ShadowTileRanges", DX12_LIGHTING_T_TILE_RANGES, 1, 8 },
-				{ "g_ShadowTileIndices", DX12_LIGHTING_T_TILE_INDICES, 1, 4 },
-				{ "g_ShadowSunVisibility", DX12_LIGHTING_T_SUN_VISIBILITY, 1, 0 },
-				{ "g_ShadowVisibilityFaces", DX12_LIGHTING_T_VISIBILITY_FACES, 1, 16 },
-				{ "g_ShadowVisibilityEntries", DX12_LIGHTING_T_VISIBILITY_ENTRIES, 1, 16 },
-				{ "g_ShadowVisibilityPayload", DX12_LIGHTING_T_VISIBILITY_PAYLOAD, 1, 0 },
-				{ "g_ShadowVisibilityPropMeshes", DX12_LIGHTING_T_PROP_MESHES, 1, 16 },
-				{ "g_ShadowPropTriangles", DX12_LIGHTING_T_PROP_TRIANGLES, 1, sizeof(DX12StaticPropTriangleGpu) },
-				{ "g_ShadowTileSpecular", DX12_LIGHTING_T_TILE_SPECULAR, 1, 16 },
+			    { "g_ShadowLocalAtlas", DX12_LIGHTING_T_LOCAL_ATLAS_FIRST, DX12_SHADOW_MAX_LOCAL_PAGES, 0 },
+			    { "g_ShadowCascadeAtlas", DX12_LIGHTING_T_CASCADE_ATLAS, 1, 0 },
+			    { "g_ShadowStaticSun", DX12_LIGHTING_T_STATIC_SUN, 1, 0 },
+			    { "g_ShadowLights", DX12_LIGHTING_T_LIGHTS, 1, sizeof( RuntimeShadowLightGpu ) },
+			    { "g_ShadowTileRanges", DX12_LIGHTING_T_TILE_RANGES, 1, 8 },
+			    { "g_ShadowTileIndices", DX12_LIGHTING_T_TILE_INDICES, 1, 4 },
+			    { "g_ShadowSunVisibility", DX12_LIGHTING_T_SUN_VISIBILITY, 1, 0 },
+			    { "g_ShadowVisibilityFaces", DX12_LIGHTING_T_VISIBILITY_FACES, 1, 16 },
+			    { "g_ShadowVisibilityEntries", DX12_LIGHTING_T_VISIBILITY_ENTRIES, 1, 16 },
+			    { "g_ShadowVisibilityPayload", DX12_LIGHTING_T_VISIBILITY_PAYLOAD, 1, 0 },
+			    { "g_ShadowVisibilityPropMeshes", DX12_LIGHTING_T_PROP_MESHES, 1, 16 },
+			    { "g_ShadowPropTriangles", DX12_LIGHTING_T_PROP_TRIANGLES, 1, sizeof( DX12StaticPropTriangleGpu ) },
+			    { "g_ShadowTileSpecular", DX12_LIGHTING_T_TILE_SPECULAR, 1, 16 },
 			};
 			const Resource *resource = nullptr;
 			for ( unsigned r = 0; r < sizeof( resources ) / sizeof( *resources ); ++r )
@@ -354,13 +366,13 @@ bool ValidateLightingShaderDX12( const D3D12_SHADER_BYTECODE &bytecode, bool pix
 			valid = valid && resource && binding.BindPoint == resource->reg && binding.BindCount == resource->count;
 			if ( valid && resource->stride )
 				valid = binding.Type == D3D_SIT_STRUCTURED && binding.Dimension == D3D_SRV_DIMENSION_BUFFER &&
-				        binding.NumSamples == resource->stride && ValidateLightingStructuredType( reflection.Get(), binding );
+				    binding.NumSamples == resource->stride && ValidateLightingStructuredType( reflection.Get(), binding );
 			else if ( valid && resource->reg == DX12_LIGHTING_T_VISIBILITY_PAYLOAD )
 				valid = binding.Type == D3D_SIT_BYTEADDRESS && binding.Dimension == D3D_SRV_DIMENSION_BUFFER;
 			else if ( valid )
 				valid = binding.Type == D3D_SIT_TEXTURE && binding.Dimension == D3D_SRV_DIMENSION_TEXTURE2D &&
-				        binding.ReturnType == ( resource->reg == DX12_LIGHTING_T_SUN_VISIBILITY ? D3D_RETURN_TYPE_UINT : D3D_RETURN_TYPE_FLOAT ) &&
-				        !( binding.uFlags & D3D_SIF_TEXTURE_COMPONENTS );
+				    binding.ReturnType == ( resource->reg == DX12_LIGHTING_T_SUN_VISIBILITY ? D3D_RETURN_TYPE_UINT : D3D_RETURN_TYPE_FLOAT ) &&
+				    !( binding.uFlags & D3D_SIF_TEXTURE_COMPONENTS );
 		}
 		if ( !valid || ( seen & ( 1u << slot ) ) )
 		{
@@ -383,12 +395,12 @@ bool ValidateLightingShaderDX12( const D3D12_SHADER_BYTECODE &bytecode, bool pix
 		return false;
 	}
 	// World requires face/entries/payload; models require mesh/triangle/draw CB plus entries/payload.
-	const unsigned propGroup = (1u<<11)|(1u<<12)|(1u<<14), lookup = (1u<<9)|(1u<<10);
+	const unsigned propGroup = ( 1u << 11 ) | ( 1u << 12 ) | ( 1u << 14 ), lookup = ( 1u << 9 ) | ( 1u << 10 );
 	// The leaf VS reads the checked mesh vertex directly: it needs the prop constants and
 	// visibility payload, not the triangle-to-vertex indirection required by the pixel ABI.
 	const bool vertexProp = vertex && ( seen & propGroup ) == ( 1u << 14 ) && ( seen & lookup ) == lookup;
-	if ( ((seen&(1u<<8)) && (seen&lookup)!=lookup) ||
-		( ( seen & propGroup ) && ( ( seen & propGroup ) != propGroup || ( seen & lookup ) != lookup ) && !vertexProp ) )
+	if ( ( ( seen & ( 1u << 8 ) ) && ( seen & lookup ) != lookup ) ||
+	    ( ( seen & propGroup ) && ( ( seen & propGroup ) != propGroup || ( seen & lookup ) != lookup ) && !vertexProp ) )
 	{
 		error = "lighting ABI 6 incomplete visibility resource group";
 		return false;
@@ -399,14 +411,21 @@ bool ValidateLightingShaderDX12( const D3D12_SHADER_BYTECODE &bytecode, bool pix
 		for ( UINT i = 0; i < desc.InputParameters; ++i )
 		{
 			D3D12_SIGNATURE_PARAMETER_DESC parameter{};
-			if ( SUCCEEDED(reflection->GetInputParameterDesc(i,&parameter)) &&
-				parameter.SystemValueType == ( vertexProp ? D3D_NAME_VERTEX_ID : D3D_NAME_PRIMITIVE_ID ) &&
-				parameter.ComponentType == D3D_REGISTER_COMPONENT_UINT32 && parameter.Mask == 1 ) primitiveId = true;
+			if ( SUCCEEDED( reflection->GetInputParameterDesc( i, &parameter ) ) &&
+			    parameter.SystemValueType == ( vertexProp ? D3D_NAME_VERTEX_ID : D3D_NAME_PRIMITIVE_ID ) &&
+			    parameter.ComponentType == D3D_REGISTER_COMPONENT_UINT32 && parameter.Mask == 1 )
+				primitiveId = true;
 		}
-		if ( !primitiveId ) { error = "lighting ABI 6 prop lookup requires checked vertex or primitive ID"; return false; }
+		if ( !primitiveId )
+		{
+			error = "lighting ABI 6 prop lookup requires checked vertex or primitive ID";
+			return false;
+		}
 	}
-	if ( propVisibility ) *propVisibility = vertexProp || (seen&propGroup)==propGroup;
-	if ( sunVisibility ) *sunVisibility = ( seen & ( 1u << 7 ) ) != 0;
+	if ( propVisibility )
+		*propVisibility = vertexProp || ( seen & propGroup ) == propGroup;
+	if ( sunVisibility )
+		*sunVisibility = ( seen & ( 1u << 7 ) ) != 0;
 	if ( lightingAbi )
 		*lightingAbi = marker || probeSeen != 0;
 	if ( pbrSpots )

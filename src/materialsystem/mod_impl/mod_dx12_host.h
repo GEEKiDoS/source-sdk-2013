@@ -46,7 +46,7 @@ public:
 	virtual bool IsQueuedRenderFrame() const = 0;
 
 	virtual bool ResolveTextureView( ITexture *texture, const TextureViewDX12 &view, bool writable,
-		shaderapidx12::ResolvedComputeViewDX12 &out ) = 0;
+	    shaderapidx12::ResolvedComputeViewDX12 &out ) = 0;
 	virtual ITexture *GetSceneTexture( CUtlStringToken name, TextureViewDX12 &view ) const = 0;
 	virtual ComputeBufferView GetSceneBuffer( CUtlStringToken name ) const = 0;
 	virtual const void *GetSceneConstants( CUtlStringToken name, uint32 &size ) const = 0;

@@ -115,19 +115,23 @@ public:
 	}
 
 	bool IsQueuedRenderFrame() const override { return s_ActualMode == MATERIAL_QUEUED_THREADED; }
+
 	bool ResolveTextureView( ITexture *texture, const TextureViewDX12 &view, bool writable,
-		shaderapidx12::ResolvedComputeViewDX12 &out ) override
+	    shaderapidx12::ResolvedComputeViewDX12 &out ) override
 	{
 		return ContextAccess::ResolveTextureView( texture, view, writable, out );
 	}
+
 	ITexture *GetSceneTexture( CUtlStringToken name, TextureViewDX12 &view ) const override
 	{
 		return ContextAccess::GetSceneTexture( name, view );
 	}
+
 	ComputeBufferView GetSceneBuffer( CUtlStringToken name ) const override
 	{
 		return ContextAccess::GetSceneBuffer( name );
 	}
+
 	const void *GetSceneConstants( CUtlStringToken name, uint32 &size ) const override
 	{
 		const ConstantBytes constants = ContextAccess::GetSceneConstants( name );
@@ -139,8 +143,8 @@ public:
 CDX12Host s_DX12Host;
 ConVar mat_dxlevel( "mat_dxlevel", "0", 0 );
 ConVar mat_queue_mode( "mat_queue_mode", "-1", FCVAR_ARCHIVE,
-                       "Material queue mode: -1 = engine policy, 0 = immediate, 2 = queued renderer. "
-                       "Shadow caster workers are used only in queued mode." );
+    "Material queue mode: -1 = engine policy, 0 = immediate, 2 = queued renderer. "
+    "Shadow caster workers are used only in queued mode." );
 
 #define MOD_CONFIG_VARS( FLAG, FIELD )                                                                     \
 	FLAG( mat_vsync, "0", 0, MATSYS_VIDCFG_FLAGS_NO_WAIT_FOR_VSYNC, true )                                 \
@@ -300,8 +304,8 @@ bool ModeChanged( const MaterialSystem_Config_t &old, const MaterialSystem_Confi
 void ApplyGamma()
 {
 	g_pShaderDevice->SetHardwareGammaRamp( g_config.m_fMonitorGamma, g_config.m_fGammaTVRangeMin,
-	                                       g_config.m_fGammaTVRangeMax, g_config.m_fGammaTVExponent,
-	                                       g_config.m_bGammaTVEnabled );
+	    g_config.m_fGammaTVRangeMax, g_config.m_fGammaTVExponent,
+	    g_config.m_bGammaTVEnabled );
 }
 
 bool GammaChanged( const MaterialSystem_Config_t &old, const MaterialSystem_Config_t &next )
@@ -432,8 +436,8 @@ bool ApplyConfig( MaterialSystem_Config_t config, bool forceUpdate, bool writeCo
 	if ( forceUpdate || config.m_nForceAnisotropicLevel != previous.m_nForceAnisotropicLevel )
 		g_pShaderAPI->SetAnisotropicLevel( config.m_nForceAnisotropicLevel );
 	if ( forceUpdate || config.ForceTrilinear() != previous.ForceTrilinear() ||
-	     config.bFilterTextures != previous.bFilterTextures ||
-	     config.m_nForceAnisotropicLevel != previous.m_nForceAnisotropicLevel )
+	    config.bFilterTextures != previous.bFilterTextures ||
+	    config.m_nForceAnisotropicLevel != previous.m_nForceAnisotropicLevel )
 		ResetTextureFiltering();
 	const uint32 priorRestore = s_ShaderRestoreGeneration;
 	if ( modeChanged )
@@ -452,7 +456,7 @@ bool ApplyConfig( MaterialSystem_Config_t config, bool forceUpdate, bool writeCo
 		if ( materialsChanged )
 			s_MaterialSystem.ReloadMaterials( nullptr );
 		else if ( forceUpdate || texturesChanged || config.bReverseDepth != previous.bReverseDepth ||
-		          config.bNoTransparency != previous.bNoTransparency )
+		    config.bNoTransparency != previous.bNoTransparency )
 			RecomputeMaterialSnapshots();
 	}
 	return lightmapsChanged;
@@ -483,7 +487,7 @@ CreateInterfaceFn ModuleFactory( CSysModule *module )
 	if ( !module )
 		return nullptr;
 	return reinterpret_cast<CreateInterfaceFn>(
-		GetProcAddress( reinterpret_cast<HMODULE>( module ), CREATEINTERFACE_PROCNAME ) );
+	    GetProcAddress( reinterpret_cast<HMODULE>( module ), CREATEINTERFACE_PROCNAME ) );
 }
 
 CMaterialSystem &MaterialSystem()
@@ -612,9 +616,9 @@ void *CMaterialSystem::QueryInterface( const char *name )
 
 IMatRenderContextDX12 *CMaterialSystem::QueryRenderContext( IMatRenderContext *context, const char *version )
 {
-	return context && ( !V_strcmp( version, MATRENDERCONTEXT_DX12_INTERFACE_VERSION ) ||
-		!V_strcmp( version, MATRENDERCONTEXT_GEOMETRY_REPLAY_DX12_VERSION ) ) ?
-		static_cast<CMatRenderContext *>( context ) : nullptr;
+	return context && ( !V_strcmp( version, MATRENDERCONTEXT_DX12_INTERFACE_VERSION ) || !V_strcmp( version, MATRENDERCONTEXT_GEOMETRY_REPLAY_DX12_VERSION ) ) ?
+	    static_cast<CMatRenderContext *>( context ) :
+	    nullptr;
 }
 
 InitReturnVal_t CMaterialSystem::Init()
@@ -638,7 +642,7 @@ InitReturnVal_t CMaterialSystem::Init()
 }
 
 CreateInterfaceFn CMaterialSystem::Init( const char *shaderAPI, IMaterialProxyFactory *proxies,
-                                         CreateInterfaceFn filesystem, CreateInterfaceFn cvars )
+    CreateInterfaceFn filesystem, CreateInterfaceFn cvars )
 {
 	SetShaderAPI( shaderAPI );
 	s_FileSystemFactory = filesystem;
@@ -987,8 +991,8 @@ void ReplayBeginFrame( float frameTime )
 	++g_FrameNum;
 	g_nDebugVarsSignature =
 	    ( static_cast<uint32>( g_config.UseSpecular() ) | ( static_cast<uint32>( g_config.bShowNormalMap ) << 1 ) |
-	      ( static_cast<uint32>( g_config.nFullbright ) << 2 ) |
-	      ( static_cast<uint32>( g_config.m_bFastNoBump ) << 4 ) )
+	        ( static_cast<uint32>( g_config.nFullbright ) << 2 ) |
+	        ( static_cast<uint32>( g_config.m_bFastNoBump ) << 4 ) )
 	    << 24;
 	g_pShaderAPI->BeginFrame();
 	BeginImmediateFrame( frameTime );

@@ -32,7 +32,9 @@ public:
 	CGeometryTransactionDX12() = default;
 	CGeometryTransactionDX12( const CGeometryTransactionDX12 & ) = delete;
 	CGeometryTransactionDX12 &operator=( const CGeometryTransactionDX12 & ) = delete;
+
 	~CGeometryTransactionDX12() { End(); }
+
 	void Begin();
 	void End();
 
@@ -68,12 +70,12 @@ class CResourceStateRefDX12
 {
 public:
 	CResourceStateRefDX12( ID3D12Resource *resource, UINT subresource, D3D12_RESOURCE_STATES &state )
-		: m_Resource( resource ), m_Subresource( subresource ), m_State( state ) {}
+	    : m_Resource( resource ), m_Subresource( subresource ), m_State( state ) {}
 
 	bool MakeTransition( D3D12_RESOURCE_STATES next, D3D12_RESOURCE_BARRIER &barrier ) const;
 	bool Transition( CCommandRecorderDX12 &list, D3D12_RESOURCE_STATES next ) const;
 	ResourceSegmentUseDX12 DeclareSegment( D3D12_RESOURCE_STATES entry, D3D12_RESOURCE_STATES exit,
-		bool readOnly ) const;
+	    bool readOnly ) const;
 	void EnterSegment( CCommandRecorderDX12 &ordered, const ResourceSegmentUseDX12 &use ) const;
 	void CommitSegmentExit( const ResourceSegmentUseDX12 &use ) const;
 	D3D12_RESOURCE_BARRIER EndSplit( const D3D12_RESOURCE_BARRIER &begin ) const;
@@ -132,6 +134,7 @@ public:
 	}
 
 	ByteSpanDX12<const unsigned char> Data() const { return { m_Borrowed ? m_Borrowed : m_Bytes.Base(), m_nByteSize }; }
+
 	void SetBorrowed( VertexFormat_t format, const void *data, int count );
 
 	uint32_t Stride() const { return m_nStride; }
@@ -160,6 +163,7 @@ public:
 	Microsoft::WRL::ComPtr<ID3D12Resource> &NativeResourceRef() { return m_pResource; }
 
 	uint64_t ContentVersion() const { return m_nContentVersion; }
+
 	uint64_t Identity() const { return m_nIdentity; }
 
 	uint64_t NativeResourceVersion() const { return m_nNativeResourceVersion; }
@@ -262,6 +266,7 @@ public:
 	}
 
 	ByteSpanDX12<const unsigned char> Data() const { return { m_Borrowed ? m_Borrowed : m_Bytes.Base(), m_nByteSize }; }
+
 	void SetBorrowed( MaterialIndexFormat_t format, const void *data, int count );
 
 	uint32_t IndexSize() const { return m_nIndexSize; }
@@ -273,6 +278,7 @@ public:
 	Microsoft::WRL::ComPtr<ID3D12Resource> &NativeResourceRef() { return m_pResource; }
 
 	uint64_t ContentVersion() const { return m_nContentVersion; }
+
 	uint64_t Identity() const { return m_nIdentity; }
 
 	uint64_t NativeResourceVersion() const { return m_nNativeResourceVersion; }
@@ -406,6 +412,7 @@ public:
 	CVertexBufferDX12 &Vertices() { return m_Vertices; }
 
 	CIndexBufferDX12 &Indices() { return m_Indices; }
+
 	void DrawPreparedRanges( CPrimList *scratch, int count );
 
 	CVertexBufferDX12 &DrawVertices() { return m_pVertexOverride ? m_pVertexOverride->DrawVertices() : m_Vertices; }

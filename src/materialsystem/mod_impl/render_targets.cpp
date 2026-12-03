@@ -216,8 +216,8 @@ bool AllocateTargetStorage( CTexture &texture, bool allocate )
 	MaterialSystem().GetBackBufferDimensions( screenWidth, screenHeight );
 	const bool separate = request.depth == MATERIAL_RT_DEPTH_SEPARATE ||
 	    ( request.depth == MATERIAL_RT_DEPTH_SHARED &&
-			( ( !request.explicitRT && g_pShaderAPI->DoRenderTargetsNeedSeparateDepthBuffer() ) ||
-			state.m_Actual.width > screenWidth || state.m_Actual.height > screenHeight ) );
+	        ( ( !request.explicitRT && g_pShaderAPI->DoRenderTargetsNeedSeparateDepthBuffer() ) ||
+	            state.m_Actual.width > screenWidth || state.m_Actual.height > screenHeight ) );
 	state.m_Flags = request.textureFlags | TEXTUREFLAGS_RENDERTARGET | TextureAlphaFlags( format );
 	if ( fullChain )
 		state.m_Flags &= ~TEXTUREFLAGS_NOMIP;
@@ -415,7 +415,7 @@ ITexture *CMaterialSystem::CreateNamedRenderTargetTextureEx( const char *name, i
 {
 	MaterialTransaction transaction;
 	auto *texture = CreateTarget( name, EngineTargetRequest( name, { w, h, size, format, depth, flags, rtFlags } ),
-		true );
+	    true );
 	if ( !s_Allocating )
 		EndRenderTargetAllocation();
 	return texture;
@@ -437,8 +437,7 @@ ITexture *CMaterialSystem::CreateRenderTarget( const RenderTargetDescDX12 &desc 
 {
 	Assert( s_Allocating );
 	MaterialTransaction transaction;
-	return CreateTarget( desc.name, { desc.width, desc.height, desc.sizeMode, desc.format, desc.depthMode,
-		desc.textureFlags, desc.renderTargetFlags, desc.flags, true }, false );
+	return CreateTarget( desc.name, { desc.width, desc.height, desc.sizeMode, desc.format, desc.depthMode, desc.textureFlags, desc.renderTargetFlags, desc.flags, true }, false );
 }
 
 void CMaterialSystem::SetRenderTargetFrameBufferSizeOverrides( int w, int h )

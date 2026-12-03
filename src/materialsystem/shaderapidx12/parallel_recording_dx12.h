@@ -40,6 +40,7 @@ struct PreparedModelDrawDX12
 };
 
 void ObserveRecordingOwner();
+
 // One block swaps from the collecting owner to the job. No palettes or linked instance rows are recopied at fan-out.
 struct CasterInstanceRowsDX12
 {

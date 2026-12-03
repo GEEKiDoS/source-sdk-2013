@@ -9,20 +9,34 @@ inline const char *PbrRtvSuffix( unsigned int mask )
 {
 	switch ( mask )
 	{
-	case 0x00: return "_rtv00";
-	case 0x01: return "_rtv01";
-	case 0x03: return "_rtv03";
-	case 0x05: return "_rtv05";
-	case 0x07: return "_rtv07";
-	case 0x17: return "_rtv17";
-	case 0x81: return "_rtv81";
-	case 0x83: return "_rtv83";
-	case 0x87: return "_rtv87";
-	case 0x97: return "_rtv97";
-	case 0x3f: return "_rtv3f";
-	case 0x7f: return "_rtv7f";
-	case 0xbf: return "_rtvbf";
-	default: return nullptr;
+	case 0x00:
+		return "_rtv00";
+	case 0x01:
+		return "_rtv01";
+	case 0x03:
+		return "_rtv03";
+	case 0x05:
+		return "_rtv05";
+	case 0x07:
+		return "_rtv07";
+	case 0x17:
+		return "_rtv17";
+	case 0x81:
+		return "_rtv81";
+	case 0x83:
+		return "_rtv83";
+	case 0x87:
+		return "_rtv87";
+	case 0x97:
+		return "_rtv97";
+	case 0x3f:
+		return "_rtv3f";
+	case 0x7f:
+		return "_rtv7f";
+	case 0xbf:
+		return "_rtvbf";
+	default:
+		return nullptr;
 	}
 }
 

@@ -54,7 +54,7 @@ bool CPipelineCacheDX12::Initialize( ID3D12Device *pDevice, bool lowTier, IFileS
 	{
 		D3D12_FEATURE_DATA_ARCHITECTURE architecture{};
 		const bool coherentUma = SUCCEEDED( pDevice->CheckFeatureSupport( D3D12_FEATURE_ARCHITECTURE, &architecture, sizeof( architecture ) ) ) &&
-		                         architecture.UMA && architecture.CacheCoherentUMA;
+		    architecture.UMA && architecture.CacheCoherentUMA;
 		m_UploadHeap = {};
 		if ( coherentUma || ( CommandLine() && CommandLine()->CheckParm( "-dx12uploadwb" ) ) )
 		{
@@ -213,7 +213,7 @@ bool CPipelineCacheDX12::Initialize( ID3D12Device *pDevice, bool lowTier, IFileS
 	D3D12_STATIC_SAMPLER_DESC samplers[5]{};
 	UINT samplerCount = 0;
 	const auto addSampler = [&]( D3D12_FILTER filter, D3D12_COMPARISON_FUNC comparison, UINT shaderRegister, UINT space,
-	                             D3D12_SHADER_VISIBILITY visibility = D3D12_SHADER_VISIBILITY_PIXEL )
+	                            D3D12_SHADER_VISIBILITY visibility = D3D12_SHADER_VISIBILITY_PIXEL )
 	{
 		D3D12_STATIC_SAMPLER_DESC &sampler = samplers[samplerCount++];
 		sampler.Filter = filter;
@@ -300,7 +300,7 @@ bool CPipelineCacheDX12::Initialize( ID3D12Device *pDevice, bool lowTier, IFileS
 	params[kRootProbeConstants].Descriptor.RegisterSpace = DX12_PROBE_REGISTER_SPACE;
 	params[kRootProbeConstants].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 	addSampler( D3D12_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR, D3D12_COMPARISON_FUNC_LESS_EQUAL, DX12_LIGHTING_S_COMPARISON, DX12_LIGHTING_REGISTER_SPACE,
-	            D3D12_SHADER_VISIBILITY_ALL );
+	    D3D12_SHADER_VISIBILITY_ALL );
 	addSampler( D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_COMPARISON_FUNC_ALWAYS, 0, DX12_PROBE_REGISTER_SPACE, D3D12_SHADER_VISIBILITY_ALL );
 	desc.NumParameters = kLightingRootParameterCount;
 	desc.NumStaticSamplers = samplerCount;
@@ -349,44 +349,69 @@ void CPipelineCacheDX12::WarmRecipes( unsigned budget, unsigned &done, unsigned 
 {
 	std::lock_guard<std::mutex> lock( m_RecipeMutex );
 	total = m_Recipes.Total();
-	if ( !budget || m_Recipes.Next() == total ) { done = m_Recipes.Next(); return; }
+	if ( !budget || m_Recipes.Next() == total )
+	{
+		done = m_Recipes.Next();
+		return;
+	}
 	const double start = Plat_FloatTime();
 	unsigned compiled = 0, loaded = 0, failed = 0;
 	ID3D12RootSignature *roots[] = { m_pRoot.Get(), m_pLightingRoot.Get(), m_pHighresRoot.Get() };
 	while ( budget && m_Recipes.Next() < total )
 	{
-		struct Job { uint64_t key; Microsoft::WRL::ComPtr<ID3D12PipelineState> pso; bool created = false; };
+		struct Job
+		{
+			uint64_t key;
+			Microsoft::WRL::ComPtr<ID3D12PipelineState> pso;
+			bool created = false;
+		};
+
 		Job jobs[32];
 		unsigned count = 0;
 		while ( count < ARRAYSIZE( jobs ) && budget && m_Recipes.Next() < total )
 		{
 			const uint64_t key = m_Recipes.Pop();
-			if ( m_Recipes.Find( key ) ) continue;
+			if ( m_Recipes.Find( key ) )
+				continue;
 			jobs[count++].key = key;
 			--budget;
 		}
 		std::atomic<unsigned> next{ 0 };
-		auto work = [&]() {
+		auto work = [&]()
+		{
 			for ( unsigned i = next++; i < count; i = next++ )
 				m_Recipes.Replay( jobs[i].key, m_pDevice, roots, m_Library, jobs[i].pso, jobs[i].created );
 		};
 		std::thread workers[2];
-		try { for ( unsigned i = 0; i < ARRAYSIZE( workers ) && i + 1 < count; ++i ) workers[i] = std::thread( work ); }
-		catch ( const std::system_error & ) {}
+		try
+		{
+			for ( unsigned i = 0; i < ARRAYSIZE( workers ) && i + 1 < count; ++i )
+				workers[i] = std::thread( work );
+		}
+		catch ( const std::system_error & )
+		{
+		}
 		work();
-		for ( auto &worker : workers ) if ( worker.joinable() ) worker.join();
+		for ( auto &worker : workers )
+			if ( worker.joinable() )
+				worker.join();
 		for ( unsigned i = 0; i < count; ++i )
 		{
-			if ( jobs[i].created ) m_Library.Store( jobs[i].key, jobs[i].pso.Get() );
-			if ( jobs[i].pso ) m_Recipes.Publish( jobs[i].key, jobs[i].pso.Get() );
-			if ( !jobs[i].pso ) ++failed;
-			else if ( jobs[i].created ) ++compiled;
-			else ++loaded;
+			if ( jobs[i].created )
+				m_Library.Store( jobs[i].key, jobs[i].pso.Get() );
+			if ( jobs[i].pso )
+				m_Recipes.Publish( jobs[i].key, jobs[i].pso.Get() );
+			if ( !jobs[i].pso )
+				++failed;
+			else if ( jobs[i].created )
+				++compiled;
+			else
+				++loaded;
 		}
 	}
 	done = m_Recipes.Next();
 	DevMsg( "DX12 PSO warmup %u/%u: %u compiled, %u library, %u refused in %.2f ms\n",
-		done, total, compiled, loaded, failed, ( Plat_FloatTime() - start ) * 1000.0 );
+	    done, total, compiled, loaded, failed, ( Plat_FloatTime() - start ) * 1000.0 );
 }
 
 static unsigned PipelineKeyHashDX12( const PipelineKeyDX12 &key )
@@ -418,7 +443,7 @@ WarmPipelineDX12 CWarmPipelinesDX12::Find( const PipelineKeyDX12 &key ) const
 }
 
 std::shared_ptr<const CWarmPipelinesDX12> CPipelineCacheDX12::PrewarmGraphics( const WarmInput *inputs, int count,
-                                                                               uint64_t nRetireFence )
+    uint64_t nRetireFence )
 {
 	auto set = std::make_shared<CWarmPipelinesDX12>();
 	set->m_Heads.Reserve( count );
@@ -673,14 +698,14 @@ bool CPipelineCacheDX12::ReserveTextureUpload( size_t bytes, uint64_t fence, ID3
 }
 
 bool CPipelineCacheDX12::ReserveWorkerSlices( uint32_t descriptors, size_t bytes, uint64_t nRetireFence,
-                                              DescriptorSliceDX12 &descriptorSlice, UploadSliceDX12 &uploadSlice )
+    DescriptorSliceDX12 &descriptorSlice, UploadSliceDX12 &uploadSlice )
 {
 	uploadSlice = {};
 	if ( bytes )
 	{
 		constexpr auto alignment = D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT;
 		if ( !AllocateUploadLocked( nullptr, bytes, bytes, alignment, nRetireFence, uploadSlice.gpu,
-		                            &uploadSlice.resource, &uploadSlice.offset, nullptr, 0, 0, &uploadSlice.mapped ) )
+		         &uploadSlice.resource, &uploadSlice.offset, nullptr, 0, 0, &uploadSlice.mapped ) )
 			return false;
 		MarkDrawUploadPage( m_UploadPages[m_nUploadPageHint] );
 	}
@@ -751,8 +776,8 @@ void CPipelineCacheDX12::RetainGeometryLocked( ID3D12Resource *pResource, uint64
 // Append only: a modified mesh gets a fresh slice, never bytes an earlier draw
 // may still reference. Each cursor serves a single read state on the direct queue.
 bool CPipelineCacheDX12::CopyStaticBuffer( CCommandRecorderDX12 *list, StaticBufferPage *page, ID3D12Resource *source,
-	size_t sourceOffset, size_t bytes, D3D12_RESOURCE_STATES drawState, const char *name,
-	Microsoft::WRL::ComPtr<ID3D12Resource> &resource, D3D12_GPU_VIRTUAL_ADDRESS &address )
+    size_t sourceOffset, size_t bytes, D3D12_RESOURCE_STATES drawState, const char *name,
+    Microsoft::WRL::ComPtr<ID3D12Resource> &resource, D3D12_GPU_VIRTUAL_ADDRESS &address )
 {
 	constexpr size_t kPageBytes = 1024 * 1024;
 	const bool packed = m_bVramFit && page && bytes <= kPageBytes / 4;
@@ -782,7 +807,7 @@ bool CPipelineCacheDX12::CopyStaticBuffer( CCommandRecorderDX12 *list, StaticBuf
 		desc.SampleDesc.Count = 1;
 		desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 		if ( FAILED( CreateCommittedResourceDX12( m_pDevice, &heap, D3D12_HEAP_FLAG_NONE, &desc,
-			D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS( &resource ), "other", name ) ) )
+		         D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS( &resource ), "other", name ) ) )
 			return false;
 		if ( packed )
 			page->resource = resource;
@@ -830,7 +855,7 @@ bool CPipelineCacheDX12::EnsureGeometryBuffer( CCommandRecorderDX12 *pList, CVer
 	if ( !AllocateUploadLocked( buffer.Data().data(), nUsedBytes, ( nUsedBytes + 3u ) & ~size_t( 3u ), 16, nRetireFence, uploadGpu, &uploadSource, &uploadOffset, pSwapOffsets, nSwapCount, nVertexStride ? nVertexStride : buffer.Stride() ) )
 		return false;
 	if ( !CopyStaticBuffer( pList, &m_VertexPage, uploadSource, uploadOffset, nUsedBytes, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,
-		"DX12 static vertex buffer", resource, nGpuAddress ) )
+	         "DX12 static vertex buffer", resource, nGpuAddress ) )
 		return false;
 	buffer.NativeResourceRef() = std::move( resource );
 	buffer.SetNativeResourceVersion( buffer.ContentVersion(), nUsedBytes, m_pDevice, nGpuAddress );
@@ -869,7 +894,7 @@ bool CPipelineCacheDX12::EnsureIndexBuffer( CCommandRecorderDX12 *pList, CIndexB
 	if ( !AllocateUploadLocked( buffer.Data().data(), nUsedBytes, ( nUsedBytes + 3u ) & ~size_t( 3u ), 4, nRetireFence, uploadGpu, &uploadSource, &uploadOffset, nullptr, 0, 0 ) )
 		return false;
 	if ( !CopyStaticBuffer( pList, &m_IndexPage, uploadSource, uploadOffset, nUsedBytes, D3D12_RESOURCE_STATE_INDEX_BUFFER,
-		"DX12 static index buffer", resource, nGpuAddress ) )
+	         "DX12 static index buffer", resource, nGpuAddress ) )
 		return false;
 	buffer.NativeResourceRef() = std::move( resource );
 	buffer.SetNativeResourceVersion( buffer.ContentVersion(), nUsedBytes, m_pDevice, nGpuAddress );
@@ -889,9 +914,9 @@ SamplerTablesDX12 CPipelineCacheDX12::PrepareSamplerTables( const D3D12_SAMPLER_
 	static_assert( 2 * kTable == 32, "pixel and vertex sampler tables" );
 	SamplerTablesDX12 tables;
 	// The pixel table acquired first is touched at nRetireFence, so acquiring the vertex table cannot recycle it.
-	tables.pixel = m_Bindings.AcquireSamplerTable( reinterpret_cast<const D3D12_SAMPLER_DESC ( & )[kTable]>( samplers[0] ), reinterpret_cast<const uint16_t ( & )[kTable]>( ids[0] ), nRetireFence );
+	tables.pixel = m_Bindings.AcquireSamplerTable( reinterpret_cast<const D3D12_SAMPLER_DESC( & )[kTable]>( samplers[0] ), reinterpret_cast<const uint16_t ( & )[kTable]>( ids[0] ), nRetireFence );
 	if ( tables.pixel.count == kTable )
-		tables.vertex = m_Bindings.AcquireSamplerTable( reinterpret_cast<const D3D12_SAMPLER_DESC ( & )[kTable]>( samplers[kTable] ), reinterpret_cast<const uint16_t ( & )[kTable]>( ids[kTable] ), nRetireFence );
+		tables.vertex = m_Bindings.AcquireSamplerTable( reinterpret_cast<const D3D12_SAMPLER_DESC( & )[kTable]>( samplers[kTable] ), reinterpret_cast<const uint16_t ( & )[kTable]>( ids[kTable] ), nRetireFence );
 	return tables;
 }
 
@@ -920,7 +945,7 @@ void CPipelineCacheDX12::BindDrawState( CCommandRecorderDX12 *pList, const D3D12
 //          root CBVs for one draw, skipping state already bound in this recording
 //-----------------------------------------------------------------------------
 bool CPipelineCacheDX12::CaptureConstant( CCommandRecorderDX12 *list, UINT slot, const void *source,
-	size_t bytes, size_t copyBytes, uint64_t fence )
+    size_t bytes, size_t copyBytes, uint64_t fence )
 {
 	const UINT padded = ( static_cast<UINT>( bytes ) + 255 ) & ~255u;
 	// Carve immutable output slices from one owner-side page reservation.
@@ -928,7 +953,8 @@ bool CPipelineCacheDX12::CaptureConstant( CCommandRecorderDX12 *list, UINT slot,
 	if ( m_nCaptureFence != fence || m_nCaptureRemaining < padded )
 	{
 		const UINT grant = MAX( 65536u, padded );
-		D3D12_GPU_VIRTUAL_ADDRESS base; unsigned char *mapped;
+		D3D12_GPU_VIRTUAL_ADDRESS base;
+		unsigned char *mapped;
 		if ( !AllocateUploadLocked( nullptr, grant, grant, 256, fence, base, nullptr, nullptr, nullptr, 0, 0, &mapped ) )
 			return false;
 		list->ConstantArena( mapped, base );
@@ -951,17 +977,17 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 	const bool neutralTable = input.screenSpaceTable.count == 0;
 	const bool neutralTableStale = neutralTable && ( m_nScreenSpaceNullTableFence != input.retireFence || m_ScreenSpaceNullTable.generation != ResourceHeapGeneration() );
 	const uint32_t descriptorCount = 34u + ( input.nativeStage[0] ? 8u : 0u ) + ( input.nativeStage[1] ? 8u : 0u ) +
-		( neutralTableStale ? DX12_SCREENSPACE_TABLE_COUNT : 0u );
+	    ( neutralTableStale ? DX12_SCREENSPACE_TABLE_COUNT : 0u );
 	if ( !ReserveResourceDescriptors( descriptorCount, input.retireFence ) )
 		return false;
 	if ( neutralTable ? !PrepareScreenSpaceNullTable( input.retireFence ) :
-	     ( input.screenSpaceTable.count != DX12_SCREENSPACE_TABLE_COUNT || !input.screenSpaceTable.gpu.ptr || input.screenSpaceTable.generation != ResourceHeapGeneration() ) )
+	                    ( input.screenSpaceTable.count != DX12_SCREENSPACE_TABLE_COUNT || !input.screenSpaceTable.gpu.ptr || input.screenSpaceTable.generation != ResourceHeapGeneration() ) )
 		return false;
 	const auto sceneGeneration = ResourceHeapGeneration();
 	const SceneCBVTableDX12 *sceneCBVs = nullptr;
 	for ( const auto &cached : m_SceneCBVTables )
 		if ( cached.fence == input.retireFence && cached.table.generation == sceneGeneration &&
-			cached.sky == input.shadowSkyClipConstants && cached.scene == input.sceneConstants && cached.table.count )
+		    cached.sky == input.shadowSkyClipConstants && cached.scene == input.sceneConstants && cached.table.count )
 		{
 			sceneCBVs = &cached;
 			break;
@@ -972,7 +998,8 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 		if ( table.count != 2 )
 			return false;
 		D3D12_CONSTANT_BUFFER_VIEW_DESC desc{ input.shadowSkyClipConstants ? input.shadowSkyClipConstants :
-			m_nZeroConstantAddress, kSceneConstantDescriptorBytesDX12 };
+		                                                                     m_nZeroConstantAddress,
+		    kSceneConstantDescriptorBytesDX12 };
 		m_pDevice->CreateConstantBufferView( &desc, table.cpu );
 		desc.BufferLocation = input.sceneConstants ? input.sceneConstants : m_nZeroConstantAddress;
 		m_pDevice->CreateConstantBufferView( &desc, { table.cpu.ptr + m_nResourceStride } );
@@ -980,21 +1007,13 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 		cached = { table, input.shadowSkyClipConstants, input.sceneConstants, input.retireFence };
 		sceneCBVs = &cached;
 	}
-	if ( input.lightingAbi && ( !m_pLightingRoot || input.lightingViewTable.count != DX12_LIGHTING_RESOURCE_TABLE_COUNT ||
-	     !input.lightingViewTable.gpu.ptr || !input.lightingViewConstants || !input.propDrawConstants || !input.propTriangles ||
-	     input.lightingViewTable.generation != ResourceHeapGeneration() ||
-	     ( ( input.lightingVisibilityRequired || input.lightingVisibilityTable.count ) &&
-	       ( input.lightingVisibilityTable.count != 1 || !input.lightingVisibilityTable.gpu.ptr ||
-	         input.lightingVisibilityTable.generation != ResourceHeapGeneration() ) ) ) )
+	if ( input.lightingAbi && ( !m_pLightingRoot || input.lightingViewTable.count != DX12_LIGHTING_RESOURCE_TABLE_COUNT || !input.lightingViewTable.gpu.ptr || !input.lightingViewConstants || !input.propDrawConstants || !input.propTriangles || input.lightingViewTable.generation != ResourceHeapGeneration() || ( ( input.lightingVisibilityRequired || input.lightingVisibilityTable.count ) && ( input.lightingVisibilityTable.count != 1 || !input.lightingVisibilityTable.gpu.ptr || input.lightingVisibilityTable.generation != ResourceHeapGeneration() ) ) ) )
 		return false;
-	if ( input.highresAbi && ( !m_pHighresRoot || input.highresTable.count != 12 ||
-	     !input.highresTable.gpu.ptr || input.highresTable.generation != ResourceHeapGeneration() ||
-	     !input.highresConstants || !input.highresFailure ) )
+	if ( input.highresAbi && ( !m_pHighresRoot || input.highresTable.count != 12 || !input.highresTable.gpu.ptr || input.highresTable.generation != ResourceHeapGeneration() || !input.highresConstants || !input.highresFailure ) )
 		return false;
 	if ( input.pbrSpotsTable.count && ( input.pbrSpotsTable.count != DX12_PBR_TABLE_COUNT || !input.pbrSpotsTable.gpu.ptr || input.pbrSpotsTable.generation != ResourceHeapGeneration() ) )
 		return false;
-	if ( input.probeAbi && ( !input.lightingAbi || input.probeTable.count != DX12_PROBE_TABLE_COUNT || !input.probeTable.gpu.ptr ||
-	     input.probeTable.generation != ResourceHeapGeneration() || !input.probeConstants ) )
+	if ( input.probeAbi && ( !input.lightingAbi || input.probeTable.count != DX12_PROBE_TABLE_COUNT || !input.probeTable.gpu.ptr || input.probeTable.generation != ResourceHeapGeneration() || !input.probeConstants ) )
 		return false;
 	const SIZE_T resourceStride = m_nResourceStride;
 	// Constant uploads are fence-scoped: an unchanged (version, shader, extent) slot keeps its address, and a
@@ -1076,7 +1095,8 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 		{
 			const unsigned i = stage * 8 + slot;
 			const size_t nBytes = ( input.nativeCBufferMask[stage] & ( 1u << slot ) ) ? input.nativeSizes[i] : 0;
-			if ( !nBytes ) continue;
+			if ( !nBytes )
+				continue;
 			live |= uint8_t( 1u << slot );
 			if ( !input.nativeData[i] || nBytes > kConstantBufferMaxBytes || ( nBytes & 15 ) )
 				return false;
@@ -1123,13 +1143,16 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 		else
 		{
 			auto table = m_Bindings.AllocateDescriptors( 32, input.retireFence );
-			if ( table.count != 32 ) return false;
+			if ( table.count != 32 )
+				return false;
 			UINT missing = 0;
-			for ( unsigned i = 0; i < 32; ++i ) if ( !input.srvSources[i].ptr )
-			{
-				missing |= 1u << i;
-				if ( input.textures[i] ) RetainExternalResource( input.textures[i], input.retireFence );
-			}
+			for ( unsigned i = 0; i < 32; ++i )
+				if ( !input.srvSources[i].ptr )
+				{
+					missing |= 1u << i;
+					if ( input.textures[i] )
+						RetainExternalResource( input.textures[i], input.retireFence );
+				}
 			pList->ResolveSrvTable( input.srvSources, input.textures, input.srvDescs, missing, UINT( resourceStride ),
 			    table.cpu, table.gpu, input.retireFence, heap, m_nSrvDescriptorEpoch, publish );
 			m_LastSrvTable.gpu = publish ? table.gpu : D3D12_GPU_DESCRIPTOR_HANDLE{};
@@ -1140,12 +1163,11 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 		}
 	}
 	// The lighting view table precedes ordinary draw tables; a missing reservation must not bind a stale handle.
-	if ( input.lightingAbi && ( input.lightingViewTable.generation != ResourceHeapGeneration() ||
-	     ( input.lightingVisibilityTable.count && input.lightingVisibilityTable.generation != ResourceHeapGeneration() ) ) )
+	if ( input.lightingAbi && ( input.lightingViewTable.generation != ResourceHeapGeneration() || ( input.lightingVisibilityTable.count && input.lightingVisibilityTable.generation != ResourceHeapGeneration() ) ) )
 		return false;
 	if ( ( input.highresAbi && input.highresTable.generation != ResourceHeapGeneration() ) || ( input.pbrSpotsTable.count && input.pbrSpotsTable.generation != ResourceHeapGeneration() ) ||
-	     ( input.probeAbi && input.probeTable.generation != ResourceHeapGeneration() ) ||
-	     ( neutralTable ? m_ScreenSpaceNullTable.generation : input.screenSpaceTable.generation ) != ResourceHeapGeneration() )
+	    ( input.probeAbi && input.probeTable.generation != ResourceHeapGeneration() ) ||
+	    ( neutralTable ? m_ScreenSpaceNullTable.generation : input.screenSpaceTable.generation ) != ResourceHeapGeneration() )
 		return false;
 	{
 		ZoneNamedN( ___tracy_scoped_zone, "DX12 RootTables", DX12_DRAW_ZONES_ACTIVE );
@@ -1154,13 +1176,17 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 		auto &packet = publish ? m_LastBindings.packet : pList->CaptureBindings();
 		packet.used = 0;
 		static_assert( kHighresRootParameterCount == ARRAYSIZE( packet.values ) );
-		packet.root = input.highresAbi ? m_pHighresRoot.Get() : input.lightingAbi ? m_pLightingRoot.Get() : m_pRoot.Get();
+		packet.root = input.highresAbi ? m_pHighresRoot.Get() : input.lightingAbi ? m_pLightingRoot.Get() :
+		                                                                            m_pRoot.Get();
 		packet.heaps[0] = m_Bindings.ResourceHeap().Heap();
 		packet.heaps[1] = m_Bindings.SamplerHeap().Heap();
-		constexpr auto bit = []( UINT i ) { return uint64_t( 1 ) << i; };
+		constexpr auto bit = []( UINT i )
+		{
+			return uint64_t( 1 ) << i;
+		};
 		packet.tables = 15 | bit( kRootNativeVertex ) | bit( kRootNativePixel ) | bit( kRootPbrSpots ) | bit( kRootScreenSpaceTable ) |
-			bit( kRootShadowSkyClipConstants ) | bit( kRootLightingView ) | bit( kRootLightingVisibility ) |
-			bit( kRootProbeTable ) | bit( kRootHighresTable );
+		    bit( kRootShadowSkyClipConstants ) | bit( kRootLightingView ) | bit( kRootLightingVisibility ) |
+		    bit( kRootProbeTable ) | bit( kRootHighresTable );
 		packet.srvs = bit( kRootInstanceTransforms ) | bit( kRootPropTriangles );
 		packet.uavs = bit( kRootHighresFailure );
 		packet.Set( 0, publish ? m_LastSrvTable.gpu.ptr : 0 );
@@ -1182,9 +1208,12 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 			packet.Set( kRootHullConstants, constantAddresses[0] );
 			packet.Set( kRootDomainConstants, constantAddresses[0] );
 		}
-		if ( input.nativeStage[0] ) packet.Set( kRootNativeVertex, nativeTables[0].ptr );
-		if ( input.nativeStage[1] ) packet.Set( kRootNativePixel, nativeTables[1].ptr );
-		if ( input.pbrSpotsTable.count ) packet.Set( kRootPbrSpots, input.pbrSpotsTable.gpu.ptr );
+		if ( input.nativeStage[0] )
+			packet.Set( kRootNativeVertex, nativeTables[0].ptr );
+		if ( input.nativeStage[1] )
+			packet.Set( kRootNativePixel, nativeTables[1].ptr );
+		if ( input.pbrSpotsTable.count )
+			packet.Set( kRootPbrSpots, input.pbrSpotsTable.gpu.ptr );
 		if ( input.probeAbi )
 		{
 			packet.Set( kRootProbeTable, input.probeTable.gpu.ptr );
@@ -1194,11 +1223,13 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 		packet.Set( kRootScreenSpaceView, input.screenSpaceView ? input.screenSpaceView : m_nZeroConstantAddress );
 		packet.Set( kRootVolumetricConstants, input.volumetricConstants ? input.volumetricConstants : m_nZeroConstantAddress );
 		packet.Set( kRootShadowSkyClipConstants, sceneCBVs->table.gpu.ptr );
-		if ( input.instanceTransforms ) packet.Set( kRootInstanceTransforms, input.instanceTransforms );
+		if ( input.instanceTransforms )
+			packet.Set( kRootInstanceTransforms, input.instanceTransforms );
 		if ( input.lightingAbi )
 		{
 			packet.Set( kRootLightingView, input.lightingViewTable.gpu.ptr );
-			if ( input.lightingVisibilityTable.count ) packet.Set( kRootLightingVisibility, input.lightingVisibilityTable.gpu.ptr );
+			if ( input.lightingVisibilityTable.count )
+				packet.Set( kRootLightingVisibility, input.lightingVisibilityTable.gpu.ptr );
 			packet.Set( kRootLightingViewConstants, input.lightingViewConstants );
 			packet.Set( kRootPropDraw, input.propDrawConstants );
 			packet.Set( kRootPropTriangles, input.propTriangles );
@@ -1227,7 +1258,7 @@ bool CPipelineCacheDX12::RebindInstanceTransforms( CCommandRecorderDX12 *pList, 
 {
 	CCommandRecorderDX12::DrawBindings &last = m_LastBindings.packet;
 	if ( !pList || !m_LastBindings.valid || m_LastBindings.fence != nRetireFence || m_LastBindings.heapGeneration != ResourceHeapGeneration() ||
-		!( last.used & last.srvs & ( uint64_t( 1 ) << kRootInstanceTransforms ) ) )
+	    !( last.used & last.srvs & ( uint64_t( 1 ) << kRootInstanceTransforms ) ) )
 		return false;
 	last.values[kRootInstanceTransforms] = transforms;
 	if ( !publish )
@@ -1282,8 +1313,8 @@ void CPipelineCacheDX12::Reclaim( uint64_t nCompletedFence )
 		}
 		const int nMinPages = m_bVramFit ? 2 : kUploadMinPages;
 		if ( bTrimUploads && !page.drawPage && m_UploadPages.Count() > nMinPages && !page.used &&
-		     page.fence <= nCompletedFence && page.idleSinceFrame != ~0ull && m_nUploadFrame >= page.idleSinceFrame &&
-		     m_nUploadFrame - page.idleSinceFrame >= kUploadIdleFrames )
+		    page.fence <= nCompletedFence && page.idleSinceFrame != ~0ull && m_nUploadFrame >= page.idleSinceFrame &&
+		    m_nUploadFrame - page.idleSinceFrame >= kUploadIdleFrames )
 		{
 			const uint64_t nBufferBytes = static_cast<uint64_t>( page.capacity ) + kConstantBufferMaxBytes;
 			page.resource->Unmap( 0, nullptr );
@@ -1560,13 +1591,16 @@ bool CPipelineCacheDX12::EnqueueAsync( std::shared_ptr<PipelineRequest> request 
 	if ( m_AsyncWorkers.empty() )
 	{
 		const unsigned hardware = std::thread::hardware_concurrency();
-		const unsigned count = hardware >= 16 ? 4u : hardware >= 8 ? 2u : 1u;
+		const unsigned count = hardware >= 16 ? 4u : hardware >= 8 ? 2u :
+		                                                             1u;
 		try
 		{
 			for ( unsigned i = 0; i < count; ++i )
 				m_AsyncWorkers.emplace_back( &CPipelineCacheDX12::AsyncWorker, this );
 		}
-		catch ( const std::system_error & ) {}
+		catch ( const std::system_error & )
+		{
+		}
 		if ( m_AsyncWorkers.empty() )
 			return false;
 	}
@@ -1582,7 +1616,10 @@ void CPipelineCacheDX12::AsyncWorker()
 		std::shared_ptr<PipelineRequest> request;
 		{
 			std::unique_lock<std::mutex> lock( m_AsyncMutex );
-			m_AsyncWake.wait( lock, [this] { return m_bAsyncStop || !m_AsyncQueue.empty(); } );
+			m_AsyncWake.wait( lock, [this]
+			    {
+				    return m_bAsyncStop || !m_AsyncQueue.empty();
+			    } );
 			if ( m_bAsyncStop )
 				return;
 			request = std::move( m_AsyncQueue.front() );
@@ -1610,7 +1647,8 @@ void CPipelineCacheDX12::AsyncWorker()
 			for ( size_t i = 0; i < elements.size(); ++i )
 				elements[i].SemanticName = semantics[i].c_str();
 			request->fallback.store( FallbackPipeline( request->key, { vs.empty() ? nullptr : vs.data(), vs.size() },
-				{ gs.empty() ? nullptr : gs.data(), gs.size() }, { elements.data(), UINT( elements.size() ) } ), std::memory_order_release );
+			                             { gs.empty() ? nullptr : gs.data(), gs.size() }, { elements.data(), UINT( elements.size() ) } ),
+			    std::memory_order_release );
 		}
 		// Testing aid: -dx12psoasyncdelay <ms> holds every asynchronous creation, as a cold driver cache would.
 		static const int delay = CommandLine() ? CommandLine()->ParmValue( "-dx12psoasyncdelay", 0 ) : 0;
@@ -1639,10 +1677,10 @@ void CPipelineCacheDX12::StopAsync()
 // pass (particles, glass, foliage cards) or a full-screen pass (post effects, screen overlays) is worse than the
 // draw arriving late. Writes only render target 0; the G-buffer targets keep what they had.
 ID3D12PipelineState *CPipelineCacheDX12::FallbackPipeline( const PipelineKeyDX12 &key, const D3D12_SHADER_BYTECODE &vs,
-	const D3D12_SHADER_BYTECODE &gs, const D3D12_INPUT_LAYOUT_DESC &layout )
+    const D3D12_SHADER_BYTECODE &gs, const D3D12_INPUT_LAYOUT_DESC &layout )
 {
 	if ( key.blend || key.alphaToCoverage || !key.depthTest || !key.depthWrite || key.depth == DXGI_FORMAT_UNKNOWN ||
-		!vs.BytecodeLength )
+	    !vs.BytecodeLength )
 		return nullptr;
 	PipelineKeyDX12 shape = key;
 	shape.ps = shape.psVariant = 0;
@@ -1655,7 +1693,7 @@ ID3D12PipelineState *CPipelineCacheDX12::FallbackPipeline( const PipelineKeyDX12
 	// Replacing only the PS must preserve the bytecode model of the remaining graphics stages.
 	const auto model = ClassifyShaderBytecodeDX12( m_FallbackPixelShader.data(), m_FallbackPixelShader.size() );
 	if ( ClassifyShaderBytecodeDX12( vs.pShaderBytecode, vs.BytecodeLength ) != model ||
-		( gs.BytecodeLength && ClassifyShaderBytecodeDX12( gs.pShaderBytecode, gs.BytecodeLength ) != model ) )
+	    ( gs.BytecodeLength && ClassifyShaderBytecodeDX12( gs.pShaderBytecode, gs.BytecodeLength ) != model ) )
 		return nullptr;
 	D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
 	DescribePipeline( key, { vs, { m_FallbackPixelShader.data(), m_FallbackPixelShader.size() }, gs }, layout, desc );
@@ -1705,7 +1743,8 @@ void CPipelineCacheDX12::DescribePipeline( const PipelineKeyDX12 &key, const Gra
 		target.RenderTargetWriteMask = gbufferTarget ? D3D12_COLOR_WRITE_ENABLE_ALL : ( key.colorWrites ? D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE : 0 ) | ( key.alphaWrites ? D3D12_COLOR_WRITE_ENABLE_ALPHA : 0 );
 		// The relight pass owns S and D only: the baked pass already wrote normal, F0, E and K on exactly these pixels.
 		if ( relightPayload && gbufferTarget )
-			target.RenderTargetWriteMask = i == 5 || i == 6 ? D3D12_COLOR_WRITE_ENABLE_ALL : i == 3 ? D3D12_COLOR_WRITE_ENABLE_ALPHA : 0;
+			target.RenderTargetWriteMask = i == 5 || i == 6 ? D3D12_COLOR_WRITE_ENABLE_ALL : i == 3 ? D3D12_COLOR_WRITE_ENABLE_ALPHA :
+			                                                                                          0;
 		// Keep RTV4 (K/valid) fully writable: K = 0 (and K.a = 0 where it exists) rejects any stale E/S/D retained in
 		// RTV3/5/6.
 		if ( nonEnvmapSsrPayload && ( i == 3 || i == 5 || i == 6 ) )
@@ -1743,7 +1782,8 @@ Microsoft::WRL::ComPtr<ID3D12PipelineState> CPipelineCacheDX12::ResolvePipeline(
 	D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
 	DescribePipeline( key, stages, layout, desc );
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> pso;
-	const UINT root = key.highresAbi ? 2 : key.lightingAbi ? 1 : 0;
+	const UINT root = key.highresAbi ? 2 : key.lightingAbi ? 1 :
+	                                                         0;
 	uint64_t diskKey;
 	{
 		// The lock covers the recipe and library bookkeeping, not the driver compile, so workers create in parallel.
@@ -1776,7 +1816,7 @@ Microsoft::WRL::ComPtr<ID3D12PipelineState> CPipelineCacheDX12::ResolvePipeline(
 		QueryPerformanceCounter( &end );
 		QueryPerformanceFrequency( &frequency );
 		Msg( "DX12 PSO create %016llx qpc_ms %.4f duration_ms %.4f hr %08x\n", diskKey,
-			begin.QuadPart * 1000.0 / frequency.QuadPart, ( end.QuadPart - begin.QuadPart ) * 1000.0 / frequency.QuadPart, unsigned( hr ) );
+		    begin.QuadPart * 1000.0 / frequency.QuadPart, ( end.QuadPart - begin.QuadPart ) * 1000.0 / frequency.QuadPart, unsigned( hr ) );
 	}
 	m_ReplayCreates.fetch_add( 1, std::memory_order_relaxed );
 	if ( FAILED( hr ) )

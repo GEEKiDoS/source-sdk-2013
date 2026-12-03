@@ -18,7 +18,7 @@ struct ResolvedComputeViewDX12
 	ID3D12Resource *resource = nullptr;
 	D3D12_RESOURCE_STATES *states = nullptr;
 	D3D12_RESOURCE_STATES readState =
-		D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 	bool *sampledStateValid = nullptr;
 	unsigned char *gpuAuthoritative = nullptr;
 	UINT firstSubresource = 0, mipCount = 1, arrayCount = 1, arrayStride = 1;
@@ -53,7 +53,7 @@ class IMatSysBackendDX12
 public:
 	// Physical size is already resolved by the material system. Flags are ordinary TEXTURE_CREATE_* flags.
 	virtual ShaderAPITextureHandle_t CreateMaterialRenderTarget( int width, int height, ImageFormat format,
-		int mipLevels, int flags, bool allowUAV, const char *name, const char *group ) = 0;
+	    int mipLevels, int flags, bool allowUAV, const char *name, const char *group ) = 0;
 	virtual void SetGeometryReplay( const GeometryReplayDX12 &replay, StateSnapshot_t snapshot ) = 0;
 	virtual void SetGeometryReplayObject( uint32 object ) = 0;
 	virtual void PublishFrameMotion( ShaderAPITextureHandle_t vectors, const FrameMotionDX12 &motion ) = 0;
@@ -67,13 +67,13 @@ public:
 	virtual bool IsComputeSnapshot( StateSnapshot_t snapshot ) const = 0;
 	virtual void DispatchMaterialPass( GroupCount groups ) = 0;
 	virtual bool ResolveTextureView( ShaderAPITextureHandle_t handle, const TextureViewDX12 &view, bool writable,
-		ResolvedComputeViewDX12 &out ) = 0;
+	    ResolvedComputeViewDX12 &out ) = 0;
 	virtual void SetPassState( const RenderPassStateDX12 &state ) = 0;
 	virtual void OverrideDepthFunc( bool enable, ShaderDepthFunc_t func ) = 0;
 	virtual void SetDepthAttachment( ShaderAPITextureHandle_t depth, DepthAccessDX12 access ) = 0;
 	virtual void ClearDepthRect( const Rect_t &rect, float depth ) = 0;
 	virtual void RecordExternalCommand( ExternalCommandFnDX12 callback, const ExternalTextureDX12 *textures,
-		uint32 count, const void *payload, uint32 size ) = 0;
+	    uint32 count, const void *payload, uint32 size ) = 0;
 	virtual void OverrideStencil( const StencilStateDX12 *state ) = 0;
 	virtual void SceneInputsChanged() = 0;
 };

@@ -85,9 +85,9 @@ VmtCaps CurrentVmtCaps()
 	const auto &hw = HardwareCaps();
 	const ConVarRef gpuLevel( "gpu_level", true );
 	const ConVarRef lowFill( "mat_reduceparticles", true );
-	return { hw.GetDXSupportLevel(),        gpuLevel.IsValid() ? gpuLevel.GetInt() : 3,
-	         hw.SupportsPixelShaders_2_b(), hw.GetHDRType() != HDR_TYPE_NONE,
-	         hw.UsesSRGBCorrectBlending(),  lowFill.IsValid() && lowFill.GetBool() };
+	return { hw.GetDXSupportLevel(), gpuLevel.IsValid() ? gpuLevel.GetInt() : 3,
+	    hw.SupportsPixelShaders_2_b(), hw.GetHDRType() != HDR_TYPE_NONE,
+	    hw.UsesSRGBCorrectBlending(), lowFill.IsValid() && lowFill.GetBool() };
 }
 
 bool MatchesReloadFilter( const char *name, const char *filter )
@@ -176,8 +176,8 @@ struct CMaterial::State
 	SnapshotInfo ReplayInfo() const
 	{
 		return { passes.vertexFormat, passes.morphFormat,
-		         passes.variants.IsEmpty() ? 0 : passes.variants[0].snapshots.Count(), passes.translucent,
-		         passes.alphaTested };
+		    passes.variants.IsEmpty() ? 0 : passes.variants[0].snapshots.Count(), passes.translucent,
+		    passes.alphaTested };
 	}
 
 	SnapshotInfo Info() const { return CMaterialVarBank::InReplay() ? ReplayInfo() : producerInfo; }
@@ -356,7 +356,7 @@ void SetMaterialShaderDefault( IShader &shader, int index, IMaterialVar &var )
 namespace
 {
 void ParseParams( IMaterial &material, IShader *shader, KeyValues &root, KeyValues *overrides, const VmtCaps &caps,
-                  uint32 modelDefault )
+    uint32 modelDefault )
 {
 	auto &state = CMaterialRegistry::Get( material );
 	auto &vars = state.producer;
@@ -473,9 +473,9 @@ bool LoadSubrect( IMaterial &material, KeyValues &keys, const VmtCaps &caps )
 	auto &state = CMaterialRegistry::Get( material );
 	float x, y, width, height;
 	if ( sscanf( keys.GetString( "$pos" ), "%f %f", &x, &y ) != 2 ||
-	     sscanf( keys.GetString( "$size" ), "%f %f", &width, &height ) != 2 || !std::isfinite( x ) ||
-	     !std::isfinite( y ) || !std::isfinite( width ) || !std::isfinite( height ) || width < 2.0f || height < 2.0f ||
-	     width >= static_cast<float>( INT_MAX ) || height >= static_cast<float>( INT_MAX ) )
+	    sscanf( keys.GetString( "$size" ), "%f %f", &width, &height ) != 2 || !std::isfinite( x ) ||
+	    !std::isfinite( y ) || !std::isfinite( width ) || !std::isfinite( height ) || width < 2.0f || height < 2.0f ||
+	    width >= static_cast<float>( INT_MAX ) || height >= static_cast<float>( INT_MAX ) )
 		return false;
 
 	IMaterial *page = MaterialSystem().FindMaterial( keys.GetString( "$material" ), TEXTURE_GROUP_DECAL, false );
@@ -842,6 +842,7 @@ public:
 		return { state.Selected().Base(), state.studioMaterialSlots };
 	}
 };
+
 CStudioMaterialVars s_StudioMaterialVars;
 } // namespace
 
@@ -1438,7 +1439,7 @@ bool ReadPreview( const IMaterial &material, CUtlBuffer &data, CVtfReader &reade
 } // namespace
 
 PreviewImageRetVal_t CMaterial::GetPreviewImageProperties( int *width, int *height, ImageFormat *format,
-                                                           bool *translucent ) const
+    bool *translucent ) const
 {
 	CUtlBuffer data;
 	CVtfReader reader;
@@ -1475,7 +1476,7 @@ PreviewImageRetVal_t CMaterial::GetPreviewImage( unsigned char *dst, int width, 
 		return MATERIAL_PREVIEW_IMAGE_OK;
 	}
 	return ShaderUtil()->ConvertImageFormat( const_cast<unsigned char *>( image.m_pData ), info.m_Format, dst, format,
-	                                         width, height ) ?
+	           width, height ) ?
 	    MATERIAL_PREVIEW_IMAGE_OK :
 	    MATERIAL_PREVIEW_IMAGE_BAD;
 }
@@ -1491,7 +1492,7 @@ void CMaterialSystem::DebugPrintUsedMaterials( const char *search, bool verbose 
 			Msg( "%s\n", state.name );
 			if ( verbose )
 				Msg( "  shader %s, references %d, texture group %s\n", material->GetShaderName(),
-				     static_cast<int>( state.references ), material->GetTextureGroupName() );
+				    static_cast<int>( state.references ), material->GetTextureGroupName() );
 		}
 	}
 }
@@ -1540,7 +1541,7 @@ void CMaterialSystem::UncacheUnusedMaterials( bool recompute )
 			{
 				auto &state = CMaterialRegistry::Get( *GetMaterial( h ) );
 				if ( !state.isError && state.varsReady && state.references <= 0 &&
-				     ( state.page != nullptr ) == subrect )
+				    ( state.page != nullptr ) == subrect )
 				{
 					uncached = true;
 					state.Uncache();
@@ -1642,7 +1643,7 @@ IMaterial *CMaterialSystem::FindMaterial( const char *name, const char *group, b
 }
 
 IMaterial *CMaterialSystem::FindMaterialEx( const char *name, const char *group, int context, bool complain,
-                                            const char *prefix )
+    const char *prefix )
 {
 	char normalized[kMaterialNameLength];
 	if ( !NormalizeMaterialName( name, normalized ) )

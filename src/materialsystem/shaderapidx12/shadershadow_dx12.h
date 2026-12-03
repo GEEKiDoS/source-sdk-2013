@@ -94,8 +94,11 @@ public:
 	const ShadowShaderDX12 &HullShader() const { return m_HullShader; }
 
 	const ShadowShaderDX12 &DomainShader() const { return m_DomainShader; }
+
 	const ShadowShaderDX12 &ComputeShader() const { return m_ComputeShader; }
+
 	bool UsesNativeStencil() const { return m_bNativeStencil; }
+
 	bool UsesSecondSourceColor() const { return m_bSecondSourceColor; }
 
 	unsigned int VertexFlags() const { return m_nVertexFlags; }

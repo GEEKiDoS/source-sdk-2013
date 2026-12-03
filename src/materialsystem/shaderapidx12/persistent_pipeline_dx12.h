@@ -43,7 +43,7 @@ public:
 		Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
 		LARGE_INTEGER driver{};
 		if ( FAILED( CreateDXGIFactory1( IID_PPV_ARGS( &factory ) ) ) ||
-			FAILED( factory->EnumAdapterByLuid( id, IID_PPV_ARGS( &adapter ) ) ) )
+		    FAILED( factory->EnumAdapterByLuid( id, IID_PPV_ARGS( &adapter ) ) ) )
 			return;
 		// Some DXGI drivers don't expose a UMD version. In that case
 		// CreatePipelineLibrary still rejects a blob from a different driver.
@@ -132,7 +132,9 @@ public:
 	}
 
 	const wchar_t *RecipePath() const { return m_RecipePath; }
+
 	bool Enabled() const { return m_Library != nullptr; }
+
 	uint64_t Key( const D3D12_GRAPHICS_PIPELINE_STATE_DESC &desc, unsigned root ) const
 	{
 		uint64_t hash = 14695981039346656037ull;
@@ -170,9 +172,9 @@ public:
 		canonical.BlendState.IndependentBlendEnable = desc.BlendState.IndependentBlendEnable;
 		for ( UINT i = 0; i < ARRAYSIZE( desc.RTVFormats ); ++i )
 			memcpy( &canonical.BlendState.RenderTarget[i], &desc.BlendState.RenderTarget[i],
-				offsetof( D3D12_RENDER_TARGET_BLEND_DESC, RenderTargetWriteMask ) + sizeof( UINT8 ) );
+			    offsetof( D3D12_RENDER_TARGET_BLEND_DESC, RenderTargetWriteMask ) + sizeof( UINT8 ) );
 		memcpy( &canonical.DepthStencilState, &desc.DepthStencilState,
-			offsetof( D3D12_DEPTH_STENCIL_DESC, StencilWriteMask ) + sizeof( UINT8 ) );
+		    offsetof( D3D12_DEPTH_STENCIL_DESC, StencilWriteMask ) + sizeof( UINT8 ) );
 		canonical.DepthStencilState.FrontFace = desc.DepthStencilState.FrontFace;
 		canonical.DepthStencilState.BackFace = desc.DepthStencilState.BackFace;
 		Mix( hash, &canonical, sizeof( canonical ) );
@@ -259,7 +261,7 @@ private:
 			const wchar_t *tail = data.cFileName + prefixLen;
 			const wchar_t *hex = L"0123456789abcdefABCDEF";
 			if ( wcslen( tail ) != ( legacy ? 20u : 37u ) || wcsspn( tail, hex ) != 16 ||
-				( !legacy && ( tail[16] != L'-' || wcsspn( tail + 17, hex ) != 16 ) ) )
+			    ( !legacy && ( tail[16] != L'-' || wcsspn( tail + 17, hex ) != 16 ) ) )
 				continue;
 			wchar_t path[MAX_PATH];
 			swprintf_s( path, L"%s%s", prefix, tail );
@@ -275,6 +277,7 @@ private:
 		for ( size_t i = 0; i < bytes; ++i )
 			hash = ( hash ^ p[i] ) * 1099511628211ull;
 	}
+
 	static constexpr size_t kMaxEntries = 65536, kMaxBytes = 256u * 1024 * 1024;
 	wchar_t m_Path[MAX_PATH]{};
 	wchar_t m_RecipePath[MAX_PATH]{};
@@ -286,4 +289,4 @@ private:
 	Microsoft::WRL::ComPtr<ID3D12PipelineLibrary> m_Library;
 	bool m_Dirty = false;
 };
-}
+} // namespace shaderapidx12

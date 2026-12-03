@@ -83,12 +83,14 @@ struct ShaderRecordDX12
 	};
 
 	CUtlVector<NativeCBufferBindingDX12> nativeCBuffers;
+
 	struct SceneResourceBinding
 	{
 		CUtlStringToken name;
 		uint32 space, slot, byteSize; // byteSize nonzero denotes a cbuffer.
 		bool buffer;
 	};
+
 	CUtlVector<SceneResourceBinding> sceneResources;
 	uint32 projectedSceneMask = 0; // Space 5's validated scene SRV slots.
 	bool hasSceneSrvs = false, hasSceneConstants = false;
@@ -169,7 +171,9 @@ public:
 	bool IsInitialized() const { return !m_bFailed && m_pDevice != nullptr && m_pQueue != nullptr; }
 
 	ID3D12Device *NativeDevice() const { return m_pDevice.Get(); }
+
 	CLightingDX12 &Lighting() { return m_Lighting; }
+
 	CHighresLightmapsDX12 &Highres() { return m_Highres; }
 
 	// Drains queued submissions so direct queue operations keep submission order.
@@ -193,16 +197,26 @@ public:
 	bool QueryLocalVideoMemory( uint64_t &nUsage, uint64_t &nBudget ) const;
 
 	// Exclusive GPU intervals; receiver rendering includes ordinary/baked receiver work, not just shadow kernels.
-	enum GpuStageDX12 : uint32_t { GpuOther, GpuReceiverRendering, GpuShadowDepth, GpuDepthRectRestore, GpuStageCount };
+	enum GpuStageDX12 : uint32_t
+	{
+		GpuOther,
+		GpuReceiverRendering,
+		GpuShadowDepth,
+		GpuDepthRectRestore,
+		GpuStageCount
+	};
+
 	// View 0 is outside lighting scopes; 1..64 are BeginView ordinals, 65 is explicit overflow.
 	static constexpr uint32_t kGpuReceiverMaxViews = 64;
 	static constexpr uint32_t kGpuReceiverViewBuckets = kGpuReceiverMaxViews + 2;
+
 	struct GpuReceiverViewStatsDX12
 	{
 		double ms[2] = {}, psInvocations[2] = {}, draws[2] = {}; // other, lit; per presented frame after consume
 		int width = 0, height = 0;
 		bool seen = false, mixedViewport = false;
 	};
+
 	struct GpuStageStatsDX12
 	{
 		double msPerPresentedFrame[GpuStageCount] = {};
@@ -216,6 +230,7 @@ public:
 		uint64_t receiverViewOverflow = 0, receiverScopeErrors = 0, receiverSkippedDraws = 0;
 		bool available = false, pipelineAvailable = false;
 	};
+
 	void BeginGpuStage( GpuStageDX12 stage );
 	void EndGpuStage( GpuStageDX12 stage );
 	void BeginGpuReceiverView( int width, int height );
@@ -232,6 +247,7 @@ public:
 		double countPerFrame = 0;
 		uint8_t depth = 0;
 	};
+
 	struct GpuEventStatsDX12
 	{
 		GpuEventStatDX12 events[48] = {};
@@ -242,13 +258,16 @@ public:
 		uint32_t pendingSpans = 0;
 		bool available = false;
 	};
+
 	void BeginGpuPIXEvent( const char *szName );
 	void EndGpuPIXEvent();
 	void SetGpuPIXMarker( const char *szName );
+
 	// GPU hang breadcrumbs (-dx12breadcrumbs): GpuBreadcrumbBegin records a top-of-pipe write of a new sequence number
 	// (described by szText) and returns it; GpuBreadcrumbEnd records the bottom-of-pipe write of the same number. A fence
 	// timeout or device removal logs the last started and last completed numbers and the work between them.
 	bool GpuBreadcrumbsEnabled() const { return m_pBreadcrumbData != nullptr; }
+
 	uint32_t GpuBreadcrumbBegin( const char *szText );
 	void GpuBreadcrumbEnd( uint32_t nSequence );
 	bool ConsumeGpuEventStats( GpuEventStatsDX12 &stats );
@@ -258,6 +277,7 @@ public:
 	void DrainRecording();
 
 	void RequestSceneRecordingBoundary() { m_bSceneBoundaryPending = true; }
+
 	bool BeginSceneDrawList();
 
 	// Prepare at device/load setup. The ordered owner reserves each segment, dispatches it on an exclusive worker
@@ -289,9 +309,10 @@ public:
 	bool HasWorkerRecording() const { return !m_WorkerLanes.IsEmpty(); }
 
 	bool CanSplitGraphicsList() const { return !m_bShadowTimingEnabled && !m_bGpuEventTiming && !m_nGpuPixOverflow; }
+
 	WorkerSegment *ReserveWorkerSegment( CPipelineCacheDX12 &pipeline,
-	                                     const std::shared_ptr<const CWarmPipelinesDX12> &pipelines,
-	                                     uint32_t descriptors, size_t uploadBytes );
+	    const std::shared_ptr<const CWarmPipelinesDX12> &pipelines,
+	    uint32_t descriptors, size_t uploadBytes );
 	CWorkerRecordingLaneDX12 *BeginWorkerSegment( WorkerSegment &segment, unsigned lane );
 	void EndWorkerSegment( WorkerSegment &segment, CWorkerRecordingLaneDX12 &lane );
 	// Split only between native query scopes. The packet owner must invalidate its ordinary graphics memo afterwards.
@@ -306,7 +327,8 @@ public:
 		while ( m_nSubmitTail != nHead )
 			m_SubmitDoneEvent.Wait();
 		for ( auto &lane : m_RecordLanes )
-			if ( lane.thread ) lane.Wait( UINT64_MAX );
+			if ( lane.thread )
+				lane.Wait( UINT64_MAX );
 	}
 
 	uint64_t Submit( bool bWait );
@@ -351,7 +373,9 @@ public:
 	// Swap-chain format: FP16 scRGB, or R8G8B8A8_UNORM while a frame generator that rejects FP16 owns the chain.
 	// Scene colour, GetBackBufferFormat() and every render target stay FP16; only the final encode changes.
 	DXGI_FORMAT PresentFormat() const { return m_PresentFormat; }
+
 	bool PresentFormatIsFp16() const { return m_nPresentFormat == static_cast<int>( DXGI_FORMAT_R16G16B16A16_FLOAT ); }
+
 	int HdrDisplayStatus() const { return m_nHdrDisplayStatus; }
 
 	// Windowed gamma/TV-range coefficients for the presentation encode; false when the scene is shown unchanged.
@@ -369,6 +393,7 @@ public:
 	// Frame generation (framegen_dx12.h). The shader API requests a kind; the device applies it at the tail of the
 	// next Present (the recorder is empty there) by recreating every view's swap chain through the provider.
 	CFrameGenDX12 &FrameGen() { return m_FrameGen; }
+
 	IDXGISwapChain3 *CurrentSwapChain() const { return m_pCurrentView ? m_pCurrentView->swap.Get() : nullptr; }
 
 	IDXGIFactory6 *Factory() const { return m_pFactory.Get(); }
@@ -411,8 +436,10 @@ public:
 
 	void TransitionSceneColor( D3D12_RESOURCE_STATES state );
 	void TransitionSceneDepth( D3D12_RESOURCE_STATES state );
+
 	// Recording-owner state belongs to the backing allocation, not to its logical texture views.
 	D3D12_RESOURCE_STATES &SceneColorBackingState() { return m_pCurrentView->sceneColorState; }
+
 	D3D12_RESOURCE_STATES *SceneDepthBackingStates() { return m_pCurrentView->sceneDepthStates; }
 
 	D3D12_RESOURCE_STATES SceneColorState() const { return m_pCurrentView ? m_pCurrentView->sceneColorState : D3D12_RESOURCE_STATE_RENDER_TARGET; }
@@ -433,8 +460,11 @@ public:
 	void RetainResource( ID3D12Pageable *pResource );
 	int ReserveRetainedResources( int count );
 	void RetainReservedResource( int index, ID3D12Pageable *resource );
+
 	int RetainedResourceCapacity() const { return m_Frames[m_nFrameIndex].retained.NumAllocated(); }
+
 	int RecordingChunkCount() const { return m_AllChunks.Count(); }
+
 	// Workers enqueue handles only; the recording owner drains at public API boundaries.
 	void QueueTextureDeletion( uintptr_t hTexture );
 	void TakeTextureDeletionRequests( CUtlVector<uintptr_t> &handles );
@@ -455,7 +485,9 @@ public:
 	SignDxbcFnDX12 Signer() const { return m_pfnSigner; }
 
 	uint64_t NextFenceValue() const { return m_nFenceValue + 1; }
+
 	uint64_t RecordedBarriers() const { return m_Recorder.m_nBarrierCalls; }
+
 	uint64_t TakeBindCount( CCommandRecorderDX12::BindCounter counter ) { return m_Recorder.TakeBindCount( counter ); }
 
 	uint64_t CompletedFenceValue() const { return m_pFence ? m_pFence->GetCompletedValue() : 0; }
@@ -577,12 +609,14 @@ private:
 	Microsoft::WRL::ComPtr<ID3D12QueryHeap> m_pStagePipelineHeap;
 	Microsoft::WRL::ComPtr<ID3D12Resource> m_pStagePipelineReadback;
 	const D3D12_QUERY_DATA_PIPELINE_STATISTICS *m_pStagePipelineData = nullptr;
+
 	struct GpuReceiverKeyDX12
 	{
 		uint32_t view = 0;
 		int width = 0, height = 0;
 		bool lit = false;
 	};
+
 	GpuReceiverKeyDX12 m_GpuReceiverKey, m_GpuReceiverStack[kGpuStageStackSize] = {};
 	GpuReceiverKeyDX12 m_StageReceiverKeys[kStageTimestampSlots] = {};
 	uint32_t m_nGpuReceiverViewOrdinal = 0, m_nGpuReceiverDepth = 0, m_nGpuReceiverOverflowDepth = 0;
@@ -604,6 +638,7 @@ private:
 	static constexpr uint32_t kGpuEventStack = 64;
 	static constexpr uint32_t kGpuEventNames = 48;
 	static constexpr uint32_t kGpuEventCover = 0xffffffffu;
+
 	struct GpuPixScopeDX12
 	{
 		char name[64] = {};
@@ -611,6 +646,7 @@ private:
 		uint32_t slot = 0;
 		bool timing = false;
 	};
+
 	struct GpuEventAccumDX12
 	{
 		char name[64] = {};
@@ -620,6 +656,7 @@ private:
 		uint32_t overlayCount = 0;
 		uint8_t depth = 0;
 	};
+
 	bool m_bFrameTiming = false;
 	bool m_bGpuEventTiming = false, m_bGpuEventTimingCommandLine = false, m_bGpuEventTimingRuntime = false;
 	bool m_bGpuEventUnavailable = false, m_bGpuEventCoverOpen = false;
@@ -700,6 +737,7 @@ private:
 	CInterlockedUInt m_nSubmitHead, m_nSubmitTail;
 	CInterlockedInt m_nSubmitError; // HRESULT of the first failed queued operation
 	SubmitOpDX12 m_SubmitOps[16];
+
 	// Single producer per lane. Both CPU descriptor drains and Execute may
 	// wait on a ticket; a completion wakes all waiters, not just the submitter.
 	struct RecordLane
@@ -711,16 +749,22 @@ private:
 		uint64_t head = 0, tail = 0;
 		bool exit = false;
 		SubmitOpDX12 ops[8];
+
 		void Wait( uint64_t ticket )
 		{
-			if ( !ticket ) return;
+			if ( !ticket )
+				return;
 			AcquireSRWLockExclusive( &lock );
-			if ( ticket == UINT64_MAX ) ticket = head;
-			while ( tail < ticket ) SleepConditionVariableSRW( &changed, &lock, INFINITE, 0 );
+			if ( ticket == UINT64_MAX )
+				ticket = head;
+			while ( tail < ticket )
+				SleepConditionVariableSRW( &changed, &lock, INFINITE, 0 );
 			ReleaseSRWLockExclusive( &lock );
 		}
+
 		void Push( const SubmitOpDX12 &op );
 	};
+
 	static uintp RecordThreadMain( void *context );
 	RecordLane m_RecordLanes[2];
 	unsigned m_nSceneList = 0;
@@ -848,6 +892,7 @@ public:
 	const CUtlVector<IDXGIAdapter1 *> &Adapters() const { return m_pAdapters; }
 
 	IShaderUtil *HostShaderUtil() const { return m_pShaderUtil; }
+
 	materialsystem_mod::IMaterialSystemDX12Host *OwnedMaterialHost() const { return m_pMaterialHost; }
 
 	IFileSystem *HostFileSystem() const { return m_pFilesystem; }

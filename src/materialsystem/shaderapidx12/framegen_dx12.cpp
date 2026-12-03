@@ -54,8 +54,8 @@ const char *FrameGenKindNameDX12( FrameGenKindDX12 kind )
 namespace
 {
 ConVar r_framegen_debug( "r_framegen_debug", "0", FCVAR_CHEAT,
-	"FSR frame generation diagnostics: 0 off, 1 mark interpolated frames and resets, 2 also show the interpolation debug view",
-	true, 0, true, 2 );
+    "FSR frame generation diagnostics: 0 off, 1 mark interpolated frames and resets, 2 also show the interpolation debug view",
+    true, 0, true, 2 );
 
 constexpr uint32_t kFrameIdMask = 0x0FFFFFFFu;
 constexpr float kViewSpaceToMeters = 0.0254f; // Source units are inches
@@ -446,19 +446,21 @@ bool CFrameGenDX12::EnsureStreamline()
 	if ( result != sl::Result::eOk )
 		return fail( "slUpgradeInterface(factory) failed", result );
 	void *pFunction = nullptr;
+
 	const struct
 	{
 		sl::Feature feature;
 		const char *name;
 		void **slot;
 	} functions[] = {
-		{ sl::kFeatureDLSS_G, "slDLSSGSetOptions", reinterpret_cast<void **>( &m_pSl->dlssgSetOptions ) },
-		{ sl::kFeatureDLSS_G, "slDLSSGGetState", reinterpret_cast<void **>( &m_pSl->dlssgGetState ) },
-		{ sl::kFeatureReflex, "slReflexSetOptions", reinterpret_cast<void **>( &m_pSl->reflexSetOptions ) },
-		{ sl::kFeatureReflex, "slReflexSleep", reinterpret_cast<void **>( &m_pSl->reflexSleep ) },
-		{ sl::kFeatureReflex, "slReflexGetState", reinterpret_cast<void **>( &m_pSl->reflexGetState ) },
-		{ sl::kFeaturePCL, "slPCLSetMarker", reinterpret_cast<void **>( &m_pSl->pclSetMarker ) },
+	    { sl::kFeatureDLSS_G, "slDLSSGSetOptions", reinterpret_cast<void **>( &m_pSl->dlssgSetOptions ) },
+	    { sl::kFeatureDLSS_G, "slDLSSGGetState", reinterpret_cast<void **>( &m_pSl->dlssgGetState ) },
+	    { sl::kFeatureReflex, "slReflexSetOptions", reinterpret_cast<void **>( &m_pSl->reflexSetOptions ) },
+	    { sl::kFeatureReflex, "slReflexSleep", reinterpret_cast<void **>( &m_pSl->reflexSleep ) },
+	    { sl::kFeatureReflex, "slReflexGetState", reinterpret_cast<void **>( &m_pSl->reflexGetState ) },
+	    { sl::kFeaturePCL, "slPCLSetMarker", reinterpret_cast<void **>( &m_pSl->pclSetMarker ) },
 	};
+
 	for ( const auto &fn : functions )
 	{
 		if ( fn.feature == sl::kFeatureDLSS_G && !m_Dlssg.available )
@@ -684,9 +686,9 @@ bool CFrameGenDX12::SubmitDlssgFrame( const FrameGenDispatchDX12 &d )
 	sl::Resource motion( sl::ResourceType::eTex2d, d.motion, D3D12_RESOURCE_STATE_RENDER_TARGET );
 	sl::Resource hudless( sl::ResourceType::eTex2d, d.hudless, kNpsr );
 	sl::ResourceTag tags[3] = {
-		sl::ResourceTag( &depth, sl::kBufferTypeDepth, sl::ResourceLifecycle::eValidUntilPresent, &extent ),
-		sl::ResourceTag( &motion, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilPresent, &extent ),
-		sl::ResourceTag( &hudless, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eValidUntilPresent, &extent ),
+	    sl::ResourceTag( &depth, sl::kBufferTypeDepth, sl::ResourceLifecycle::eValidUntilPresent, &extent ),
+	    sl::ResourceTag( &motion, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilPresent, &extent ),
+	    sl::ResourceTag( &hudless, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eValidUntilPresent, &extent ),
 	};
 	result = m_pSl->setTagForFrame( *pToken, viewport, tags, d.hudlessValid && d.hudless ? 3u : 2u, nullptr );
 	if ( result != sl::Result::eOk )

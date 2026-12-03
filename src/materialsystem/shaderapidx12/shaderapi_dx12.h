@@ -150,9 +150,7 @@ protected:
 //-----------------------------------------------------------------------------
 // Purpose: The DX12 shader API: IShaderAPI, IDebugTextureInfo and IShaderAPIDX12 on top of the native device
 //-----------------------------------------------------------------------------
-class CShaderAPIDX12 final : public CShaderDynamicDX12, public IShaderAPI, public IDebugTextureInfo,
-	public IShaderAPIDX12, public IStudioDrawDX12, public IMatSysBackendDX12,
-	public IShaderDynamicDX12, public IMatCasterDX12, public IMatSceneUploadDX12
+class CShaderAPIDX12 final : public CShaderDynamicDX12, public IShaderAPI, public IDebugTextureInfo, public IShaderAPIDX12, public IStudioDrawDX12, public IMatSysBackendDX12, public IShaderDynamicDX12, public IMatCasterDX12, public IMatSceneUploadDX12
 {
 public:
 	CShaderAPIDX12();
@@ -181,22 +179,25 @@ public:
 	void PublishPreparedModelRange( const PreparedResourceDX12 *resources, unsigned count );
 	void FinishPreparedModelRange();
 	ShaderAPITextureHandle_t CreateMaterialRenderTarget( int width, int height, ImageFormat format, int mipLevels,
-		int flags, bool allowUAV, const char *name, const char *group ) override;
+	    int flags, bool allowUAV, const char *name, const char *group ) override;
 	SceneComputeViewsDX12 ResolveSceneComputeViews() override;
 	void GetSceneSampling( uint32 &samples, uint32 &quality ) const override;
 	bool ReserveMaterialComputeDispatch( uint32 uploadBytes ) override;
 	bool IsComputeSnapshot( StateSnapshot_t snapshot ) const override;
 	void DispatchMaterialPass( GroupCount groups ) override;
 	bool ResolveTextureView( ShaderAPITextureHandle_t handle, const TextureViewDX12 &view, bool writable,
-		ResolvedComputeViewDX12 &out ) override;
+	    ResolvedComputeViewDX12 &out ) override;
 	void SetPassState( const RenderPassStateDX12 &state ) override;
+
 	RenderPassStateDX12 GetPassState() const override { return m_PassState; }
+
 	void OverrideDepthFunc( bool enable, ShaderDepthFunc_t func ) override;
 	void SetDepthAttachment( ShaderAPITextureHandle_t depth, DepthAccessDX12 access ) override;
 	void ClearDepthRect( const Rect_t &rect, float depth ) override;
 	void RecordExternalCommand( ExternalCommandFnDX12 callback, const ExternalTextureDX12 *textures,
-		uint32 count, const void *payload, uint32 size ) override;
+	    uint32 count, const void *payload, uint32 size ) override;
 	void OverrideStencil( const StencilStateDX12 *state ) override;
+
 	void SceneInputsChanged() override { ++m_nSceneInputRevision; }
 
 	void SetComputeShaderIndex( int dynamicIndex ) override;
@@ -484,11 +485,18 @@ public:
 
 	bool InitializeDeviceResources( CShaderDeviceDX12 *pDevice );
 	void WarmLevelShaderCombos();
-	void ReleaseLevelShaderPins() { m_LevelShaderFiles.Purge(); ++m_LevelPinEpoch; }
+
+	void ReleaseLevelShaderPins()
+	{
+		m_LevelShaderFiles.Purge();
+		++m_LevelPinEpoch;
+	}
+
 	bool ReserveTextureUpload( size_t bytes, uint64_t fence, ID3D12Resource **resource, size_t &offset, unsigned char **mapped )
 	{
 		return m_Pipeline.ReserveTextureUpload( bytes, fence, resource, offset, mapped );
 	}
+
 	void ShutdownDeviceResources();
 	void ApplyNativeCBufferWrite( const dx12native::NativeCBufferWriteDX12 &write, bool bPixel );
 	// IDebugTextureInfo
@@ -500,8 +508,10 @@ public:
 	bool SetDebugTextureRendering( bool bEnable ) override;
 	void DrawMesh( CMeshDX12 *pMesh, int nFirstIndex, int nIndexCount );
 	void DrawMaterialMesh( CMeshDX12 *pMesh, int nFirstIndex, int nIndexCount, const CPrimList *pMore = nullptr, int nMore = 0 );
+
 	// A translucent material's draws blend in the order they are issued.
 	bool DrawOrderMatters() const { return m_pBoundMaterial && m_pBoundMaterial->IsTranslucent(); }
+
 	void RetireShaderPipelines( ShaderRecordDX12 *pRecord );
 	void ResetNativeState();
 	ShaderVcsFile *OpenNamedShader( const char *pszName, bool bPixel );
@@ -516,17 +526,25 @@ public:
 	static constexpr uint64_t kPinnedTextureSubmitBytes = 64ull * 1024 * 1024;
 	// bDeletion: a deleted texture's resources (retained, not uploaded). pName feeds dx12_texture_upload_report.
 	void PinTextureMemory( size_t nBytes, const char *pName, bool bDeletion );
+
 	// dx12_texture_upload_report: per-texture upload and deletion totals over a frame window, printed at its end.
 	struct TextureUploadReportEntryDX12
 	{
 		CUtlString name;
 		uint64_t uploadBytes = 0, uploads = 0, deletedBytes = 0, deletions = 0;
 	};
+
 	CUtlVector<TextureUploadReportEntryDX12> m_TextureUploadReport;
 	uint32_t m_nTextureUploadReportFrames = 0;
 	void TickTextureUploadReport();
 	void RelieveTextureMemoryPressure();
-	enum class BlitEncodeDX12 : uint8_t { None, Gamma, HdrScale, HDRCubemap };
+	enum class BlitEncodeDX12 : uint8_t
+	{
+		None,
+		Gamma,
+		HdrScale,
+		HDRCubemap
+	};
 	// Presentation encode of the scene into a scene-sized FP16 or R8G8B8A8_UNORM texture (textures_dx12.cpp).
 	bool EncodeSceneTo( ID3D12Resource *pDestination, D3D12_RESOURCE_STATES &destinationState );
 	float PresentOutputScale() const;
@@ -534,6 +552,7 @@ public:
 	struct TextureRecord;
 
 	int StencilReference() const { return m_nStencilRef; }
+
 	// Frame generation hooks for the device's Present (see shaderdevice_dx12.cpp).
 	bool FrameGenDispatchedThisFrame() const { return m_nFrameGenQueuedFrame == m_nFrameCounter; }
 
@@ -549,18 +568,22 @@ public:
 #if defined( SHADERAPI_DX12_SMOKE )
 	// Smoke host only: observes resource-heap rollover for the shadowmaps descriptor-cache checks.
 	uint64_t SmokeResourceHeapGeneration() const { return m_Pipeline.ResourceHeapGeneration(); }
+
 	// Resolve through the ordinary draw path, then observe the selected original-key entry.
 	bool SmokeInspectComboFold( bool pixel, ComboFoldProjectionDX12 &projection ) const
 	{
 		const auto *combo = m_BoundNamedCombos[pixel ? 1 : 0];
-		if ( !combo || !combo->folded || !combo->Record() ) return false;
+		if ( !combo || !combo->folded || !combo->Record() )
+			return false;
 		projection = combo->projection;
 		return true;
 	}
+
 	// Substitute only the test program, preserving the logical's payload and engine-ring upload.
 	bool SmokeBindComboFoldProbe( PixelShaderHandle_t probe )
 	{
-		if ( !m_BoundNamedCombos[1] || !m_BoundNamedCombos[1]->folded ) return false;
+		if ( !m_BoundNamedCombos[1] || !m_BoundNamedCombos[1]->folded )
+			return false;
 		m_hBoundPS = probe;
 		m_bBoundPixelShaderIsNamed = true;
 		m_bNamedPixelShaderDirty = false;
@@ -619,7 +642,9 @@ public:
 		CUtlVector<unsigned char> gpuAuthoritativeSubresources;
 		D3D12_CPU_DESCRIPTOR_HANDLE dsv{};
 		CUtlVector<D3D12_RESOURCE_STATES> subresourceStates;
+
 		int StateBase( int faces ) const { return currentCopy * faces * mipLevels * statePlanes; }
+
 		CUtlVector<unsigned char> lockData;
 		int lockLevel = -1, lockFace = 0, lockX = 0, lockY = 0, lockWidth = 0, lockHeight = 0, lockPitch = 0;
 		bool lockWrite = false, lockRead = false, resourceResident = false, sampledStateValid = false;
@@ -629,10 +654,12 @@ public:
 		int lodClamp = 0;
 		bool gpuDirty = true;
 	};
+
 	ShaderAPITextureHandle_t CreateTextureInternal( int width, int height, int depth, ImageFormat format,
-		int mipLevels, int copies, int flags, const char *name, const char *group, bool explicitRT, bool allowUAV );
+	    int mipLevels, int copies, int flags, const char *name, const char *group, bool explicitRT, bool allowUAV );
 
 	CUtlVector<TextureRecord *> m_MapCubemaps;
+
 	// Selection per (original cubemap, position): a static prop asks the same question on every draw of every frame.
 	// Entries are stored only when every cubemap of the map was complete, so they stay valid until one is added or removed.
 	struct MapCubemapSelection
@@ -644,10 +671,11 @@ public:
 		float weights[4]{};
 		bool blended = false;
 	} m_MapCubemapSelections[1024];
+
 	uint64_t m_nMapCubemapEpoch = 1;
 	void RegisterMapCubemap( TextureRecord &texture );
 	void SelectMapCubemaps( ShaderAPITextureHandle_t original, const Vector &position,
-		ShaderAPITextureHandle_t ( &handles )[3], float ( &weights )[4] );
+	    ShaderAPITextureHandle_t ( &handles )[3], float ( &weights )[4] );
 
 	struct PreparedTextureSlot
 	{
@@ -805,6 +833,7 @@ private:
 	void DrawBuffers( const VertexBindingDX12 ( &streams )[16], CIndexBufferDX12 *pIndices,
 	    size_t nIndexOffset, MaterialPrimitiveType_t primitiveType, int nFirstIndex, int nIndexCount,
 	    bool bMeshStreams = false, uint64 meshToken = 0, const CMeshDX12 *mesh = nullptr );
+
 	// What the tail of DrawBuffers needs to issue a resolved draw (EmitDraw).
 	struct DrawEmitDX12
 	{
@@ -826,8 +855,9 @@ private:
 	};
 
 	bool EmitDraw( const VertexBindingDX12 ( &bindings )[16], const DrawEmitDX12 &emit,
-	               D3D12_GPU_VIRTUAL_ADDRESS continuedTransforms = 0 );
+	    D3D12_GPU_VIRTUAL_ADDRESS continuedTransforms = 0 );
 	void AssignNativeBlocks( ShaderRecordDX12 *vsRecord, ShaderRecordDX12 *psRecord, bool geometryStage, bool motionActive, uint32_t drawClipMask, bool bRasterFog, bool depthPrepass );
+
 	// A compatible run continues the state resolved by the first draw of one native material pass.
 	// ReplayRunDraw repeats only the steps that depend on per-instance constants and geometry.
 	struct ReplayRunDX12
@@ -846,8 +876,9 @@ private:
 		DrawEmitDX12 emit;
 		SunReceiverDrawDX12 sunDraw;
 	} m_ReplayRun;
+
 	bool ReplayRunDraw( const VertexBindingDX12 ( &bindings )[16], CIndexBufferDX12 *indices,
-		int firstIndex, int indexCount, uint64 meshToken, const CMeshDX12 *mesh );
+	    int firstIndex, int indexCount, uint64 meshToken, const CMeshDX12 *mesh );
 
 	// Recording-owner copies of native submissions and eligible public depth draws.
 	struct CasterDrawDX12
@@ -863,9 +894,10 @@ private:
 		int vsDynamicIndex;
 		CStudioCasterStrip studio;
 	};
+
 	struct CasterGroupDX12 : CasterDrawDX12
 	{
-		uint32 first;            // staging offset assigned at emission
+		uint32 first;             // staging offset assigned at emission
 		uint16 head, tail, count; // linked instance rows in arrival order
 		bool skyClipExempt;
 	};
@@ -875,17 +907,18 @@ private:
 	// Skinned casters carry the whole cModel palette (DX12VSBones.cModel[53]); depthwrite_instanced_vs51 SKINNING
 	// indexes it with the same stride.
 	static constexpr uint32_t kCasterPaletteBones = 53, kCasterPaletteFloats = CasterInstanceRowsDX12::kPaletteFloats;
+
 	struct CasterBatchDX12
 	{
 		bool active = false;
 		uint32_t groupCount = 0, instanceCount = 0;
-		StateSnapshot_t lastSnapshot = -1;    // DrawBuffers eligibility memo of the snapshot test
+		StateSnapshot_t lastSnapshot = -1; // DrawBuffers eligibility memo of the snapshot test
 		bool lastSnapshotEligible = false;
 		ShaderRecordDX12 *instancedVS[3][4] = {}; // tree sway mode × (COMPRESSED_VERTS + 2*SKINNING)
 		CasterGroupDX12 groups[kCasterGroups];
-		uint16_t slots[kCasterGroupSlots];    // group index + 1, 0 = empty
+		uint16_t slots[kCasterGroupSlots]; // group index + 1, 0 = empty
 		std::unique_ptr<CasterInstanceRowsDX12> instances;
-		float staging[kCasterInstances][12];  // group-contiguous copy for one UploadTransient
+		float staging[kCasterInstances][12]; // group-contiguous copy for one UploadTransient
 		CUtlVector<float> paletteStaging;
 		uint32_t paletteCount = 0;
 	} m_CasterBatch;
@@ -895,6 +928,7 @@ private:
 	CParallelRecordingDX12 m_ParallelRecording;
 	PreparedModelRangeDX12 *m_PreparedRange = nullptr;
 	void BeginPreparedCasterRange( unsigned uploadBytes );
+
 	struct
 	{
 		bool active = false;
@@ -906,9 +940,11 @@ private:
 		bool runReady = false;
 		DrawEmitDX12 run;
 	} m_CasterEmit;
+
 	NativeCBufferSlotDX12 m_CasterVSBlock, m_CasterPSBlock;
 	static bool CasterRunKeyLess( const CasterGroupDX12 &a, const CasterGroupDX12 &b );
 	bool ContinueCasterRun( const VertexBindingDX12 ( &streams )[16], const CasterGroupDX12 &group );
+
 	// Prop replay, depth prepass (r_dx12_prop_replay_instanced): the draw in progress covers `instances` props; their
 	// model rows are at `transforms` for the INSTANCED variant of pbr_model_vs51. 0: an ordinary draw.
 	struct
@@ -916,6 +952,7 @@ private:
 		UINT instances = 0;
 		D3D12_GPU_VIRTUAL_ADDRESS transforms = 0;
 	} m_PropInstances;
+
 	bool BeginShadowCasterBatch();
 	void CaptureShadowCaster( uint64 meshToken, const CMeshDX12 *mesh, const VertexBindingDX12 &stream0, CIndexBufferDX12 *indices, int firstIndex, int indexCount );
 	void AddShadowCasterInstance( const CasterDrawDX12 &draw, const float *rows, int rowFloats );
@@ -924,7 +961,16 @@ private:
 	void ClearCasterBatch();
 	void ClearTaggedCasters();
 	void FlushShadowCasterBatch( bool close ); // emits every group; close=false keeps the scope open (capacity overflow)
-	enum class CasterControl : uint8 { BatchBegin, BatchEnd, CaptureBegin, CaptureEnd, Replay, ClipExempt, ClipEnabled };
+	enum class CasterControl : uint8
+	{
+		BatchBegin,
+		BatchEnd,
+		CaptureBegin,
+		CaptureEnd,
+		Replay,
+		ClipExempt,
+		ClipEnabled
+	};
 	void SubmitCasterControl( CasterControl op, uint64 key = 0, int frame = 0 );
 	void ExecuteCasterControl( CasterControl op, uint64 key, int frame );
 	bool m_CasterClipExempt = false;
@@ -932,6 +978,7 @@ private:
 	void ApplyCasterDepth( ITexture *clipMap, int x, int y, float bias );
 	void EndCasterDepthOnOwner();
 	bool PrepareCasterClipDraw( CPipelineCacheDX12::BindingInputDX12 &input );
+
 	struct CasterClipDX12
 	{
 		ITexture *texture = nullptr;
@@ -941,15 +988,23 @@ private:
 		D3D12_GPU_VIRTUAL_ADDRESS constants[2]{};
 		uint64 fence = 0;
 	} m_CasterClip;
+
 	// Shadow caster reuse within a frame (IMatCasterDX12::BeginCasterCapture): the batched draws of the
 	// caster between Begin and End are recorded under its key; Replay adds them to the open batch of another chart.
 	// Keys of an earlier frame are dropped when the first capture of a new frame begins.
 	static constexpr int kTaggedCasters = 4096;
+
 	struct TaggedCasterDrawDX12 : CasterDrawDX12
 	{
 		uint32 rowFirst, rowFloats;
 	};
-	struct TaggedCasterDX12 { uint32 first = 0, count = 0; bool complete = true; };
+
+	struct TaggedCasterDX12
+	{
+		uint32 first = 0, count = 0;
+		bool complete = true;
+	};
+
 	struct TaggedCasterStateDX12
 	{
 		bool active = false;
@@ -961,32 +1016,38 @@ private:
 		CUtlVector<TaggedCasterDrawDX12> draws;
 		CUtlVector<float> rows;
 	} m_TaggedCasters;
+
 	// Exact key/frame completion results readable by the producer without draining the recording owner.
 	CThreadFastMutex m_CasterReplayMutex;
 	CUtlHashtable<uint64, uint8> m_CasterReplayStates{ kTaggedCasters };
 	int m_CasterReplayFrame = INT_MIN;
 	void BeginTaggedCaster( uint64 key, int frame );
-	bool EndTaggedCaster();                   // true when every shadow draw of the caster went into the batch
+	bool EndTaggedCaster(); // true when every shadow draw of the caster went into the batch
 	void ReplayTaggedCaster( uint64 key );
 	void SetGeometryReplay( const GeometryReplayDX12 &replay, StateSnapshot_t snapshot ) override;
+
 	void SetGeometryReplayObject( uint32 object ) override { m_nGeometryReplayObject = object; }
+
 	void PublishFrameMotion( ShaderAPITextureHandle_t vectors, const FrameMotionDX12 &motion ) override;
 	bool FillMotionBlock( const VertexBindingDX12 &vertexBinding, CIndexBufferDX12 *indexBuffer, size_t indexOffset,
-		int firstIndex, int indexCount );
+	    int firstIndex, int indexCount );
 
 	// An additive EQUAL-depth relight pass (pbr_helper.cpp's two-pass PBR lighting, Source's flashlight pass) adds light
 	// to a surface an earlier pass of the same material already drew, writing no depth.
 	bool AdditiveRelightSnapshot() const
 	{
 		return m_ActiveSnapshot.translucent && !m_ActiveSnapshot.depthWrite && m_ActiveSnapshot.depthFunction == SHADER_DEPTHFUNC_EQUAL &&
-			m_ActiveSnapshot.blendSource == SHADER_BLEND_ONE && m_ActiveSnapshot.blendDestination == SHADER_BLEND_ONE;
+		    m_ActiveSnapshot.blendSource == SHADER_BLEND_ONE && m_ActiveSnapshot.blendDestination == SHADER_BLEND_ONE;
 	}
+
 	bool MotionPassActive() const { return m_PassState.pass == RenderPassDX12::Motion && m_GeometryReplay.transform; }
+
 	bool SkyStencilActive() const
 	{
 		return m_bNativeStencilOverride && m_NativeStencilOverride.enable &&
-			m_NativeStencilOverride.testMask == kSkyboxStencilBit && !m_NativeStencilOverride.writeMask;
+		    m_NativeStencilOverride.testMask == kSkyboxStencilBit && !m_NativeStencilOverride.writeMask;
 	}
+
 	// Temporal AA / render-resolution upscaler (upscaler_dx12.cpp); contract U1-U4 of the upscaler plan.
 	void ProbeUpscalerCapabilities();
 	void ProbeUpscalerNrCapability();
@@ -999,7 +1060,9 @@ private:
 	bool EnsureUpscalerOutput( UINT nWidth, UINT nHeight );
 	void ReleaseUpscalerFeature();
 	bool PrepareRayReconstructionView();
+
 	bool RayReconstructionView() const { return m_bUpscalerViewEligible && m_UpscalerKind == UpscalerKindDX12::RayReconstruction; }
+
 	void PrepareUpscalerNr( uint32 width, uint32 height );
 	void ReleaseUpscalerNr();
 	void ReleaseIdleUpscaler();
@@ -1021,10 +1084,15 @@ private:
 	void SetReflexMode( int nMode ) override;
 	void SetFrameRateLimit( float flFps ) override;
 	void LatencyMarker( int nMarker, unsigned int nFrameId ) override;
+
 	int FrameGenerationStatus() override { return m_nFrameGenStatus; }
+
 	int FramesShown() override { return m_nFramesShown; }
+
 	int ReflexStatus() override { return m_nReflexStatus; }
+
 	const char *LastError() override { return m_szFrameGenError; }
+
 	void SetHdrOutput( bool bEnable, float flUiNits ) override;
 	int HdrDisplayStatus() override;
 	bool HdrOutputCapable() override;
@@ -1032,6 +1100,7 @@ private:
 	bool GetGpuTiming( ShaderAPIDX12GpuTiming_t &timing ) override;
 	int AdapterPerformanceTier() override;
 	bool GetVideoMemory( uint64 &nUsage, uint64 &nBudget, uint64 &nDedicated ) override;
+
 	void WarmPipelineBatch( unsigned budget, unsigned &done, unsigned &total ) override { m_Pipeline.WarmRecipes( budget, done, total ); }
 
 	// Selective equality is valid only after a normal-geometry replay of the same scene depth.
@@ -1174,7 +1243,8 @@ private:
 		uint64_t Fingerprint() const;
 		bool Matches( const Snapshot &other ) const;
 		// One field list feeds both hash and equality; no padding or draw-time cache state.
-		template <typename Visitor> void VisitIdentity( const Snapshot &other, Visitor &&visit ) const;
+		template <typename Visitor>
+		void VisitIdentity( const Snapshot &other, Visitor &&visit ) const;
 	};
 
 	CThreadFastMutex m_StateMutex;
@@ -1203,7 +1273,7 @@ private:
 	CUtlVector<ClearPassDX12> m_ClearPasses;
 	void DrawMaskedClear( bool color, bool alpha, bool depth, bool stencilOnly = false );
 	void DrawMaskedClear( const RenderTargetBindingDX12 &target, const D3D12_RECT &rect, UINT8 colorMask,
-		bool depth, bool stencilOnly, int colorSlot = -1 );
+	    bool depth, bool stencilOnly, int colorSlot = -1 );
 
 	struct BlitPassDX12
 	{
@@ -1235,7 +1305,14 @@ private:
 	struct OcclusionQueryDX12;
 	CUtlVector<OcclusionQueryDX12 *> m_OcclusionQueries;
 	CUtlVector<OcclusionQueryDX12 *> m_ActiveOcclusionQueries;
-	enum { OCCLUSION_PAGE_BYTES = 65536, OCCLUSION_PAGE_SLOTS = OCCLUSION_PAGE_BYTES / sizeof( uint64_t ), OCCLUSION_MAX_PAGES = 4 };
+
+	enum
+	{
+		OCCLUSION_PAGE_BYTES = 65536,
+		OCCLUSION_PAGE_SLOTS = OCCLUSION_PAGE_BYTES / sizeof( uint64_t ),
+		OCCLUSION_MAX_PAGES = 4
+	};
+
 	Microsoft::WRL::ComPtr<ID3D12Resource> m_OcclusionReadbackPages[OCCLUSION_MAX_PAGES];
 	CUtlVector<int> m_OcclusionReadbackFreeSlots;
 	int m_nOcclusionReadbackSlots = 0;
@@ -1285,15 +1362,18 @@ private:
 	// Canonical states are immutable and block addresses survive growth. Only ClearSnapshots
 	// (after the material system invalidates its handles) may discard states and their index.
 	CUtlBlockVector<Snapshot> m_Snapshots;
+
 	struct SnapshotKey
 	{
 		uint64_t fingerprint;
 		const Snapshot *state;
 	};
+
 	struct SnapshotHash
 	{
 		unsigned operator()( const SnapshotKey &key ) const { return Mix64HashFunctor()( key.fingerprint ); }
 	};
+
 	struct SnapshotEqual
 	{
 		bool operator()( const SnapshotKey &a, const SnapshotKey &b ) const
@@ -1301,6 +1381,7 @@ private:
 			return a.fingerprint == b.fingerprint && a.state->Matches( *b.state );
 		}
 	};
+
 	CUtlHashtable<SnapshotKey, StateSnapshot_t, SnapshotHash, SnapshotEqual> m_SnapshotIndex;
 	Snapshot m_ShadowState{};
 	ShaderRasterState_t m_RasterState{};
@@ -1308,32 +1389,39 @@ private:
 	CUtlHashtable<CUtlString, ShaderVcsFile *, StringHashFunctor, StringEqualFunctor, const char *> m_NamedShaderFiles;
 	CUtlMap<ShaderVcsFile *, bool> m_LevelShaderFiles{ DefLessFunc( ShaderVcsFile * ) };
 	uint64_t m_LevelPinEpoch = 1;
+
 	struct NamedShaderRecordDX12
 	{
 		NamedShaderKey key;
 		ShaderRecordDX12 *record;
 		unsigned references = 0;
 		uint64_t pinEpoch = 0;
+
 		NamedShaderRecordDX12( NamedShaderKeyView view, ShaderRecordDX12 *value ) : key( view ), record( value ) {}
 	};
+
 	struct NamedShaderComboDX12
 	{
 		NamedShaderRecordDX12 *owner = nullptr;
 		ComboFoldProjectionDX12 projection{};
 		uint64_t version = 0;
 		bool folded = false;
+
 		ShaderRecordDX12 *Record() const { return owner ? owner->record : nullptr; }
 	};
+
 	// Original keys own payloads; projected keys own the shared native records.
 	CUtlHashtable<NamedShaderKey, NamedShaderComboDX12 *, NamedShaderHash, NamedShaderEqual, NamedShaderKeyView> m_NamedShaderCombos;
 	CUtlHashtable<NamedShaderKey, NamedShaderRecordDX12 *, NamedShaderHash, NamedShaderEqual, NamedShaderKeyView> m_NamedShaderRecords;
 	NamedShaderComboDX12 *m_BoundNamedCombos[2]{};
+
 	struct RtvPixelVariantDX12
 	{
 		uint64_t identity, epoch, referenceEpoch;
 		unsigned mask;
 		ShaderRecordDX12 *record;
 	};
+
 	RtvPixelVariantDX12 m_RtvPixelVariants[512]{};
 	bool m_bHighresNamedRoute = false;
 	bool m_bEarlyDepthNamedRoute = false;
@@ -1451,23 +1539,26 @@ private:
 	Microsoft::WRL::ComPtr<ID3D12Resource> m_pUpscalerOutput;
 	D3D12_RESOURCE_STATES m_UpscalerOutputState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> m_pComputeRoot;
+
 	struct NativeComputeShaderDX12
 	{
 		InternedNameDX12 name;
 		int staticIndex = 0, dynamicIndex = 0;
 		uint32 constantBytes = 0;
 		D3D12_SHADER_INPUT_BIND_DESC srv[ResolvedComputeBindingsDX12::kMaxSRVs]{},
-			uav[ResolvedComputeBindingsDX12::kMaxUAVs]{};
+		    uav[ResolvedComputeBindingsDX12::kMaxUAVs]{};
 		Microsoft::WRL::ComPtr<ID3D12RootSignature> root;
 		Microsoft::WRL::ComPtr<ID3D12PipelineState> pso;
 		Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> nullViews;
 	};
+
 	CUtlVector<NativeComputeShaderDX12 *> m_NativeComputeShaders; // recording owner / device initialization
 	NativeComputeShaderDX12 *FindOrCreateComputePipeline( InternedNameDX12 name, int staticIndex, int dynamicIndex );
 	void PrepareComputeRecorder( uint32 barrierUpperBound );
 	bool ExecuteDispatch( const NativeComputeShaderDX12 *combo, const ResolvedComputeBindingsDX12 &bindings,
-		ConstantBytes constants, GroupCount groups );
+	    ConstantBytes constants, GroupCount groups );
 	bool ResolveComputeBuffer( const ComputeBufferView &view, bool writable, ResolvedComputeViewDX12 &out );
+
 	struct MaterialComputeStateDX12
 	{
 		ResolvedComputeViewDX12 srvs[ResolvedComputeBindingsDX12::kMaxSRVs], uavs[ResolvedComputeBindingsDX12::kMaxUAVs];
@@ -1478,6 +1569,7 @@ private:
 
 		ResolvedComputeViewDX12 &Bind( uint32 slot, bool uav );
 	} m_MaterialCompute;
+
 	RenderPassStateDX12 m_PassState;
 	ShaderAPITextureHandle_t m_hDepthAttachment = INVALID_SHADERAPI_TEXTURE_HANDLE;
 	DepthAccessDX12 m_DepthAccess = DepthAccessDX12::ReadWrite;
@@ -1485,23 +1577,27 @@ private:
 	ShaderDepthFunc_t m_OverrideDepthFunc = SHADER_DEPTHFUNC_EQUAL;
 	StencilStateDX12 m_NativeStencilOverride;
 	bool m_bNativeStencilOverride = false;
+
 	struct MaterialSceneSrvDX12
 	{
 		ID3D12Resource *resource;
 		D3D12_SHADER_RESOURCE_VIEW_DESC view;
 		D3D12_CPU_DESCRIPTOR_HANDLE source;
 	};
+
 	struct MaterialSceneTableDX12
 	{
 		D3D12_GPU_DESCRIPTOR_HANDLE gpu{};
 		MaterialSceneSrvDX12 slots[DX12_PBR_TABLE_COUNT];
 	};
+
 	struct PixelBindingDX12
 	{
 		ITexture *texture = nullptr;
 		TextureViewDX12 view;
 		ComputeBufferView buffer{};
 	};
+
 	struct PixelTableCacheDX12
 	{
 		uint64 shaderIdentity = 0;
@@ -1510,12 +1606,14 @@ private:
 		SIZE_T dsv = 0;
 		DescriptorRangeDX12 table{};
 	};
+
 	struct SceneConstantCacheDX12
 	{
 		CUtlStringToken name;
 		uint64 revision = 0, fence = 0;
 		D3D12_GPU_VIRTUAL_ADDRESS address = 0;
 	};
+
 	MaterialSceneTableDX12 m_MaterialSceneBase[8]{};
 	uint32 m_nMaterialSceneBase = 0;
 	PixelBindingDX12 m_PixelBindings[3][DX12_PBR_TABLE_COUNT];
@@ -1525,11 +1623,12 @@ private:
 	uint64 m_nSceneInputRevision = 0, m_nPixelBindingRevision = 0;
 	void SetPixelBinding( uint32 slot, uint32 space, const PixelBindingDX12 &binding );
 	void RememberSceneSrv( DescriptorRangeDX12 table, UINT slot, ID3D12Resource *resource,
-		const D3D12_SHADER_RESOURCE_VIEW_DESC &view, D3D12_CPU_DESCRIPTOR_HANDLE source = {} );
+	    const D3D12_SHADER_RESOURCE_VIEW_DESC &view, D3D12_CPU_DESCRIPTOR_HANDLE source = {} );
 	bool PrepareMaterialSceneBindings( const ShaderRecordDX12 *shader, const RenderTargetBindingDX12 &targets,
-		CPipelineCacheDX12::BindingInputDX12 &input );
+	    CPipelineCacheDX12::BindingInputDX12 &input );
 	bool ResolvePixelBinding( const PixelBindingDX12 &input, const RenderTargetBindingDX12 &targets,
-		ResolvedComputeViewDX12 &out );
+	    ResolvedComputeViewDX12 &out );
+
 	struct ComputeRecordingDX12
 	{
 		uint64 fence = 0;
@@ -1541,6 +1640,7 @@ private:
 		uint32 dispatches = 0, uploadBytes = 0, stride = 0;
 		int retainIndex = 0;
 	} m_ComputeRecording; // recording owner
+
 	uint64 m_nNativeComputeDispatches = 0, m_nNativeComputeGrowth = 0;
 	void ReleaseNativeCompute();
 	// DLSS-NR: the failed key suppresses per-frame re-creation until the tuning, layer count or output changes.
@@ -1553,7 +1653,7 @@ private:
 	FrameMotionDX12 m_FrameMotion{};
 	// Frame generation. Every field is owned by the recording thread; replay results arrive through m_FrameGenReplay.
 	static constexpr uint64_t kFrameGenReplaySlots = 4;
-	int m_nFrameGenRequest = 0; // last (mode | multiplier << 8 | hudless) request
+	int m_nFrameGenRequest = 0;                               // last (mode | multiplier << 8 | hudless) request
 	FrameGenKindDX12 m_FrameGenKind = FrameGenKindDX12::None; // device kind as of this BeginFrame
 	bool m_bFrameGenSelectFailed = false, m_bFrameGenWarned = false, m_bFrameGenHistoryGap = true;
 	uint64_t m_nFrameGenFrameToken = ~0ull, m_nFrameGenQueuedFrame = ~0ull, m_nFrameGenFrameIdFrame = ~0ull;
@@ -1566,7 +1666,7 @@ private:
 	// IShaderAPIDX12 settings/status shared with the client thread: requests are stores, applied at BeginFrame.
 	CInterlockedInt m_nFrameGenSettingsRequest; // mode | multiplier << 8 | hudless << 16
 	CInterlockedInt m_nReflexRequest;
-	CInterlockedInt m_nFpsLimitBits;            // float bits of the last SetFrameRateLimit
+	CInterlockedInt m_nFpsLimitBits; // float bits of the last SetFrameRateLimit
 	CInterlockedInt m_nGpuTimingEnabled;
 	CThreadFastMutex m_GpuTimingMutex;
 	ShaderAPIDX12GpuTiming_t m_GpuTimingSnapshot{};
