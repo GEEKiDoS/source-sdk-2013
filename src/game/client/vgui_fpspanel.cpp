@@ -153,8 +153,27 @@ static void FormatScalePercent( float flScale, char *pszOut, int nOutSize )
 		V_snprintf( pszOut, nOutSize, "%.1f%%", flPct );
 	}
 }
+static void DrawTextWithShadow( vgui::HFont hFont, int nX, int nY, const Color &clr, const char *pszText, int nShadowOffset )
+{
+	wchar_t wszBuf[256];
+	int nLen = 0;
+	for ( ; pszText[nLen] && nLen < ARRAYSIZE( wszBuf ) - 1; ++nLen )
+		wszBuf[nLen] = static_cast<unsigned char>( pszText[nLen] );
+	wszBuf[nLen] = 0;
 
-static void DrawRightAlignedText( vgui::HFont hFont, int nRight, int nY, const Color &clr, const char *pszText, int nShadowOffset )
+	vgui::surface()->DrawSetTextFont( hFont );
+	if ( nShadowOffset > 0 )
+	{
+		vgui::surface()->DrawSetTextColor( 0, 0, 0, 150 );
+		vgui::surface()->DrawSetTextPos( nX + nShadowOffset, nY + nShadowOffset );
+		vgui::surface()->DrawPrintText( wszBuf, nLen );
+	}
+	vgui::surface()->DrawSetTextColor( clr.r(), clr.g(), clr.b(), clr.a() );
+	vgui::surface()->DrawSetTextPos( nX, nY );
+	vgui::surface()->DrawPrintText( wszBuf, nLen );
+}
+
+static int MeasureTextWidth( vgui::HFont hFont, const char *pszText )
 {
 	wchar_t wszBuf[256];
 	int nLen = 0;
@@ -164,17 +183,27 @@ static void DrawRightAlignedText( vgui::HFont hFont, int nRight, int nY, const C
 
 	int nWidth = 0, nTall = 0;
 	vgui::surface()->GetTextSize( hFont, wszBuf, nWidth, nTall );
+	return nWidth;
+}
+
+static void DrawRightAlignedText( vgui::HFont hFont, int nRight, int nY, const Color &clr, const char *pszText, int nShadowOffset )
+{
+	const int nWidth = MeasureTextWidth( hFont, pszText );
 	const int nX = MAX( 2, nRight - nWidth );
-	vgui::surface()->DrawSetTextFont( hFont );
-	if ( nShadowOffset > 0 )
-	{
-		vgui::surface()->DrawSetTextColor( 0, 0, 0, 190 );
-		vgui::surface()->DrawSetTextPos( nX + nShadowOffset, nY + nShadowOffset );
-		vgui::surface()->DrawPrintText( wszBuf, nLen );
-	}
-	vgui::surface()->DrawSetTextColor( clr.r(), clr.g(), clr.b(), clr.a() );
-	vgui::surface()->DrawSetTextPos( nX, nY );
-	vgui::surface()->DrawPrintText( wszBuf, nLen );
+	DrawTextWithShadow( hFont, nX, nY, clr, pszText, nShadowOffset );
+}
+
+static const char *FormatBreakdownScopeName( const char *pszRaw )
+{
+	if ( !pszRaw )
+		return "";
+	if ( V_strcmp( pszRaw, "DoImageSpaceMotionBlur" ) == 0 )
+		return "Motion blur";
+	if ( V_strcmp( pszRaw, "DoEnginePostProcessing" ) == 0 )
+		return "Engine post";
+	if ( V_strcmp( pszRaw, "DrawViewModels" ) == 0 )
+		return "View models";
+	return pszRaw;
 }
 
 //-----------------------------------------------------------------------------
@@ -232,6 +261,7 @@ private:
 	};
 
 	void ComputeSize( void );
+	void UpdateFonts( int nScreenTall );
 	void UpdateGpuTimingState();
 	void InitAverages();
 	int ScalePx( int nVal );
@@ -247,12 +277,7 @@ private:
 	vgui::HFont		m_hHeaderFont;
 	vgui::HFont		m_hBodyFont;
 	vgui::HFont		m_hSmallFont;
-	bool			m_bFpsFontDropShadow;
-	bool			m_bFrameMsFontDropShadow;
-	bool			m_bBodyFontDropShadow;
-	bool			m_bHeaderFontDropShadow;
-	bool			m_bSmallFontDropShadow;
-
+	int				m_nFontScreenTall;
 	double			m_flLastPaintTime;
 	double			m_flLastGraphSampleTime;
 	double			m_flLastCpuPollTime;
@@ -296,16 +321,12 @@ CFPSPanel::CFPSPanel( vgui::VPANEL parent ) : BaseClass( NULL, "CFPSPanel" )
 	SetPaintBorderEnabled( false );
 
 	m_hFont = 0;
-	m_hFpsFont = 0;
-	m_hFrameMsFont = 0;
-	m_hHeaderFont = 0;
-	m_hBodyFont = 0;
-	m_hSmallFont = 0;
-	m_bFpsFontDropShadow = false;
-	m_bFrameMsFontDropShadow = false;
-	m_bBodyFontDropShadow = false;
-	m_bHeaderFontDropShadow = false;
-	m_bSmallFontDropShadow = false;
+	m_hFpsFont = vgui::INVALID_FONT;
+	m_hFrameMsFont = vgui::INVALID_FONT;
+	m_hHeaderFont = vgui::INVALID_FONT;
+	m_hBodyFont = vgui::INVALID_FONT;
+	m_hSmallFont = vgui::INVALID_FONT;
+	m_nFontScreenTall = 0;
 
 	m_BatteryPercent = -1;
 	m_lastBatteryPercent = -1.0f;
@@ -385,7 +406,12 @@ void CFPSPanel::ComputeSize( void )
 	int wide = 0, tall = 0;
 	vgui::ipanel()->GetSize( GetVParent(), wide, tall );
 
-	const int panelWide = MIN( wide, ScalePx( 380 ) );
+	if ( tall > 0 && tall != m_nFontScreenTall )
+	{
+		UpdateFonts( tall );
+	}
+
+	const int panelWide = MIN( wide, ScalePx( 480 ) );
 	int x = wide - panelWide;
 	int y = 0;
 	if ( IsX360() )
@@ -397,28 +423,47 @@ void CFPSPanel::ComputeSize( void )
 	SetSize( panelWide, MAX( 64, tall - y ) );
 }
 
-static vgui::HFont FindSchemeFont( vgui::IScheme *pPrimary, vgui::IScheme *pSecondary, vgui::IScheme *pFallback,
-	const char *pszPrimaryName, const char *pszSecondaryName, const char *pszFallbackName, bool bProportional )
+static void SetCleanCondensedFont( vgui::HFont &hFont, int nTall, int nWeight, vgui::HFont hFallback )
 {
-	if ( pPrimary && pszPrimaryName )
+	if ( hFont == vgui::INVALID_FONT )
 	{
-		vgui::HFont h = pPrimary->GetFont( pszPrimaryName, bProportional );
-		if ( h != vgui::INVALID_FONT )
-			return h;
+		hFont = vgui::surface()->CreateFont();
 	}
-	if ( pSecondary && pszSecondaryName )
+	if ( hFont == vgui::INVALID_FONT )
 	{
-		vgui::HFont h = pSecondary->GetFont( pszSecondaryName, bProportional );
-		if ( h != vgui::INVALID_FONT )
-			return h;
+		hFont = hFallback;
+		return;
 	}
-	if ( pFallback && pszFallbackName )
+	const int nFlags = vgui::ISurface::FONTFLAG_ANTIALIAS | vgui::ISurface::FONTFLAG_CUSTOM;
+	if ( vgui::surface()->SetFontGlyphSet( hFont, "Trade Gothic Bold", nTall, nWeight, 0, 0, nFlags ) )
+		return;
+	if ( vgui::surface()->SetFontGlyphSet( hFont, "Bahnschrift SemiBold Condensed", nTall, nWeight, 0, 0, nFlags ) )
+		return;
+	if ( vgui::surface()->SetFontGlyphSet( hFont, "Arial Narrow", nTall, nWeight, 0, 0, nFlags ) )
+		return;
+	if ( !vgui::surface()->SetFontGlyphSet( hFont, "Arial", nTall, nWeight, 0, 0, nFlags ) )
 	{
-		vgui::HFont h = pFallback->GetFont( pszFallbackName, bProportional );
-		if ( h != vgui::INVALID_FONT )
-			return h;
+		hFont = hFallback;
 	}
-	return vgui::INVALID_FONT;
+}
+
+void CFPSPanel::UpdateFonts( int nScreenTall )
+{
+	if ( nScreenTall <= 0 )
+		return;
+	m_nFontScreenTall = nScreenTall;
+
+	const int nFpsTall = MAX( 28, static_cast<int>( nScreenTall * 0.078f + 0.5f ) );
+	const int nFrameMsTall = MAX( 16, static_cast<int>( nScreenTall * 0.039f + 0.5f ) );
+	const int nHeaderTall = MAX( 13, static_cast<int>( nScreenTall * 0.024f + 0.5f ) );
+	const int nBodyTall = MAX( 12, static_cast<int>( nScreenTall * 0.020f + 0.5f ) );
+	const int nSmallTall = MAX( 11, static_cast<int>( nScreenTall * 0.017f + 0.5f ) );
+
+	SetCleanCondensedFont( m_hFpsFont, nFpsTall, 700, m_hFont );
+	SetCleanCondensedFont( m_hFrameMsFont, nFrameMsTall, 700, m_hFont );
+	SetCleanCondensedFont( m_hHeaderFont, nHeaderTall, 700, m_hFont );
+	SetCleanCondensedFont( m_hBodyFont, nBodyTall, 700, m_hFont );
+	SetCleanCondensedFont( m_hSmallFont, nSmallTall, 600, m_hFont );
 }
 
 void CFPSPanel::ApplySchemeSettings( vgui::IScheme *pScheme )
@@ -428,42 +473,13 @@ void CFPSPanel::ApplySchemeSettings( vgui::IScheme *pScheme )
 	m_hFont = pScheme->GetFont( "DefaultFixedOutline" );
 	Assert( m_hFont );
 
-	vgui::HScheme hClientScheme = vgui::scheme()->GetScheme( "ClientScheme" );
-	if ( !hClientScheme )
+	// Ensure ClientScheme is loaded so L4D2's bundled Trade Gothic Bold TTF is registered.
+	if ( !vgui::scheme()->GetScheme( "ClientScheme" ) )
 	{
-		hClientScheme = vgui::scheme()->LoadSchemeFromFile( "Resource/ClientScheme.res", "ClientScheme" );
+		vgui::scheme()->LoadSchemeFromFile( "Resource/ClientScheme.res", "ClientScheme" );
 	}
-	vgui::IScheme *pClientScheme = hClientScheme ? vgui::scheme()->GetIScheme( hClientScheme ) : nullptr;
 
-	vgui::HScheme hUiScheme = vgui::scheme()->GetScheme( "L4D360UIScheme" );
-	vgui::IScheme *pUiScheme = hUiScheme ? vgui::scheme()->GetIScheme( hUiScheme ) : nullptr;
-
-	// L4D2 bold condensed fonts (Stubble bold / Trade Gothic Bold) with SourceScheme fallbacks.
-	m_hFpsFont = FindSchemeFont( pUiScheme, pClientScheme, pScheme, "ScreenTitle", "TransitionTitle", "HUDNumber", true );
-	if ( m_hFpsFont == vgui::INVALID_FONT )
-		m_hFpsFont = m_hFont;
-	m_bFpsFontDropShadow = false;
-
-	m_hFrameMsFont = FindSchemeFont( pClientScheme, pUiScheme, pScheme, "DefaultLargeDropShadowBold", "MainBold", "MenuLarge", true );
-	m_bFrameMsFontDropShadow = ( pClientScheme != nullptr && m_hFrameMsFont == pClientScheme->GetFont( "DefaultLargeDropShadowBold", true ) );
-	if ( m_hFrameMsFont == vgui::INVALID_FONT )
-		m_hFrameMsFont = m_hFont;
-
-	m_hHeaderFont = FindSchemeFont( pClientScheme, pUiScheme, pScheme, "BodyText_medium", "DefaultMedium", "DefaultLarge", true );
-	if ( m_hHeaderFont == vgui::INVALID_FONT )
-		m_hHeaderFont = m_hFont;
-	m_bHeaderFontDropShadow = false;
-
-	m_hBodyFont = FindSchemeFont( pClientScheme, pUiScheme, pScheme, "DefaultDropShadowBold", "Default", "DefaultBold", true );
-	m_bBodyFontDropShadow = ( pClientScheme != nullptr && m_hBodyFont == pClientScheme->GetFont( "DefaultDropShadowBold", true ) );
-	if ( m_hBodyFont == vgui::INVALID_FONT )
-		m_hBodyFont = m_hFont;
-
-	m_hSmallFont = FindSchemeFont( pClientScheme, pUiScheme, pScheme, "BodyText_small", "DefaultVerySmall", "DefaultSmall", true );
-	if ( m_hSmallFont == vgui::INVALID_FONT )
-		m_hSmallFont = m_hBodyFont;
-	m_bSmallFontDropShadow = false;
-
+	m_nFontScreenTall = 0;
 	ComputeSize();
 }
 
@@ -635,7 +651,7 @@ void CFPSPanel::DrawHistoryGraph( int nLabelRight, int nGraphLeft, int nGraphRig
 {
 	const int nLabelTall = vgui::surface()->GetFontTall( m_hBodyFont );
 	const int nLabelY = nY + ( nGraphH - nLabelTall ) / 2;
-	DrawRightAlignedText( m_hBodyFont, nLabelRight, nLabelY, Color( 255, 255, 255, 255 ), pszLabel, m_bBodyFontDropShadow ? 0 : 1 );
+	DrawRightAlignedText( m_hBodyFont, nLabelRight, nLabelY, Color( 255, 255, 255, 255 ), pszLabel, 1 );
 
 	const int nBottom = nY + nGraphH;
 	// Crisp 1px white L-axis with subtle 1px shadow, no background panel.
@@ -761,7 +777,7 @@ void CFPSPanel::Paint()
 
 		const Color clrWhite( 255, 255, 255, 255 );
 		const int nBodyTall = vgui::surface()->GetFontTall( m_hBodyFont );
-		const int nBodyShadow = m_bBodyFontDropShadow ? 0 : 1;
+		const int nBodyShadow = 1;
 
 		// Level 1: <mapname> (Enhanced Lighting: on|off)
 		char szMapName[128];
@@ -774,18 +790,18 @@ void CFPSPanel::Paint()
 		const bool bEnhancedLighting = ShadowMapsDX12_MapState().runtimeActive;
 		V_snprintf( szLine, sizeof( szLine ), "%s (Enhanced Lighting: %s)", szMapName, bEnhancedLighting ? "on" : "off" );
 		DrawRightAlignedText( m_hBodyFont, nRight, nY, clrWhite, szLine, nBodyShadow );
-		nY += nBodyTall + ScalePx( 1 );
+		nY += nBodyTall;
 
-		// Level 1: Very large FPS readout
+		// Level 1: Very large FPS readout (~7.8% of screen height)
 		V_snprintf( szLine, sizeof( szLine ), "%d FPS", nDisplayFps );
-		DrawRightAlignedText( m_hFpsFont, nRight, nY, clrWhite, szLine, m_bFpsFontDropShadow ? 0 : 2 );
-		nY += vgui::surface()->GetFontTall( m_hFpsFont ) + ScalePx( 1 );
+		DrawRightAlignedText( m_hFpsFont, nRight, nY, clrWhite, szLine, 1 );
+		nY += vgui::surface()->GetFontTall( m_hFpsFont ) - ScalePx( 4 );
 
 		if ( nShowFpsMode >= 2 )
 		{
-			// Level 2: Large frame time readout
+			// Level 2: Large frame time readout (~3.9% of screen height)
 			V_snprintf( szLine, sizeof( szLine ), "%.2fms", flDisplayFrameMs );
-			DrawRightAlignedText( m_hFrameMsFont, nRight, nY, clrWhite, szLine, m_bFrameMsFontDropShadow ? 0 : 1 );
+			DrawRightAlignedText( m_hFrameMsFont, nRight, nY, clrWhite, szLine, 1 );
 			nY += vgui::surface()->GetFontTall( m_hFrameMsFont ) + ScalePx( 3 );
 
 			// Level 2: avg / min / max / last table
@@ -896,32 +912,40 @@ void CFPSPanel::Paint()
 			{
 				nY += ScalePx( 5 );
 				const int nHeaderTall = vgui::surface()->GetFontTall( m_hHeaderFont );
-				DrawRightAlignedText( m_hHeaderFont, nRight, nY, clrWhite, "Frame Time Breakdown", m_bHeaderFontDropShadow ? 0 : 1 );
+				DrawRightAlignedText( m_hHeaderFont, nRight, nY, clrWhite, "Frame Time Breakdown", 1 );
 				nY += nHeaderTall + ScalePx( 2 );
 
 				const int nSmallTall = vgui::surface()->GetFontTall( m_hSmallFont );
 				const int nSmallStep = nSmallTall + ScalePx( 1 );
-				const int nSmallShadow = m_bSmallFontDropShadow ? 0 : 1;
-				const int nMsColW = g_pMatSystemSurface->DrawTextLen( m_hSmallFont, "00.00ms" );
-				const int nBarGap = ScalePx( 5 );
+				const int nMsColW = MeasureTextWidth( m_hSmallFont, "00.00ms" );
+				const int nBarGap = ScalePx( 6 );
 				const int nBarW = ScalePx( 56 );
 				const int nBarH = MAX( 3, ScalePx( 3 ) );
 				const int nBarRight = nRight - nMsColW - nBarGap;
 				const int nBarLeft = nBarRight - nBarW;
 				const int nNameRight = nBarLeft - nBarGap;
+				const int nIndentStep = ScalePx( 10 );
 
 				float flBarRefMs = MAX( timing.gpuFrameMs, 0.5f );
+				int nMaxNameBlockW = 0;
 				for ( unsigned int event = 0; event < timing.count; ++event )
 				{
-					if ( timing.events[event].ms > flBarRefMs )
-						flBarRefMs = timing.events[event].ms;
+					const ShaderAPIDX12GpuTimingEvent_t &ev = timing.events[event];
+					if ( ev.ms > flBarRefMs )
+						flBarRefMs = ev.ms;
+					const int nDepthIndent = MIN( static_cast<int>( ev.depth ), 4 ) * nIndentStep;
+					const int nW = nDepthIndent + MeasureTextWidth( m_hSmallFont, FormatBreakdownScopeName( ev.name ) );
+					if ( nW > nMaxNameBlockW )
+						nMaxNameBlockW = nW;
 				}
+				const int nNameColLeft = MAX( 2, nNameRight - nMaxNameBlockW );
 
 				for ( unsigned int event = 0; event < timing.count; ++event )
 				{
 					const ShaderAPIDX12GpuTimingEvent_t &ev = timing.events[event];
 					const Color clrName = ev.depth > 0 ? Color( 215, 215, 215, 255 ) : clrWhite;
-					DrawRightAlignedText( m_hSmallFont, nNameRight, nY, clrName, ev.name, nSmallShadow );
+					const int nDepthIndent = MIN( static_cast<int>( ev.depth ), 4 ) * nIndentStep;
+					DrawTextWithShadow( m_hSmallFont, nNameColLeft + nDepthIndent, nY, clrName, FormatBreakdownScopeName( ev.name ), 1 );
 
 					const int nBarY = nY + ( nSmallTall - nBarH ) / 2;
 					vgui::surface()->DrawSetColor( Color( 0, 0, 0, 140 ) );
@@ -934,7 +958,7 @@ void CFPSPanel::Paint()
 					vgui::surface()->DrawFilledRect( nBarLeft, nBarY, nBarLeft + nFillW, nBarY + nBarH );
 
 					V_snprintf( szLine, sizeof( szLine ), "%.2fms", ev.ms );
-					DrawRightAlignedText( m_hSmallFont, nRight, nY, clrWhite, szLine, nSmallShadow );
+					DrawRightAlignedText( m_hSmallFont, nRight, nY, clrWhite, szLine, 1 );
 					nY += nSmallStep;
 				}
 			}
