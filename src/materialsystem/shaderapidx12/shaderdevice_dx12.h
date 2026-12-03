@@ -780,6 +780,7 @@ private:
 	bool CreateView( View &view, HWND hWnd, int nWidth, int nHeight );
 	void QueryDisplayHdr( View &view );
 	bool ResizeView( View &view, int nWidth, int nHeight, bool bForceBuffers = false );
+	bool EnterFullscreen( View &view, int nWidth, int nHeight );
 	bool CreateViewTargets( View &view );
 	bool CreateFrameObjects();
 	bool BeginRecording();
@@ -816,7 +817,6 @@ private:
 	WorkerSegment *m_pWorkerTail = nullptr; // Ordered owner: recording now targets this segment's serial continuation.
 	uint32_t m_nFrameIndex = 0;
 	bool m_bRecording = false, m_bFailed = false;
-	bool m_bChangingMode = false;
 	bool m_bStatsMemoryReportPrinted = false;
 	unsigned m_nMapMemoryFramesLeft = 0;
 	CInterlockedUInt m_nOwnerThread; // thread id

@@ -1216,7 +1216,7 @@ bool CShaderDeviceDX12::CreateView( View &view, HWND hWnd, int nWidth, int nHeig
 	}
 	// Flip-model chains must ResizeBuffers after every fullscreen transition before presenting; no back buffer
 	// has been acquired yet, so the chain is resized in place at its creation size.
-	if ( !m_bWindowed && ( !CheckDevice( "SetFullscreenState", view.swap->SetFullscreenState( TRUE, nullptr ) ) || !CheckDevice( "ResizeBuffers", view.swap->ResizeBuffers( kBackBufferCount, nWidth, nHeight, m_PresentFormat, desc.Flags ) ) ) )
+	if ( !m_bWindowed && ( !EnterFullscreen( view, nWidth, nHeight ) || !CheckDevice( "ResizeBuffers", view.swap->ResizeBuffers( kBackBufferCount, nWidth, nHeight, m_PresentFormat, desc.Flags ) ) ) )
 		return false;
 	const bool bTargetsCreated = CreateViewTargets( view );
 	if ( bTargetsCreated )
@@ -1225,7 +1225,27 @@ bool CShaderDeviceDX12::CreateView( View &view, HWND hWnd, int nWidth, int nHeig
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: Resizes a view's swap chain and recreates its targets (notifies mode-change listeners)
+// Purpose: Takes exclusive fullscreen at the view's size. SetFullscreenState keeps the output's current mode and
+//          stretches the window over it; D3D9's Reset switched the display to the back-buffer size, so do that here.
+//          An output without that mode gets its closest one, and DXGI scales the buffers to it.
+//-----------------------------------------------------------------------------
+bool CShaderDeviceDX12::EnterFullscreen( View &view, int nWidth, int nHeight )
+{
+	if ( !CheckDevice( "SetFullscreenState", view.swap->SetFullscreenState( TRUE, nullptr ) ) )
+		return false;
+	DXGI_MODE_DESC target{};
+	target.Width = nWidth;
+	target.Height = nHeight;
+	target.Format = DXGI_FORMAT_UNKNOWN;
+	const HRESULT hr = view.swap->ResizeTarget( &target );
+	if ( FAILED( hr ) )
+		Warning( "ShaderAPIDX12: ResizeTarget(%dx%d) failed (0x%08x)\n", nWidth, nHeight, static_cast<unsigned>( hr ) );
+	return true;
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: Resizes a view's swap chain and recreates its targets. Like D3D9's Present, it never runs the engine's
+//          mode-change listeners: they re-apply the engine's configured mode and are only valid inside ChangeMode.
 //-----------------------------------------------------------------------------
 bool CShaderDeviceDX12::ResizeView( View &view, int nWidth, int nHeight, bool bForceBuffers )
 {
@@ -1237,17 +1257,6 @@ bool CShaderDeviceDX12::ResizeView( View &view, int nWidth, int nHeight, bool bF
 	}
 	if ( view.swap && !view.suspended && !bForceBuffers && nWidth == view.width && nHeight == view.height )
 		return true;
-	// Engine listeners resize the window (SetWindowLong), which blocks until the window's thread pumps messages. Present
-	// resizes from the queued material thread while that main thread waits on it, so listeners run only on the
-	// window's own thread; the engine already handles a resize it sees there.
-	if ( !m_bChangingMode && g_pShaderDeviceDX12 == this && view.swap && ( nWidth != view.width || nHeight != view.height ) &&
-	    GetWindowThreadProcessId( view.hwnd, NULL ) == GetCurrentThreadId() )
-	{
-		m_bChangingMode = true;
-		if ( g_pShaderDeviceMgrDX12 )
-			g_pShaderDeviceMgrDX12->NotifyModeChange();
-		m_bChangingMode = false;
-	}
 	if ( m_bRecording && !Submit( false ) )
 		return false;
 	if ( !WaitForFence( view.lastFence ) )
@@ -1271,7 +1280,7 @@ bool CShaderDeviceDX12::ResizeView( View &view, int nWidth, int nHeight, bool bF
 	if ( view.fullscreenReleased )
 	{
 		view.fullscreenReleased = false;
-		if ( !m_bWindowed && !CheckDevice( "SetFullscreenState", view.swap->SetFullscreenState( TRUE, nullptr ) ) )
+		if ( !m_bWindowed && !EnterFullscreen( view, nWidth, nHeight ) )
 			return false;
 	}
 	HRESULT hr = view.swap->ResizeBuffers( kBackBufferCount, nWidth, nHeight, m_PresentFormat, old.Flags );
@@ -1302,14 +1311,6 @@ bool CShaderDeviceDX12::ChangeMode( const ShaderDeviceInfo_t &info )
 	const int nNewHeight = info.m_DisplayMode.m_nHeight > 0 ? info.m_DisplayMode.m_nHeight : newRect.bottom - newRect.top;
 	const bool bResize = m_pCurrentView && ( nNewWidth != m_nWidth || nNewHeight != m_nHeight );
 	const bool bDropFrameGen = !info.m_bWindowed && m_FrameGen.Kind() != FrameGenKindDX12::None;
-	m_bChangingMode = true;
-
-	struct ChangeScope
-	{
-		bool &m_bFlag;
-
-		~ChangeScope() { m_bFlag = false; }
-	} changeScope{ m_bChangingMode };
 
 	if ( m_bRecording && !Submit( true ) )
 		return false;
@@ -1333,9 +1334,8 @@ bool CShaderDeviceDX12::ChangeMode( const ShaderDeviceInfo_t &info )
 		if ( pView->swap && bFullscreenChanged && !CheckDevice( "SetFullscreenState", pView->swap->SetFullscreenState( bFullscreen, nullptr ) ) )
 			return false;
 	m_bWindowed = info.m_bWindowed;
-	// ResizeBuffers does not change the exclusive output mode. Resize the
-	// output before the buffers so Present does not resize the window back.
-	if ( bFullscreen && bResize && m_pCurrentView->swap )
+	// ResizeBuffers does not change the exclusive output mode: switch the output to the new size, as D3D9's Reset did.
+	if ( bFullscreen && ( bResize || bFullscreenChanged ) && m_pCurrentView->swap )
 	{
 		DXGI_MODE_DESC target{};
 		target.Width = nNewWidth;
@@ -2748,9 +2748,12 @@ void CShaderDeviceDX12::ReacquireResources()
 	{
 		if ( pView->swap && !pView->suspended )
 			continue;
+		// An exclusive fullscreen view keeps the mode size; a minimized window has no client area to follow.
 		RECT rect{};
 		GetClientRect( pView->hwnd, &rect );
-		const int nWidth = rect.right - rect.left, nHeight = rect.bottom - rect.top;
+		const bool bKeepMode = pView->swap && !m_bWindowed;
+		const int nWidth = bKeepMode ? pView->width : rect.right - rect.left;
+		const int nHeight = bKeepMode ? pView->height : rect.bottom - rect.top;
 		const bool bOk = pView->swap ? ResizeView( *pView, nWidth, nHeight, true ) : CreateView( *pView, pView->hwnd, nWidth, nHeight );
 		if ( !bOk )
 		{
@@ -3746,7 +3749,9 @@ void CShaderDeviceDX12::Present()
 		ApplyFrameGenSelect();
 		return;
 	}
-	if ( !ResizeView( view, nWidth, nHeight ) )
+	// Windowed views follow their client rect. An exclusive fullscreen view keeps the engine's mode size: DXGI scales
+	// it when the output lacks that mode, and only the engine changes it (ChangeMode).
+	if ( !ResizeView( view, m_bWindowed ? nWidth : view.width, m_bWindowed ? nHeight : view.height ) )
 		return;
 	m_nWidth = view.width;
 	m_nHeight = view.height;
