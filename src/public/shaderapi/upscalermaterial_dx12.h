@@ -6,7 +6,7 @@ namespace UpscaleMaterialsDX12
 enum Pass
 {
 	SmaaEdges, SmaaWeights, SmaaNeighborhood, SmaaTemporal, Taau, Depth, Motion, NrEncode, NrCompose,
-	RrGuides, Count
+	NrDownsample, NrDelta, NrAdd, RrGuides, Count
 };
 
 struct Layout
@@ -25,6 +25,9 @@ constexpr Layout kLayouts[Count] = {
 	{ "upscale_motion_cs51", 1, 1, 2 },
 	{ "upscale_nr_encode_cs51", 1, 1, 1 },
 	{ "upscale_nr_compose_cs51", 3, 1, 4 },
+	{ "upscale_nr_downsample_cs51", 1, 1, 1 },
+	{ "upscale_nr_delta_cs51", 2, 1, 1 },
+	{ "upscale_nr_add_cs51", 2, 1, 1 },
 	{ "rr_guides_cs51", 5, 4, 4 }, // Raw trace is a scene binding, not a material texture.
 };
 

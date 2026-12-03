@@ -1,0 +1,19 @@
+// Add the fixed clean-room NR delta to a full-resolution layer input.
+cbuffer NRAdd : register(b0, space1)
+{
+    float4 gSize; // output width/height, delta width/height
+};
+Texture2D<float4> gInput : register(t0);
+Texture2D<float4> gDelta : register(t1);
+RWTexture2D<float4> gOutput : register(u0);
+SamplerState LinearSampler : register(s1);
+
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= uint2(gSize.xy))) return;
+    float2 uv = (id.xy + 0.5) / gSize.xy;
+    float4 input = gInput.Load(int3(id.xy, 0));
+    float4 delta = gDelta.SampleLevel(LinearSampler, uv, 0);
+    gOutput[id.xy] = float4(max(input.rgb + delta.rgb, 0), input.a);
+}

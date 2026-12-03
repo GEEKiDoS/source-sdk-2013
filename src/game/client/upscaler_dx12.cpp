@@ -165,7 +165,7 @@ struct MaterialPass
 enum Target
 {
 	Resolve, Edges, Weights, Spatial, History0, History1, DepthClone, VelocityClone,
-	RrDiffuse, RrSpecular, RrNormal, RrHit, NrDepth, NrVelocity, NrProxy, NrAnswer, NrOut0, NrOut1, TargetCount
+	RrDiffuse, RrSpecular, RrNormal, RrHit, NrDepth, NrVelocity, NrDown, NrProxy, NrAnswer, NrDelta, NrOut0, NrOut1, TargetCount
 };
 CTextureReference s_Targets[TargetCount], s_AreaLut, s_SearchLut;
 Vector s_RasterJitter;
@@ -188,19 +188,20 @@ void CreateMaterials( IMaterialSystem &system )
 
 void CreateTargets()
 {
-	struct Desc { const char *name; ImageFormat format; };
+	struct Desc { const char *name; ImageFormat format; RenderTargetSizeMode_t size; };
 	static constexpr Desc desc[TargetCount] = {
-		{ "_rt_Upscale", kHdr }, { "_rt_SMAAEdges", IMAGE_FORMAT_RGBA8888 },
-		{ "_rt_SMAAWeights", IMAGE_FORMAT_RGBA8888 }, { "_rt_SMAASpatial", kHdr },
-		{ "_rt_UpscaleHistory0", kHdr }, { "_rt_UpscaleHistory1", kHdr },
-		{ "_rt_UpscaleDepth", IMAGE_FORMAT_R32F }, { "_rt_UpscaleRRVelocity", IMAGE_FORMAT_RG1616F },
-		{ "_rt_UpscaleRRDiffuse", kHdr }, { "_rt_UpscaleRRSpecular", kHdr }, { "_rt_UpscaleRRNormalRoughness", kHdr },
-		{ "_rt_UpscaleRRHitDistance", IMAGE_FORMAT_R32F }, { "_rt_UpscaleNRDepth", IMAGE_FORMAT_R32F },
-		{ "_rt_UpscaleNRVelocity", IMAGE_FORMAT_RG1616F }, { "_rt_UpscaleNRProxy", kHdr }, { "_rt_UpscaleNRAnswer", kHdr },
-		{ "_rt_UpscaleNROutput0", kHdr }, { "_rt_UpscaleNROutput1", kHdr }
+		{ "_rt_Upscale", kHdr, RT_SIZE_FULL_FRAME_BUFFER }, { "_rt_SMAAEdges", IMAGE_FORMAT_RGBA8888, RT_SIZE_FULL_FRAME_BUFFER },
+		{ "_rt_SMAAWeights", IMAGE_FORMAT_RGBA8888, RT_SIZE_FULL_FRAME_BUFFER }, { "_rt_SMAASpatial", kHdr, RT_SIZE_FULL_FRAME_BUFFER },
+		{ "_rt_UpscaleHistory0", kHdr, RT_SIZE_FULL_FRAME_BUFFER }, { "_rt_UpscaleHistory1", kHdr, RT_SIZE_FULL_FRAME_BUFFER },
+		{ "_rt_UpscaleDepth", IMAGE_FORMAT_R32F, RT_SIZE_FULL_FRAME_BUFFER }, { "_rt_UpscaleRRVelocity", IMAGE_FORMAT_RG1616F, RT_SIZE_FULL_FRAME_BUFFER },
+		{ "_rt_UpscaleRRDiffuse", kHdr, RT_SIZE_FULL_FRAME_BUFFER }, { "_rt_UpscaleRRSpecular", kHdr, RT_SIZE_FULL_FRAME_BUFFER }, { "_rt_UpscaleRRNormalRoughness", kHdr, RT_SIZE_FULL_FRAME_BUFFER },
+		{ "_rt_UpscaleRRHitDistance", IMAGE_FORMAT_R32F, RT_SIZE_FULL_FRAME_BUFFER }, { "_rt_UpscaleNRDepth", IMAGE_FORMAT_R32F, RT_SIZE_HDR },
+		{ "_rt_UpscaleNRVelocity", IMAGE_FORMAT_RG1616F, RT_SIZE_HDR }, { "_rt_UpscaleNRDown", kHdr, RT_SIZE_HDR }, { "_rt_UpscaleNRProxy", kHdr, RT_SIZE_HDR },
+		{ "_rt_UpscaleNRAnswer", kHdr, RT_SIZE_HDR }, { "_rt_UpscaleNRDelta", kHdr, RT_SIZE_HDR },
+		{ "_rt_UpscaleNROutput0", kHdr, RT_SIZE_FULL_FRAME_BUFFER }, { "_rt_UpscaleNROutput1", kHdr, RT_SIZE_FULL_FRAME_BUFFER }
 	};
 	for ( int i = 0; i < TargetCount; ++i )
-		s_Targets[i].Init( s_pGpu->CreateRenderTarget( { desc[i].name, 1, 1, RT_SIZE_FULL_FRAME_BUFFER, desc[i].format,
+		s_Targets[i].Init( s_pGpu->CreateRenderTarget( { desc[i].name, 1, 1, desc[i].size, desc[i].format,
 			MATERIAL_RT_DEPTH_NONE, TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT, CREATERENDERTARGETFLAGS_TEMP,
 			RenderTargetDescDX12::AllowUAV } ) );
 }
@@ -378,42 +379,59 @@ void RunNeural( IMatRenderContext &context, IMatRenderContextDX12 &native, const
 	const int curve = r_dlss_nr_reversible_mode.GetInt();
 	const int debug = r_dlss_nr_debug_view.GetInt();
 	const uint32 w = frame.width, h = frame.height;
+	const uint32 nrW = Max<uint32>( 1, w / SDK::NrDownsample ), nrH = Max<uint32>( 1, h / SDK::NrDownsample );
 	const bool scaled = w != frame.renderWidth || h != frame.renderHeight;
-	ITexture *depth = s_Targets[NrDepth];
+	ITexture *depth = s_Targets[NrDepth], *input = scene.color;
 	if ( haveModel )
 	{
-		if ( !RunAligned( native, Pass::Depth, scene.depth, depth, w, h, frame, scaled ) ) return;
+		const float guideConstants[4][4] = {
+			{ float( nrW ), float( nrH ), float( w ), float( h ) },
+			{ 0, 0, 0, 0 }
+		};
+		if ( !RunPass( native, Pass::Depth, nrW, nrH, { scene.depth }, { depth }, guideConstants ) )
+			return;
 		if ( scaled )
 		{
-			if ( !RunAligned( native, Pass::Motion, motion, s_Targets[NrVelocity], w, h, frame, true ) ) return;
+			if ( !RunPass( native, Pass::Motion, nrW, nrH, { motion }, { s_Targets[NrVelocity] }, guideConstants ) )
+				return;
 			motion = s_Targets[NrVelocity];
 		}
 	}
 	const float constants[4][4] = {
-		{ float( w ), float( h ), r_dlss_nr_white_point.GetFloat(), float( curve ) },
+		{ float( nrW ), float( nrH ), r_dlss_nr_white_point.GetFloat(), float( curve ) },
 		{ r_dlss_nr_transfer_strength.GetFloat(), r_dlss_nr_colour_strength.GetFloat(), r_dlss_nr_max_ratio.GetFloat(),
 			float( r_dlss_nr_apply_model.GetBool() ) },
 		{ float( debug ), float( r_dlss_nr_compare.GetInt() ), r_dlss_nr_compare_split.GetFloat(),
 			r_dlss_nr_compare_zoom.GetFloat() },
 		{ float( r_dlss_nr_compare_swap.GetBool() ) }
 	};
-	ITexture *input = scene.color, *proxy = s_Targets[NrProxy];
-	ITexture *answer = haveModel ? static_cast<ITexture *>( s_Targets[NrAnswer] ) : proxy;
-	const uint32 layers = haveModel ? r_dlss_nr_layers.GetInt() : 1;
-	for ( uint32 i = 0; i < layers; ++i )
+	const float downConstants[4][4] = { { float( nrW ), float( nrH ), float( w ), float( h ) } };
+	const float addConstants[4][4] = { { float( w ), float( h ), float( nrW ), float( nrH ) } };
+	if ( !RunPass( native, Pass::NrDownsample, nrW, nrH, { input }, { s_Targets[NrDown] }, downConstants ) )
+		return;
+	if ( !RunPass( native, Pass::NrEncode, nrW, nrH, { s_Targets[NrDown] }, { s_Targets[NrProxy] }, constants ) )
+		return;
+	ITexture *answer = haveModel ? static_cast<ITexture *>( s_Targets[NrAnswer] ) : s_Targets[NrProxy];
+	const SDK::Neural payload{ 0, nrW, nrH, inverted, frame.reset || s_LastNrCurve != curve };
+	if ( haveModel )
 	{
-		if ( !RunPass( native, Pass::NrEncode, w, h, { input }, { proxy }, constants ) ) return;
-		if ( haveModel )
-		{
-			const ExternalTextureDX12 resources[SDK::NrTextureCount] = {
-				{ proxy, kShaderRead }, { depth, kShaderRead }, { motion, kShaderRead }, { answer, kUav },
-			};
-			const SDK::Neural payload{ i, w, h, inverted, frame.reset || s_LastNrCurve != curve };
-			native.ExternalCommand( s_pCommands->neural, resources, ARRAYSIZE( resources ), &payload, sizeof( payload ) );
-		}
+		const ExternalTextureDX12 resources[SDK::NrTextureCount] = {
+			{ s_Targets[NrProxy], kShaderRead }, { depth, kShaderRead }, { motion, kShaderRead }, { answer, kUav },
+		};
+		native.ExternalCommand( s_pCommands->neural, resources, ARRAYSIZE( resources ), &payload, sizeof( payload ) );
+	}
+	if ( !RunPass( native, Pass::NrDelta, nrW, nrH, { answer, s_Targets[NrDown] }, { s_Targets[NrDelta] }, constants ) )
+		return;
+	for ( uint32 i = 0, layers = haveModel ? r_dlss_nr_layers.GetInt() : 1; i < layers; ++i )
+	{
 		ITexture *output = s_Targets[NrOut0 + ( i & 1 )];
-		if ( !RunPass( native, Pass::NrCompose, w, h, { proxy, answer, input }, { output }, constants ) ) return;
+		if ( !RunPass( native, Pass::NrAdd, w, h, { input, s_Targets[NrDelta] }, { output }, addConstants ) )
+			return;
 		input = output;
+		if ( i + 1 < layers && haveModel )
+		{
+			// The first layer owns D; later layers intentionally skip encode/model/compose.
+		}
 	}
 	CopyToScene( context, input, w, h );
 	s_LastNrCurve = curve;

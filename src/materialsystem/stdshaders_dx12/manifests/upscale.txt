@@ -15,8 +15,12 @@ upscale_motion_cs51.fxc cs upscale_motion_cs51 native -
 # noparity upscale_motion_cs51 - native-only
 upscale_nr_encode_cs51.fxc cs upscale_nr_encode_cs51 native -
 # noparity upscale_nr_encode_cs51 - native-only
-upscale_nr_compose_cs51.fxc cs upscale_nr_compose_cs51 native -
-# noparity upscale_nr_compose_cs51 - native-only
+upscale_nr_downsample_cs51.fxc cs upscale_nr_downsample_cs51 native -
+# noparity upscale_nr_downsample_cs51 - native-only
+upscale_nr_delta_cs51.fxc cs upscale_nr_delta_cs51 native -
+# noparity upscale_nr_delta_cs51 - native-only
+upscale_nr_add_cs51.fxc cs upscale_nr_add_cs51 native -
+# noparity upscale_nr_add_cs51 - native-only
 masked_clear_vs51.fxc vs masked_clear_vs51 native -
 # noparity masked_clear_vs51 - native-only
 masked_clear_ps51.fxc ps masked_clear_ps51 native -

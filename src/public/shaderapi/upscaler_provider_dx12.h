@@ -7,9 +7,10 @@
 
 namespace UpscalerProviderDX12
 {
-// Native resource-state bits for leased SDK textures, without Windows headers in the client.
 constexpr uint32 ShaderReadState = 0xc0u;
 constexpr uint32 UnorderedAccessState = 0x08u;
+// Fixed clean-room NR reduction chosen for the minimum supported model extent and stable cost.
+constexpr uint32 NrDownsample = 4;
 
 enum TemporalTexture : uint32
 {
