@@ -585,6 +585,10 @@ PBR_PSOut main( DX12_PS_INPUT i )
 
 	float3 eyePosition = P + i.toEye;
 	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, cPixelFogParams, eyePosition, P, projPosZ );
+	// The L4D2 water frame buffer: dest alpha is the vertical depth below the water plane (cPixelFogParams.y) over the
+	// water fog range (l4d2_lightmappedgeneric WRITEWATERFOGTODESTALPHA); the material alpha would print its texture.
+	if ( g_SpecularColor.w > 0.0 )
+		alpha = saturate( ( cPixelFogParams.y - P.z - 2.0 ) * g_SpecularColor.w );
 	float4 color = DX12FinishPixel( FinalOutput( float4( result, alpha ), fogFactor, PIXELFOGTYPE, TONEMAP_SCALE_LINEAR ), i.fog );
 #if !PBR_WRITES_SSR_PAYLOAD
 	color.rgb = PBR_ForwardSSRDebug( color.rgb, environmentResponse, forwardConfidence );
