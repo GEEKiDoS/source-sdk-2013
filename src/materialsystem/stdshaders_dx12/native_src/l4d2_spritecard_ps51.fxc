@@ -5,17 +5,8 @@
 //  - MOD2X [960, 1344 with ADDSELF]: the colour is blended towards the modulate identity by alpha and is not
 //    exposure scaled; the material blends DST_COLOR, SRC_COLOR. The identity is 0.5 because this target blends
 //    linear values.
-// ADDSELF cards are the game's emissive cards: fire and explosions, authored up to 9.5 times overbright (times
-// the exposure scale) for retail's 8-bit target. That target clamped each card to display white before blending
-// it, clamped the sum again, and showed the result as it was. This target is linear HDR under the AgX tone curve
-// and a bloom fed by everything above its threshold: the unclamped card is a white blob, the clamped one comes
-// out pale, and layered cards add up past white into a haze. So under that curve an ADDSELF card
-//  - takes retail's clamp and is written as the scene colour the curve maps back to it (agx_curve.hlsli,
-//    g_vCardDisplayCurve), and
-//  - covers what is behind it by at least its brightest channel's share of that colour's ceiling. A card at
-//    the ceiling then replaces the destination, which is what retail's second clamp left of it, and layers
-//    cannot add up past the ceiling.
-// Without the curve the scene is presented clamped, as in retail, and the card is only clamped.
+// ADDSELF cards are the game's emissive cards (fire and explosions, authored up to 9.5 times overbright). They are
+// scene light like every other card: exposure scaled here, tone mapped and bloomed by the composite.
 #define DX12_NATIVE_PS 1
 #include "dx12_preamble.h"
 // STATIC: "DUALSEQUENCE"			"0..1"
@@ -38,15 +29,11 @@
 
 #define HDRTYPE HDR_TYPE_NONE
 #include "common_ps_fxc.h"
-#include "agx_curve.hlsli"
 
 cbuffer l4d2_spritecard_ps : register( b1, space1 )
 {
 	float4 g_Parameters; // @legacy ps:c0
-	// x = the composite's AgX peak (0 while the scene is presented without that curve), y = its exposure bias in
-	// EV, z = AgXSceneFromDisplay's ceiling, w = that ceiling as a scene value (before the exposure bias).
-	float4 g_vCardDisplayCurve; // @legacy ps:c1
-	float4 g_vCardDepthFeathering; // @legacy ps:c2
+	float4 g_vCardDepthFeathering; // @legacy ps:c1
 };
 
 #define fAdditiveBlendWeight		g_Parameters.x
@@ -193,14 +180,6 @@ float4 main( PS_INPUT i ) : SV_Target0
 	return DX12FinishPixel( blended_rgb, 0.0f );
 #else
 	float4 result = FinalOutput( blended_rgb, 0, PIXEL_FOG_TYPE_NONE, TONEMAP_SCALE_LINEAR );
-#if ADDSELF
-	result.rgb = saturate( result.rgb );
-	[branch] if ( g_vCardDisplayCurve.x > 0.0f )
-	{
-		result.rgb = AgXSceneFromDisplay( result.rgb, g_vCardDisplayCurve.x, g_vCardDisplayCurve.y, g_vCardDisplayCurve.z );
-		result.a = max( result.a, saturate( max( result.r, max( result.g, result.b ) ) / g_vCardDisplayCurve.w ) );
-	}
-#endif
 	return DX12FinishPixel( result, 0.0f );
 #endif
 }
