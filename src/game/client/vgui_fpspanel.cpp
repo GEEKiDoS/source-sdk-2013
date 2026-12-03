@@ -193,6 +193,22 @@ static void DrawRightAlignedText( vgui::HFont hFont, int nRight, int nY, const C
 	DrawTextWithShadow( hFont, nX, nY, clr, pszText, nShadowOffset );
 }
 
+// Draws "(" + pszInner + ")" right-aligned without the left bearing of pszInner's first glyph, so tabular digits such
+// as Tahoma's '1' sit against the parenthesis.
+static void DrawRightAlignedParenthesized( vgui::HFont hFont, int nRight, int nY, const Color &clr, const char *pszPrefix, const char *pszInner, int nShadowOffset )
+{
+	char szTail[128];
+	V_snprintf( szTail, sizeof( szTail ), "%s)", pszInner );
+	char szHead[96];
+	V_snprintf( szHead, sizeof( szHead ), "%s(", pszPrefix );
+	int nBearing = 0, nGlyph = 0, nAfter = 0;
+	vgui::surface()->GetCharABCwide( hFont, static_cast<unsigned char>( szTail[0] ), nBearing, nGlyph, nAfter );
+	const int nTailX = nRight - MeasureTextWidth( hFont, szTail );
+	const int nHeadX = MAX( 2, nTailX + MAX( 0, nBearing ) - MeasureTextWidth( hFont, szHead ) );
+	DrawTextWithShadow( hFont, nHeadX, nY, clr, szHead, nShadowOffset );
+	DrawTextWithShadow( hFont, nTailX, nY, clr, szTail, nShadowOffset );
+}
+
 static const char *FormatBreakdownScopeName( const char *pszRaw )
 {
 	if ( !pszRaw )
@@ -457,10 +473,10 @@ void CFPSPanel::UpdateFonts( int nScreenTall )
 	const float flScale = static_cast<float>( nScreenTall ) / 720.0f;
 	const int nFpsTall = MAX( 18, static_cast<int>( 26.0f * flScale + 0.5f ) );
 	const int nFrameMsTall = MAX( 12, static_cast<int>( 16.0f * flScale + 0.5f ) );
-	const int nMapTall = MAX( 10, static_cast<int>( 11.0f * flScale + 0.5f ) );
-	const int nTableTall = MAX( 10, static_cast<int>( 10.0f * flScale + 0.5f ) );
-	const int nInfoTall = MAX( 10, static_cast<int>( 10.0f * flScale + 0.5f ) );
-	const int nSmallTall = MAX( 9, static_cast<int>( 9.0f * flScale + 0.5f ) );
+	const int nMapTall = MAX( 12, static_cast<int>( 12.0f * flScale + 0.5f ) );
+	const int nTableTall = MAX( 11, static_cast<int>( 11.0f * flScale + 0.5f ) );
+	const int nInfoTall = MAX( 11, static_cast<int>( 11.0f * flScale + 0.5f ) );
+	const int nSmallTall = MAX( 10, static_cast<int>( 10.0f * flScale + 0.5f ) );
 
 	SetCleanRegularFont( m_hFpsFont, nFpsTall, m_hFont );
 	SetCleanRegularFont( m_hFrameMsFont, nFrameMsTall, m_hFont );
@@ -877,8 +893,10 @@ void CFPSPanel::Paint()
 				char szPct[16];
 				FormatScalePercent( UpscalerDX12_RenderScale(), szPct, sizeof( szPct ) );
 				const char *pszUpscaler = FpsUpscalerName( UpscalerDX12_Status() );
-				V_snprintf( szLine, sizeof( szLine ), "%dx%d (%s %s)", nOutW, nOutH, szPct, pszUpscaler );
-				DrawRightAlignedText( m_hInfoFont, nRight, nY, clrWhite, szLine, nBodyShadow );
+				char szPrefix[32], szInner[48];
+				V_snprintf( szPrefix, sizeof( szPrefix ), "%dx%d ", nOutW, nOutH );
+				V_snprintf( szInner, sizeof( szInner ), "%s %s", szPct, pszUpscaler );
+				DrawRightAlignedParenthesized( m_hInfoFont, nRight, nY, clrWhite, szPrefix, szInner, nBodyShadow );
 				nY += nInfoStep;
 			}
 
