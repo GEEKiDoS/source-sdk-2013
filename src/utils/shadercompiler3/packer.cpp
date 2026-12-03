@@ -1,6 +1,8 @@
 #include "shader_vcs_dx12.h"
 #include "native_engine_cbuffers_dx12.h"
 #include "shader_reflect_dx12.h"
+#include "pbr_rtv_layouts_dx12.h"
+#include "shaderapi/scene_constants_dx12.h"
 #include <d3dcompiler.h>
 #include <d3d12shader.h>
 #include <wrl/client.h>
@@ -65,6 +67,7 @@ struct Shader {
 	ComboFold fold;
 	uint32_t lightmapSamplerMask = 0, highresAbi = 0;
 	bool earlyDepthTwin = false;
+	int rtvMask = -1;
 };
 std::string readText(const fs::path &p) {
     std::ifstream f(p, std::ios::binary);
@@ -88,21 +91,6 @@ std::string trim(std::string s) {
 std::string hex(uint64_t n) {
     std::ostringstream s; s << "0x" << std::hex << std::setw(16) << std::setfill('0') << n;
     return s.str();
-}
-std::string embedHlsl(const char *name, const std::string &text) {
-    // Numeric initializers avoid MSVC's individual/concatenated string limits.
-    // The consumer still gets one zero-terminated, read-only array with no assembly.
-    std::ostringstream out;
-    out << "static const char " << name << "[] = {\n";
-    size_t column = 0;
-    for (unsigned char byte : text) {
-        if (byte < 128) out << unsigned(byte);
-        else out << "char(" << unsigned(byte) << ")";
-        out << ',';
-        if (++column == 32) { out << '\n'; column = 0; }
-    }
-    out << "0};\n";
-    return out.str();
 }
 std::string stripSpace(std::string s) {
     s.erase(std::remove_if(s.begin(), s.end(), [](unsigned char c) { return std::isspace(c); }), s.end());
@@ -257,9 +245,8 @@ void loadComboFolds(const fs::path &root, std::vector<Shader> &shaders) {
 	static const std::regex skipLine(R"(^\s*//\s*SKIP\s*:\s*(.*)$)");
 	static const std::regex skipIdentifier(R"(\$?([A-Za-z_]\w*))");
 	for (auto &sh : shaders) {
-		const auto native = root / "hlsl" / sh.source;
-		// Hand-authored native-only shaders live outside hlsl and cannot fold a legacy ABI.
-		if (!fs::exists(native)) continue;
+		auto native = root / "hlsl" / sh.source;
+		if (!fs::exists(native)) native = root / "native_src" / sh.source;
 		std::vector<Combo> declared, folded;
 		std::vector<std::string> skipExpressions;
 		std::istringstream lines(readText(native));
@@ -692,10 +679,9 @@ void validateProbeBinding(const D3D12_SHADER_INPUT_BIND_DESC &b, const std::stri
 	if (!valid || (seen & bit)) throw std::runtime_error("Probe resource contract mismatch: " + logical + "." + b.Name);
 	seen |= bit;
 }
-// Spaces 4 and 5 are backend-owned; space 5 is pixel-stage only, space 4 (probes) may also be read by a vertex shader.
+// Space 4 is backend-owned; space 5 binds client-published projected light scene resources in the pixel stage.
 // Space-4 bindings go through validateProbeBinding.
-// Space 5: StructuredBuffer<PBRSpotGpu> g_ProjectedLights t0, g_ProjectedCookies[8] t1..t8 (Texture2D<float4>),
-// g_ProjectedDepth[8] t9..t16 (Texture2D<float>), g_CookieSampler s0, g_ProjectedCmpSampler s1 (comparison).
+// Space 5 contains ProjectedLightTable, ProjectedLightCookie and ProjectedLightDepth, plus the two static samplers.
 // Reflection contains only retained resources, so any subset may appear, but every retained binding must match.
 void validateProbePbrResources(ID3D12ShaderReflection *reflection, const D3D12_SHADER_DESC &desc, VcsStage stage, const std::string &logical) {
 	unsigned probeSeen = 0;
@@ -707,8 +693,8 @@ void validateProbePbrResources(ID3D12ShaderReflection *reflection, const D3D12_S
 			throw std::runtime_error("Space-" + std::to_string(b.Space) + " resource outside its stage: " + logical + "." + b.Name);
 		if (b.Space == DX12_PROBE_REGISTER_SPACE) { validateProbeBinding(b, logical, probeSeen); continue; }
 		if (b.Type == D3D_SIT_CBUFFER) throw std::runtime_error("Space-5 cbuffer rejected: " + logical + "." + b.Name);
-		const bool lights = !strcmp(b.Name, "g_ProjectedLights"), cookies = !strcmp(b.Name, "g_ProjectedCookies"),
-			depth = !strcmp(b.Name, "g_ProjectedDepth"), linear = !strcmp(b.Name, "g_CookieSampler"),
+		const bool lights = !strcmp(b.Name, "ProjectedLightTable"), cookies = !strcmp(b.Name, "ProjectedLightCookie"),
+			depth = !strcmp(b.Name, "ProjectedLightDepth"), linear = !strcmp(b.Name, "g_CookieSampler"),
 			comparison = !strcmp(b.Name, "g_ProjectedCmpSampler");
 		bool valid = false;
 		if (lights)
@@ -725,82 +711,36 @@ void validateProbePbrResources(ID3D12ShaderReflection *reflection, const D3D12_S
 	}
 	if (probeSeen && !(probeSeen & 1)) throw std::runtime_error("Space-4 resources require DX12ProbeConstantsV1: " + logical);
 }
-// Space 6 is backend-owned and pixel-stage only: cbuffer DX12ScreenSpaceView b0 (272 bytes) and DX12Volumetric b1
-// (80 bytes), byte-identical to ishaderapidx12screenspace.h, plus the viewport-local sun visibility g_ScreenContactShadow
-// t0 (Texture2D<float>), final scene depth g_ScreenSceneDepth t2 / g_ScreenSceneDepthMS t3, and the sun shadow-chart
-// sky clip: DX12ShadowSkyClip b2 (16 bytes, ishaderapidx12lighting.h) with g_ShadowSkyClip t4.
-// and the forward screen-space inputs of the draws after the opaque bracket (native_src/pbr_forward_screenspace.hlsli):
-// g_ScreenSSRScene t5 (Texture2D<float4>), g_ScreenSSRDepth t6 and g_ScreenAO t7 (Texture2D<float>), and the local
-// lights' contact masks g_ScreenLocalContact0..3 t8..t11 (Texture2D<float>, native_src/screenspace_contact.hlsli).
-// Private contact prepass depth is compute-only; t1 is reserved. Reflection contains only retained resources, so
-// any subset may appear, but every retained binding must match and nothing else may live in the space.
+// Pixel space 6 is populated by reflected scene input names, not shader-specific tables.
 constexpr unsigned kScreenSpaceRegisterSpace = 6;
-struct ScreenSpaceMember { const char *name; unsigned offset, size; };
-struct ScreenSpaceLayout { const char *name; unsigned shaderRegister, byteSize, memberCount; const ScreenSpaceMember *members; };
-const ScreenSpaceMember kScreenSpaceViewMembers[] = {
-	{"cScreenWorldToClip", 0, 64}, {"cScreenClipToWorld", 64, 64}, {"cScreenEyeLength", 128, 16},
-	{"cScreenForwardThickness", 144, 16}, {"cScreenViewport", 160, 16}, {"cScreenControl", 176, 16}, {"cScreenDepth", 192, 16},
-	{"cScreenContactParams", 208, 16}, {"cScreenContactDepth", 224, 16}, {"cScreenContactLights", 240, 16}, {"cScreenContactControl", 256, 16},
-};
-const ScreenSpaceMember kVolumetricMembers[] = {
-	{"cVolumeMedium", 0, 16}, {"cVolumeSunMedium", 16, 16}, {"cVolumeBeamMedium", 32, 16},
-	{"cVolumeControl", 48, 16}, {"cVolumeOutputScale", 64, 16},
-};
-// Sun shadow-chart sky clip (native_src/shadow_sky_clip.hlsli): b2 block and the t4 sky entry depth plane.
-const ScreenSpaceMember kShadowSkyClipMembers[] = {
-	{"cShadowSkyClip", 0, 16},
-};
-const ScreenSpaceLayout kScreenSpaceLayouts[] = {
-	{"DX12ScreenSpaceView", 0, 272, 11, kScreenSpaceViewMembers},
-	{"DX12Volumetric", 1, 80, 5, kVolumetricMembers},
-	{"DX12ShadowSkyClip", 2, 16, 1, kShadowSkyClipMembers},
-};
-const ScreenSpaceLayout *screenSpaceLayout(const std::string &name) {
-	for (const auto &layout : kScreenSpaceLayouts)
-		if (name == layout.name) return &layout;
-	return nullptr;
-}
 void validateScreenSpaceBlock(const Block &b) {
-	const auto *layout = screenSpaceLayout(b.name);
-	if (!layout || b.stage != dx12native::kStagePixel || b.reg != layout->shaderRegister || b.space != kScreenSpaceRegisterSpace ||
-	    b.size != layout->byteSize || b.members.size() != layout->memberCount)
-		throw std::runtime_error("Screen-space cbuffer mismatch: " + b.name);
-	for (size_t i = 0; i < b.members.size(); ++i) {
-		const auto &m = b.members[i];
-		const auto &expected = layout->members[i];
-		if (m.name != expected.name || m.offset != expected.offset || m.size != expected.size)
-			throw std::runtime_error("Screen-space member mismatch: " + b.name + "." + m.name);
-	}
+	if (b.stage != dx12native::kStagePixel || b.reg >= 4 || b.space != kScreenSpaceRegisterSpace ||
+	    !b.size || b.size > SceneConstantLimitDX12(b.reg))
+		throw std::runtime_error("Scene cbuffer outside its register/size contract: " + b.name);
 }
 void validateScreenSpaceResources(ID3D12ShaderReflection *reflection, const D3D12_SHADER_DESC &desc, VcsStage stage, const std::string &logical) {
-	static const char *const textureNames[12] = {"g_ScreenContactShadow", nullptr, "g_ScreenSceneDepth", "g_ScreenSceneDepthMS", "g_ShadowSkyClip", "g_ScreenSSRScene", "g_ScreenSSRDepth", "g_ScreenAO",
-		"g_ScreenLocalContact0", "g_ScreenLocalContact1", "g_ScreenLocalContact2", "g_ScreenLocalContact3"};
 	unsigned seen = 0;
 	for (unsigned i = 0; i < desc.BoundResources; ++i) {
 		D3D12_SHADER_INPUT_BIND_DESC b{};
-		if (FAILED(reflection->GetResourceBindingDesc(i, &b)) || !b.Name) throw std::runtime_error("Screen-space binding reflection failed");
-		const auto *layout = screenSpaceLayout(b.Name);
-		if (b.Space != kScreenSpaceRegisterSpace && !layout) continue;
-		if (stage != VcsStage::Pixel)
-			throw std::runtime_error("Space-6 resource outside pixel stage: " + logical + "." + b.Name);
-		bool valid = b.Space == kScreenSpaceRegisterSpace && b.BindCount == 1;
-		unsigned slot = 0;
-		if (b.Type == D3D_SIT_CBUFFER) {
-			valid = valid && layout && b.BindPoint == layout->shaderRegister;
+		if (FAILED(reflection->GetResourceBindingDesc(i, &b)) || !b.Name)
+			throw std::runtime_error("Scene resource reflection failed");
+		if (b.Space != kScreenSpaceRegisterSpace) continue;
+		unsigned mask = 0;
+		if (stage == VcsStage::Pixel && b.Type == D3D_SIT_CBUFFER && b.BindPoint < 4 && b.BindCount == 1) {
 			auto *buffer = reflection->GetConstantBufferByName(b.Name);
 			D3D12_SHADER_BUFFER_DESC bd{};
-			valid = valid && buffer && SUCCEEDED(buffer->GetDesc(&bd)) && bd.Type == D3D_CT_CBUFFER && bd.Name;
-			if (valid) validateScreenSpaceBlock(reflectBlock(reflection, buffer, bd, b, dx12native::kStagePixel));
-			slot = valid ? 16 + layout->shaderRegister : 0; // seen bits: textures 0..11, cbuffers 16..18
-		} else if (b.Type == D3D_SIT_TEXTURE && b.BindPoint < 12 && textureNames[b.BindPoint] && !strcmp(b.Name, textureNames[b.BindPoint])) {
-			const bool multisampled = b.BindPoint == 3;
-			const bool colour = b.BindPoint == 5;
-			valid = valid && b.ReturnType == D3D_RETURN_TYPE_FLOAT && ((b.uFlags & D3D_SIF_TEXTURE_COMPONENTS) == (colour ? D3D_SIF_TEXTURE_COMPONENTS : 0u)) &&
-				b.Dimension == (multisampled ? D3D_SRV_DIMENSION_TEXTURE2DMS : D3D_SRV_DIMENSION_TEXTURE2D);
-			slot = b.BindPoint;
-		} else valid = false;
-		if (!valid || (seen & (1u << slot))) throw std::runtime_error("Space-6 resource contract mismatch: " + logical + "." + b.Name);
-		seen |= 1u << slot;
+			if (buffer && SUCCEEDED(buffer->GetDesc(&bd)) && bd.Type == D3D_CT_CBUFFER && bd.Size &&
+			    bd.Size <= SceneConstantLimitDX12(b.BindPoint))
+				mask = 1u << b.BindPoint;
+		} else if (stage == VcsStage::Pixel && b.BindPoint < 12 && b.BindCount && b.BindCount <= 12 - b.BindPoint &&
+		           (b.Type == D3D_SIT_STRUCTURED || b.Type == D3D_SIT_BYTEADDRESS ||
+		            (b.Type == D3D_SIT_TEXTURE && (b.Dimension == D3D_SRV_DIMENSION_TEXTURE2D ||
+		                                          b.Dimension == D3D_SRV_DIMENSION_TEXTURE2DMS)))) {
+			mask = ((1u << b.BindCount) - 1) << (4 + b.BindPoint);
+		}
+		if (!mask || (seen & mask))
+			throw std::runtime_error("Scene resource contract mismatch: " + logical + "." + b.Name);
+		seen |= mask;
 	}
 }
 // Space 7 is backend-owned and vertex-stage only: the batched shadow-caster instance rows
@@ -817,36 +757,57 @@ void validateInstanceResources(ID3D12ShaderReflection *reflection, const D3D12_S
 		if (!valid) throw std::runtime_error("Space-7 resource contract mismatch: " + logical + "." + b.Name);
 	}
 }
-// Flattens an authored header for the include-handler-free fixed-function compile: its #include lines are dropped
-// because the embed already carries every header it names, in order.
-std::string stripIncludes(const std::string &text) {
-	std::istringstream lines(text); std::string line, out;
-	while (std::getline(lines, line)) {
-		if (trim(line).rfind("#include", 0) != 0) out += line + '\n';
-	}
-	return out;
+struct FixedFunctionBlock {
+    const char *name;
+    unsigned reg, size;
+    bool pixel;
+};
+
+const FixedFunctionBlock *fixedFunctionBlock(const std::string &name) {
+    static constexpr FixedFunctionBlock blocks[] = {
+        {"FixedFunctionVSFloat", 0, 4096, false},
+        {"FixedFunctionVSTexture", 1, 656, false},
+        {"FixedFunctionVSBools", 2, 64, false},
+        {"FixedFunctionVSClip", 3, 160, false},
+        {"FixedFunctionPSFloat", 0, 480, true},
+        {"FixedFunctionPSState", 1, 80, true},
+    };
+    for (const auto &block : blocks)
+        if (name == block.name) return &block;
+    return nullptr;
 }
-void validateDepthRestoreBlock(const Block &b, const Shader &shader, const D3D12_SHADER_INPUT_BIND_DESC &binding) {
-    const bool restore = shader.profile == "native" &&
-        ((shader.stage == "vs" && shader.logical == "shadow_depth_restore_vs51") ||
-         (shader.stage == "ps" && shader.logical == "shadow_depth_restore_ps51"));
-    if (!restore || b.name != "ShadowDepthRestoreConstants" || b.space != 0 || b.reg != 0 ||
-        binding.Type != D3D_SIT_CBUFFER || binding.BindCount != 1 || b.size != 64 || b.members.size() != 4)
-        throw std::runtime_error("Space-0 cbuffer outside depth-restore contract: " + shader.logical + "." + b.name);
-    static const char *const names[] = {"srcRect", "dstRect", "srcSize", "dstSize"};
-    for (unsigned i = 0; i < 4; ++i) {
-        const auto &m = b.members[i];
-        if (m.name != names[i] || m.offset != i * 16 || m.size != 16 || m.kind != D3D_SVC_VECTOR ||
-            m.type != D3D_SVT_UINT || m.rows != 1 || m.cols != 4 || m.elements)
-            throw std::runtime_error("Depth-restore member mismatch: " + m.name);
+
+bool fixedFunctionPixel(const Shader &shader) {
+    return shader.logical == "fixed_function_ps51" || shader.logical == "fixed_function_highres_ps51";
+}
+
+void validateFixedFunctionBlock(const Block &b, const Shader &shader, const FixedFunctionBlock &layout) {
+    const bool program = layout.pixel ? fixedFunctionPixel(shader) : shader.logical == "fixed_function_vs51";
+    if (!program || shader.profile != "native" || shader.stage != (layout.pixel ? "ps" : "vs") ||
+        b.space != 0 || b.reg != layout.reg || b.size != layout.size)
+        throw std::runtime_error("Fixed-function cbuffer layout mismatch: " + shader.logical + "." + b.name);
+}
+
+void validateFixedFunctionCombos(const Shader &shader, unsigned total) {
+    const bool vertex = shader.logical == "fixed_function_vs51";
+    if (!vertex && !fixedFunctionPixel(shader)) return;
+    const bool highres = shader.logical == "fixed_function_highres_ps51";
+    const unsigned expected = vertex ? 16u * 2 * 9 * 2 : 3u * 2 * 2 * (highres ? 3u : 2u);
+    if (total != expected || shader.dynamicCount != 1)
+        throw std::runtime_error("Fixed-function combo ABI mismatch: " + shader.logical);
+    for (unsigned index = 0; index < expected; ++index) {
+        const bool reachable = vertex ? !(index / 16 % 2) || (index % 16 & 9) :
+            index % 3 || (!highres && !(index / 3 % 2));
+        if (reachable != (shader.presentCombos.count(index) != 0))
+            throw std::runtime_error("Fixed-function combo coverage mismatch: " + shader.logical + " " + std::to_string(index));
     }
 }
 
-// Match the declaration on the same line as its @legacy annotation.  Includes
-// are searched as well because material blocks are shared across shaders.
+// Legacy register annotations belong to a cbuffer member, not to the field name alone.
+// Distinct material blocks can use the same field name at different registers.
 std::map<std::string, std::string> annotations(const fs::path &hlsl) {
     std::map<std::string, std::string> result;
-    const std::regex declaration(R"(\bcbuffer\s+([A-Za-z_]\w*)\b)");
+    const std::regex declaration(R"(^\s*cbuffer\s+([A-Za-z_]\w*)\b)");
     const std::regex member(R"(^\s*(?:(?:row_major|column_major|const|static)\s+)*[A-Za-z_]\w*(?:\s*<[^;>]+>)?\s+([A-Za-z_]\w*)(?:\s*\[\s*\d+\s*\])?\s*;\s*//\s*@legacy\s+(none|(?:vs|ps):[cib]\d+(?:\.[xyzw])?)\s*$)");
     for (const auto &entry : fs::recursive_directory_iterator(hlsl)) {
         if (!entry.is_regular_file() || (entry.path().extension() != ".h" && entry.path().extension() != ".fxc")) continue;
@@ -855,12 +816,11 @@ std::map<std::string, std::string> annotations(const fs::path &hlsl) {
             std::smatch block;
             if (std::regex_search(line, block, declaration)) current = block[1];
             std::smatch match;
-            if (std::regex_match(line, match, member)) {
+            if (!current.empty() && std::regex_match(line, match, member)) {
                 const std::string name = match[1], tag = match[2];
-                const std::string key = current.empty() ? name : current + "." + name;
+                const std::string key = current + "." + name;
                 if (result.count(key) && result.at(key) != tag) throw std::runtime_error("Conflicting @legacy annotation for " + key);
                 result[key] = tag;
-                if (!current.empty() && !result.count(name)) result[name] = tag;
             }
             if (!current.empty() && trim(line).rfind("};", 0) == 0) current.clear();
         }
@@ -892,21 +852,20 @@ void annotate(Block &b, const std::map<std::string, std::string> &tags) {
         b.engine = true;
         return;
     }
-    // Space 6 screen-space view / volumetric blocks (pixel stage): exact layout, backend-owned.
-    if (screenSpaceLayout(b.name) || b.space == kScreenSpaceRegisterSpace) {
+    // Reflected scene constants aren't material blocks and need no legacy register annotations.
+    if (b.space == kScreenSpaceRegisterSpace) {
         validateScreenSpaceBlock(b);
         b.engine = true;
         return;
     }
     b.engine = engineBlock(b.name);
     if (b.engine) validateEngine(b);
-    if (b.space != 1) throw std::runtime_error("Space-0 cbuffer rejected: " + b.name);
+    if (b.space != 1) throw std::runtime_error("Material cbuffer must use space1: " + b.name);
     if (b.name == "$Globals") throw std::runtime_error("$Globals is forbidden");
     if (!b.engine && (b.reg < (b.stage == 0 ? 2u : 1u) || b.reg > 7))
         throw std::runtime_error("Material cbuffer out of slot range: " + b.name);
     for (auto &m : b.members) {
-        auto found = tags.find(b.name + "." + m.name);
-        if (found == tags.end()) found = tags.find(m.name);
+        const auto found = tags.find(b.name + "." + m.name);
         if (found == tags.end()) throw std::runtime_error("Missing @legacy annotation: " + b.name + "." + m.name);
         m.annotation = found->second;
         if (b.engine) {
@@ -1070,14 +1029,29 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
                 throw std::runtime_error("Native-only manifest line has a legacy source: " + line);
             if (shader.stage != "vs" && shader.stage != "ps" && shader.profile != "native")
                 throw std::runtime_error("Non-VS/PS stages must be native-only: " + line);
-            const auto mapIt = nativeMap.find(shader.logical + "|" + shader.stage + "|" + shader.source);
-            if (mapIt == nativeMap.end()) throw std::runtime_error("No compiled artifacts for manifest line: " + line);
-            shader.generatedBase = mapIt->second.first; shader.artifactRoot = mapIt->second.second;
-            if (!names.insert(shader.logical).second) throw std::runtime_error("Duplicate logical name " + shader.logical);
-            shaders.push_back(std::move(shader));
+            const std::string authored = shader.stage == "ps" ?
+                readText(fs::exists(root / "hlsl" / shader.source) ? root / "hlsl" / shader.source :
+                    root / "native_src" / shader.source) : "";
+            VisitPbrRtvLayouts(authored, [&](int mask, const char *suffix) {
+                Shader variant = shader;
+                variant.rtvMask = mask;
+                variant.logical += suffix;
+                if (*suffix) {
+                    variant.profile = "native";
+                    variant.legacySource.clear();
+                }
+                const auto mapIt = nativeMap.find(variant.logical + "|" + variant.stage + "|" + variant.source);
+                if (mapIt == nativeMap.end()) throw std::runtime_error("No compiled artifacts for " + variant.logical);
+                variant.generatedBase = mapIt->second.first;
+                variant.artifactRoot = mapIt->second.second;
+                if (!names.insert(variant.logical).second) throw std::runtime_error("Duplicate logical name " + variant.logical);
+                shaders.push_back(std::move(variant));
+            });
         }
     }
     if (shaders.empty()) throw std::runtime_error("No shaders in manifests");
+    for (const char *required : {"fixed_function_vs51", "fixed_function_ps51", "fixed_function_highres_ps51"})
+        if (!names.count(required)) throw std::runtime_error(std::string("Missing fixed-function manifest: ") + required);
 	loadComboFolds(root, shaders);
     // Native-only hand-authored sources live outside generated hlsl/ but participate in the same
     // cbuffer-space and @legacy annotation validation.
@@ -1098,34 +1072,12 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
         if (name == "DX12HighresDrawConstants" ? space != 3 :
             lighting ? space != DX12_LIGHTING_REGISTER_SPACE :
             probeLayout(name) ? space != DX12_PROBE_REGISTER_SPACE :
-            screenSpaceLayout(name) ? space != kScreenSpaceRegisterSpace :
-            (name == "ShadowDepthRestoreConstants" || name == "DX12ExtraStageVertexConstants") ? space != 0 :
-            space != 1)
+            (name == "DX12ExtraStageVertexConstants" || fixedFunctionBlock(name)) ? space != 0 :
+            space != 1 && space != kScreenSpaceRegisterSpace)
             throw std::runtime_error("Cbuffer outside its declared register-space contract: " + name);
     }
     std::map<std::string, Block> shared;
     std::map<std::string, std::string> output;
-	output["inc/highres_lightmaps_hlsl.inc"] = embedHlsl("kHighresLightmapsHlsl",
-		readText(root / "native_src" / "highres_lightmaps.hlsli"));
-	// Fixed-function shaders are compiled without an include handler. Embed the same
-	// authored selected-direct kernel and the space2-only constant/type declarations, preceded by the
-	// space-6 screen-space view block and the contact helper it calls (their includes flattened).
-	// The mirror is the DX12_SHADOWMAPS block of the engine header; the header ends it with three #endif
-	// (DX12_SHADOWMAPS, DX12_STAGE_PIXEL, include guard), so the slice stops before the second-to-last one.
-	const std::string engineHlsl = readText(root / "hlsl" / "common" / "dx12_engine_cbuffers.h");
-	const size_t lightingStart = engineHlsl.find("#if defined(DX12_SHADOWMAPS)");
-	const size_t guardEnd = engineHlsl.rfind("#endif");
-	const size_t outerEnd = guardEnd == std::string::npos || guardEnd == 0 ? std::string::npos : engineHlsl.rfind("#endif", guardEnd - 1);
-	if (lightingStart == std::string::npos || outerEnd == std::string::npos || outerEnd <= lightingStart)
-		throw std::runtime_error("Cannot locate standalone space2 lighting mirror");
-	output["inc/shadowmap_lighting_hlsl.inc"] = embedHlsl("kShadowmapLightingHlsl",
-		std::string("#define DX12_SHADOWMAPS 1\n") +
-		stripIncludes(readText(root / "native_src" / "screenspace_view.hlsli")) +
-		stripIncludes(readText(root / "native_src" / "screenspace_contact.hlsli")) +
-		engineHlsl.substr(lightingStart, outerEnd - lightingStart) +
-		stripIncludes(readText(root / "native_src" / "shadow_dither.hlsli")) +
-		stripIncludes(readText(root / "native_src" / "shadow_pcss_disks.hlsli")) +
-		stripIncludes(readText(root / "native_src" / "shadowmap_lighting.hlsli")));
     // Staged VCS -> published VCS with its native metadata trailer appended.
     struct Publication { fs::path source, target; std::string trailer; };
     std::vector<Publication> publish;
@@ -1194,6 +1146,21 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
                 D3D12_SHADER_DESC desc{};
                 if (FAILED(reflection->GetDesc(&desc)) || D3D12_SHVER_GET_TYPE(desc.Version) != unsigned(stage))
                     throw std::runtime_error("Shader stage mismatch: " + sh.logical);
+                if (sh.rtvMask >= 0) {
+                    int mask = 0;
+                    for (unsigned i = 0; i < desc.OutputParameters; ++i) {
+                        D3D12_SIGNATURE_PARAMETER_DESC output{};
+                        if (FAILED(reflection->GetOutputParameterDesc(i, &output)))
+                            throw std::runtime_error("Cannot reflect pixel output: " + sh.logical);
+                        if (output.SystemValueType == D3D_NAME_TARGET) {
+                            if (output.SemanticIndex >= 8)
+                                throw std::runtime_error("Pixel output slot exceeds RTV range: " + sh.logical);
+                            mask |= 1 << output.SemanticIndex;
+                        }
+                    }
+                    if (mask != sh.rtvMask)
+                        throw std::runtime_error("Pixel output mask does not match its profile: " + sh.logical);
+                }
                 if (extraGraphics) {
                     ExtraStageReflectionDX12 extra;
                     if (!ReflectExtraStageDX12(*reflection.Get(), desc, extra))
@@ -1256,8 +1223,8 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
                     if (declared != spaces.end() && declared->second != binding.Space)
                         throw std::runtime_error("Reflected cbuffer register space disagrees with source: " + b.name);
                     b.space = binding.Space;
-                    if (binding.Space == 0) {
-                        validateDepthRestoreBlock(b, sh, binding);
+                    if (const auto *layout = fixedFunctionBlock(b.name)) {
+                        validateFixedFunctionBlock(b, sh, *layout);
                         b.engine = true;
                     } else if (stage != VcsStage::Compute) {
                         annotate(b, tags);
@@ -1272,6 +1239,7 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
             }
         }
         if (!sh.present) throw std::runtime_error("No present shader payloads: " + sh.logical);
+        validateFixedFunctionCombos(sh, total);
         // Native-only logicals have no legacy runtime record or combo-ABI comparison.
         const fs::path legacyVcs = game / "shaders" / "fxc" / (sh.legacyName + ".vcs");
         if (!nativeOnly && !sh.fold.enabled && fs::exists(legacyVcs)) {
@@ -1289,7 +1257,7 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
         }
         if (LegacyVcsStageDX12(stage)) {
             for (const auto &[name, block] : sh.blocks) {
-                // Backend-owned space-2/3/4/6 and restore blocks never become material writers/aliases or generated headers.
+                // Backend-owned and scene blocks never become material writers or generated headers.
                 if (block.space != 1) continue;
                 auto found = shared.find(name);
                 if (found != shared.end() && (found->second.canonical != block.canonical || found->second.reg != block.reg || found->second.space != block.space || found->second.stage != block.stage))
@@ -1298,8 +1266,8 @@ void run(const fs::path &root, const fs::path &staging, const fs::path &game) {
             }
         }
         std::string inc = tokenRename(sh.inc, sh.generatedBase, sh.logical);
-        if (!LegacyVcsStageDX12(stage)) {
-            // These stages do not use BaseVSShaderDX12's generated legacy-register bridge.
+        if (!LegacyVcsStageDX12(stage) || sh.logical == "fixed_function_vs51" || fixedFunctionPixel(sh)) {
+            // Backend programs and non-graphics stages do not use the material shader's legacy-register bridge.
             output["inc/" + sh.logical + ".inc"] = inc;
         } else {
             // <logical>_Block names the shader's material block type. Constructing <logical>_Dynamic_Index (every

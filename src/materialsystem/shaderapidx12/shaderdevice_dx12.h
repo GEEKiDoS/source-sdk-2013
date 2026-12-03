@@ -10,6 +10,7 @@
 
 #include "shaderapi/IShaderDevice.h"
 #include "shaderapi/ishaderapidx12.h"
+#include "shaderapi/shaderpass_dx12.h"
 #include "materialsystem/imesh.h"
 #include "materialsystem/shaderapidx12/resources_dx12.h"
 #include "materialsystem/shaderapidx12/hardwareconfig_dx12.h"
@@ -82,6 +83,15 @@ struct ShaderRecordDX12
 	};
 
 	CUtlVector<NativeCBufferBindingDX12> nativeCBuffers;
+	struct SceneResourceBinding
+	{
+		CUtlStringToken name;
+		uint32 space, slot, byteSize; // byteSize nonzero denotes a cbuffer.
+		bool buffer;
+	};
+	CUtlVector<SceneResourceBinding> sceneResources;
+	uint32 projectedSceneMask = 0; // Space 5's validated scene SRV slots.
+	bool hasSceneSrvs = false, hasSceneConstants = false;
 	uint64_t nativeAbiHash = 0;
 	bool nativeReflectionReady = false;
 	uint8_t nativeCBufferMask = 0;
@@ -326,8 +336,9 @@ public:
 	D3D12_CPU_DESCRIPTOR_HANDLE CurrentBackBufferRTV() const;
 	ID3D12Resource *SceneColor() const;
 	D3D12_CPU_DESCRIPTOR_HANDLE SceneRTV( bool bSRGB = false ) const;
+	D3D12_CPU_DESCRIPTOR_HANDLE NullColorRTV( int samples ) const;
 	ID3D12Resource *SceneDepth() const;
-	D3D12_CPU_DESCRIPTOR_HANDLE SceneDSV() const;
+	D3D12_CPU_DESCRIPTOR_HANDLE SceneDSV( DepthAccessDX12 access = DepthAccessDX12::ReadWrite ) const;
 	D3D12_CPU_DESCRIPTOR_HANDLE SceneReadOnlyDSV() const;
 	// Scene colour, swap chain and full-frame targets are linear scRGB FP16; FLOAT has no sRGB view, so both
 	// SceneRTV(true) and SceneRTV(false) name identical FLOAT RTVs.

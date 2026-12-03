@@ -1,0 +1,13 @@
+// STATIC: "PIPE" "0..2"
+// STATIC: "TYPED_TEXTURES" "0..1"
+// STATIC: "FLAT" "0..1"
+// STATIC: "COVERAGE" "0..2"
+// SKIP: !$PIPE
+#define HIGHRES 1
+#define DX12_STAGE_PIXEL 1
+#define DX12_SHADOWMAPS 1
+#include "dx12_engine_cbuffers.h"
+#include "screenspace_contact.hlsli"
+#include "shadowmap_lighting.hlsli"
+#include "highres_lightmaps.hlsli"
+#include "fixed_function_pixel.hlsli"

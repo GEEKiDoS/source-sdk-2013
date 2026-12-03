@@ -11,6 +11,8 @@
 
 namespace shaderapidx12
 {
+thread_local bool g_bCountRenderOwnerAllocDX12;
+
 namespace
 {
 constexpr unsigned kHistoryFrames = 1024;
@@ -19,11 +21,17 @@ constexpr unsigned kSamplesPerFrame = 32;
 constexpr unsigned kSdkSlots = 38;
 constexpr unsigned kHookSlots = 4;
 
+struct OwnerWorkAllocationsDX12
+{
+	unsigned long long scopes, packets, unscopedPackets, allocatingScopes, requests;
+};
+
 struct FrameAllocations_t
 {
 	unsigned m_nCalls;
 	unsigned m_nSamples;
 	const void *m_Sites[kSamplesPerFrame];
+	OwnerWorkAllocationsDX12 m_Work[RenderAllocWorkCountDX12];
 };
 
 struct RecordedFrame_t : FrameAllocations_t
@@ -47,7 +55,8 @@ unsigned s_nFrameCount;
 FrameAllocations_t s_Current;
 bool s_bFrameOpen;
 thread_local bool s_bCounting;
-thread_local bool s_bOwnerCounting;
+thread_local RenderAllocWorkDX12 s_OwnerWork = RenderAllocWorkCountDX12;
+thread_local unsigned s_nOwnerWorkStart;
 thread_local bool s_bWorkerCounting;
 thread_local unsigned s_nWorkerCalls;
 void SetCountRequested( IConVar *pVar, const char *, float )
@@ -56,7 +65,7 @@ void SetCountRequested( IConVar *pVar, const char *, float )
 }
 
 ConVar mat_dx12_alloc_count( "mat_dx12_alloc_count", "0", FCVAR_NONE,
-	"Count SDK tier0 Alloc/Realloc requests on the DX12 recording owner.", SetCountRequested );
+	"Count SDK tier0 Alloc/Realloc requests on the DX12 owner, with draw and dispatch scope totals.", SetCountRequested );
 
 void CountRequest( const void *pCaller )
 {
@@ -64,7 +73,8 @@ void CountRequest( const void *pCaller )
 	s_bCounting = false;
 	if ( s_bWorkerCounting )
 		++s_nWorkerCalls;
-	if ( s_bOwnerCounting && s_Current.m_nCalls++ % kSampleStride == 0 && s_Current.m_nSamples < kSamplesPerFrame )
+	if ( g_bCountRenderOwnerAllocDX12 && s_Current.m_nCalls++ % kSampleStride == 0 &&
+		s_Current.m_nSamples < kSamplesPerFrame )
 		s_Current.m_Sites[s_Current.m_nSamples++] = pCaller;
 }
 
@@ -134,7 +144,7 @@ void RestoreAllocator()
 {
 	if ( !s_bInstalled )
 		return;
-	s_bCounting = s_bOwnerCounting = s_bFrameOpen = false;
+	s_bCounting = g_bCountRenderOwnerAllocDX12 = s_bFrameOpen = false;
 	ThreadInterlockedCompareExchangePointer( reinterpret_cast<void *volatile *>( s_ppAllocatorVtable ),
 		s_pOriginalVtable, s_Vtable + 1 );
 	s_bInstalled = false;
@@ -217,6 +227,32 @@ CON_COMMAND( mat_dx12_alloc_stats, "Report recent DX12 recording-owner allocatio
 }
 }
 
+bool COwnerRenderAllocScopeDX12::Begin( RenderAllocWorkDX12 work )
+{
+	if ( s_OwnerWork != RenderAllocWorkCountDX12 )
+		return false;
+	s_OwnerWork = work;
+	s_nOwnerWorkStart = s_Current.m_nCalls;
+	return true;
+}
+
+void COwnerRenderAllocScopeDX12::End()
+{
+	auto &entry = s_Current.m_Work[s_OwnerWork];
+	const unsigned requests = s_Current.m_nCalls - s_nOwnerWorkStart;
+	++entry.scopes;
+	entry.allocatingScopes += requests != 0;
+	entry.requests += requests;
+	s_OwnerWork = RenderAllocWorkCountDX12;
+}
+
+void RecordOwnerAllocPacketDX12( RenderAllocWorkDX12 work )
+{
+	auto &entry = s_Current.m_Work[work];
+	++entry.packets;
+	entry.unscopedPackets += s_OwnerWork != work;
+}
+
 WorkerAllocScopeDX12 BeginWorkerAllocScope()
 {
 	const WorkerAllocScopeDX12 scope{ s_nWorkerCalls, s_bInstalled != 0 && s_nEnabled != 0, s_bCounting,
@@ -259,18 +295,22 @@ void BeginRenderAllocFrame()
 		s_nHead = s_nFrameCount = 0;
 	}
 	s_Current.m_nCalls = s_Current.m_nSamples = 0;
-	s_bOwnerCounting = s_bFrameOpen = s_bCounting = true;
+	for ( auto &work : s_Current.m_Work )
+		work = {};
+	g_bCountRenderOwnerAllocDX12 = s_bFrameOpen = s_bCounting = true;
 }
 
 void FinishRenderAllocFrame()
 {
 	if ( !s_bFrameOpen )
 		return;
-	s_bOwnerCounting = s_bFrameOpen = s_bCounting = false;
+	Assert( s_OwnerWork == RenderAllocWorkCountDX12 );
+	g_bCountRenderOwnerAllocDX12 = s_bFrameOpen = s_bCounting = false;
 	RecordedFrame_t &frame = s_History[s_nHead];
 	frame.m_nCalls = s_Current.m_nCalls;
 	frame.m_nSamples = s_Current.m_nSamples;
 	memcpy( frame.m_Sites, s_Current.m_Sites, frame.m_nSamples * sizeof( frame.m_Sites[0] ) );
+	memcpy( frame.m_Work, s_Current.m_Work, sizeof( frame.m_Work ) );
 	frame.m_nThread = GetCurrentThreadId();
 	s_nHead = ( s_nHead + 1 ) % kHistoryFrames;
 	s_nFrameCount = MIN( s_nFrameCount + 1, kHistoryFrames );
@@ -286,8 +326,8 @@ void FinishRenderAllocFrame()
 
 void SetRenderAllocOwner( bool active )
 {
-	s_bOwnerCounting = active && s_bFrameOpen;
-	s_bCounting = s_bOwnerCounting || s_bWorkerCounting;
+	g_bCountRenderOwnerAllocDX12 = active && s_bFrameOpen;
+	s_bCounting = g_bCountRenderOwnerAllocDX12 || s_bWorkerCounting;
 }
 
 void PrintRenderAllocStats( unsigned nFrames )
@@ -298,12 +338,23 @@ void PrintRenderAllocStats( unsigned nFrames )
 	unsigned nMin = GetFrame( 0 ).m_nCalls, nMax = nMin;
 	DWORD nThread = GetFrame( 0 ).m_nThread;
 	unsigned long long nTotal = 0;
+	OwnerWorkAllocationsDX12 totals[RenderAllocWorkCountDX12]{};
 	for ( unsigned i = 0; i < nFrames; ++i )
 	{
 		const RecordedFrame_t &frame = GetFrame( i );
 		nMin = MIN( nMin, frame.m_nCalls );
 		nMax = MAX( nMax, frame.m_nCalls );
 		nTotal += frame.m_nCalls;
+		for ( int kind = 0; kind < RenderAllocWorkCountDX12; ++kind )
+		{
+			auto &total = totals[kind];
+			const auto &work = frame.m_Work[kind];
+			total.scopes += work.scopes;
+			total.packets += work.packets;
+			total.unscopedPackets += work.unscopedPackets;
+			total.allocatingScopes += work.allocatingScopes;
+			total.requests += work.requests;
+		}
 		if ( nThread != frame.m_nThread )
 			nThread = 0;
 	}
@@ -311,6 +362,15 @@ void PrintRenderAllocStats( unsigned nFrames )
 	s_bCounting = false;
 	Msg( "ShaderAPIDX12 render alloc/frame: min %u avg %.3f max %u total %llu (%u frames) tid %lu\n",
 		nMin, static_cast<double>( nTotal ) / nFrames, nMax, nTotal, nFrames, nThread );
+	static constexpr const char *names[] = { "draw", "dispatch" };
+	for ( int kind = 0; kind < RenderAllocWorkCountDX12; ++kind )
+	{
+		const auto &total = totals[kind];
+		Msg( "ShaderAPIDX12 owner alloc/%s: scopes %llu packets %llu unscoped %llu allocatingScopes %llu"
+		     " requests %llu (%u frames) tid %lu\n",
+			names[kind], total.scopes, total.packets, total.unscopedPackets, total.allocatingScopes, total.requests,
+			nFrames, nThread );
+	}
 	s_bCounting = bCounting;
 }
 

@@ -8,6 +8,7 @@
 #include "materialsystem/shaderapidx12/shaderapi_dx12.h"
 #include "renderparm.h"
 #include "materialsystem/shaderapidx12/shaderdevice_dx12.h"
+#include "render_alloc_stats_dx12.h"
 #include "hardwareconfig_dx12.h"
 #include "lighting_dx12.h"
 #include "highres_lightmaps_dx12.h"
@@ -22,7 +23,6 @@
 #include "tracy_dx12.h"
 #include "tier1/convar.h"
 #include <atomic>
-#include <d3dcompiler.h>
 #include <climits>
 
 namespace shaderapidx12
@@ -368,7 +368,11 @@ D3D12_SHADER_RESOURCE_VIEW_DESC DescribeTextureSRV( const CShaderAPIDX12::Textur
 	D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
 	srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 	srv.Format = SRVFormat( texture.resource->GetDesc().Format, srgb, ( texture.flags & TEXTURE_CREATE_DEPTHBUFFER ) != 0 );
-	if ( texture.flags & TEXTURE_CREATE_CUBEMAP )
+	if ( texture.flags & kTextureCreateSceneSamples && texture.resource->GetDesc().SampleDesc.Count > 1 )
+	{
+		srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DMS;
+	}
+	else if ( texture.flags & TEXTURE_CREATE_CUBEMAP )
 	{
 		srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
 		srv.TextureCube.MostDetailedMip = firstMip;
@@ -490,6 +494,10 @@ DXGI_FORMAT ImageFormatToDXGI12( ImageFormat format, int nFlags, bool bDepth )
 		return DXGI_FORMAT_R16G16B16A16_UNORM;
 	case IMAGE_FORMAT_RG1616F:
 		return DXGI_FORMAT_R16G16_FLOAT;
+	case IMAGE_FORMAT_RG1616:
+		return DXGI_FORMAT_R16G16_UNORM;
+	case IMAGE_FORMAT_R11G11B10F:
+		return DXGI_FORMAT_R11G11B10_FLOAT;
 	case IMAGE_FORMAT_R16F:
 		return DXGI_FORMAT_R16_FLOAT;
 	case IMAGE_FORMAT_RGBA1010102:
@@ -554,6 +562,10 @@ ImageFormat DXGI12ToImageFormat( DXGI_FORMAT format )
 		return IMAGE_FORMAT_BC6H_UF16;
 	case DXGI_FORMAT_R16G16_FLOAT:
 		return IMAGE_FORMAT_RG1616F;
+	case DXGI_FORMAT_R16G16_UNORM:
+		return IMAGE_FORMAT_RG1616;
+	case DXGI_FORMAT_R11G11B10_FLOAT:
+		return IMAGE_FORMAT_R11G11B10F;
 	case DXGI_FORMAT_R16_FLOAT:
 		return IMAGE_FORMAT_R16F;
 	case DXGI_FORMAT_R10G10B10A2_UNORM:
@@ -636,7 +648,9 @@ void CShaderAPIDX12::AdvanceTextureCopy( TextureRecord &texture )
 			texture.rtvSRGB.ptr = texture.rtv.ptr + nStride;
 		}
 		if ( texture.dsvHeap )
-			texture.dsv.ptr = texture.dsvHeap->GetCPUDescriptorHandleForHeapStart().ptr + static_cast<SIZE_T>( texture.currentCopy ) * m_pDevice->NativeDevice()->GetDescriptorHandleIncrementSize( D3D12_DESCRIPTOR_HEAP_TYPE_DSV );
+			texture.dsv.ptr = texture.dsvHeap->GetCPUDescriptorHandleForHeapStart().ptr +
+				static_cast<SIZE_T>( texture.currentCopy ) * 4 *
+					m_pDevice->NativeDevice()->GetDescriptorHandleIncrementSize( D3D12_DESCRIPTOR_HEAP_TYPE_DSV );
 	}
 	for ( int i = 0; i < ARRAYSIZE( m_BoundTextures ); ++i )
 	{
@@ -740,62 +754,6 @@ CShaderAPIDX12::ResolveTextureRecord *CShaderAPIDX12::AcquireResolveTexture( con
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: Finalizes the engine motion texture, copying/resolving a separate target when needed
-//-----------------------------------------------------------------------------
-void CShaderAPIDX12::ResolveMotionTarget()
-{
-	if ( !m_hMotionResolveTarget || !m_pMotionTarget || !m_pDevice || !m_pDevice->CommandList() )
-		return;
-	TextureRecord *pRecord = FindTexture( m_hMotionResolveTarget );
-	if ( !pRecord || !( pRecord->flags & TEXTURE_CREATE_RENDERTARGET ) || !EnsureTextureResident( *pRecord ) )
-		return;
-	const int nSub = pRecord->currentCopy * Faces( *pRecord ) * pRecord->mipLevels;
-	const CResourceStateRefDX12 destination( pRecord->resource.Get(), 0,
-		pRecord->subresourceStates[pRecord->StateBase( Faces( *pRecord ) )] );
-	CCommandRecorderDX12 *pList = m_pDevice->CommandList();
-	if ( m_nMotionTargetSamples > 1 )
-	{
-		destination.Transition( *pList, D3D12_RESOURCE_STATE_RESOLVE_DEST );
-		TransitionMotionTarget( D3D12_RESOURCE_STATE_RESOLVE_SOURCE );
-		pList->ResolveSubresource( pRecord->resource.Get(), 0, m_pMotionTarget.Get(), 0, DXGI_FORMAT_R16G16B16A16_FLOAT );
-	}
-	else if ( pRecord->resource.Get() != m_pMotionTarget.Get() )
-	{
-		destination.Transition( *pList, D3D12_RESOURCE_STATE_COPY_DEST );
-		TransitionMotionTarget( D3D12_RESOURCE_STATE_COPY_SOURCE );
-		pList->CopyResource( pRecord->resource.Get(), m_pMotionTarget.Get() );
-	}
-	if ( destination.Transition( *pList, D3D12_RESOURCE_STATE_RENDER_TARGET ) )
-	{
-		pRecord->sampledStateValid = false;
-		++m_nTextureStateEpoch;
-	}
-	pRecord->dirtySubresources[nSub] = 0;
-	pRecord->initializedSubresources[nSub] = 0;
-	pRecord->gpuAuthoritativeSubresources[nSub] = 1;
-	pRecord->gpuDirty = HasDirtySubresource( *pRecord );
-	TransitionMotionTarget( D3D12_RESOURCE_STATE_RENDER_TARGET );
-	m_pDevice->TransitionSceneDepth( D3D12_RESOURCE_STATE_DEPTH_WRITE );
-	m_hMotionResolvedHandle = m_hMotionResolveTarget;
-	m_nMotionResolvedFrame = m_nFrameCounter;
-}
-
-//-----------------------------------------------------------------------------
-// Purpose: Clears the primary target when the motion pass was suppressed this frame
-//-----------------------------------------------------------------------------
-void CShaderAPIDX12::MarkMotionTargetStale()
-{
-	TextureRecord *pRecord = FindTexture( m_RenderTargets[0] );
-	if ( !pRecord || !( pRecord->flags & TEXTURE_CREATE_RENDERTARGET ) )
-		return;
-	RenderTargetBindingDX12 binding{};
-	if ( !PrepareRenderTargets( binding, false ) || binding.colorCount < 1 )
-		return;
-	const float flZero[4]{};
-	m_pDevice->CommandList()->ClearRenderTargetView( binding.rtvs[0], flZero, 0, nullptr );
-}
-
-//-----------------------------------------------------------------------------
 // Purpose: Drops every native texture resource and cache; CPU staging data is kept
 //          so the textures can be re-created on the next device
 //-----------------------------------------------------------------------------
@@ -805,12 +763,9 @@ void CShaderAPIDX12::ReleaseTextureDeviceResources()
 	// Provider/queue support remains device-owned until ShutdownDevice.
 	ReleaseFrameGenResources();
 	ReleaseUpscalerResources();
-	ReleaseMotionResources();
-	ReleaseGBufferResources();
-	ReleaseScreenSpaceResources();
-	m_SSR = {};
-	ReleaseVolumetricResources();
-	m_nBounceFrame = ~0ull;
+	m_hMotionResolvedHandle = 0;
+	m_nMotionResolvedFrame = ~0ull;
+	m_bDepthPrepassResolved = false;
 	for ( int i = 0; i < ARRAYSIZE( m_PreparedTextureSlots ); ++i )
 		m_PreparedTextureSlots[i].valid = false;
 	m_bTextureSetValid = false;
@@ -934,8 +889,15 @@ bool CShaderAPIDX12::RefreshTextureStaging( TextureRecord &texture, int nFace, i
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: (Re)creates every copy of a texture's native resource and its RTV/DSV heaps
-//-----------------------------------------------------------------------------
+static const float *OptimizedColorClear( int flags )
+{
+	static constexpr float white[] = { 1, 1, 1, 1 };
+	static constexpr float transparent[] = { 0, 0, 0, 0 };
+	static constexpr float opaque[] = { 0, 0, 0, 1 };
+	return flags & kTextureCreateClearWhite ? white : flags & kTextureCreateClearAlphaZero ? transparent : opaque;
+}
+
+// (Re)creates every copy of a texture's native resource and its RTV/DSV heaps.
 bool CShaderAPIDX12::AllocateNativeTexture( TextureRecord &texture )
 {
 	const bool bDepth = ( texture.flags & TEXTURE_CREATE_DEPTHBUFFER ) != 0;
@@ -950,6 +912,11 @@ bool CShaderAPIDX12::AllocateNativeTexture( TextureRecord &texture )
 	desc.MipLevels = static_cast<UINT16>( texture.mipLevels );
 	desc.Format = format;
 	desc.SampleDesc.Count = 1;
+	if ( texture.flags & kTextureCreateSceneSamples )
+	{
+		desc.SampleDesc.Count = m_pDevice->SceneSampleCount();
+		desc.SampleDesc.Quality = m_pDevice->SceneSampleQuality();
+	}
 	desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
 	if ( texture.flags & TEXTURE_CREATE_RENDERTARGET )
 		desc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
@@ -960,14 +927,17 @@ bool CShaderAPIDX12::AllocateNativeTexture( TextureRecord &texture )
 	D3D12_CLEAR_VALUE clear{};
 	clear.Format = bDepth ? ( format == DXGI_FORMAT_R32_TYPELESS ? DXGI_FORMAT_D32_FLOAT : format == DXGI_FORMAT_R16_TYPELESS ? DXGI_FORMAT_D16_UNORM :
 	                                                                                                                            DXGI_FORMAT_D24_UNORM_S8_UINT ) :
-	                        SRVFormat( format, false, false );
+	                        SRVFormat( format, ( texture.flags & kTextureCreateSRGBRenderTarget ) != 0, false );
+	if ( desc.SampleDesc.Count > 1 &&
+		!m_pDevice->SupportsMSAAFormat( clear.Format, desc.SampleDesc.Count, desc.SampleDesc.Quality ) )
+		return false;
 	if ( bDepth )
 	{
-		clear.DepthStencil.Depth = 1.0f;
+		clear.DepthStencil.Depth = ( texture.flags & kTextureCreateClearDepthZero ) ? 0.0f : 1.0f;
 		clear.DepthStencil.Stencil = 0;
 	}
 	else
-		clear.Color[3] = 1.0f;
+		memcpy( clear.Color, OptimizedColorClear( texture.flags ), sizeof( clear.Color ) );
 	D3D12_HEAP_PROPERTIES heap{};
 	heap.Type = D3D12_HEAP_TYPE_DEFAULT;
 	const D3D12_RESOURCE_STATES initial = bDepth ? D3D12_RESOURCE_STATE_DEPTH_WRITE : ( texture.flags & TEXTURE_CREATE_RENDERTARGET ) ? D3D12_RESOURCE_STATE_RENDER_TARGET :
@@ -1018,7 +988,8 @@ bool CShaderAPIDX12::AllocateNativeTexture( TextureRecord &texture )
 		const D3D12_CPU_DESCRIPTOR_HANDLE start = texture.rtvHeap->GetCPUDescriptorHandleForHeapStart();
 		const UINT nIncrement = m_pDevice->NativeDevice()->GetDescriptorHandleIncrementSize( D3D12_DESCRIPTOR_HEAP_TYPE_RTV );
 		D3D12_RENDER_TARGET_VIEW_DESC view{};
-		view.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+		view.ViewDimension = desc.SampleDesc.Count > 1 ? D3D12_RTV_DIMENSION_TEXTURE2DMS :
+			D3D12_RTV_DIMENSION_TEXTURE2D;
 		for ( int nCopy = 0; nCopy < texture.copies; ++nCopy )
 		{
 			for ( int nEncoding = 0; nEncoding < 2; ++nEncoding )
@@ -1034,7 +1005,7 @@ bool CShaderAPIDX12::AllocateNativeTexture( TextureRecord &texture )
 	if ( bDepth )
 	{
 		D3D12_DESCRIPTOR_HEAP_DESC hd{};
-		hd.NumDescriptors = texture.copies;
+		hd.NumDescriptors = texture.copies * 4;
 		hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
 		if ( FAILED( m_pDevice->NativeDevice()->CreateDescriptorHeap( &hd, IID_PPV_ARGS( &texture.dsvHeap ) ) ) )
 			return false;
@@ -1042,13 +1013,18 @@ bool CShaderAPIDX12::AllocateNativeTexture( TextureRecord &texture )
 		const UINT nIncrement = m_pDevice->NativeDevice()->GetDescriptorHandleIncrementSize( D3D12_DESCRIPTOR_HEAP_TYPE_DSV );
 		D3D12_DEPTH_STENCIL_VIEW_DESC view{};
 		view.Format = clear.Format;
-		view.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+		view.ViewDimension = desc.SampleDesc.Count > 1 ? D3D12_DSV_DIMENSION_TEXTURE2DMS :
+			D3D12_DSV_DIMENSION_TEXTURE2D;
 		for ( int nCopy = 0; nCopy < texture.copies; ++nCopy )
 		{
-			D3D12_CPU_DESCRIPTOR_HANDLE handle{ start.ptr + static_cast<SIZE_T>( nCopy ) * nIncrement };
-			m_pDevice->NativeDevice()->CreateDepthStencilView( texture.resources[nCopy].resource.Get(), &view, handle );
+			for ( UINT access = 0; access < 4; ++access )
+			{
+				view.Flags = static_cast<D3D12_DSV_FLAGS>( access & ( format == DXGI_FORMAT_R24G8_TYPELESS ? 3u : 1u ) );
+				m_pDevice->NativeDevice()->CreateDepthStencilView( texture.resources[nCopy].resource.Get(), &view,
+					{ start.ptr + ( static_cast<SIZE_T>( nCopy ) * 4 + access ) * nIncrement } );
+			}
 		}
-		texture.dsv.ptr = start.ptr + static_cast<SIZE_T>( texture.currentCopy ) * nIncrement;
+		texture.dsv.ptr = start.ptr + static_cast<SIZE_T>( texture.currentCopy ) * 4 * nIncrement;
 	}
 	texture.statePlanes = format == DXGI_FORMAT_R24G8_TYPELESS ? 2 : 1;
 	texture.subresourceStates.SetCount( texture.copies * Faces( texture ) * texture.mipLevels * texture.statePlanes );
@@ -1411,23 +1387,6 @@ void CShaderAPIDX12::DeleteTexture( ShaderAPITextureHandle_t handle )
 	TextureRecord *pRecord = FindTexture( handle );
 	if ( pRecord == nullptr )
 		return;
-	if ( m_hMotionSharedTarget == handle && m_pMotionTarget && pRecord->resource )
-	{
-		// Keep accumulated motion and its final canonical state after the owner
-		// disappears, including a replacement made by render-target promotion.
-		m_MotionTargetState = pRecord->subresourceStates[0];
-		if ( m_pMotionTarget.Get() != pRecord->resource.Get() && m_pDevice && m_pDevice->NativeDevice() )
-		{
-			m_pDevice->DrainRecording();
-			m_pDevice->RetainResource( m_pMotionTarget.Get() );
-			m_pMotionTarget = pRecord->resource;
-			D3D12_RENDER_TARGET_VIEW_DESC view{};
-			view.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-			view.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
-			m_pDevice->NativeDevice()->CreateRenderTargetView( m_pMotionTarget.Get(), &view, m_MotionRtv );
-		}
-		// Leave the shared owner handle set: a deleted alias is not a private cache.
-	}
 	if ( handle == m_hInverseColorCorrection )
 	{
 		m_hInverseColorCorrection = INVALID_SHADERAPI_TEXTURE_HANDLE;
@@ -2056,7 +2015,7 @@ void CShaderAPIDX12::SetRenderTarget( ShaderAPITextureHandle_t color, ShaderAPIT
 //-----------------------------------------------------------------------------
 void CShaderAPIDX12::SetRenderTargetEx( int index, ShaderAPITextureHandle_t color, ShaderAPITextureHandle_t depth )
 {
-	if ( index < 0 || index >= RenderTargetBindingDX12::kMaxEngineRenderTargets )
+	if ( index < 0 || index >= RenderTargetBindingDX12::kMaxColorTargets )
 		return;
 	if ( index == 0 )
 	{
@@ -2097,11 +2056,55 @@ bool CShaderAPIDX12::PrepareSampledTexture( ShaderAPITextureHandle_t hTexture, b
 	return PrepareSampledTextureDX12( *this, hTexture, bSRGB, ppResource, srv, sampler, pSource, bComparison, nFirstMip, nMipCount );
 }
 
-bool CShaderAPIDX12::ResolveComputeTexture( ShaderAPITextureHandle_t handle, uint32 firstMip, uint32 mipCount,
-	bool srgb, bool writable, ResolvedComputeViewDX12 &out )
+void CShaderAPIDX12::GetSceneSampling( uint32 &samples, uint32 &quality ) const
 {
+	samples = m_pDevice->SceneSampleCount();
+	quality = m_pDevice->SceneSampleQuality();
+}
+
+SceneComputeViewsDX12 CShaderAPIDX12::ResolveSceneComputeViews()
+{
+	const UINT samples = m_pDevice->SceneSampleCount();
+	const auto view = [samples]( ID3D12Resource *resource, D3D12_RESOURCE_STATES *states,
+		DXGI_FORMAT format, bool depth = false, UINT plane = 0 )
+	{
+		ResolvedComputeViewDX12 out;
+		out.resource = resource;
+		out.states = states;
+		out.wholeResource = !depth;
+		out.firstSubresource = plane;
+		out.srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+		out.srv.Format = format;
+		out.srv.ViewDimension = samples > 1 ? D3D12_SRV_DIMENSION_TEXTURE2DMS : D3D12_SRV_DIMENSION_TEXTURE2D;
+		if ( samples == 1 )
+		{
+			out.srv.Texture2D.MipLevels = 1;
+			out.srv.Texture2D.PlaneSlice = plane;
+		}
+		if ( depth )
+			out.readState |= D3D12_RESOURCE_STATE_DEPTH_READ;
+		return out;
+	};
+	SceneComputeViewsDX12 views{};
+	if ( ID3D12Resource *resource = m_pDevice->SceneColor() )
+		views.color = view( resource, &m_pDevice->SceneColorBackingState(), m_pDevice->SceneColorFormat() );
+	if ( ID3D12Resource *resource = m_pDevice->SceneDepth() )
+	{
+		auto *states = m_pDevice->SceneDepthBackingStates();
+		views.depth = view( resource, states, DXGI_FORMAT_R24_UNORM_X8_TYPELESS, true );
+		views.stencil = view( resource, states, DXGI_FORMAT_X24_TYPELESS_G8_UINT, true, 1 );
+	}
+	return views;
+}
+
+bool CShaderAPIDX12::ResolveTextureView( ShaderAPITextureHandle_t handle, const TextureViewDX12 &view, bool writable,
+	ResolvedComputeViewDX12 &out )
+{
+	const uint32 firstMip = view.firstMip, mipCount = writable && !view.mipCount ? 1 : view.mipCount;
+	const bool srgb = view.srgb;
 	TextureRecord *texture = FindTexture( handle );
-	if ( !texture || !texture->resourceResident || firstMip >= static_cast<uint32>( texture->mipLevels ) )
+	if ( !texture || !texture->resourceResident || firstMip >= static_cast<uint32>( texture->mipLevels ) ||
+		view.plane >= texture->statePlanes )
 		return false;
 	const UINT remaining = texture->mipLevels - firstMip;
 	if ( mipCount > remaining || ( writable && ( mipCount != 1 || srgb || !texture->uavCapable ) ) )
@@ -2110,7 +2113,7 @@ bool CShaderAPIDX12::ResolveComputeTexture( ShaderAPITextureHandle_t handle, uin
 	out.resource = texture->resource.Get();
 	out.arrayCount = Faces( *texture );
 	out.arrayStride = texture->mipLevels;
-	out.firstSubresource = firstMip;
+	out.firstSubresource = firstMip + view.plane * out.arrayCount * out.arrayStride;
 	out.mipCount = mipCount ? mipCount : remaining;
 	const int dataBase = texture->currentCopy * out.arrayCount * out.arrayStride;
 	for ( UINT face = 0; face < out.arrayCount; ++face )
@@ -2118,22 +2121,31 @@ bool CShaderAPIDX12::ResolveComputeTexture( ShaderAPITextureHandle_t handle, uin
 			if ( texture->dirtySubresources[dataBase + face * out.arrayStride + mip] )
 				return false;
 	out.states = texture->subresourceStates.Base() + texture->StateBase( out.arrayCount );
+	out.gpuAuthoritative = texture->gpuAuthoritativeSubresources.Base() + dataBase;
 	out.sampledStateValid = &texture->sampledStateValid;
 	if ( writable )
 	{
-		out.gpuAuthoritative = texture->gpuAuthoritativeSubresources.Base() + dataBase;
-		out.uav.Format = SRVFormat( out.resource->GetDesc().Format, false, false );
+		out.uav.Format = view.format != DXGI_FORMAT_UNKNOWN ? view.format : SRVFormat( out.resource->GetDesc().Format, false, false );
 		out.uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
 		out.uav.Texture2D.MipSlice = firstMip;
+		out.uav.Texture2D.PlaneSlice = view.plane;
 	}
 	else
+	{
 		out.srv = DescribeTextureSRV( *texture, srgb, firstMip, out.mipCount );
+		if ( view.format != DXGI_FORMAT_UNKNOWN )
+			out.srv.Format = view.format;
+		else if ( view.plane == 1 && texture->statePlanes == 2 )
+			out.srv.Format = DXGI_FORMAT_X24_TYPELESS_G8_UINT;
+		if ( out.srv.ViewDimension == D3D12_SRV_DIMENSION_TEXTURE2D )
+			out.srv.Texture2D.PlaneSlice = view.plane;
+	}
 	return true;
 }
 
-bool CShaderAPIDX12::PrepareRenderTargets( RenderTargetBindingDX12 &binding, bool bEncodeSRGB )
+bool CShaderAPIDX12::PrepareRenderTargets( RenderTargetBindingDX12 &binding, bool bEncodeSRGB, bool depthCoverage )
 {
-	return PrepareRenderTargetsDX12( *this, binding, bEncodeSRGB );
+	return PrepareRenderTargetsDX12( *this, binding, bEncodeSRGB, depthCoverage );
 }
 
 //-----------------------------------------------------------------------------
@@ -2311,16 +2323,25 @@ bool PrepareSampledTextureDX12( CShaderAPIDX12 &api, ShaderAPITextureHandle_t hT
 // Purpose: Resolves the bound color/depth handles into views and formats (cached by texture
 //          identity) and transitions the targets for rendering
 //-----------------------------------------------------------------------------
-bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &binding, bool bEncodeSRGB )
+bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &binding, bool bEncodeSRGB,
+	bool depthCoverage )
 {
 	const bool bSRGB = bEncodeSRGB && api.EffectiveSRGBWrite();
 	if ( !api.m_pDevice || !api.m_pDevice->CommandList() )
 		return false;
-	// Resolution (records, views, formats, validation) depends only on the bound handles, the sRGB view choice,
-	// the view's scene targets and texture identity; state transitions and uploads below still run every call.
-	CShaderAPIDX12::RenderTargetCacheDX12 &cache = api.m_RenderTargetCache;
-	const bool bCacheHit = cache.valid && cache.identityEpoch == api.m_nTextureIdentityEpoch && cache.srgb == bSRGB && cache.depthTarget == api.m_hDepthTarget &&
-	    !memcmp( cache.handles, api.m_RenderTargets, sizeof( cache.handles ) ) && cache.sceneColor == api.m_pDevice->SceneColor() && cache.sceneDepth == api.m_pDevice->SceneDepth() && cache.sceneRtv == api.m_pDevice->SceneRTV( bSRGB ).ptr;
+	const auto depthTarget = api.m_hDepthAttachment > 0 ? api.m_hDepthAttachment : api.m_hDepthTarget;
+	const auto depthAccess = api.m_DepthAccess;
+	const bool depthOnlyAttachment = api.m_PassState.pass == RenderPassDX12::DepthOnly && api.m_hDepthAttachment > 0;
+	const bool coverageColor = depthOnlyAttachment && depthCoverage;
+	// Alternate material sRGB/coverage policies without discarding the other resolved attachment layout.
+	// State transitions and uploads still use the live resource state on every call.
+	auto &cache = api.m_RenderTargetCache[( bSRGB ? 1u : 0u ) | ( coverageColor ? 2u : 0u )];
+	auto *sceneColor = api.m_pDevice->SceneColor();
+	auto *sceneDepth = api.m_pDevice->SceneDepth();
+	const auto sceneRtv = api.m_pDevice->SceneRTV( bSRGB );
+	const bool bCacheHit = cache.valid && cache.identityEpoch == api.m_nTextureIdentityEpoch &&
+		cache.depthTarget == depthTarget && !memcmp( cache.handles, api.m_RenderTargets, sizeof( cache.handles ) ) &&
+		cache.sceneColor == sceneColor && cache.sceneDepth == sceneDepth && cache.sceneRtv == sceneRtv.ptr;
 	CShaderAPIDX12::TextureRecord **records = cache.records;
 	CShaderAPIDX12::TextureRecord *&depth = cache.depth;
 	if ( bCacheHit )
@@ -2331,20 +2352,23 @@ bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &bin
 		binding = {};
 		memset( cache.records, 0, sizeof( cache.records ) );
 		depth = nullptr;
-		for ( int index = 0; index < RenderTargetBindingDX12::kMaxColorTargets; ++index )
+		int colorCount = api.m_PassState.gbufferTargetCount;
+		if ( !colorCount )
+		{
+			colorCount = RenderTargetBindingDX12::kMaxColorTargets;
+			while ( colorCount && api.m_RenderTargets[colorCount - 1] == SHADER_RENDERTARGET_NONE )
+				--colorCount;
+		}
+		if ( depthOnlyAttachment )
+			colorCount = coverageColor ? 1 : 0;
+		for ( int index = 0; index < colorCount; ++index )
 		{
 			const ShaderAPITextureHandle_t hTarget = api.m_RenderTargets[index];
 			if ( hTarget == SHADER_RENDERTARGET_NONE )
 			{
-				for ( int later = index + 1; later < RenderTargetBindingDX12::kMaxColorTargets; ++later )
-				{
-					if ( api.m_RenderTargets[later] != SHADER_RENDERTARGET_NONE )
-					{
-						Warning( "ShaderAPIDX12: MRT hole slot %d before occupied slot %d=%lld\n", index, later, static_cast<long long>( api.m_RenderTargets[later] ) );
-						return false;
-					}
-				}
-				break;
+				binding.rtvs[index] = api.m_pDevice->NullColorRTV( binding.sampleCount );
+				++binding.colorCount;
+				continue;
 			}
 			if ( hTarget == SHADER_RENDERTARGET_BACKBUFFER )
 			{
@@ -2353,8 +2377,8 @@ bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &bin
 					Warning( "ShaderAPIDX12: backbuffer cannot occupy secondary MRT slot %d\n", index );
 					return false;
 				}
-				binding.colors[index] = api.m_pDevice->SceneColor();
-				binding.rtvs[index] = api.m_pDevice->SceneRTV( bSRGB );
+				binding.colors[index] = sceneColor;
+				binding.rtvs[index] = sceneRtv;
 				binding.colorFormats[index] = api.m_pDevice->SceneColorFormat( bSRGB );
 			}
 			else
@@ -2367,13 +2391,16 @@ bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &bin
 				}
 				records[index] = pRecord;
 				binding.colors[index] = records[index]->resource.Get();
-				binding.rtvs[index] = bSRGB ? records[index]->rtvSRGB : records[index]->rtv;
+				const bool srgb = ( pRecord->flags & kTextureCreateSRGBRenderTarget ) ||
+					( bSRGB && !( pRecord->flags & kTextureCreateSceneSamples ) );
+				binding.rtvs[index] = srgb ? pRecord->rtvSRGB : pRecord->rtv;
 			}
 			if ( !binding.colors[index] )
 				return false;
 			const D3D12_RESOURCE_DESC &desc = api.m_TargetDescs[index].Get( binding.colors[index] );
 			if ( records[index] )
-				binding.colorFormats[index] = SRVFormat( desc.Format, bSRGB, false );
+				binding.colorFormats[index] = SRVFormat( desc.Format,
+					binding.rtvs[index].ptr == records[index]->rtvSRGB.ptr, false );
 			if ( !index )
 			{
 				binding.width = static_cast<int>( desc.Width );
@@ -2399,20 +2426,21 @@ bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &bin
 		binding.color = binding.colors[0];
 		binding.rtv = binding.rtvs[0];
 		binding.colorFormat = binding.colorFormats[0];
-		if ( api.m_hDepthTarget == SHADER_RENDERTARGET_DEPTHBUFFER )
+		if ( depthTarget == SHADER_RENDERTARGET_DEPTHBUFFER )
 		{
-			binding.depth = api.m_pDevice->SceneDepth();
-			binding.dsv = api.m_pDevice->SceneDSV();
+			binding.depth = sceneDepth;
+			binding.dsv = api.m_pDevice->SceneDSV( depthAccess );
 			binding.depthFormat = api.m_pDevice->SceneDepthFormat();
 		}
-		else if ( api.m_hDepthTarget > 0 )
+		else if ( depthTarget > 0 )
 		{
-			CShaderAPIDX12::TextureRecord *pRecord = api.FindTexture( api.m_hDepthTarget );
+			CShaderAPIDX12::TextureRecord *pRecord = api.FindTexture( depthTarget );
 			if ( pRecord == nullptr || !( pRecord->flags & TEXTURE_CREATE_DEPTHBUFFER ) || !pRecord->dsv.ptr || !api.EnsureTextureResident( *pRecord ) )
 				return false;
 			depth = pRecord;
 			binding.depth = depth->resource.Get();
-			binding.dsv = depth->dsv;
+			const UINT stride = api.m_pDevice->NativeDevice()->GetDescriptorHandleIncrementSize( D3D12_DESCRIPTOR_HEAP_TYPE_DSV );
+			binding.dsv.ptr = depth->dsv.ptr + static_cast<UINT>( depthAccess ) * stride;
 		}
 		if ( binding.depth )
 		{
@@ -2445,12 +2473,11 @@ bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &bin
 			return false;
 		cache.binding = binding;
 		cache.identityEpoch = api.m_nTextureIdentityEpoch;
-		cache.srgb = bSRGB;
-		cache.depthTarget = api.m_hDepthTarget;
+		cache.depthTarget = depthTarget;
 		memcpy( cache.handles, api.m_RenderTargets, sizeof( cache.handles ) );
-		cache.sceneColor = api.m_pDevice->SceneColor();
-		cache.sceneDepth = api.m_pDevice->SceneDepth();
-		cache.sceneRtv = api.m_pDevice->SceneRTV( bSRGB ).ptr;
+		cache.sceneColor = sceneColor;
+		cache.sceneDepth = sceneDepth;
+		cache.sceneRtv = sceneRtv.ptr;
 		cache.valid = true;
 	}
 	auto flush = [&]( CShaderAPIDX12::TextureRecord &texture )
@@ -2466,16 +2493,21 @@ bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &bin
 		texture.dirtySubresources[nIndex] = 0;
 		return true;
 	};
-	auto transition = [&]( CShaderAPIDX12::TextureRecord &texture, D3D12_RESOURCE_STATES desired )
+	auto transition = [&]( CShaderAPIDX12::TextureRecord &texture, D3D12_RESOURCE_STATES desired,
+		DepthAccessDX12 access = DepthAccessDX12::ReadWrite )
 	{
 		const int faces = Faces( texture ), base = texture.StateBase( faces );
+		auto *states = texture.subresourceStates.Base() + base;
 		D3D12_RESOURCE_BARRIER barriers[2];
 		UINT count = 0;
 		for ( int plane = 0; plane < texture.statePlanes; ++plane )
 		{
 			const UINT sub = plane * faces * texture.mipLevels;
-			const CResourceStateRefDX12 state( texture.resource.Get(), sub, texture.subresourceStates[base + sub] );
-			if ( state.MakeTransition( desired, barriers[count] ) )
+			const CResourceStateRefDX12 state( texture.resource.Get(), sub, states[sub] );
+			const auto stateForPlane = ( static_cast<UINT>( access ) & ( 1u << plane ) ) ?
+				D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE |
+					D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : desired;
+			if ( states[sub] != stateForPlane && state.MakeTransition( stateForPlane, barriers[count] ) )
 				++count;
 		}
 		if ( count )
@@ -2494,19 +2526,60 @@ bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &bin
 			transition( *records[index], D3D12_RESOURCE_STATE_RENDER_TARGET );
 			records[index]->gpuAuthoritativeSubresources[records[index]->currentCopy * Faces( *records[index] ) * records[index]->mipLevels] = 1;
 		}
-		else
+		else if ( binding.colors[index] && api.m_pDevice->SceneColorBackingState() != D3D12_RESOURCE_STATE_RENDER_TARGET )
 			api.m_pDevice->TransitionSceneColor( D3D12_RESOURCE_STATE_RENDER_TARGET );
 	}
 	if ( depth )
 	{
 		if ( !flush( *depth ) )
 			return false;
-		transition( *depth, D3D12_RESOURCE_STATE_DEPTH_WRITE );
-		depth->gpuAuthoritativeSubresources[depth->currentCopy * Faces( *depth ) * depth->mipLevels] = 1;
+		transition( *depth, D3D12_RESOURCE_STATE_DEPTH_WRITE, depthAccess );
+		if ( !( static_cast<UINT>( depthAccess ) & 1 ) )
+			depth->gpuAuthoritativeSubresources[depth->currentCopy * Faces( *depth ) * depth->mipLevels] = 1;
 	}
 	else if ( binding.depth )
-		api.m_pDevice->TransitionSceneDepth( D3D12_RESOURCE_STATE_DEPTH_WRITE );
+	{
+		auto *states = api.m_pDevice->SceneDepthBackingStates();
+		if ( depthAccess == DepthAccessDX12::ReadWrite )
+		{
+			if ( states[0] != D3D12_RESOURCE_STATE_DEPTH_WRITE || states[1] != D3D12_RESOURCE_STATE_DEPTH_WRITE )
+				api.m_pDevice->TransitionSceneDepth( D3D12_RESOURCE_STATE_DEPTH_WRITE );
+			return true;
+		}
+		D3D12_RESOURCE_BARRIER barriers[2];
+		UINT count = 0;
+		for ( UINT plane = 0; plane < 2; ++plane )
+		{
+			const CResourceStateRefDX12 state( binding.depth, plane, states[plane] );
+			const auto desired = ( static_cast<UINT>( depthAccess ) & ( 1u << plane ) ) ?
+				D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE |
+					D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_DEPTH_WRITE;
+			if ( states[plane] != desired && state.MakeTransition( desired, barriers[count] ) )
+				++count;
+		}
+		if ( count )
+			api.m_pDevice->CommandList()->ResourceBarrier( count, barriers );
+	}
 	return true;
+}
+
+void CShaderAPIDX12::SetDepthAttachment( ShaderAPITextureHandle_t depth, DepthAccessDX12 access )
+{
+	m_hDepthAttachment = depth;
+	m_DepthAccess = access;
+	InvalidateRenderTargetCache();
+	++m_nPipelineMemoEpoch;
+}
+
+void CShaderAPIDX12::ClearDepthRect( const Rect_t &rect, float depth )
+{
+	Assert( rect.width > 0 && rect.height > 0 && !( static_cast<UINT>( m_DepthAccess ) & 1 ) );
+	RenderTargetBindingDX12 target;
+	if ( PrepareRenderTargets( target, false ) && target.depth )
+	{
+		const D3D12_RECT native{ rect.x, rect.y, rect.x + rect.width, rect.y + rect.height };
+		m_pDevice->CommandList()->ClearDepthStencilView( target.dsv, D3D12_CLEAR_FLAG_DEPTH, depth, 0, 1, &native );
+	}
 }
 
 //-----------------------------------------------------------------------------
@@ -2517,75 +2590,63 @@ static D3D12_STENCIL_OP StencilOperationDX12( StencilOperation_t operation )
 	return operation >= STENCILOPERATION_KEEP && operation <= STENCILOPERATION_DECR ? static_cast<D3D12_STENCIL_OP>( operation ) : D3D12_STENCIL_OP_KEEP;
 }
 
-// Shader bytecode is independent of the PSO's format, sample and stencil state.
+// Preload bytecode using the same named shader cache as ordinary draws.
 bool CShaderAPIDX12::EnsureClearPrograms( int count )
 {
-	if ( !m_pClearVS || ( count && !m_ClearPS[count] ) )
-	{
-		static const char vsSource[] = "float4 main(uint id:SV_VertexID):SV_Position { float2 p=float2((id<<1)&2,id&2); return float4(p*float2(2,-2)+float2(-1,1),1,1); }";
-		// One SV_Target per bound color target, up to RenderTargetBindingDX12::kMaxColorTargets (8).
-		static const char psSource[] = "cbuffer Color:register(b0){float4 color;}\n#if TARGET_COUNT == 0\nvoid main(){}\n#else\nstruct Output{float4 a:SV_Target0;\n#if TARGET_COUNT > 1\nfloat4 b:SV_Target1;\n#endif\n#if TARGET_COUNT > 2\nfloat4 c:SV_Target2;\n#endif\n#if TARGET_COUNT > 3\nfloat4 d:SV_Target3;\n#endif\n#if TARGET_COUNT > 4\nfloat4 e:SV_Target4;\n#endif\n#if TARGET_COUNT > 5\nfloat4 f:SV_Target5;\n#endif\n#if TARGET_COUNT > 6\nfloat4 g:SV_Target6;\n#endif\n#if TARGET_COUNT > 7\nfloat4 h:SV_Target7;\n#endif\n}; Output main(){Output o;o.a=color;\n#if TARGET_COUNT > 1\no.b=color;\n#endif\n#if TARGET_COUNT > 2\no.c=color;\n#endif\n#if TARGET_COUNT > 3\no.d=color;\n#endif\n#if TARGET_COUNT > 4\no.e=color;\n#endif\n#if TARGET_COUNT > 5\no.f=color;\n#endif\n#if TARGET_COUNT > 6\no.g=color;\n#endif\n#if TARGET_COUNT > 7\no.h=color;\n#endif\nreturn o;}\n#endif\n";
-		Microsoft::WRL::ComPtr<ID3DBlob> error;
-		if ( !m_pClearVS && FAILED( D3DCompile( vsSource, sizeof( vsSource ) - 1, nullptr, nullptr, nullptr, "main", "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &m_pClearVS, &error ) ) ) return false;
-		if ( count )
-		{
-			char value[16];
-			V_snprintf( value, sizeof( value ), "%d", count );
-			const D3D_SHADER_MACRO defines[] = { { "TARGET_COUNT", value }, { nullptr, nullptr } };
-			if ( FAILED( D3DCompile( psSource, sizeof( psSource ) - 1, nullptr, defines, nullptr, "main", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &m_ClearPS[count], &error ) ) ) return false;
-		}
-	}
-	return true;
+	return ResolveNamedShader( "masked_clear_vs51", false, 0, 0 ) &&
+		( !count || ResolveNamedShader( "masked_clear_ps51", true, count - 1, 0 ) );
 }
 
 bool CShaderAPIDX12::EnsureBlitPrograms( BlitEncodeDX12 encode )
 {
-	auto &ps = m_BlitPS[static_cast<unsigned>( encode )];
-	if ( !m_pBlitVS || !ps )
-	{
-		static const char vsSource[] = "float4 main(uint id:SV_VertexID):SV_Position { float2 p=float2((id<<1)&2,id&2); return float4(p*float2(2,-2)+float2(-1,1),0,1); }";
-		static const char psSource[] = "Texture2D image:register(t0); SamplerState sampleState:register(s0); cbuffer Region:register(b0){float4 uv;\n#if defined(PRESENT_GAMMA)||defined(PRESENT_HDR_SCALE)\nfloat4 gamma;\n#endif\n} float4 main(float4 pos:SV_Position):SV_Target {float4 color=image.SampleLevel(sampleState, pos.xy*uv.xy+uv.zw,0);\n#ifdef PRESENT_GAMMA\ncolor.rgb=pow(saturate(color.rgb),gamma.xxx); color.rgb=pow(saturate(color.rgb),gamma.yyy); color.rgb=saturate(color.rgb*gamma.z+gamma.w);\n#endif\n#ifdef PRESENT_HDR_SCALE\ncolor.rgb*=gamma.x;\n#endif\n#ifdef HDR_CUBEMAP\ncolor.rgb=pow(saturate(color.rgb),1.0/2.2);\n#endif\nreturn color;}";
-		Microsoft::WRL::ComPtr<ID3DBlob> error;
-		const char *name = encode == BlitEncodeDX12::Gamma ? "PRESENT_GAMMA" : encode == BlitEncodeDX12::HdrScale ? "PRESENT_HDR_SCALE" : "HDR_CUBEMAP";
-		const D3D_SHADER_MACRO defines[] = { { name, "1" }, { nullptr, nullptr } };
-		HRESULT hr = m_pBlitVS ? S_OK : D3DCompile( vsSource, sizeof( vsSource ) - 1, nullptr, nullptr, nullptr, "main", "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &m_pBlitVS, &error );
-		if ( SUCCEEDED( hr ) )
-			hr = D3DCompile( psSource, sizeof( psSource ) - 1, nullptr, encode == BlitEncodeDX12::None ? nullptr : defines, nullptr, "main", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &ps, &error );
-		if ( FAILED( hr ) )
-		{
-			Warning( "ShaderAPIDX12: native blit compile failed (0x%08x): %s\n", unsigned( hr ), error ? static_cast<const char *>( error->GetBufferPointer() ) : "unknown" );
-			return false;
-		}
-	}
-	return true;
+	return ResolveNamedShader( "texture_blit_vs51", false, 0, 0 ) &&
+		ResolveNamedShader( "texture_blit_ps51", true, static_cast<int>( encode ), 0 );
 }
 
 //-----------------------------------------------------------------------------
 // Purpose: Clears through a full-screen draw so color write masks, the stencil test and
 //          stencil writes apply like the DX9 "obey stencil" clears
 //-----------------------------------------------------------------------------
-void CShaderAPIDX12::DrawMaskedClear( bool bRGB, bool bAlpha, bool bDepth, const D3D12_RECT *pRect, bool bStencilOnly, bool farDepthTest )
+void CShaderAPIDX12::DrawMaskedClear( bool bRGB, bool bAlpha, bool bDepth, bool bStencilOnly )
 {
 	if ( !m_pDevice || !m_pDevice->CommandList() || ( !bRGB && !bAlpha && !bDepth && !bStencilOnly ) )
 		return;
+	const COwnerRenderAllocScopeDX12 allocationScope( RenderAllocDrawDX12 );
 	RenderTargetBindingDX12 target{};
 	if ( !PrepareRenderTargets( target, false ) || ( bDepth && !target.depth ) )
 		return;
 	if ( bStencilOnly && ( !m_bStencilEnabled || !target.depth || target.depthFormat != DXGI_FORMAT_D24_UNORM_S8_UINT ) )
 		return;
+	const D3D12_RECT rect{ 0, 0, target.width, target.height };
+	const UINT8 mask = ( bRGB ? 7 : 0 ) | ( bAlpha ? 8 : 0 );
+	DrawMaskedClear( target, rect, mask, bDepth, bStencilOnly );
+}
+
+void CShaderAPIDX12::DrawMaskedClear( const RenderTargetBindingDX12 &target, const D3D12_RECT &rect,
+	UINT8 nMask, bool bDepth, bool bStencilOnly, int colorSlot )
+{
+	const bool colorOnly = colorSlot >= 0;
+	const int first = colorOnly ? colorSlot : 0;
+	const int colorCount = colorOnly ? 1 : target.colorCount;
+	const auto *colorFormats = target.colorFormats + first;
+	const auto *rtvs = target.rtvs + first;
+	const auto *dsv = !colorOnly && target.depth ? &target.dsv : nullptr;
+	const auto depthFormat = dsv ? target.depthFormat : DXGI_FORMAT_UNKNOWN;
+	const bool stencil = depthFormat == DXGI_FORMAT_D24_UNORM_S8_UINT && m_bStencilEnabled;
+	const UINT8 stencilReadMask = stencil ? StencilReadMask() : 0;
 	const UINT8 nStencilWriteMask = bStencilOnly ? m_nStencilWriteMask : 0;
 	const D3D12_STENCIL_OP stencilPass = bStencilOnly ? StencilOperationDX12( m_StencilPassOp ) : D3D12_STENCIL_OP_KEEP;
 	const D3D12_STENCIL_OP stencilFail = bStencilOnly ? StencilOperationDX12( m_StencilFailOp ) : D3D12_STENCIL_OP_KEEP;
 	ID3D12Device *pNative = m_pDevice->NativeDevice();
 	CCommandRecorderDX12 *pList = m_pDevice->CommandList();
-	const UINT8 nMask = ( bRGB ? 7 : 0 ) | ( bAlpha ? 8 : 0 );
-	const D3D12_COMPARISON_FUNC compare = m_bStencilEnabled && target.depth && target.depthFormat == DXGI_FORMAT_D24_UNORM_S8_UINT ? static_cast<D3D12_COMPARISON_FUNC>( StencilCompare() ) : D3D12_COMPARISON_FUNC_ALWAYS;
+	const auto compare = stencil ? static_cast<D3D12_COMPARISON_FUNC>( StencilCompare() ) : D3D12_COMPARISON_FUNC_ALWAYS;
 	if ( !m_pClearRoot )
 	{
 		D3D12_ROOT_PARAMETER parameter{};
 		parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		parameter.Constants.Num32BitValues = 4;
-		parameter.Constants.ShaderRegister = 0;
+		parameter.Constants.ShaderRegister = 1;
+		parameter.Constants.RegisterSpace = 1;
 		parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 		D3D12_ROOT_SIGNATURE_DESC desc{};
 		desc.NumParameters = 1;
@@ -2599,7 +2660,12 @@ void CShaderAPIDX12::DrawMaskedClear( bool bRGB, bool bAlpha, bool bDepth, const
 	for ( int i = 0; i < m_ClearPasses.Count(); ++i )
 	{
 		const ClearPassDX12 &pass = m_ClearPasses[i];
-		if ( !memcmp( pass.colors, target.colorFormats, sizeof( pass.colors ) ) && pass.colorCount == target.colorCount && pass.depth == target.depthFormat && pass.samples == static_cast<UINT>( target.sampleCount ) && pass.quality == static_cast<UINT>( target.sampleQuality ) && pass.mask == nMask && pass.stencilCompare == compare && pass.stencilReadMask == StencilReadMask() && pass.depthWrite == bDepth && pass.farDepthTest == farDepthTest && pass.stencilOnly == bStencilOnly && pass.stencilWriteMask == nStencilWriteMask && pass.stencilPass == stencilPass && pass.stencilFail == stencilFail )
+		if ( pass.colorCount == colorCount && !memcmp( pass.colors, colorFormats, colorCount * sizeof( *colorFormats ) ) &&
+			pass.depth == depthFormat && pass.samples == static_cast<UINT>( target.sampleCount ) &&
+			pass.quality == static_cast<UINT>( target.sampleQuality ) && pass.mask == nMask && pass.stencil == stencil &&
+			pass.stencilCompare == compare && pass.stencilReadMask == stencilReadMask &&
+			pass.depthWrite == bDepth && pass.stencilOnly == bStencilOnly && pass.stencilWriteMask == nStencilWriteMask &&
+			pass.stencilPass == stencilPass && pass.stencilFail == stencilFail )
 		{
 			pPipeline = pass.pipeline.Get();
 			break;
@@ -2607,52 +2673,52 @@ void CShaderAPIDX12::DrawMaskedClear( bool bRGB, bool bAlpha, bool bDepth, const
 	}
 	if ( !pPipeline )
 	{
-		if ( !EnsureClearPrograms( target.colorCount ) ) return;
-		auto &pVS = m_pClearVS;
-		auto &pPS = m_ClearPS[target.colorCount];
+		const auto *vs = ResolveNamedShader( "masked_clear_vs51", false, 0, 0 );
+		const auto *ps = colorCount ? ResolveNamedShader( "masked_clear_ps51", true, colorCount - 1, 0 ) : nullptr;
+		if ( !vs || ( colorCount && !ps ) )
+			return;
 		D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
 		desc.pRootSignature = m_pClearRoot.Get();
-		desc.VS = { pVS->GetBufferPointer(), pVS->GetBufferSize() };
-		if ( pPS )
-			desc.PS = { pPS->GetBufferPointer(), pPS->GetBufferSize() };
+		desc.VS = vs->Bytecode();
+		if ( ps )
+			desc.PS = ps->Bytecode();
 		desc.SampleMask = UINT_MAX;
 		desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-		desc.NumRenderTargets = target.colorCount;
-		for ( int i = 0; i < target.colorCount; ++i )
+		desc.NumRenderTargets = colorCount;
+		for ( int i = 0; i < colorCount; ++i )
 		{
-			desc.RTVFormats[i] = target.colorFormats[i];
-			desc.BlendState.RenderTarget[i].RenderTargetWriteMask = nMask;
+			desc.RTVFormats[i] = colorFormats[i];
+			desc.BlendState.RenderTarget[i].RenderTargetWriteMask = colorFormats[i] != DXGI_FORMAT_UNKNOWN ? nMask : 0;
 		}
-		desc.DSVFormat = target.depth ? target.depthFormat : DXGI_FORMAT_UNKNOWN;
+		desc.DSVFormat = depthFormat;
 		desc.SampleDesc.Count = target.sampleCount;
 		desc.SampleDesc.Quality = target.sampleQuality;
 		desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
 		desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
 		desc.RasterizerState.DepthClipEnable = TRUE;
 		desc.RasterizerState.MultisampleEnable = target.sampleCount > 1;
-		desc.DepthStencilState.DepthEnable = bDepth || farDepthTest;
+		desc.DepthStencilState.DepthEnable = bDepth;
 		desc.DepthStencilState.DepthWriteMask = bDepth ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
-		desc.DepthStencilState.DepthFunc = farDepthTest ? D3D12_COMPARISON_FUNC_LESS_EQUAL : D3D12_COMPARISON_FUNC_ALWAYS;
-		desc.DepthStencilState.StencilEnable = target.depth && target.depthFormat == DXGI_FORMAT_D24_UNORM_S8_UINT && m_bStencilEnabled;
-		desc.DepthStencilState.StencilReadMask = StencilReadMask();
+		desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+		desc.DepthStencilState.StencilEnable = stencil;
+		desc.DepthStencilState.StencilReadMask = stencilReadMask;
 		desc.DepthStencilState.StencilWriteMask = nStencilWriteMask;
 		desc.DepthStencilState.FrontFace.StencilFunc = compare;
 		desc.DepthStencilState.FrontFace.StencilFailOp = stencilFail;
-		desc.DepthStencilState.FrontFace.StencilDepthFailOp = farDepthTest ? D3D12_STENCIL_OP_ZERO : D3D12_STENCIL_OP_KEEP;
+		desc.DepthStencilState.FrontFace.StencilDepthFailOp = D3D12_STENCIL_OP_KEEP;
 		desc.DepthStencilState.FrontFace.StencilPassOp = stencilPass;
 		desc.DepthStencilState.BackFace = desc.DepthStencilState.FrontFace;
 		ClearPassDX12 pass{};
-		pass.color = target.colorFormat;
-		memcpy( pass.colors, target.colorFormats, sizeof( pass.colors ) );
-		pass.colorCount = target.colorCount;
-		pass.depth = target.depthFormat;
+		memcpy( pass.colors, colorFormats, colorCount * sizeof( *colorFormats ) );
+		pass.colorCount = colorCount;
+		pass.depth = depthFormat;
 		pass.samples = target.sampleCount;
 		pass.quality = target.sampleQuality;
 		pass.mask = nMask;
 		pass.stencilCompare = compare;
-		pass.stencilReadMask = StencilReadMask();
+		pass.stencilReadMask = stencilReadMask;
+		pass.stencil = stencil;
 		pass.depthWrite = bDepth;
-		pass.farDepthTest = farDepthTest;
 		pass.stencilOnly = bStencilOnly;
 		pass.stencilWriteMask = nStencilWriteMask;
 		pass.stencilPass = stencilPass;
@@ -2663,17 +2729,18 @@ void CShaderAPIDX12::DrawMaskedClear( bool bRGB, bool bAlpha, bool bDepth, const
 		m_ClearPasses.AddToTail( pass );
 	}
 	D3D12_VIEWPORT viewport{ 0, 0, static_cast<float>( target.width ), static_cast<float>( target.height ), 0, 1 };
-	D3D12_RECT scissor = pRect ? *pRect : D3D12_RECT{ 0, 0, target.width, target.height };
 	pList->RSSetViewports( 1, &viewport );
-	pList->RSSetScissorRects( 1, &scissor );
-	pList->OMSetRenderTargets( target.colorCount, target.colorCount ? target.rtvs : nullptr, FALSE, target.depth ? &target.dsv : nullptr );
-	pList->OMSetStencilRef( StencilReference() );
+	pList->RSSetScissorRects( 1, &rect );
+	pList->OMSetRenderTargets( colorCount, colorCount ? rtvs : nullptr, FALSE, dsv );
+	if ( stencil )
+		pList->OMSetStencilRef( StencilReference() );
 	pList->SetGraphicsRootSignature( m_pClearRoot.Get() );
 	pList->SetGraphicsRoot32BitConstants( 0, 4, m_ClearColor, 0 );
 	pList->SetPipelineState( pPipeline );
 	pList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
 	m_pDevice->GpuReceiverDraw( false );
 	pList->DrawInstanced( 3, 1, 0, 0 );
+	CountOwnerAllocPacketDX12( RenderAllocDrawDX12 );
 	m_Pipeline.InvalidateGraphicsBindings();
 }
 
@@ -2691,7 +2758,17 @@ void CShaderAPIDX12::ClearBuffers( bool color, bool depth, bool stencil, int wid
 	if ( color )
 	{
 		for ( int index = 0; index < binding.colorCount; ++index )
-			m_pDevice->CommandList()->ClearRenderTargetView( binding.rtvs[index], m_ClearColor, 1, &rect );
+		{
+			if ( !binding.colors[index] )
+				continue;
+			// Clear preparation above uses the linear, non-coverage variant.
+			const TextureRecord *texture = m_RenderTargetCache[0].records[index];
+			const float *optimized = OptimizedColorClear( texture ? texture->flags : 0 );
+			if ( !memcmp( m_ClearColor, optimized, sizeof( m_ClearColor ) ) )
+				m_pDevice->CommandList()->ClearRenderTargetView( binding.rtvs[index], m_ClearColor, 1, &rect );
+			else
+				DrawMaskedClear( binding, rect, D3D12_COLOR_WRITE_ENABLE_ALL, false, false, index );
+		}
 	}
 	if ( binding.depth )
 	{
@@ -2960,8 +3037,7 @@ void CShaderAPIDX12::UnlockRect( ShaderAPITextureHandle_t h, int )
 
 //-----------------------------------------------------------------------------
 // Purpose: Copies a source rectangle into a destination rectangle: a plain copy when formats
-//          and sizes match, otherwise a filtered draw (optionally resolving MSAA first and
-//          applying the present gamma ramp)
+//          and sizes match, otherwise a filtered draw (optionally resolving MSAA first).
 //-----------------------------------------------------------------------------
 bool CShaderAPIDX12::BlitTexture( ID3D12Resource *pSource, D3D12_RESOURCE_STATES &sourceState, bool bSourceIsScene, ImageFormat sourceFormat, ID3D12Resource *pDestination, D3D12_RESOURCE_STATES &destinationState, bool bDestinationIsScene, ImageFormat destinationFormat, Rect_t sourceRect, Rect_t destinationRect, bool bSourceSRGB, bool bDestinationSRGB, const float *pGammaCoefficients, BlitEncodeDX12 encode, bool bAdditive )
 {
@@ -2972,6 +3048,7 @@ bool CShaderAPIDX12::BlitTexture( ID3D12Resource *pSource, D3D12_RESOURCE_STATES
 	const D3D12_RESOURCE_DESC sourceDesc = pSource->GetDesc(), destinationDesc = pDestination->GetDesc();
 	if ( sourceRect.x < 0 || sourceRect.y < 0 || sourceRect.x + sourceRect.width > static_cast<int>( sourceDesc.Width ) || sourceRect.y + sourceRect.height > static_cast<int>( sourceDesc.Height ) || destinationRect.x < 0 || destinationRect.y < 0 || destinationRect.x + destinationRect.width > static_cast<int>( destinationDesc.Width ) || destinationRect.y + destinationRect.height > static_cast<int>( destinationDesc.Height ) )
 		return false;
+	const COwnerRenderAllocScopeDX12 allocationScope( RenderAllocDrawDX12 );
 	auto transition = [&]( ID3D12Resource *pResource, D3D12_RESOURCE_STATES &state, bool bScene, D3D12_RESOURCE_STATES desired, bool bIsSource )
 	{
 		if ( bScene )
@@ -2983,6 +3060,19 @@ bool CShaderAPIDX12::BlitTexture( ID3D12Resource *pSource, D3D12_RESOURCE_STATES
 	};
 	ResolveTextureRecord *pResolvedRecord = nullptr;
 	D3D12_RESOURCE_STATES *pActiveSourceState = &sourceState;
+	if ( sourceDesc.SampleDesc.Count > 1 && destinationDesc.SampleDesc.Count == 1 &&
+		sourceDesc.Format == destinationDesc.Format && sourceDesc.Width == destinationDesc.Width &&
+		sourceDesc.Height == destinationDesc.Height && !sourceRect.x && !sourceRect.y &&
+		!destinationRect.x && !destinationRect.y && sourceRect.width == static_cast<int>( sourceDesc.Width ) &&
+		sourceRect.height == static_cast<int>( sourceDesc.Height ) &&
+		sourceRect.width == destinationRect.width && sourceRect.height == destinationRect.height &&
+		bSourceSRGB == bDestinationSRGB && encode == BlitEncodeDX12::None && !bAdditive )
+	{
+		transition( pSource, sourceState, bSourceIsScene, D3D12_RESOURCE_STATE_RESOLVE_SOURCE, true );
+		transition( pDestination, destinationState, bDestinationIsScene, D3D12_RESOURCE_STATE_RESOLVE_DEST, false );
+		pList->ResolveSubresource( pDestination, 0, pSource, 0, SRVFormat( sourceDesc.Format, false, false ) );
+		return true;
+	}
 	if ( sourceDesc.SampleDesc.Count > 1 )
 	{
 		ZoneNamedN( ___tracy_scoped_zone, "DX12 BlitResolve", DX12_ZONES_ACTIVE );
@@ -3086,7 +3176,8 @@ bool CShaderAPIDX12::BlitTexture( ID3D12Resource *pSource, D3D12_RESOURCE_STATES
 		params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 		params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		params[2].Constants.Num32BitValues = 8;
-		params[2].Constants.ShaderRegister = 0;
+		params[2].Constants.ShaderRegister = 1;
+		params[2].Constants.RegisterSpace = 1;
 		params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 		D3D12_ROOT_SIGNATURE_DESC desc{};
 		desc.NumParameters = 3;
@@ -3119,13 +3210,14 @@ bool CShaderAPIDX12::BlitTexture( ID3D12Resource *pSource, D3D12_RESOURCE_STATES
 	}
 	if ( !pPSO )
 	{
-		if ( !EnsureBlitPrograms( encode ) ) return false;
-		auto &pVS = m_pBlitVS;
-		auto &pPS = m_BlitPS[static_cast<unsigned>( encode )];
+		const auto *vs = ResolveNamedShader( "texture_blit_vs51", false, 0, 0 );
+		const auto *ps = ResolveNamedShader( "texture_blit_ps51", true, static_cast<int>( encode ), 0 );
+		if ( !vs || !ps )
+			return false;
 		D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
 		desc.pRootSignature = m_pBlitRoot.Get();
-		desc.VS = { pVS->GetBufferPointer(), pVS->GetBufferSize() };
-		desc.PS = { pPS->GetBufferPointer(), pPS->GetBufferSize() };
+		desc.VS = vs->Bytecode();
+		desc.PS = ps->Bytecode();
 		desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
 		desc.NumRenderTargets = 1;
 		desc.RTVFormats[0] = renderFormat;
@@ -3201,6 +3293,7 @@ bool CShaderAPIDX12::BlitTexture( ID3D12Resource *pSource, D3D12_RESOURCE_STATES
 	pList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
 	m_pDevice->GpuReceiverDraw( false );
 	pList->DrawInstanced( 3, 1, 0, 0 );
+	CountOwnerAllocPacketDX12( RenderAllocDrawDX12 );
 	m_Pipeline.InvalidateGraphicsBindings();
 	if ( pScratch )
 	{
@@ -3236,7 +3329,8 @@ bool CShaderAPIDX12::EncodeSceneTo( ID3D12Resource *pDestination, D3D12_RESOURCE
 	const float *pGamma = m_pDevice->PresentGammaCoefficients( flGamma ) ? flGamma : nullptr;
 	const float flScale = PresentOutputScale();
 	float flScaleCoefficients[4] = { flScale, 0.f, 0.f, 0.f };
-	const BlitEncodeDX12 encode = flScale != 1.f ? BlitEncodeDX12::HdrScale : pGamma ? BlitEncodeDX12::Gamma : BlitEncodeDX12::None;
+	const BlitEncodeDX12 encode =
+		flScale != 1.f ? BlitEncodeDX12::HdrScale : pGamma ? BlitEncodeDX12::Gamma : BlitEncodeDX12::None;
 	const float *pEncodeCoefficients = flScale != 1.f ? flScaleCoefficients : pGamma;
 	const ImageFormat destinationFormat = bEightBit ? IMAGE_FORMAT_RGBA8888 : CShaderDeviceDX12::kSceneImageFormat;
 	D3D12_RESOURCE_STATES sceneState = D3D12_RESOURCE_STATE_RENDER_TARGET;
@@ -3329,13 +3423,13 @@ void CShaderAPIDX12::CopyTextureRegionDX12( ShaderAPITextureHandle_t hSource, Sh
 //-----------------------------------------------------------------------------
 void CShaderAPIDX12::CopyRenderTargetToTextureEx( ShaderAPITextureHandle_t destination, int targetID, Rect_t *sourceRect, Rect_t *destinationRect )
 {
-	if ( targetID >= 0 && targetID < RenderTargetBindingDX12::kMaxEngineRenderTargets )
+	if ( targetID >= 0 && targetID < RenderTargetBindingDX12::kMaxColorTargets )
 		CopyTextureRegionDX12( m_RenderTargets[targetID], destination, sourceRect, destinationRect );
 }
 
 void CShaderAPIDX12::CopyTextureToRenderTargetEx( int targetID, ShaderAPITextureHandle_t source, Rect_t *sourceRect, Rect_t *destinationRect )
 {
-	if ( targetID >= 0 && targetID < RenderTargetBindingDX12::kMaxEngineRenderTargets )
+	if ( targetID >= 0 && targetID < RenderTargetBindingDX12::kMaxColorTargets )
 		CopyTextureRegionDX12( source, m_RenderTargets[targetID], sourceRect, destinationRect );
 }
 

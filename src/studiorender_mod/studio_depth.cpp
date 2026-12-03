@@ -10,14 +10,14 @@ namespace
 {
 // Created and destroyed at quiescent material-system boundaries; vars belong to the recording owner.
 IMaterial *s_DepthMaterials[2][3][2][2]{};
-IStudioDepthMaterialVarsDX12 *s_pDepthMaterialVars;
+IStudioMaterialVarsDX12 *s_pMaterialVars;
 
-class CDepthVars
+class CStudioVars
 {
 public:
-	explicit CDepthVars( IMaterial &material )
+	explicit CStudioVars( IMaterial &material )
 	    : m_Material( material ),
-	      m_View( s_pDepthMaterialVars ? s_pDepthMaterialVars->Get( material ) : CStudioDepthVarViewDX12{} )
+	      m_View( s_pMaterialVars ? s_pMaterialVars->Get( material ) : CStudioMaterialVarViewDX12{} )
 	{
 	}
 
@@ -28,13 +28,13 @@ public:
 			const int index = m_View.m_pSlots[slot];
 			return index >= 0 ? m_View.m_pVars[index] : nullptr;
 		}
-		static unsigned tokens[StudioDepthVarCount];
-		return m_Material.FindVarFast( StudioDepthVarName( slot ), &tokens[slot] );
+		static unsigned tokens[StudioMaterialVarCount];
+		return m_Material.FindVarFast( StudioMaterialVarName( slot ), &tokens[slot] );
 	}
 
 private:
 	IMaterial &m_Material;
-	CStudioDepthVarViewDX12 m_View;
+	CStudioMaterialVarViewDX12 m_View;
 };
 
 CStudioCasterStrip ResolveDepth( IMaterial &original, bool ssao )
@@ -50,7 +50,7 @@ CStudioCasterStrip ResolveDepth( IMaterial &original, bool ssao )
 			return caster;
 	}
 	caster.m_NoCull = original.IsTwoSided();
-	const CDepthVars vars( original );
+	const CStudioVars vars( original );
 	if ( caster.m_AlphaTest )
 	{
 		IMaterialVar *base = vars.Find( StudioDepthBaseTexture );
@@ -88,7 +88,7 @@ void SetDepthVars( const CStudioCasterStrip &caster )
 {
 	if ( !caster.m_AlphaTest && !caster.m_Sway.m_Mode )
 		return;
-	const CDepthVars vars( *caster.m_pDepthMaterial );
+	const CStudioVars vars( *caster.m_pDepthMaterial );
 	if ( caster.m_AlphaTest )
 	{
 		vars.Find( StudioDepthBaseTexture )->SetTextureValue( caster.m_pBaseTexture );
@@ -107,12 +107,17 @@ void SetDepthVars( const CStudioCasterStrip &caster )
 }
 } // namespace
 
+IMaterialVar *FindStudioLightmapVar( IMaterial &material )
+{
+	return CStudioVars( material ).Find( StudioLightmapVar );
+}
+
 void InitStudioDepth()
 {
 	if ( const auto factory = Sys_GetFactory( "materialsystem_mod" ) )
 		if ( factory( MATERIAL_SYSTEM_INTERFACE_VERSION, nullptr ) == &Materials() )
-			s_pDepthMaterialVars = static_cast<IStudioDepthMaterialVarsDX12 *>(
-				factory( kStudioDepthMaterialVarsVersion, nullptr ) );
+			s_pMaterialVars = static_cast<IStudioMaterialVarsDX12 *>(
+				factory( kStudioMaterialVarsVersion, nullptr ) );
 	for ( int ssao = 0; ssao < 2; ++ssao )
 		for ( int sway = 0; sway < 3; ++sway )
 			for ( int alpha = 0; alpha < 2; ++alpha )
@@ -136,7 +141,7 @@ void InitStudioDepth()
 
 void ShutdownStudioDepth()
 {
-	s_pDepthMaterialVars = nullptr;
+	s_pMaterialVars = nullptr;
 	if ( IStudioDrawDX12 *backend = StudioDrawDX12() )
 		backend->ClearStudioCasters();
 	for ( auto &pass : s_DepthMaterials )

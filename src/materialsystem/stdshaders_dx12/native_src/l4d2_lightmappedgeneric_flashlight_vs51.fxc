@@ -1,0 +1,148 @@
+// Native SM5.1 rewrite of materialsystem/stdshaders/l4d2_lightmappedgeneric_flashlight_vs20.fxc for logical l4d2_lightmappedgeneric_flashlight_vs20 (legacy profile vs20);
+// ported to native input/output and constant buffers. Combo directives are the vs20 set.
+#define DX12_LEGACY_VS20 1
+#include "dx12_preamble.h"
+//========= Copyright Valve Corporation, All rights reserved. ============//
+// STATIC: "NORMALMAP" "0..1"
+// STATIC: "WORLDVERTEXTRANSITION" "0..1"
+// STATIC: "SEAMLESS" "0..1"
+// STATIC: "DETAIL" "0..1"
+// STATIC: "PIXELFOG" "0..1"
+// SKIP: $SEAMLESS && $DETAIL
+
+#include "common_vs_fxc.h"
+
+
+cbuffer l4d2_lightmappedgeneric_flashlight_vs20 : register( b2, space1 )
+{
+	float3 g_FlashlightOrigin; // @legacy vs:c48
+	float4x4 g_FlashlightWorldToTexture; // @legacy vs:c49
+	float4 g_BaseTransform[2]; // @legacy vs:c54
+	float4 g_NormalOrDetailTransform[2]; // @legacy vs:c56
+};
+
+
+struct VS_INPUT
+{
+	float3 position;
+	float4 normal;
+	float2 uv;
+	float4 color;
+	float3 tangentS;
+	float3 tangentT;
+};
+// Entry input as the DX12 input layout delivers it (vertex_layout_dx12.cpp): integer compressed
+// streams and D3DCOLOR byte order are converted exactly like the D3D9 declaration types.
+struct DX12_VS_INPUT
+{
+	float3 position : POSITION;
+#if COMPRESSED_VERTS
+	uint4 normal : NORMAL;
+#else
+	float4 normal : NORMAL;
+#endif
+	float2 uv : TEXCOORD0;
+	float4 color : COLOR0;
+#if COMPRESSED_VERTS
+	uint4 tangentS : TANGENT;
+#else
+	float3 tangentS : TANGENT;
+#endif
+	float3 tangentT : BINORMAL;
+};
+VS_INPUT DX12ConvertInput( DX12_VS_INPUT i )
+{
+	VS_INPUT l = (VS_INPUT)0;
+	l.position = i.position;
+#if COMPRESSED_VERTS
+	l.normal = (float4)i.normal;
+#else
+	l.normal = i.normal;
+#endif
+	l.uv = i.uv;
+	l.color = i.color;
+#if COMPRESSED_VERTS
+	l.tangentS = ( (float4)i.tangentS ).xyz;
+#else
+	l.tangentS = i.tangentS;
+#endif
+	l.tangentT = i.tangentT;
+	return l;
+}
+
+
+struct VS_OUTPUT
+{
+	float4 position : SV_Position;
+	float4 flashlight : TEXCOORD0;
+	float3 base : TEXCOORD1;
+	float3 lightDirection : TEXCOORD2;
+	float3 normal : TEXCOORD3;
+	float2 detail : TEXCOORD4;
+	float4 world : TEXCOORD5;
+	float4 projected : TEXCOORD6;
+	float4 weights : COLOR1;
+	DX12ClipDistances dx12Clip;	// SV_ClipDistance0/1 (trailing; pixel inputs omit it)
+};
+VS_OUTPUT DX12FinishVertex( VS_OUTPUT o )
+{
+	o.dx12Clip = DX12UserClipDistances( o.position );
+	o.position = DX12Position( o.position );
+	o.weights = saturate( o.weights );	// vs_2_0 oD# clamp (vsconv.cpp:1033-1035)
+	return o;
+}
+
+
+VS_OUTPUT main( const DX12_VS_INPUT dx12In )
+{
+	const VS_INPUT v = DX12ConvertInput( dx12In );
+	VS_OUTPUT o = (VS_OUTPUT)0;
+	float4 position = float4( v.position, 1 );
+	o.position = mul( position, cModelViewProj );
+	float3 world = mul( position, cModel[0] );
+	o.world = float4( world, 1 );
+	o.flashlight = mul( float4( world, 1 ), g_FlashlightWorldToTexture );
+	o.projected.xyz = o.position.xyw;
+	float3 normal;
+	DecompressVertex_Normal( v.normal, normal );
+	normal = mul( normal, (float3x3)cModel[0] );
+	float3 light = g_FlashlightOrigin - world;
+#if SEAMLESS
+	o.base = world * g_BaseTransform[0].x;
+	float3 unitNormal = normalize( normal );
+	o.weights.rgb = unitNormal * unitNormal;
+#else
+	o.base.xy = float2( dot( v.uv, g_BaseTransform[0].xy ) + g_BaseTransform[0].w,
+		dot( v.uv, g_BaseTransform[1].xy ) + g_BaseTransform[1].w );
+#endif
+	float2 secondaryUV = float2( dot( v.uv, g_NormalOrDetailTransform[0].xy ) + g_NormalOrDetailTransform[0].w,
+		dot( v.uv, g_NormalOrDetailTransform[1].xy ) + g_NormalOrDetailTransform[1].w );
+#if NORMALMAP
+#if SEAMLESS
+	float3 tangentS = normalize( float3( o.weights.y + o.weights.z, 0, o.weights.x ) );
+	float3 tangentT = normalize( float3( 0, o.weights.z + o.weights.x, o.weights.y ) );
+#else
+	float3 tangentS = mul( v.tangentS, (float3x3)cModel[0] );
+	float3 tangentT = mul( v.tangentT, (float3x3)cModel[0] );
+#endif
+	o.lightDirection = float3( dot( light, tangentS ), dot( light, tangentT ), dot( light, normal ) );
+#if DETAIL
+	o.normal.xy = o.base.xy;
+#else
+	o.normal.xy = secondaryUV;
+#endif
+#else
+	o.lightDirection = light;
+	o.normal = normal;
+#endif
+#if DETAIL
+	o.detail = secondaryUV;
+#endif
+#if WORLDVERTEXTRANSITION
+	o.world.w = v.color.a;
+#endif
+#if !PIXELFOG
+	o.projected.w = min( saturate( 1 - cFogParams.x + length( cEyePos.xy - world.xy ) * cFogParams.w ), 1 - cFogParams.z );
+#endif
+	return DX12FinishVertex( o );
+}

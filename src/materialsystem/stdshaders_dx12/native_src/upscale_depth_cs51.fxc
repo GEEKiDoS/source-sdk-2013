@@ -1,0 +1,12 @@
+// Copy or align depth into a typed SDK input; preserve the source value and convention.
+#include "upscale_alignment.hlsli"
+
+Texture2D<float> gInput : register(t0);
+RWTexture2D<float> gOutput : register(u0);
+
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= uint2(gSize.xy))) return;
+    gOutput[id.xy] = gInput.Load(RenderSample(id.xy));
+}

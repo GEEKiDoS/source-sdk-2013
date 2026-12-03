@@ -7,11 +7,12 @@
 #include "shader_vcs_dx12.h"
 #include "staticprop_visibility_dx12.h"
 #include "model_light_cell_dx12.h"
-#include "hlight_engine_bridge.h"
+#include "materialsystem/mod_impl/mod_dx12_host.h"
 #include "shadowmap_bsp.h"
 #include "filesystem.h"
 #include "materialsystem/stdshaders/common_hlsl_cpp_consts.h"
 #include "materialsystem/imaterialsystem.h"
+#include "materialsystem/itexture.h"
 #include "materialsystem/ishadersystem_declarations.h"
 #include "tier2/tier2.h"
 #include "tier1/callqueue.h"
@@ -44,14 +45,9 @@ namespace
 enum LightingOp
 {
 	View,
-	Pass,
-	EndPass,
-	Restore,
 	EndScope,
-	Unload,
-	BatchBegin, BatchEnd
+	Unload
 };
-constexpr int kCasterReplayKeys = 4096;
 const char *const kPacketError = "Shadowmaps: invalid lighting packet";
 D3D12_CPU_DESCRIPTOR_HANDLE Offset( D3D12_CPU_DESCRIPTOR_HANDLE handle, UINT index, UINT stride )
 {
@@ -67,25 +63,6 @@ template <typename T> bool ShadowValuesZero( const T *values, size_t count )
 	for ( size_t i = 0; i < count; ++i ) if ( values[i] != T( 0 ) ) return false;
 	return true;
 }
-struct ShadowTargetDX12 final : IRefCounted
-{
-	std::atomic<int> references{ 1 };
-	DX12ShadowTarget_t identity = 0;
-	std::atomic<uint64_t> fence{ 0 };
-	bool destroying = false, initialized = false;
-	int width = 0, height = 0;
-	Microsoft::WRL::ComPtr<ID3D12Resource> resource;
-	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> dsvHeap, srvHeap;
-	D3D12_CPU_DESCRIPTOR_HANDLE dsv{}, srv{};
-	D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_DEPTH_WRITE;
-	int AddRef() override { return ++references; }
-	int Release() override
-	{
-		const int count = --references;
-		if ( !count ) delete this;
-		return count;
-	}
-};
 struct LightingStatusDX12
 {
 	DX12LightingStatus state = DX12_LIGHTING_STATUS_PENDING;
@@ -1171,8 +1148,6 @@ bool NativeLogicalAvailable( IFileSystem &filesystem, const char *name, bool pix
 			if ( !ValidateLightingShaderDX12( { payload->tokens.Base(), SIZE_T( payload->tokens.Count() ) }, pixel, &lighting, error, &visibility, &propVisibility ) ) return false;
 			if ( lighting && RequiresStaticPropReceiverShaderDX12(name) && !propVisibility ) return false;
 			if ( pixel && !V_strcmp( name, "lightmappedgeneric_shadowmap_ps51" ) && !visibility ) return false;
-			if ( ( !V_strcmp( name, "shadow_depth_restore_vs51" ) || !V_strcmp( name, "shadow_depth_restore_ps51" ) ) &&
-				!ValidateShadowDepthRestoreShaderDX12( { payload->tokens.Base(), SIZE_T( payload->tokens.Count() ) }, pixel ) ) return false;
 			if ( !pixel && !V_strcmp( name, "depthwrite_instanced_vs51" ) &&
 				!ValidateInstancedCasterShaderDX12( { payload->tokens.Base(), SIZE_T( payload->tokens.Count() ) } ) ) return false;
 			// Replay/unlit combos can legally precede the first actual RGB receiver.
@@ -1182,45 +1157,6 @@ bool NativeLogicalAvailable( IFileSystem &filesystem, const char *name, bool pix
 	return false;
 }
 } // namespace
-
-bool ValidateShadowDepthRestoreShaderDX12( const D3D12_SHADER_BYTECODE &bytecode, bool pixel )
-{
-	Microsoft::WRL::ComPtr<ID3D12ShaderReflection> reflection;
-	if ( FAILED( ReflectShaderDX12( bytecode.pShaderBytecode, bytecode.BytecodeLength, &reflection ) ) ) return false;
-	D3D12_SHADER_DESC shader{};
-	if ( FAILED( reflection->GetDesc( &shader ) ) || D3D12_SHVER_GET_TYPE( shader.Version ) != UINT( pixel ? D3D12_SHVER_PIXEL_SHADER : D3D12_SHVER_VERTEX_SHADER ) ) return false;
-	bool constants = false, source = !pixel;
-	for ( UINT i = 0; i < shader.BoundResources; ++i )
-	{
-		D3D12_SHADER_INPUT_BIND_DESC binding{};
-		if ( FAILED( reflection->GetResourceBindingDesc( i, &binding ) ) ) return false;
-		if ( binding.Type == D3D_SIT_CBUFFER )
-		{
-			if ( constants || binding.Space || binding.BindPoint || binding.BindCount != 1 || V_strcmp( binding.Name, "ShadowDepthRestoreConstants" ) ) return false;
-			D3D12_SHADER_BUFFER_DESC buffer{};
-			ID3D12ShaderReflectionConstantBuffer *block = reflection->GetConstantBufferByName( binding.Name );
-			if ( !block || FAILED( block->GetDesc( &buffer ) ) || buffer.Size != 64 || buffer.Variables != 4 ) return false;
-			const char *const names[] = { "srcRect", "dstRect", "srcSize", "dstSize" };
-			for ( UINT member = 0; member < 4; ++member )
-			{
-				ID3D12ShaderReflectionVariable *variable = block->GetVariableByIndex( member );
-				D3D12_SHADER_VARIABLE_DESC value{};
-				D3D12_SHADER_TYPE_DESC type{};
-				if ( !variable || FAILED( variable->GetDesc( &value ) ) || !variable->GetType() || FAILED( variable->GetType()->GetDesc( &type ) ) ||
-					V_strcmp( value.Name, names[member] ) || value.StartOffset != member * 16 || value.Size != 16 ||
-					type.Class != D3D_SVC_VECTOR || type.Type != D3D_SVT_UINT || type.Rows != 1 || type.Columns != 4 || type.Elements ) return false;
-			}
-			constants = true;
-		}
-		else if ( binding.Type == D3D_SIT_TEXTURE )
-		{
-			if ( !pixel || source || binding.Space || binding.BindPoint || binding.BindCount != 1 || binding.Dimension != D3D_SRV_DIMENSION_TEXTURE2D || binding.ReturnType != D3D_RETURN_TYPE_FLOAT ) return false;
-			source = true;
-		}
-		else return false;
-	}
-	return constants && source;
-}
 
 bool ValidateInstancedCasterShaderDX12( const D3D12_SHADER_BYTECODE &bytecode )
 {
@@ -1243,44 +1179,19 @@ bool ValidateInstancedCasterShaderDX12( const D3D12_SHADER_BYTECODE &bytecode )
 	return rows;
 }
 
-// shadow_sky_depth_vs51: one float4 POSITION input, nothing bound. shadow_sky_clip_ps51: only the space-6 sky clip
-// block (b2) and sky map (t4) of shadow_sky_clip.hlsli (ValidateScreenSpaceBinding checked their layouts at load).
-bool ValidateShadowSkyClipShaderDX12( const D3D12_SHADER_BYTECODE &bytecode, bool pixel )
-{
-	Microsoft::WRL::ComPtr<ID3D12ShaderReflection> reflection;
-	if ( FAILED( ReflectShaderDX12( bytecode.pShaderBytecode, bytecode.BytecodeLength, &reflection ) ) ) return false;
-	D3D12_SHADER_DESC shader{};
-	if ( FAILED( reflection->GetDesc( &shader ) ) || D3D12_SHVER_GET_TYPE( shader.Version ) != UINT( pixel ? D3D12_SHVER_PIXEL_SHADER : D3D12_SHVER_VERTEX_SHADER ) ) return false;
-	bool constants = false, sky = false;
-	for ( UINT i = 0; i < shader.BoundResources; ++i )
-	{
-		D3D12_SHADER_INPUT_BIND_DESC binding{};
-		if ( FAILED( reflection->GetResourceBindingDesc( i, &binding ) ) || !pixel || binding.Space != DX12_SCREENSPACE_REGISTER_SPACE || binding.BindCount != 1 ) return false;
-		if ( binding.Type == D3D_SIT_CBUFFER && binding.BindPoint == DX12_SCREENSPACE_B_SHADOW_SKY_CLIP && !V_strcmp( binding.Name, "DX12ShadowSkyClip" ) ) constants = true;
-		else if ( binding.Type == D3D_SIT_TEXTURE && binding.BindPoint == DX12_SCREENSPACE_T_SHADOW_SKY_CLIP && !V_strcmp( binding.Name, "g_ShadowSkyClip" ) ) sky = true;
-		else return false;
-	}
-	if ( pixel ) return constants && sky;
-	if ( shader.InputParameters != 1 ) return false;
-	D3D12_SIGNATURE_PARAMETER_DESC input{};
-	return SUCCEEDED( reflection->GetInputParameterDesc( 0, &input ) ) && !V_strcmp( input.SemanticName, "POSITION" ) && !input.SemanticIndex && input.Mask == 0xf;
-}
-
-// Reusable reference-counted queue packet. Arrays keep capacity when recycled, including per-light pass packets.
+// Reusable reference-counted receiver packet. Arrays keep capacity when recycled.
 struct LightingPacketDX12 final : CFunctor
 {
 	CLightingDX12 *owner = nullptr;
 	std::atomic<int> references{ 1 };
-	int operation = 0, values[8]{};
-	bool flag = false, valid = true;
+	int operation = 0;
+	bool valid = true;
 	DX12LightingMapDesc map{};
 	DX12LightingViewPacket view{};
-	CUtlVector<DX12ShadowTarget_t> ids;
 	CUtlVector<RuntimeShadowLightGpu> lights;
 	CUtlVector<uint32> ranges, indices, tileSpecular;
-	CUtlVector<float> skyClipPositions; // Pass: float4 clip positions of the sky entry triangles (leases[1] = sky map)
-	float skyClipBias = 0.f;
-	CUtlVector<ShadowTargetDX12 *> leases;
+	CUtlVector<ITexture *> leases; // cascade, static sun, then local pages
+	CUtlVector<ResolvedComputeViewDX12> atlasViews;
 	int AddRef() override { return ++references; }
 	int Release() override
 	{
@@ -1361,11 +1272,6 @@ struct CLightingDX12::Impl
 	CShaderAPIDX12 *api = nullptr;
 	CThreadFastMutex mutex;
 	std::atomic<uint32> receiverGeneration{ 0 };
-	// Starts at mat_pbr_override's default (1, stdshader_dx12) so the first materials load with it; only a changed
-	// value arrives later as a request. A refresh request with the same value re-snapshots static shader combos.
-	std::atomic<bool> pbrRequested{ true }, pbrCommitted{ true }, pbrRefreshRequested{ false };
-	CUtlVector<ShadowTargetDX12 *> targets;
-	uint32 nextTargetGeneration = 1;
 	CUtlVector<LightingPacketDX12 *> freePackets;
 	CUtlMap<uint64_t, LightingStatusDX12, uint32_t> statuses{ DefLessFunc( uint64_t ) };
 	// Map admission is protected by mutex; views pin the map once. Only the recording owner touches its caches.
@@ -1636,84 +1542,8 @@ struct CLightingDX12::Impl
 	D3D12_GPU_VIRTUAL_ADDRESS neutralPropConstants = 0;
 	using ViewState = LightingViewStateDX12;
 	CUtlVector<ViewState *> views, freeViews;
-	// Volumetric handoff (recording owner): the captured main view's state outlives its EndScope until the final
-	// volume draw. `pending` is still on the stack (EndScope transfers it to `held` instead of pooling it); `held`
-	// is detached and owns its packet reference. Neither is ever a pooled pointer.
-	struct VolumetricCapture
-	{
-		bool scope = false, valid = false;
-		ViewState *pending = nullptr, *held = nullptr;
-	} volume;
-	void ReleaseVolumetricView()
-	{
-		volume.pending = nullptr; // its EndScope releases it as usual
-		volume.valid = false;
-		if ( ViewState *held = volume.held )
-		{
-			volume.held = nullptr;
-			held->packet->Release();
-			held->packet = nullptr;
-			held->nullTable.Reset();
-			held->modelMap.reset();
-			freeViews.AddToTail( held );
-		}
-	}
 	ViewState neutral;
 	LightingPacketDX12 neutralPacket;
-	struct PassState
-	{
-		ShadowTargetDX12 *target = nullptr;
-		D3D12_RECT rect{};
-		RenderTargetBindingDX12 savedTargets{};
-		ShaderAPITextureHandle_t colors[RenderTargetBindingDX12::kMaxColorTargets]{};
-		ShaderAPITextureHandle_t colorHandle = SHADER_RENDERTARGET_BACKBUFFER, depthHandle = SHADER_RENDERTARGET_DEPTHBUFFER;
-		ShaderViewport_t viewports[16]{};
-		int viewportCount = 0, scissor[5]{};
-		ShaderRasterState_t raster{};
-		MaterialCullMode_t cullMode = MATERIAL_CULLMODE_CCW;
-		CShaderAPIDX12::Snapshot snapshot{};
-		StateSnapshot_t snapshotId = StateSnapshot_t( -1 );
-		VertexShaderHandle_t vs = VERTEX_SHADER_HANDLE_INVALID;
-		PixelShaderHandle_t ps = PIXEL_SHADER_HANDLE_INVALID;
-		GeometryShaderHandle_t gs = GEOMETRY_SHADER_HANDLE_INVALID;
-		int vertexIndex = -1, pixelIndex = 0;
-		bool namedVertex = false, namedPixel = false;
-		bool rasterOverride = false;
-		// Sun sky clip of this pass (NULL: unclipped). The space-6 table/constants are rebuilt per recording fence / heap generation.
-		ShadowTargetDX12 *skyClip = nullptr;
-		float skyClipBias = 0.f;
-		DescriptorRangeDX12 skyClipTable{};
-		D3D12_GPU_VIRTUAL_ADDRESS skyClipConstants = 0;
-		uint64_t skyClipFence = 0, skyClipHeap = 0;
-		bool skyClipConstantsExempt = false;
-	};
-	bool shadowCasterSkyClipExempt = false;
-	// Exact renderable and frame, published by the recording owner under this mutex.
-	// A previous frame or another instance of the same model cannot authorize replay.
-	CThreadFastMutex casterReplayMutex;
-	// Keep the startup reservation above peak insert count even after each frame's RemoveAll.
-	CUtlHashtable<uint64, uint8> casterReplayStates{ kCasterReplayKeys };
-	int casterReplayFrame = INT_MIN;
-	CUtlVector<PassState> passes;
-	// PBR projected lights (recording owner only): the current packet, the texture handles its slots name, and the
-	// descriptor table the PBR draws bind. The table is rebuilt once per recording batch / heap generation / texture
-	// state change by the first PBR draw; the record buffer is uploaded once per batch.
-	struct ProjectedLights
-	{
-		uint32 count = 0;
-		DX12ProjectedLightDesc lights[DX12_PBR_MAX_PROJECTED_LIGHTS];
-		ShaderAPITextureHandle_t cookies[DX12_PBR_MAX_PROJECTED_LIGHTS]{}, depths[DX12_PBR_MAX_PROJECTED_LIGHTS]{};
-		ID3D12Resource *buffer = nullptr;
-		uint64_t bufferOffset = 0, bufferFence = 0, fence = 0, textureEpoch = 0;
-		DescriptorRangeDX12 table{};
-	} projected;
-	Microsoft::WRL::ComPtr<ID3D12RootSignature> restoreRoot;
-	Microsoft::WRL::ComPtr<ID3D12PipelineState> restorePso;
-	// Sun sky clip: the private sky entry depth raster (VS only, GREATER/write) and the caster pixel stage.
-	Microsoft::WRL::ComPtr<ID3D12RootSignature> skyDepthRoot;
-	Microsoft::WRL::ComPtr<ID3D12PipelineState> skyDepthPso;
-	ShaderRecordDX12 *skyClipPs = nullptr;
-
 	uint64_t Key( uint32 map, uint32 view ) const { return ( uint64_t( map ) << 32 ) | view; }
 	void Status( uint32 map, uint32 view, DX12LightingStatus status, const char *error = nullptr )
 	{
@@ -1753,147 +1583,6 @@ struct CLightingDX12::Impl
 		i = statuses.Find( Key( map, view ) );
 		return i != statuses.InvalidIndex() && statuses[i].state == DX12_LIGHTING_STATUS_FAILED;
 	}
-	void Use( ShadowTargetDX12 *target, bool sample )
-	{
-		const uint64_t fence = device->NextFenceValue();
-		if ( target->fence.load() < fence ) target->fence.store( fence );
-		api->m_Pipeline.RetainExternalResource( target->resource.Get(), fence );
-		CCommandRecorderDX12 *list = device->CommandList();
-		if ( !target->initialized )
-		{
-			Transition( list, target->resource.Get(), target->state, D3D12_RESOURCE_STATE_DEPTH_WRITE );
-			list->ClearDepthStencilView( target->dsv, D3D12_CLEAR_FLAG_DEPTH, 1.f, 0, 0, nullptr );
-			target->initialized = true;
-		}
-		Transition( list, target->resource.Get(), target->state,
-		            sample ? D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_DEPTH_WRITE );
-	}
-	void RestoreBackend( const PassState &saved )
-	{
-		memcpy( api->m_RenderTargets, saved.colors, sizeof( saved.colors ) );
-		api->m_hRenderTarget = saved.colorHandle;
-		api->m_hDepthTarget = saved.depthHandle;
-		api->m_RenderTargetCache.valid = false;
-		memcpy( api->m_Viewports, saved.viewports, sizeof( saved.viewports ) );
-		api->m_nViewportCount = saved.viewportCount;
-		memcpy( api->m_FastIntParams, saved.scissor, sizeof( saved.scissor ) );
-		api->m_RasterState = saved.raster;
-		api->m_bRasterOverride = saved.rasterOverride;
-		api->m_CullMode = saved.cullMode;
-		api->m_ActiveSnapshot = saved.snapshot;
-		api->m_hActiveSnapshotId = saved.snapshotId;
-		api->m_hBoundVS = saved.vs;
-		api->m_hBoundPS = saved.ps;
-		api->m_hBoundGS = saved.gs;
-		api->m_nVertexShaderIndex = saved.vertexIndex;
-		api->m_nPixelShaderIndex = saved.pixelIndex;
-		api->m_bBoundVertexShaderIsNamed = saved.namedVertex;
-		api->m_bBoundPixelShaderIsNamed = saved.namedPixel;
-		api->m_bNamedVertexShaderDirty = true;
-		api->m_bNamedPixelShaderDirty = true;
-		api->m_Pipeline.InvalidateGraphicsBindings();
-		++api->m_nPipelineMemoEpoch;
-		CCommandRecorderDX12 *list = device->CommandList();
-		if ( list )
-		{
-			const RenderTargetBindingDX12 &target = saved.savedTargets;
-			list->OMSetRenderTargets( target.colorCount, target.rtvs, FALSE, target.depth ? &target.dsv : nullptr );
-			D3D12_VIEWPORT viewport{ 0, 0, float( target.width ), float( target.height ), 0, 1 };
-			if ( saved.viewportCount )
-			{
-				const ShaderViewport_t &v = saved.viewports[0];
-				viewport = { float( v.m_nTopLeftX ), float( v.m_nTopLeftY ), float( v.m_nWidth ), float( v.m_nHeight ), v.m_flMinZ, v.m_flMaxZ };
-			}
-			D3D12_RECT rect{ 0, 0, target.width, target.height };
-			if ( saved.scissor[4] ) rect = { saved.scissor[0], saved.scissor[1], saved.scissor[2], saved.scissor[3] };
-			list->RSSetViewports( 1, &viewport );
-			list->RSSetScissorRects( 1, &rect );
-		}
-	}
-	bool EnsureRestore()
-	{
-		if ( restorePso ) return true;
-		ShaderRecordDX12 *vs = api->ResolveNamedShader( "shadow_depth_restore_vs51", false, 0, 0 );
-		ShaderRecordDX12 *ps = api->ResolveNamedShader( "shadow_depth_restore_ps51", true, 0, 0 );
-		if ( !vs || !ps || !vs->legacyBytecode.IsEmpty() || !ps->legacyBytecode.IsEmpty() ) return false;
-		if ( !ValidateShadowDepthRestoreShaderDX12( vs->Bytecode(), false ) || !ValidateShadowDepthRestoreShaderDX12( ps->Bytecode(), true ) ) return false;
-		D3D12_DESCRIPTOR_RANGE range{};
-		range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-		range.NumDescriptors = 1;
-		D3D12_ROOT_PARAMETER roots[2]{};
-		roots[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-		roots[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-		roots[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		roots[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-		roots[1].DescriptorTable = { 1, &range };
-		D3D12_ROOT_SIGNATURE_DESC root{};
-		root.NumParameters = ARRAYSIZE( roots );
-		root.pParameters = roots;
-		Microsoft::WRL::ComPtr<ID3DBlob> serialized, error;
-		if ( FAILED( D3D12SerializeRootSignature( &root, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, &error ) ) || FAILED( device->NativeDevice()->CreateRootSignature( 0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS( &restoreRoot ) ) ) ) return false;
-		D3D12_GRAPHICS_PIPELINE_STATE_DESC pso{};
-		pso.pRootSignature = restoreRoot.Get();
-		pso.VS = vs->Bytecode();
-		pso.PS = ps->Bytecode();
-		pso.SampleMask = UINT_MAX;
-		pso.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-		pso.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-		pso.RasterizerState.DepthClipEnable = TRUE;
-		pso.DepthStencilState.DepthEnable = TRUE;
-		pso.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-		pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
-		pso.DepthStencilState.StencilReadMask = pso.DepthStencilState.StencilWriteMask = 0xff;
-		pso.DepthStencilState.FrontFace.StencilFunc = pso.DepthStencilState.BackFace.StencilFunc = D3D12_COMPARISON_FUNC_ALWAYS;
-		pso.DepthStencilState.FrontFace.StencilFailOp = pso.DepthStencilState.FrontFace.StencilDepthFailOp = pso.DepthStencilState.FrontFace.StencilPassOp = D3D12_STENCIL_OP_KEEP;
-		pso.DepthStencilState.BackFace = pso.DepthStencilState.FrontFace;
-		pso.BlendState.RenderTarget[0].SrcBlend = pso.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
-		pso.BlendState.RenderTarget[0].DestBlend = pso.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_ZERO;
-		pso.BlendState.RenderTarget[0].BlendOp = pso.BlendState.RenderTarget[0].BlendOpAlpha = D3D12_BLEND_OP_ADD;
-		pso.BlendState.RenderTarget[0].LogicOp = D3D12_LOGIC_OP_NOOP;
-		pso.DSVFormat = DXGI_FORMAT_D32_FLOAT;
-		pso.SampleDesc.Count = 1;
-		pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-		return SUCCEEDED( device->NativeDevice()->CreateGraphicsPipelineState( &pso, IID_PPV_ARGS( &restorePso ) ) );
-	}
-	// Pass begin. The caster pixel stage is re-resolved like the instanced VS (records may be retired); the raster PSO is built once.
-	bool EnsureSkyClip()
-	{
-		ShaderRecordDX12 *ps = api->ResolveNamedShader( "shadow_sky_clip_ps51", true, 0, 0 );
-		if ( !ps || !ps->legacyBytecode.IsEmpty() || ( ps != skyClipPs && !ValidateShadowSkyClipShaderDX12( ps->Bytecode(), true ) ) ) return false;
-		skyClipPs = ps;
-		if ( skyDepthPso ) return true;
-		ShaderRecordDX12 *vs = api->ResolveNamedShader( "shadow_sky_depth_vs51", false, 0, 0 );
-		if ( !vs || !vs->legacyBytecode.IsEmpty() || !ValidateShadowSkyClipShaderDX12( vs->Bytecode(), false ) ) return false;
-		D3D12_ROOT_SIGNATURE_DESC root{};
-		root.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
-		Microsoft::WRL::ComPtr<ID3DBlob> serialized, error;
-		if ( FAILED( D3D12SerializeRootSignature( &root, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, &error ) ) || FAILED( device->NativeDevice()->CreateRootSignature( 0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS( &skyDepthRoot ) ) ) ) return false;
-		D3D12_INPUT_ELEMENT_DESC position{ "POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 };
-		D3D12_GRAPHICS_PIPELINE_STATE_DESC pso{};
-		pso.pRootSignature = skyDepthRoot.Get();
-		pso.VS = vs->Bytecode();
-		pso.InputLayout = { &position, 1 };
-		pso.SampleMask = UINT_MAX;
-		pso.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-		pso.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-		pso.RasterizerState.DepthClipEnable = TRUE;
-		// Nearest-to-ground entry wins: GREATER over a zero clear. No raster bias; the caster compare carries the bias.
-		pso.DepthStencilState.DepthEnable = TRUE;
-		pso.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-		pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER;
-		pso.DepthStencilState.StencilReadMask = pso.DepthStencilState.StencilWriteMask = 0xff;
-		pso.DepthStencilState.FrontFace.StencilFunc = pso.DepthStencilState.BackFace.StencilFunc = D3D12_COMPARISON_FUNC_ALWAYS;
-		pso.DepthStencilState.FrontFace.StencilFailOp = pso.DepthStencilState.FrontFace.StencilDepthFailOp = pso.DepthStencilState.FrontFace.StencilPassOp = D3D12_STENCIL_OP_KEEP;
-		pso.DepthStencilState.BackFace = pso.DepthStencilState.FrontFace;
-		pso.BlendState.RenderTarget[0].SrcBlend = pso.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
-		pso.BlendState.RenderTarget[0].DestBlend = pso.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_ZERO;
-		pso.BlendState.RenderTarget[0].BlendOp = pso.BlendState.RenderTarget[0].BlendOpAlpha = D3D12_BLEND_OP_ADD;
-		pso.BlendState.RenderTarget[0].LogicOp = D3D12_LOGIC_OP_NOOP;
-		pso.DSVFormat = DXGI_FORMAT_D32_FLOAT;
-		pso.SampleDesc.Count = 1;
-		pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-		return SUCCEEDED( device->NativeDevice()->CreateGraphicsPipelineState( &pso, IID_PPV_ARGS( &skyDepthPso ) ) );
-	}
 };
 
 CLightingDX12::CLightingDX12() : m_Impl( new Impl ) {}
@@ -1909,7 +1598,6 @@ void CLightingDX12::Initialize( CShaderDeviceDX12 *device, CShaderAPIDX12 *api )
 	AUTO_LOCK( m_Impl->mutex );
 	m_Impl->device = device;
 	m_Impl->api = api;
-	m_Impl->casterReplayStates.Reserve( kCasterReplayKeys );
 	m_Impl->pendingPropDraws.EnsureCapacity( m_Impl->pendingCapacity );
 	m_Impl->propDetailKeys.EnsureCapacity( DX12_STATIC_PROP_VISIBILITY_MAX_DETAILS );
 	m_Impl->propDetails.resize( DX12_STATIC_PROP_VISIBILITY_MAX_DETAILS );
@@ -1930,8 +1618,6 @@ void CLightingDX12::Shutdown()
 	++s.propDrawsEpoch; s.neutralPropTriangles.Reset();
 	s.propTrianglePage = {};
 	s.neutralPropFence = 0; s.neutralPropConstants = 0;
-	s.ReleaseVolumetricView();
-	s.volume.scope = false;
 	while ( s.views.Count() )
 	{
 		Impl::ViewState *view = s.views.Tail();
@@ -1939,29 +1625,15 @@ void CLightingDX12::Shutdown()
 		s.views.RemoveMultipleFromTail( 1 );
 		delete view;
 	}
-	for ( const Impl::PassState &pass : s.passes )
-	{
-		if ( pass.target ) pass.target->Release();
-		if ( pass.skyClip ) pass.skyClip->Release();
-	}
-	s.passes.RemoveAll();
-	s.restorePso.Reset();
-	s.restoreRoot.Reset();
-	s.skyDepthPso.Reset();
-	s.skyDepthRoot.Reset();
-	s.skyClipPs = nullptr;
 	AUTO_LOCK( s.mutex );
 	s.registeredProps.clear(); s.propInstances.clear(); s.propPlaces.clear(); s.propMeshRegistrationCounts.clear();
 	s.ClearPropDiagnostics();
-	for ( ShadowTargetDX12 *target : s.targets ) if ( target ) target->Release();
-	s.targets.RemoveAll();
 	s.statuses.RemoveAll();
 	s.modelMap.reset();
 	s.mapNullTable.Reset();
 	s.currentReceiverPage.reset(); s.whiteReceiverPage.reset();
 	s.receiverMaps.clear(); s.receiverStats.clear(); s.carrierShaders.clear();
 	s.neutral = {};
-	s.projected = {};
 	s.activeMap = 0;
 	s.highresMap = false; s.nativeMapGeneration = 0;
 	s.receiverGeneration.store( 0 );
@@ -2013,9 +1685,8 @@ bool CLightingDX12::ValidateMap( const DX12LightingMapDesc &map, char *error, in
 	if ( !failure )
 	{
 		IFileSystem *filesystem = g_pShaderDeviceMgrDX12 ? g_pShaderDeviceMgrDX12->HostFileSystem() : nullptr;
-		const char *const names[] = { "shadow_depth_restore_vs51", "shadow_depth_restore_ps51", "lightmappedgeneric_shadowmap_vs51", "lightmappedgeneric_shadowmap_ps51", "vertexlit_and_unlit_generic_shadowmap_vs51", "vertexlit_and_unlit_generic_shadowmap_ps51", "dx12_detailshadowlit_vs51", "dx12_detailshadowlit_ps51", "dx12_detailshadowlit_depth_ps51" };
+		const char *const names[] = { "lightmappedgeneric_shadowmap_vs51", "lightmappedgeneric_shadowmap_ps51", "vertexlit_and_unlit_generic_shadowmap_vs51", "vertexlit_and_unlit_generic_shadowmap_ps51", "dx12_detailshadowlit_vs51", "dx12_detailshadowlit_ps51", "dx12_detailshadowlit_depth_ps51" };
 		const char *const highresNames[] = {
-			"shadow_depth_restore_vs51", "shadow_depth_restore_ps51",
 			"lightmappedgeneric_highres_vs51", "lightmappedgeneric_highres_ps51",
 			"worldtwotextureblend_highres_ps51", "lightmappedgeneric_decal_highres_vs51",
 			"lightmappedgeneric_decal_highres_ps51", "lightmappedreflective_highres_vs51",
@@ -2081,114 +1752,13 @@ void CLightingDX12::RejectUnsupportedLitShader( const char *name )
 	const uint32 generation = ReceiverFeatureGeneration();
 	if ( generation ) m_Impl->Status( generation, 0, DX12_LIGHTING_STATUS_FAILED, error );
 }
-void CLightingDX12::RequestPbrOverride( bool enabled )
-{
-	m_Impl->pbrRequested.store( enabled, std::memory_order_relaxed );
-	m_Impl->pbrRefreshRequested.store( true, std::memory_order_relaxed );
-}
-bool CLightingDX12::PbrOverridePending()
-{
-	return m_Impl->pbrRefreshRequested.load( std::memory_order_relaxed ) ||
-		m_Impl->pbrRequested.load( std::memory_order_relaxed ) != m_Impl->pbrCommitted.load( std::memory_order_relaxed );
-}
-bool CLightingDX12::CommitPbrOverride()
-{
-	const bool requested = m_Impl->pbrRequested.load( std::memory_order_relaxed );
-	const bool refresh = m_Impl->pbrRefreshRequested.exchange( false, std::memory_order_relaxed );
-	return m_Impl->pbrCommitted.exchange( requested, std::memory_order_relaxed ) != requested || refresh;
-}
-bool CLightingDX12::PbrOverride() { return m_Impl->pbrCommitted.load( std::memory_order_relaxed ); }
-bool CLightingDX12::BeginMaterialTransaction() { return HlightEngineBridge::BeginMaterialTransaction(); }
-void CLightingDX12::EndMaterialTransaction() { HlightEngineBridge::EndMaterialTransaction(); }
 
-DX12ShadowTarget_t CLightingDX12::CreateShadowDepthTarget( const char *name, int width, int height )
-{
-	Impl &s = *m_Impl;
-	AUTO_LOCK( s.mutex );
-	if ( !s.device || !s.device->NativeDevice() || width <= 0 || height <= 0 || width > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION ) return 0;
-	ShadowTargetDX12 *target = new ShadowTargetDX12;
-	target->width = width;
-	target->height = height;
-	D3D12_RESOURCE_DESC desc{};
-	desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-	desc.Width = width;
-	desc.Height = height;
-	desc.DepthOrArraySize = desc.MipLevels = 1;
-	desc.Format = DXGI_FORMAT_R32_TYPELESS;
-	desc.SampleDesc.Count = 1;
-	desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
-	D3D12_HEAP_PROPERTIES heap{};
-	heap.Type = D3D12_HEAP_TYPE_DEFAULT;
-	D3D12_CLEAR_VALUE clear{};
-	clear.Format = DXGI_FORMAT_D32_FLOAT;
-	clear.DepthStencil.Depth = 1.f;
-	ID3D12Device *device = s.device->NativeDevice();
-	if ( FAILED( CreateCommittedResourceDX12( device, &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_DEPTH_WRITE, &clear, IID_PPV_ARGS( &target->resource ), "shadow", name ) ) || !CpuHeap( device, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, target->dsvHeap ) || !CpuHeap( device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1, target->srvHeap ) )
-	{
-		delete target;
-		return 0;
-	}
-	if ( name && *name )
-	{
-		wchar_t wide[256];
-		V_UTF8ToUnicode( name, wide, sizeof( wide ) );
-		target->resource->SetName( wide );
-	}
-	target->dsv = target->dsvHeap->GetCPUDescriptorHandleForHeapStart();
-	target->srv = target->srvHeap->GetCPUDescriptorHandleForHeapStart();
-	D3D12_DEPTH_STENCIL_VIEW_DESC dsv{};
-	dsv.Format = DXGI_FORMAT_D32_FLOAT;
-	dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
-	device->CreateDepthStencilView( target->resource.Get(), &dsv, target->dsv );
-	D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
-	srv.Format = DXGI_FORMAT_R32_FLOAT;
-	srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-	srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-	srv.Texture2D.MipLevels = 1;
-	device->CreateShaderResourceView( target->resource.Get(), &srv, target->srv );
-	int index = 0;
-	for ( ; index < s.targets.Count(); ++index ) if ( !s.targets[index] ) break;
-	if ( index == s.targets.Count() ) s.targets.AddToTail( nullptr );
-	if ( !s.nextTargetGeneration ) ++s.nextTargetGeneration;
-	target->identity = ( uint64_t( s.nextTargetGeneration++ ) << 32 ) | uint32( index + 1 );
-	s.targets[index] = target;
-	return target->identity;
-}
-IRefCounted *CLightingDX12::RetainShadowDepthTarget( DX12ShadowTarget_t identity )
-{
-	Impl &s = *m_Impl;
-	AUTO_LOCK( s.mutex );
-	const uint32 index = uint32( identity ) - 1;
-	if ( !identity || index >= uint32( s.targets.Count() ) ) return nullptr;
-	ShadowTargetDX12 *target = s.targets[index];
-	if ( !target || target->identity != identity || target->destroying ) return nullptr;
-	target->AddRef();
-	return target;
-}
-void CLightingDX12::DestroyShadowDepthTarget( DX12ShadowTarget_t identity )
-{
-	Impl &s = *m_Impl;
-	AUTO_LOCK( s.mutex );
-	const uint32 index = uint32( identity ) - 1;
-	if ( !identity || index >= uint32( s.targets.Count() ) ) return;
-	ShadowTargetDX12 *target = s.targets[index];
-	if ( target && target->identity == identity ) target->destroying = true;
-}
 void CLightingDX12::Reclaim()
 {
 	Impl &s = *m_Impl;
 	if ( !s.device ) return;
 	const uint64_t completed = s.device->CompletedFenceValue();
 	AUTO_LOCK( s.mutex );
-	for ( int i = 0; i < s.targets.Count(); ++i )
-	{
-		ShadowTargetDX12 *target = s.targets[i];
-		if ( target && target->destroying && target->references.load() == 1 && target->fence.load() <= completed )
-		{
-			s.targets[i] = nullptr;
-			target->Release();
-		}
-	}
 	for ( auto i = s.receiverMaps.begin(); i != s.receiverMaps.end(); )
 		if ( i->second->retired && i->second->fence <= completed ) i = s.receiverMaps.erase( i ); else ++i;
 }
@@ -2206,21 +1776,19 @@ LightingPacketDX12 *CLightingDX12::Packet( int operation )
 	packet->owner = this;
 	packet->operation = operation;
 	packet->valid = true;
-	packet->flag = false;
 	packet->map = {};
 	packet->view = {};
-	memset( packet->values, 0, sizeof( packet->values ) );
 	return packet;
 }
 void CLightingDX12::Recycle( LightingPacketDX12 *packet )
 {
-	for ( ShadowTargetDX12 *target : packet->leases ) if ( target ) target->Release();
+	for ( ITexture *target : packet->leases ) if ( target ) target->Release();
 	packet->leases.RemoveAll();
-	packet->ids.RemoveAll();
+	packet->atlasViews.RemoveAll();
 	packet->lights.RemoveAll();
 	packet->ranges.RemoveAll();
 	packet->indices.RemoveAll();
-	packet->skyClipPositions.RemoveAll();
+	packet->tileSpecular.RemoveAll();
 	AUTO_LOCK( m_Impl->mutex );
 	m_Impl->freePackets.AddToTail( packet );
 }
@@ -2333,64 +1901,6 @@ void CLightingDX12::PrepareMap( const DX12LightingMapDesc &map )
 	s.highresMap = false; s.nativeMapGeneration = 0;
 	s.activeMap.store( map.mapGeneration );
 	s.statuses[status].state = DX12_LIGHTING_STATUS_READY;
-}
-bool CLightingDX12::GetSunContactDirection( float out[4] )
-{
-	Impl &s = *m_Impl;
-	const Impl::ViewState *scope = s.Scope();
-	if ( !scope ) return false;
-	const LightingPacketDX12 &packet = *scope->packet;
-	if ( s.Failed( packet.view.mapGeneration, packet.view.viewGeneration ) ) return false;
-	const uint32 flags = packet.view.constants.cShadowView1[3];
-	if ( !( flags & DX12_SHADOW_VIEW_HAS_SUN ) || ( flags & DX12_SHADOW_VIEW_UNSHADOWED ) ) return false;
-	memcpy( out, packet.view.constants.cSunTravel, sizeof( packet.view.constants.cSunTravel ) );
-	return true;
-}
-int CLightingDX12::GetContactLights( const float eye[3], int limit, float origins[][4], uint32 *lightIds )
-{
-	Impl &s = *m_Impl;
-	const Impl::ViewState *scope = s.Scope();
-	if ( limit <= 0 || !scope ) return 0;
-	const LightingPacketDX12 &packet = *scope->packet;
-	if ( s.Failed( packet.view.mapGeneration, packet.view.viewGeneration ) ) return 0;
-	if ( packet.view.constants.cShadowView1[3] & DX12_SHADOW_VIEW_UNSHADOWED )
-		return 0;
-
-	// Keep only the nearest eligible lights; the receiver has four slots regardless of view light count.
-	struct Candidate { float score; int light;
-	};
-
-	Candidate candidates[4];
-	Assert( limit <= ARRAYSIZE( candidates ) );
-	int count = 0;
-	for ( int i = 0; i < packet.lights.Count(); ++i )
-	{
-		const RuntimeShadowLightGpu &light = packet.lights[i];
-		if ( !( light.realtimeWeight > 0.f ) || ( light.visibilityFlags & DX12_SHADOW_VISIBILITY_UNSHADOWED ) || !light.faceCount )
-			continue;
-		const float dx = light.origin[0] - eye[0], dy = light.origin[1] - eye[1], dz = light.origin[2] - eye[2];
-		const float distance = sqrtf( dx * dx + dy * dy + dz * dz );
-		// Unbounded lights rank by distance alone, as if 4096 units wide.
-		const float radius = light.attenuationRadius > 0.f ? light.attenuationRadius : 4096.f;
-		if ( distance > radius + 2048.f ) continue; // its light cannot reach anything near the camera
-		const Candidate candidate{ distance / radius, i };
-		int position = count;
-		while ( position > 0 && candidate.score < candidates[position - 1].score )
-			--position;
-		if ( position == limit )
-			continue;
-		count = MIN( count + 1, limit );
-		for ( int slot = count - 1; slot > position; --slot )
-			candidates[slot] = candidates[slot - 1];
-		candidates[position] = candidate;
-	}
-	for ( int k = 0; k < count; ++k )
-	{
-		const RuntimeShadowLightGpu &light = packet.lights[candidates[k].light];
-		origins[k][0] = light.origin[0]; origins[k][1] = light.origin[1]; origins[k][2] = light.origin[2]; origins[k][3] = 1.f;
-		lightIds[k] = light.lightId;
-	}
-	return count;
 }
 float CLightingDX12::GetLocalShadowNear()
 {
@@ -2674,153 +2184,21 @@ void CLightingDX12::BeginView( const DX12LightingViewPacket &view )
 		( !view.tileSpecularCount || view.tileSpecular );
 	if ( packet->valid )
 	{
-		packet->ids.CopyArray( view.localTargets, view.localTargetCount );
 		packet->lights.CopyArray( view.lights, view.lightCount );
 		packet->ranges.CopyArray( view.tileRanges, view.tileCount * 2 );
 		packet->indices.CopyArray( view.tileIndices, view.tileIndexCount );
 		packet->tileSpecular.CopyArray( view.tileSpecular, view.tileSpecularCount );
-		packet->leases.AddToTail( static_cast<ShadowTargetDX12 *>( RetainShadowDepthTarget( view.cascadeAtlasTarget ) ) );
-		packet->leases.AddToTail( static_cast<ShadowTargetDX12 *>( RetainShadowDepthTarget( view.staticSunTarget ) ) );
-		for ( DX12ShadowTarget_t id : packet->ids ) packet->leases.AddToTail( static_cast<ShadowTargetDX12 *>( RetainShadowDepthTarget( id ) ) );
+		packet->leases.AddToTail( view.cascadeAtlasTarget );
+		packet->leases.AddToTail( view.staticSunTarget );
+		packet->leases.AddMultipleToTail( view.localTargetCount, view.localTargets );
+		for ( ITexture *target : packet->leases ) if ( target ) target->AddRef();
 	}
-	packet->view.localTargets = packet->ids.Base();
+	packet->view.localTargets = packet->leases.Count() > 2 ? packet->leases.Base() + 2 : nullptr;
 	packet->view.lights = packet->lights.Base();
 	packet->view.tileRanges = packet->ranges.Base();
 	packet->view.tileIndices = packet->indices.Base();
 	packet->view.tileSpecular = packet->tileSpecular.Base();
 	m_Impl->Status( view.mapGeneration, view.viewGeneration, DX12_LIGHTING_STATUS_PENDING );
-	Enqueue( packet );
-}
-void CLightingDX12::BeginShadowPass( DX12ShadowTarget_t target, int x, int y, int width, int height, bool clear, const DX12ShadowSkyClip *skyClip )
-{
-	LightingPacketDX12 *packet = Packet( Pass );
-	packet->leases.AddToTail( static_cast<ShadowTargetDX12 *>( RetainShadowDepthTarget( target ) ) );
-	packet->values[0] = x; packet->values[1] = y; packet->values[2] = width; packet->values[3] = height;
-	packet->flag = clear;
-	if ( skyClip )
-	{
-		packet->leases.AddToTail( static_cast<ShadowTargetDX12 *>( RetainShadowDepthTarget( skyClip->target ) ) );
-		packet->valid = skyClip->vertexCount % 3 == 0 && skyClip->vertexCount <= 1u << 24 && ( !skyClip->vertexCount || skyClip->clipPositions ) && ShadowMap_IsFiniteFloat( skyClip->depthBias );
-		if ( packet->valid ) packet->skyClipPositions.CopyArray( skyClip->clipPositions, int( skyClip->vertexCount ) * 4 );
-		packet->skyClipBias = skyClip->depthBias;
-	}
-	Enqueue( packet );
-}
-void CLightingDX12::EndShadowPass() { Enqueue( Packet( EndPass ) ); }
-void CLightingDX12::SetShadowCasterSkyClipExempt( bool exempt )
-{
-	SubmitCasterControl( exempt ? CasterControl::SkyExempt : CasterControl::SkyClip, 0, 0 );
-}
-void CLightingDX12::BeginShadowCasterBatch() { Enqueue( Packet( BatchBegin ) ); }
-void CLightingDX12::EndShadowCasterBatch() { Enqueue( Packet( BatchEnd ) ); }
-void CLightingDX12::SubmitCasterControl( CasterControl op, uint64 key, int frame )
-{
-	struct Command final : CFunctor
-	{
-		Command( CLightingDX12 &owner, CasterControl op, uint64 key, int frame )
-			: m_Owner( owner ), m_Op( op ), m_Key( key ), m_Frame( frame ) {}
-		int AddRef() override { return ++m_Refs; }
-		int Release() override
-		{
-			const int refs = --m_Refs;
-			if ( !refs )
-				this->~Command();
-			return refs;
-		}
-		void operator()() override { m_Owner.ExecuteCasterControl( m_Op, m_Key, m_Frame ); }
-
-		CLightingDX12 &m_Owner;
-		CInterlockedInt m_Refs{ 1 };
-		CasterControl m_Op;
-		uint64 m_Key;
-		int m_Frame;
-	};
-
-	CMatRenderContextPtr ctx( g_pMaterialSystem );
-	ctx->Flush( false );
-	if ( ICallQueue *queue = ctx->GetCallQueue() )
-	{
-		void *storage = ctx->LockRenderData( sizeof( Command ) );
-		if ( !storage )
-			Error( "Shadow caster render-data pool exhausted\n" );
-		auto *command = new ( storage ) Command( *this, op, key, frame );
-		queue->QueueFunctor( command );
-		command->Release();
-		ctx->UnlockRenderData( storage );
-	}
-	else
-		ExecuteCasterControl( op, key, frame );
-}
-
-void CLightingDX12::ExecuteCasterControl( CasterControl op, uint64 key, int frame )
-{
-	Impl &s = *m_Impl;
-	if ( !s.passes.Count() )
-	{
-		s.Fail( kPacketError );
-		return;
-	}
-	if ( op == CasterControl::Begin )
-		s.api->BeginTaggedCaster( key, frame );
-	else if ( op == CasterControl::Replay )
-		s.api->ReplayTaggedCaster( key );
-	else if ( op == CasterControl::SkyClip || op == CasterControl::SkyExempt )
-		s.shadowCasterSkyClipExempt = op == CasterControl::SkyExempt;
-	else
-	{
-		const auto &tagged = s.api->m_TaggedCasters;
-		if ( !tagged.active )
-			return;
-		const uint8 state = s.api->EndTaggedCaster() ? 1 : 2;
-		AUTO_LOCK( s.casterReplayMutex );
-		if ( s.casterReplayFrame != tagged.frame )
-		{
-			s.casterReplayFrame = tagged.frame;
-			s.casterReplayStates.RemoveAll();
-		}
-		if ( s.casterReplayStates.Count() < kCasterReplayKeys )
-			s.casterReplayStates.Insert( tagged.key, state );
-	}
-}
-
-void CLightingDX12::BeginShadowCasterCapture( uint64 key, int frame )
-{
-	SubmitCasterControl( CasterControl::Begin, key, frame );
-}
-
-void CLightingDX12::EndShadowCasterCapture()
-{
-	SubmitCasterControl( CasterControl::End, 0, 0 );
-}
-
-void CLightingDX12::ReplayShadowCaster( uint64 key )
-{
-	SubmitCasterControl( CasterControl::Replay, key, 0 );
-}
-
-int CLightingDX12::ShadowCasterReplayState( uint64 key, int frame )
-{
-	Impl &s = *m_Impl;
-	AUTO_LOCK( s.casterReplayMutex );
-	if ( frame != s.casterReplayFrame )
-		return 0;
-	const auto found = s.casterReplayStates.Find( key );
-	return found == s.casterReplayStates.InvalidHandle() ? 0 : s.casterReplayStates[found];
-}
-void CLightingDX12::ResetShadowCasterReplay()
-{
-	Impl &s = *m_Impl;
-	AUTO_LOCK( s.casterReplayMutex );
-	s.casterReplayStates.RemoveAll();
-	s.casterReplayFrame = INT_MIN;
-}
-void CLightingDX12::CopyShadowDepthRect( DX12ShadowTarget_t dst, DX12ShadowTarget_t src, int dstX, int dstY, int srcX, int srcY, int width, int height )
-{
-	LightingPacketDX12 *packet = Packet( Restore );
-	packet->valid = dst != src;
-	packet->leases.AddToTail( static_cast<ShadowTargetDX12 *>( RetainShadowDepthTarget( dst ) ) );
-	packet->leases.AddToTail( static_cast<ShadowTargetDX12 *>( RetainShadowDepthTarget( src ) ) );
-	packet->values[0] = dstX; packet->values[1] = dstY; packet->values[2] = srcX; packet->values[3] = srcY; packet->values[4] = width; packet->values[5] = height;
 	Enqueue( packet );
 }
 void CLightingDX12::EndView() { Enqueue( Packet( EndScope ) ); }
@@ -2956,22 +2334,6 @@ void CLightingDX12::UnloadMap( uint32 generation )
 	Enqueue( packet );
 }
 
-void CLightingDX12::ApplyProjectedLights( const DX12ProjectedLightDesc *lights, uint32 count,
-    const ShaderAPITextureHandle_t *cookies, const ShaderAPITextureHandle_t *depths )
-{
-	// A new packet only invalidates the draw table and record upload.
-	Impl::ProjectedLights &p = m_Impl->projected;
-	for ( uint32 i = 0; i < DX12_PBR_MAX_PROJECTED_LIGHTS; ++i )
-	{
-		p.cookies[i] = i < count ? cookies[i] : INVALID_SHADERAPI_TEXTURE_HANDLE;
-		p.depths[i] = i < count ? depths[i] : INVALID_SHADERAPI_TEXTURE_HANDLE;
-	}
-	p.count = count;
-	if ( count )
-		memcpy( p.lights, lights, count * sizeof( *lights ) );
-	p.bufferFence = p.fence = 0;
-}
-
 void CLightingDX12::Execute( LightingPacketDX12 *packet )
 {
 	Impl &s = *m_Impl;
@@ -2980,22 +2342,7 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 		s.Fail( kPacketError, packet->operation == View ? packet->view.mapGeneration : packet->map.mapGeneration, packet->view.viewGeneration );
 		return;
 	}
-	CCommandRecorderDX12 *list = s.device->CommandList();
-	ID3D12Device *device = s.device->NativeDevice();
 	const uint64_t fence = s.device->NextFenceValue();
-	if ( packet->operation == BatchBegin )
-	{
-		if ( !s.passes.Count() ) { s.Fail( kPacketError ); return; }
-		// Instanced VS missing: same policy as EnsureRestore.
-		if ( !s.api->BeginShadowCasterBatch() ) s.Fail( SHADOWMAP_ERR_SHADER_UNAVAILABLE );
-		return;
-	}
-	if ( packet->operation == BatchEnd )
-	{
-		if ( !s.passes.Count() ) { s.Fail( kPacketError ); return; }
-		s.api->FlushShadowCasterBatch( true );
-		return;
-	}
 	if ( packet->operation == View )
 	{
 		// Profile on material-queue replay, not when the caller merely enqueues the view.
@@ -3025,7 +2372,6 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 		if ( !failure && unshadowed && ( v.localTargetCount || v.cascadeAtlasTarget || v.staticSunTarget ||
 			( v.constants.cShadowView1[3] & ( DX12_SHADOW_VIEW_CSM_VALID | DX12_SHADOW_VIEW_STATIC_SUN_VALID ) ) ) )
 			failure = kPacketError;
-		if ( !failure && ( ( v.cascadeAtlasTarget && !packet->leases[0] ) || ( v.staticSunTarget && !packet->leases[1] ) ) ) failure = kPacketError;
 		if ( !failure && ( ( v.constants.cShadowView1[3] & DX12_SHADOW_VIEW_CSM_VALID ) && !v.cascadeAtlasTarget || ( v.constants.cShadowView1[3] & DX12_SHADOW_VIEW_STATIC_SUN_VALID ) && !v.staticSunTarget ) ) failure = SHADOWMAP_ERR_RESIDENCY;
 		// The resident tail and the canonical light map reuse t1028; ordinary legacy packets may omit them.
 		const uint32 residentOffset = v.constants.cSunIdentity[2], residentCount = v.constants.cSunIdentity[3];
@@ -3085,21 +2431,22 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 		// it (r_shadowmap_viewmodel_resolution), so the size may differ per face and per page.
 		for ( int i = 0; !failure && i < packet->leases.Count(); ++i )
 		{
-			ShadowTargetDX12 *target = packet->leases[i];
-			if ( !target ) { if ( i >= 2 && packet->ids[i - 2] ) failure = kPacketError; continue; }
+			ITexture *target = packet->leases[i];
+			if ( !target ) continue;
+			const int width = target->GetActualWidth(), height = target->GetActualHeight();
 			if ( i < 2 )
 			{
 				// The cascade atlas holds four csm squares, or one (a viewmodel self-shadow set renders cascade 0 only).
 				const bool sizeValid = i == 0 ?
-					csmSlot && target->width == target->height && ( target->width == int( csmSlot ) || target->width == int( csmSlot * 2 ) ) && target->width >= int( csmExtent ) :
-					staticSize && target->width == int( staticSize ) && target->height == int( staticSize );
+					csmSlot && width == height && ( width == int( csmSlot ) || width == int( csmSlot * 2 ) ) && width >= int( csmExtent ) :
+					staticSize && width == int( staticSize ) && height == int( staticSize );
 				if ( !sizeValid ) failure = kPacketError;
 			}
 			// Local pages hold different slot sizes (shared charts, viewmodel charts), and a leased page may hold no face
 			// of this packet; every face is checked against its own page below.
-			else if ( target->width <= 0 || target->height <= 0 ||
-				target->width > DX12_SHADOW_LOCAL_PAGE_SIZE || target->height > DX12_SHADOW_LOCAL_PAGE_SIZE ||
-				( target->width & ( target->width - 1 ) ) || ( target->height & ( target->height - 1 ) ) ) failure = kPacketError;
+			else if ( width <= 0 || height <= 0 || width > DX12_SHADOW_LOCAL_PAGE_SIZE ||
+				height > DX12_SHADOW_LOCAL_PAGE_SIZE || ( width & ( width - 1 ) ) || ( height & ( height - 1 ) ) )
+				failure = kPacketError;
 		}
 		for ( int i = 0; !failure && i < packet->lights.Count(); ++i )
 		{
@@ -3154,8 +2501,8 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 				if ( rect[3] < 64 || rect[3] > DX12_SHADOW_LOCAL_PAGE_SIZE || ( rect[3] & ( rect[3] - 1 ) ) || rect[1] % rect[3] || rect[2] % rect[3] ||
 					ShadowValuesZero( light.worldToClip[face], 16 ) ) { failure = kPacketError; break; }
 				if ( rect[0] >= v.localTargetCount || !packet->leases[2 + rect[0]] ) { failure = SHADOWMAP_ERR_RESIDENCY; break; }
-				const ShadowTargetDX12 *page = packet->leases[2 + rect[0]];
-				if ( !RectFits( rect[1], rect[2], rect[3], rect[3], page->width, page->height ) ) { failure = kPacketError; break; }
+				const ITexture *page = packet->leases[2 + rect[0]];
+				if ( !RectFits( rect[1], rect[2], rect[3], rect[3], page->GetActualWidth(), page->GetActualHeight() ) ) { failure = kPacketError; break; }
 			}
 		}
 		if ( !failure && residentTail && residentOrdinal != residentCount ) failure = kPacketError;
@@ -3191,6 +2538,20 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 		// CSR and resident tail entries are view light indices; the canonical map (index + 1) was validated above.
 		for ( uint32 i = 0, checked = v.tileIndexCount - ( residentTail ? v.canonicalMapCount : 0 ); !failure && i < checked; ++i )
 			if ( packet->indices[i] >= v.lightCount ) failure = kPacketError;
+		if ( !failure )
+		{
+			packet->atlasViews.SetCount( packet->leases.Count() );
+			for ( int i = 0; i < packet->leases.Count(); ++i )
+			{
+				auto &resolved = packet->atlasViews[i];
+				ITexture *target = packet->leases[i];
+				if ( target && !s.api->m_pMaterialHost->ResolveTextureView( target, {}, false, resolved ) )
+				{
+					failure = SHADOWMAP_ERR_RESIDENCY;
+					break;
+				}
+			}
+		}
 		if ( failure )
 		{
 			s.FailView( failure, v.mapGeneration, v.viewGeneration );
@@ -3215,20 +2576,11 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 		const uint32 view = scope->packet->view.viewGeneration;
 		if ( scope->highresScope ) s.device->Highres().EndView();
 		s.views.RemoveMultipleFromTail( 1 );
-		if ( scope == s.volume.pending )
-		{
-			// The volume holder now owns this state and its packet reference until the final volume draw.
-			s.volume.pending = nullptr;
-			s.volume.held = scope;
-		}
-		else
-		{
-			scope->packet->Release();
-			scope->packet = nullptr;
-			scope->nullTable.Reset();
-			scope->modelMap.reset();
-			s.freeViews.AddToTail( scope );
-		}
+		scope->packet->Release();
+		scope->packet = nullptr;
+		scope->nullTable.Reset();
+		scope->modelMap.reset();
+		s.freeViews.AddToTail( scope );
 		s.api->m_Pipeline.InvalidateGraphicsBindings();
 		s.Status( map, view, DX12_LIGHTING_STATUS_READY );
 		{
@@ -3269,226 +2621,8 @@ void CLightingDX12::Execute( LightingPacketDX12 *packet )
 		Reclaim();
 		return;
 	}
-	if ( packet->operation == EndPass )
-	{
-		if ( !s.passes.Count() ) { s.Fail( kPacketError ); return; }
-		// A batch the client left open is emitted into the pass target that is still bound.
-		s.api->FlushShadowCasterBatch( true );
-		s.shadowCasterSkyClipExempt = false;
-		const Impl::PassState saved = s.passes.Tail();
-		s.passes.RemoveMultipleFromTail( 1 );
-		s.RestoreBackend( saved );
-		if ( saved.target ) saved.target->Release();
-		if ( saved.skyClip ) saved.skyClip->Release();
-		s.device->EndGpuStage( CShaderDeviceDX12::GpuShadowDepth );
-		return;
-	}
-	if ( packet->operation == Pass )
-	{
-		// A batch left open by a nested pass is emitted into the still-bound outer target.
-		s.api->FlushShadowCasterBatch( true );
-		s.device->BeginGpuStage( CShaderDeviceDX12::GpuShadowDepth );
-		Impl::PassState saved;
-		memcpy( saved.viewports, s.api->m_Viewports, sizeof( saved.viewports ) );
-		saved.viewportCount = s.api->m_nViewportCount;
-		memcpy( saved.scissor, s.api->m_FastIntParams, sizeof( saved.scissor ) );
-		saved.raster = s.api->m_RasterState; saved.rasterOverride = s.api->m_bRasterOverride;
-		saved.cullMode = s.api->m_CullMode;
-		saved.snapshot = s.api->m_ActiveSnapshot; saved.snapshotId = s.api->m_hActiveSnapshotId;
-		saved.vs = s.api->m_hBoundVS; saved.ps = s.api->m_hBoundPS; saved.gs = s.api->m_hBoundGS;
-		saved.vertexIndex = s.api->m_nVertexShaderIndex; saved.pixelIndex = s.api->m_nPixelShaderIndex;
-		saved.namedVertex = s.api->m_bBoundVertexShaderIsNamed; saved.namedPixel = s.api->m_bBoundPixelShaderIsNamed;
-		memcpy( saved.colors, s.api->m_RenderTargets, sizeof( saved.colors ) );
-		saved.colorHandle = s.api->m_hRenderTarget; saved.depthHandle = s.api->m_hDepthTarget;
-		D3D12_VIEWPORT viewport{}; D3D12_RECT scissor{};
-		if ( s.passes.Count() ) PrepareShadowDraw( saved.savedTargets, viewport, scissor );
-		else s.api->PrepareRenderTargets( saved.savedTargets );
-		for ( ID3D12Resource *resource : saved.savedTargets.colors ) if ( resource ) s.api->m_Pipeline.RetainExternalResource( resource, fence );
-		if ( saved.savedTargets.depth ) s.api->m_Pipeline.RetainExternalResource( saved.savedTargets.depth, fence );
-		// The light view is not reflected: reset only the parent's winding, preserving material nocull.
-		s.api->m_CullMode = MATERIAL_CULLMODE_CCW;
-		saved.target = packet->leases[0];
-		if ( saved.target ) saved.target->AddRef();
-		const bool rectValid = saved.target && RectFits( packet->values[0], packet->values[1], packet->values[2], packet->values[3], saved.target->width, saved.target->height );
-		saved.rect = { packet->values[0], packet->values[1], packet->values[0], packet->values[1] };
-		if ( rectValid )
-		{
-			saved.rect.right += packet->values[2];
-			saved.rect.bottom += packet->values[3];
-		}
-		s.passes.AddToTail( saved );
-		s.shadowCasterSkyClipExempt = false;
-		++s.api->m_nPipelineMemoEpoch;
-		s.api->m_bNamedVertexShaderDirty = true;
-		s.api->m_bNamedPixelShaderDirty = true;
-		s.api->m_Pipeline.InvalidateGraphicsBindings();
-		if ( !rectValid ) { s.Fail( kPacketError ); return; }
-		if ( packet->leases.Count() > 1 )
-		{
-			// Sun sky clip: the region's sky entry triangles (MAX depth, zero clear) go into the chart-local sky map
-			// before any caster of this pass; PrepareShadowSkyClipDraw binds it to every caster draw.
-			ShadowTargetDX12 *sky = packet->leases[1];
-			const int vertexCount = packet->skyClipPositions.Count() / 4;
-			if ( !packet->valid || !sky || sky->width < packet->values[2] || sky->height < packet->values[3] ) { s.Fail( kPacketError ); return; }
-			if ( vertexCount )
-			{
-				if ( !s.EnsureSkyClip() ) { s.Fail( SHADOWMAP_ERR_SHADER_UNAVAILABLE ); return; }
-				const size_t vertexBytes = size_t( packet->skyClipPositions.Count() ) * sizeof( float );
-				D3D12_GPU_VIRTUAL_ADDRESS vertices = 0;
-				if ( !s.api->m_Pipeline.UploadTransient( packet->skyClipPositions.Base(), vertexBytes, vertexBytes, 16, fence, vertices ) ) { s.Fail( SHADOWMAP_ERR_RESIDENCY ); return; }
-				s.Use( sky, false );
-				const D3D12_RECT skyRect{ 0, 0, packet->values[2], packet->values[3] };
-				const D3D12_VIEWPORT skyViewport{ 0, 0, float( packet->values[2] ), float( packet->values[3] ), 0, 1 };
-				list->ClearDepthStencilView( sky->dsv, D3D12_CLEAR_FLAG_DEPTH, 0.f, 0, 1, &skyRect );
-				list->OMSetRenderTargets( 0, nullptr, FALSE, &sky->dsv );
-				list->RSSetViewports( 1, &skyViewport );
-				list->RSSetScissorRects( 1, &skyRect );
-				list->SetGraphicsRootSignature( s.skyDepthRoot.Get() );
-				list->SetPipelineState( s.skyDepthPso.Get() );
-				const D3D12_VERTEX_BUFFER_VIEW vertexView{ vertices, UINT( vertexBytes ), 4 * sizeof( float ) };
-				list->IASetVertexBuffers( 0, 1, &vertexView );
-				list->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
-				list->DrawInstanced( vertexCount, 1, 0, 0 );
-				s.Use( sky, true );
-				s.api->m_Pipeline.InvalidateGraphicsBindings();
-				Impl::PassState &pass = s.passes.Tail();
-				pass.skyClip = sky; sky->AddRef();
-				pass.skyClipBias = packet->skyClipBias;
-			}
-		}
-		s.Use( saved.target, false );
-		list->OMSetRenderTargets( 0, nullptr, FALSE, &saved.target->dsv );
-		viewport = { float( saved.rect.left ), float( saved.rect.top ), float( packet->values[2] ), float( packet->values[3] ), 0, 1 };
-		list->RSSetViewports( 1, &viewport );
-		list->RSSetScissorRects( 1, &saved.rect );
-		if ( packet->flag ) list->ClearDepthStencilView( saved.target->dsv, D3D12_CLEAR_FLAG_DEPTH, 1.f, 0, 1, &saved.rect );
-		return;
-	}
-	if ( packet->operation == Restore )
-	{
-		ShadowTargetDX12 *dst = packet->leases[0], *src = packet->leases[1];
-		if ( !packet->valid || !dst || !src || !RectFits( packet->values[0], packet->values[1], packet->values[4], packet->values[5], dst->width, dst->height ) || !RectFits( packet->values[2], packet->values[3], packet->values[4], packet->values[5], src->width, src->height ) ) { s.Fail( kPacketError ); return; }
-		if ( !s.EnsureRestore() ) { s.Fail( SHADOWMAP_ERR_SHADER_UNAVAILABLE ); return; }
-		// Restore can fail after transitions/uploads; keep its nested stage balanced on every exit.
-		struct RestoreGpuStage
-		{
-			CShaderDeviceDX12 *device;
-			explicit RestoreGpuStage( CShaderDeviceDX12 *p ) : device( p ) { device->BeginGpuStage( CShaderDeviceDX12::GpuDepthRectRestore ); }
-			~RestoreGpuStage() { device->EndGpuStage( CShaderDeviceDX12::GpuDepthRectRestore ); }
-		} restoreStage( s.device );
-		s.Use( src, true ); s.Use( dst, false );
-		const uint32 constants[16] = { uint32( packet->values[2] ), uint32( packet->values[3] ), uint32( packet->values[4] ), uint32( packet->values[5] ), uint32( packet->values[0] ), uint32( packet->values[1] ), uint32( packet->values[4] ), uint32( packet->values[5] ), uint32( src->width ), uint32( src->height ), 0, 0, uint32( dst->width ), uint32( dst->height ), 0, 0 };
-		D3D12_GPU_VIRTUAL_ADDRESS cbv = 0;
-		DescriptorRangeDX12 table = s.api->m_Pipeline.AllocateTransientResources( 1, fence );
-		if ( table.count != 1 || !s.api->m_Pipeline.UploadTransient( constants, sizeof( constants ), 256, 256, fence, cbv ) ) { s.Fail( SHADOWMAP_ERR_RESIDENCY ); return; }
-		device->CopyDescriptorsSimple( 1, table.cpu, src->srv, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV );
-		ID3D12DescriptorHeap *heap = s.api->m_Pipeline.ResourceDescriptorHeap();
-		list->SetDescriptorHeaps( 1, &heap );
-		list->SetGraphicsRootSignature( s.restoreRoot.Get() );
-		list->SetGraphicsRootConstantBufferView( 0, cbv );
-		list->SetGraphicsRootDescriptorTable( 1, table.gpu );
-		list->SetPipelineState( s.restorePso.Get() );
-		list->OMSetRenderTargets( 0, nullptr, FALSE, &dst->dsv );
-		D3D12_VIEWPORT viewport{ 0, 0, float( dst->width ), float( dst->height ), 0, 1 };
-		D3D12_RECT rect{ packet->values[0], packet->values[1], packet->values[0] + packet->values[4], packet->values[1] + packet->values[5] };
-		list->RSSetViewports( 1, &viewport ); list->RSSetScissorRects( 1, &rect );
-		list->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
-		list->DrawInstanced( 3, 1, 0, 0 );
-		s.api->m_Pipeline.InvalidateGraphicsBindings();
-		if ( s.passes.Count() )
-		{
-			RenderTargetBindingDX12 target{};
-			if ( PrepareShadowDraw( target, viewport, rect ) ) { list->OMSetRenderTargets( 0, nullptr, FALSE, &target.dsv ); list->RSSetViewports( 1, &viewport ); list->RSSetScissorRects( 1, &rect ); }
-		}
-		else
-		{
-			RenderTargetBindingDX12 target{};
-			if ( s.api->PrepareRenderTargets( target ) )
-			{
-				list->OMSetRenderTargets( target.colorCount, target.rtvs, FALSE, target.depth ? &target.dsv : nullptr );
-				viewport = { 0, 0, float( target.width ), float( target.height ), 0, 1 };
-				if ( s.api->m_nViewportCount )
-				{
-					const ShaderViewport_t &v = s.api->m_Viewports[0];
-					viewport = { float( v.m_nTopLeftX ), float( v.m_nTopLeftY ), float( v.m_nWidth ), float( v.m_nHeight ), v.m_flMinZ, v.m_flMaxZ };
-				}
-				rect = { 0, 0, target.width, target.height };
-				if ( s.api->m_FastIntParams[4] ) rect = { s.api->m_FastIntParams[0], s.api->m_FastIntParams[1], s.api->m_FastIntParams[2], s.api->m_FastIntParams[3] };
-				list->RSSetViewports( 1, &viewport );
-				list->RSSetScissorRects( 1, &rect );
-			}
-		}
-		return;
-	}
 }
 
-bool CLightingDX12::ShadowPassActive() const { return m_Impl->passes.Count() != 0;
-}
-
-CResourceStateRefDX12 CLightingDX12::ShadowTargetState() const
-{
-	auto &target = *m_Impl->passes.Tail().target;
-	return { target.resource.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, target.state };
-}
-bool CLightingDX12::PrepareShadowDraw( RenderTargetBindingDX12 &target, D3D12_VIEWPORT &viewport, D3D12_RECT &scissor )
-{
-	Impl &s = *m_Impl;
-	if ( !s.passes.Count() ) return false;
-	if ( s.device->Highres().EnhancedMap() && s.device->Highres().Rejected() ) return false;
-	const Impl::PassState &pass = s.passes.Tail();
-	if ( !pass.target || PresentationBlocked() ) return false;
-	s.Use( pass.target, false );
-	target = {};
-	target.depth = pass.target->resource.Get(); target.dsv = pass.target->dsv; target.depthFormat = DXGI_FORMAT_D32_FLOAT; target.width = pass.target->width; target.height = pass.target->height;
-	viewport = { float( pass.rect.left ), float( pass.rect.top ), float( pass.rect.right - pass.rect.left ), float( pass.rect.bottom - pass.rect.top ), 0, 1 };
-		scissor = pass.rect;
-	return true;
-}
-ShaderRecordDX12 *CLightingDX12::ShadowSkyClipPixelShader() const
-{
-	const Impl &s = *m_Impl;
-	return s.passes.Count() && s.passes.Tail().skyClip ? s.skyClipPs : nullptr;
-}
-bool CLightingDX12::PrepareShadowSkyClipDraw( CPipelineCacheDX12::BindingInputDX12 &input )
-{
-	Impl &s = *m_Impl;
-	if ( !s.passes.Count() ) return false;
-	Impl::PassState &pass = s.passes.Tail();
-	if ( !pass.skyClip ) return true;
-	CPipelineCacheDX12 &pipeline = s.api->m_Pipeline;
-	const uint64_t fence = s.device->NextFenceValue();
-	// The table, a highres table (8), the neutral space-6 table and the ordinary per-draw tables (32 + 16) allocated after it must share one heap generation.
-	if ( !pipeline.ReserveResourceDescriptors( DX12_SCREENSPACE_TABLE_COUNT + 8 + DX12_PBR_TABLE_COUNT + DX12_PROBE_TABLE_COUNT + DX12_SCREENSPACE_TABLE_COUNT + 32 + 16, fence ) ) return false;
-	if ( pass.skyClipFence != fence || pass.skyClipHeap != pipeline.ResourceHeapGeneration() || pass.skyClipConstantsExempt != s.shadowCasterSkyClipExempt )
-	{
-		ID3D12Device *device = s.device->NativeDevice();
-		const DescriptorRangeDX12 table = pipeline.AllocateTransientResources( DX12_SCREENSPACE_TABLE_COUNT, fence );
-		if ( table.count != DX12_SCREENSPACE_TABLE_COUNT ) return false;
-		const UINT stride = device->GetDescriptorHandleIncrementSize( D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV );
-		for ( UINT slot = 0; slot < DX12_SCREENSPACE_TABLE_COUNT; ++slot )
-		{
-			if ( slot == DX12_SCREENSPACE_T_SHADOW_SKY_CLIP ) device->CopyDescriptorsSimple( 1, Offset( table.cpu, slot, stride ), pass.skyClip->srv, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV );
-			else
-			{
-				const D3D12_SHADER_RESOURCE_VIEW_DESC srv = CPipelineCacheDX12::ScreenSpaceNullSrvDesc( slot );
-				device->CreateShaderResourceView( nullptr, &srv, Offset( table.cpu, slot, stride ) );
-			}
-		}
-		DX12ShadowSkyClipConstants constants{};
-		constants.rectOrigin[0] = float( pass.rect.left ); constants.rectOrigin[1] = float( pass.rect.top );
-		constants.depthBias = pass.skyClipBias; constants.enabled = s.shadowCasterSkyClipExempt ? 0.f : 1.f;
-		D3D12_GPU_VIRTUAL_ADDRESS address = 0;
-		if ( !pipeline.UploadTransient( &constants, sizeof( constants ), 256, 256, fence, address ) ) return false;
-		pass.skyClipTable = table; pass.skyClipConstants = address;
-		pass.skyClipConstantsExempt = s.shadowCasterSkyClipExempt;
-		pass.skyClipFence = fence; pass.skyClipHeap = pipeline.ResourceHeapGeneration();
-	}
-	input.screenSpaceTable = pass.skyClipTable;
-	input.shadowSkyClipConstants = pass.skyClipConstants;
-	return true;
-}
-bool CLightingDX12::ShadowCasterSkyClipExempt() const { return m_Impl->shadowCasterSkyClipExempt; }
-void CLightingDX12::SetShadowCasterSkyClipExemptForDraw( bool exempt ) { m_Impl->shadowCasterSkyClipExempt = exempt; }
 bool CLightingDX12::PresentationBlocked()
 {
 	// Client rejection handles the enhanced route; never latch its errors into old Present.
@@ -4313,13 +3447,13 @@ bool CLightingDX12::PrepareViewTables( LightingViewStateDX12 &scope, bool receiv
 			nullTable->GetCPUDescriptorHandleForHeapStart(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV );
 		if ( !cheapAuxiliary )
 		{
-			for ( int i = 0; i < scope.packet->leases.Count(); ++i )
+			for ( int i = 0; i < scope.packet->atlasViews.Count(); ++i )
 			{
-				ShadowTargetDX12 *target = scope.packet->leases[i];
-				if ( !target ) continue;
-				s.Use( target, true );
+				const auto &texture = scope.packet->atlasViews[i];
+				if ( !texture.resource ) continue;
+				pipeline.RetainExternalResource( texture.resource, fence );
 				const UINT slot = i == 0 ? DX12_LIGHTING_T_CASCADE_ATLAS : i == 1 ? DX12_LIGHTING_T_STATIC_SUN : i - 2;
-				device->CopyDescriptorsSimple( 1, Offset( scope.table.cpu, slot, stride ), target->srv, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV );
+				device->CreateShaderResourceView( texture.resource, &texture.srv, Offset( scope.table.cpu, slot, stride ) );
 			}
 		}
 		for ( UINT i = 0; i < 3; ++i )
@@ -4337,8 +3471,11 @@ bool CLightingDX12::PrepareViewTables( LightingViewStateDX12 &scope, bool receiv
 		scope.fence = fence; scope.heap = heapGeneration;
 	}
 	// Returning to a parent whose depth was used in an intervening pass requires transitions, but not descriptor copies.
-	for ( ShadowTargetDX12 *target : scope.packet->leases )
-		if ( target && target->state != ( D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE ) ) s.Use( target, true );
+	if ( !cheapAuxiliary )
+		for ( const auto &texture : scope.packet->atlasViews )
+			if ( texture.resource )
+				CResourceStateRefDX12( texture.resource, texture.firstSubresource, *texture.states ).Transition(
+					*s.device->CommandList(), texture.readState );
 	input.lightingViewTable = scope.table;
 	input.lightingViewConstants = scope.constants;
 	return true;
@@ -4388,103 +3525,5 @@ bool CLightingDX12::PrepareReceiverDraw( bool lightingAbi, CPipelineCacheDX12::B
 	}
 	input.lightingVisibilityTable = carrier.table;
 	return true;
-}
-bool CLightingDX12::PreparePbrSpots( CPipelineCacheDX12::BindingInputDX12 &input )
-{
-	Impl &s = *m_Impl;
-	Impl::ProjectedLights &p = s.projected;
-	CPipelineCacheDX12 &pipeline = s.api->m_Pipeline;
-	const uint64_t fence = s.device->NextFenceValue();
-	// The table, a highres table (8), the neutral space-6 table (4) and the ordinary per-draw tables (32 + 16) allocated after it must share one heap generation.
-	if ( !pipeline.ReserveResourceDescriptors( DX12_PBR_TABLE_COUNT + 8 + DX12_SCREENSPACE_TABLE_COUNT + 32 + 16, fence ) ) return false;
-	if ( p.fence != fence || p.table.generation != pipeline.ResourceHeapGeneration() || p.textureEpoch != s.api->m_nTextureStateEpoch )
-	{
-		if ( p.bufferFence != fence )
-		{
-			p.buffer = nullptr;
-			p.bufferOffset = 0;
-			if ( p.count && !pipeline.UploadStructured( p.lights, p.count * sizeof( DX12ProjectedLightDesc ), sizeof( DX12ProjectedLightDesc ), fence, &p.buffer, &p.bufferOffset ) ) return false;
-			p.bufferFence = fence;
-		}
-		const DescriptorRangeDX12 table = pipeline.AllocateTransientResources( DX12_PBR_TABLE_COUNT, fence );
-		if ( table.count != DX12_PBR_TABLE_COUNT ) return false;
-		ID3D12Device *device = s.device->NativeDevice();
-		const UINT stride = device->GetDescriptorHandleIncrementSize( D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV );
-		// t0: the records; with no light the SRV is a null buffer view of zero elements (GetDimensions reports 0).
-		D3D12_SHADER_RESOURCE_VIEW_DESC records{};
-		records.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-		records.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-		records.Buffer.FirstElement = p.buffer ? p.bufferOffset / sizeof( DX12ProjectedLightDesc ) : 0;
-		records.Buffer.NumElements = p.count;
-		records.Buffer.StructureByteStride = sizeof( DX12ProjectedLightDesc );
-		device->CreateShaderResourceView( p.buffer, &records, table.cpu );
-		// t1..t12 cookies (sRGB), t13..t24 depth (typed depth view; the comparison sampler is the root's static s1).
-		// Unused slots, unshadowed lights' depth slots (the material leaves them on a stale or error texture) and handles that cannot be sampled bind the null view.
-		const auto bindTexture = [&]( UINT slot, ShaderAPITextureHandle_t handle, bool srgb, bool comparison )
-		{
-			ID3D12Resource *resource = nullptr;
-			D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
-			D3D12_SAMPLER_DESC sampler{};
-			D3D12_CPU_DESCRIPTOR_HANDLE source{};
-			if ( s.api->PrepareSampledTexture( handle, srgb, &resource, srv, sampler, &source, comparison ) && source.ptr )
-				pipeline.RetainExternalResource( resource, fence );
-			else
-				source = pipeline.NullShaderResourceView();
-			device->CopyDescriptorsSimple( 1, Offset( table.cpu, slot, stride ), source, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV );
-		};
-		uint32 shadowedSlots = 0;
-		for ( uint32 i = 0; i < p.count; ++i )
-			if ( p.lights[i].depthSlot >= 0 ) shadowedSlots |= 1u << p.lights[i].depthSlot;
-		for ( UINT i = 0; i < DX12_PBR_MAX_PROJECTED_LIGHTS; ++i )
-		{
-			bindTexture( DX12_PBR_T_COOKIE_FIRST + i, p.cookies[i], true, false );
-			bindTexture( DX12_PBR_T_DEPTH_FIRST + i, ( shadowedSlots >> i ) & 1 ? p.depths[i] : INVALID_SHADERAPI_TEXTURE_HANDLE, false, true );
-		}
-		p.table = table;
-		p.fence = fence;
-		p.textureEpoch = s.api->m_nTextureStateEpoch;
-	}
-	input.pbrSpotsTable = p.table;
-	return true;
-}
-// ---- Volumetric lighting handoff (recording owner) ----
-void CLightingDX12::BeginVolumetrics()
-{
-	Impl &s = *m_Impl;
-	s.ReleaseVolumetricView();
-	s.volume.scope = true;
-}
-void CLightingDX12::CaptureVolumetricView()
-{
-	Impl &s = *m_Impl;
-	if ( !s.volume.scope ) return;
-	s.ReleaseVolumetricView();
-	s.volume.valid = true;
-	// No lighting view (no map snapshot / shadow maps off): the volume draws projected lights over neutral space 2.
-	s.volume.pending = s.Scope();
-}
-bool CLightingDX12::PrepareVolumetricDraw( CPipelineCacheDX12::BindingInputDX12 &input )
-{
-	Impl &s = *m_Impl;
-	if ( !s.volume.scope || !s.volume.valid || !s.device || !s.api ) return false;
-	input.lightingAbi = true;
-	input.lightingVisibilityRequired = false;
-	input.lightingVisibilityTable = {};
-	Impl::ViewState *captured = s.volume.held ? s.volume.held : s.volume.pending;
-	if ( !captured )
-	{
-		if ( !s.neutral.nullTable && !LightingNullTable( s.device->NativeDevice(), s.neutral.nullTable ) ) { s.Fail( SHADOWMAP_ERR_RESIDENCY ); return false; }
-		return PrepareViewTables( s.neutral, false, false, input );
-	}
-	// A rejected or unloaded packet skips the draw; neutral tables never stand in for it.
-	const DX12LightingViewPacket &view = captured->packet->view;
-	if ( view.mapGeneration != s.activeMap || s.Failed( view.mapGeneration, view.viewGeneration ) ) return false;
-	return PrepareViewTables( *captured, false, false, input );
-}
-void CLightingDX12::EndVolumetrics()
-{
-	Impl &s = *m_Impl;
-	s.ReleaseVolumetricView();
-	s.volume.scope = false;
 }
 } // namespace shaderapidx12

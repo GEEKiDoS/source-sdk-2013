@@ -10,6 +10,7 @@
 
 #include "BaseVSShaderDX12.h"
 #include "vertexlitgeneric_dx9_helper.h"
+#include "l4d2_vertexlitgeneric_helper.h"
 #include "pbr_helper.h"
 #include "emissive_scroll_blended_pass_helper.h"
 #include "cloak_blended_pass_helper.h"
@@ -165,12 +166,25 @@ BEGIN_VS_SHADER( VertexLitGeneric, "Help for VertexLitGeneric" )
 		SHADER_PARAM( TREESWAYSPEEDLERPEND, SHADER_PARAM_TYPE_FLOAT, "6", "" );
 		SHADER_PARAM( TREESWAYSTATIC, SHADER_PARAM_TYPE_BOOL, "0", "" );
 
+		SHADER_PARAM( ALLOWFENCERENDERSTATEHACK, SHADER_PARAM_TYPE_BOOL, "0", "" )
+		SHADER_PARAM( SHADERSRGBREAD360, SHADER_PARAM_TYPE_BOOL, "0", "Console sRGB control" )
+		SHADER_PARAM( DISPLACEMENTMAP, SHADER_PARAM_TYPE_TEXTURE, "shadertest/BaseTexture", "Displacement map" )
+		SHADER_PARAM( MAXFOGDENSITYSCALAR, SHADER_PARAM_TYPE_FLOAT, "1.0", "Scale max fog density" )
+		SHADER_PARAM( VERTEXFOG, SHADER_PARAM_TYPE_BOOL, "0", "Evaluate fog per vertex" )
+		SHADER_PARAM( ENVMAPFRESNELMINMAXEXP, SHADER_PARAM_TYPE_VEC3, "[0.0 1.0 2.0]", "Envmap Fresnel" )
+		SHADER_PARAM( BASEALPHAENVMAPMASKMINMAXEXP, SHADER_PARAM_TYPE_VEC3, "[1.0 0.0 1.0]", "Envmap mask ramp" )
+		SHADER_PARAM( ENABLEWOUNDCUTOUT, SHADER_PARAM_TYPE_BOOL, "0", "" )
+		SHADER_PARAM( WOUNDCUTOUTTEXTURE, SHADER_PARAM_TYPE_TEXTURE, "", "" )
+		SHADER_PARAM( WOUNDBLOODCOLOR, SHADER_PARAM_TYPE_COLOR, "[1 0 0]", "" )
+		SHADER_PARAM( WOUNDTHRESHOLD, SHADER_PARAM_TYPE_FLOAT, "0", "" )
+		SHADER_PARAM( WOUNDBLOODRANGE, SHADER_PARAM_TYPE_VEC2, "[0.1 0.2]", "" )
+
 		PBR_SHADER_PARAMS
 		PBR_LEGACY_ADAPTER_PARAMS
 
 	END_SHADER_PARAMS
 
-	void SetupVars( VertexLitGeneric_DX9_Vars_t& info )
+	void SetupVars( VertexLitGeneric_DX9_Vars_t &info ) const
 	{
 		info.m_nBaseTexture = BASETEXTURE;
 		info.m_nWrinkle = COMPRESS;
@@ -267,9 +281,16 @@ BEGIN_VS_SHADER( VertexLitGeneric, "Help for VertexLitGeneric" )
 		info.m_nTreeSwaySpeedLerpStart = TREESWAYSPEEDLERPSTART;
 		info.m_nTreeSwaySpeedLerpEnd = TREESWAYSPEEDLERPEND;
 		info.m_nTreeSwayStatic = TREESWAYSTATIC;
+		info.m_nAllowFenceRenderStateHack = ALLOWFENCERENDERSTATEHACK;
+		info.m_nAmbientOcclusion = AMBIENTOCCLUSION;
+		info.m_nEnvmapFresnelMinMaxExp = ENVMAPFRESNELMINMAXEXP;
+		info.m_nBaseAlphaEnvmapMaskMinMaxExp = BASEALPHAENVMAPMASKMINMAXEXP;
+		info.m_nMaxFogDensityScalar = MAXFOGDENSITYSCALAR;
+		info.m_nVertexFog = VERTEXFOG;
+		info.m_nShaderSRGBRead360 = SHADERSRGBREAD360;
 	}
 
-	const PBR_Vars_t &PbrVars()
+	const PBR_Vars_t &PbrVars() const
 	{
 		static const PBR_Vars_t s_vars = [this]
 		{
@@ -285,11 +306,7 @@ BEGIN_VS_SHADER( VertexLitGeneric, "Help for VertexLitGeneric" )
 		return s_vars;
 	}
 
-	// PBR_VertexLitGeneric always takes the PBR path.
-	virtual bool UsePbr( IMaterialVar **params )
-	{
-		return DX12PbrOverride() && PBR_LegacySupported( params, PbrVars() );
-	}
+	virtual bool IsPbrAdapter() const { return false; }
 
 	// Cloak Pass
 	void SetupVarsCloakBlendedPass( CloakBlendedPassVars_t &info )
@@ -397,6 +414,11 @@ BEGIN_VS_SHADER( VertexLitGeneric, "Help for VertexLitGeneric" )
 	{
 		VertexLitGeneric_DX9_Vars_t vars;
 		SetupVars( vars );
+		if ( !IsPbrAdapter() )
+		{
+			InitParamsL4D2VertexLitGeneric( this, params, pMaterialName, true, vars );
+			return;
+		}
 		CaptureLegacyAdapterState( params, PbrVars() );
 		InitParamsVertexLitGeneric_DX9( this, params, pMaterialName, true, vars );
 		// $surfaceprop "foliage" models are thin and backlit: sun, local lights and probes from behind a leaf show through
@@ -461,19 +483,23 @@ BEGIN_VS_SHADER( VertexLitGeneric, "Help for VertexLitGeneric" )
 
 	SHADER_FALLBACK
 	{
-		
-
-		
-
-		
-
-		return 0;
+		const bool legacyOnly = params[EMISSIVEBLENDENABLED]->GetIntValue() ||
+			params[CLOAKPASSENABLED]->GetIntValue() || params[FLESHINTERIORENABLED]->GetIntValue() ||
+			params[ENABLEWOUNDCUTOUT]->GetIntValue();
+		if ( !IsPbrAdapter() && !legacyOnly && DX12PbrOverride() && PBR_LegacySupported( params, PbrVars() ) )
+			return "PBR_VertexLitGeneric";
+		return nullptr;
 	}
 
 	SHADER_INIT
 	{
 		VertexLitGeneric_DX9_Vars_t vars;
 		SetupVars( vars );
+		if ( !IsPbrAdapter() )
+		{
+			InitL4D2VertexLitGeneric( this, params, true, vars );
+			return;
+		}
 		InitVertexLitGeneric_DX9( this, params, true, vars );
 		InitPBR( this, params, PbrVars() );
 
@@ -513,6 +539,19 @@ BEGIN_VS_SHADER( VertexLitGeneric, "Help for VertexLitGeneric" )
 
 	SHADER_DRAW
 	{
+		if ( !IsPbrAdapter() )
+		{
+			static const VertexLitGeneric_DX9_Vars_t vars = [this]
+			{
+				VertexLitGeneric_DX9_Vars_t result;
+				SetupVars( result );
+				return result;
+			}();
+			DrawL4D2VertexLitGeneric( this, params, pShaderAPI, pShaderShadow, true, vars,
+				vertexCompression, pContextDataPtr );
+			return;
+		}
+
 		// Skip the standard rendering if cloak pass is fully opaque
 		bool bDrawStandardPass = true;
 		if ( params[CLOAKPASSENABLED]->GetIntValue() && ( pShaderShadow == NULL ) ) // && not snapshotting
@@ -528,14 +567,7 @@ BEGIN_VS_SHADER( VertexLitGeneric, "Help for VertexLitGeneric" )
 		// Standard rendering pass
 		if ( bDrawStandardPass )
 		{
-			if ( UsePbr( params ) )
-				DrawPBR( this, params, pShaderAPI, pShaderShadow, PbrVars(), vertexCompression, pContextDataPtr );
-			else
-			{
-				VertexLitGeneric_DX9_Vars_t vars;
-				SetupVars( vars );
-				DrawVertexLitGeneric_DX9( this, params, pShaderAPI, pShaderShadow, true, vars, vertexCompression, pContextDataPtr );
-			}
+			DrawPBR( this, params, pShaderAPI, pShaderShadow, PbrVars(), vertexCompression, pContextDataPtr );
 		}
 		else
 		{
@@ -618,10 +650,7 @@ END_SHADER
 
 // Same parameters, init and auxiliary passes; the standard pass always draws through the PBR shaders.
 BEGIN_INHERITED_SHADER( PBR_VertexLitGeneric, VertexLitGeneric, "VertexLitGeneric through the PBR shaders" )
-	virtual bool UsePbr( IMaterialVar ** )
-	{
-		return true;
-	}
+	bool IsPbrAdapter() const override { return true; }
 END_INHERITED_SHADER
 
 DEFINE_FALLBACK_SHADER( PBR_Skin, PBR_VertexLitGeneric )

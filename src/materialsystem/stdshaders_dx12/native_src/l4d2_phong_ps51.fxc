@@ -1,0 +1,281 @@
+// Native SM5.1 rewrite of materialsystem/stdshaders/l4d2_phong_ps20b.fxc for logical l4d2_phong_ps20b (legacy profile ps20b);
+// ported to native input/output and constant buffers. Combo directives are the ps20b set.
+#define DX12_LEGACY_PS20B 1
+#if !ALPHATEST
+#define DX12_EARLY_DEPTH 1
+#endif
+#include "dx12_preamble.h"
+// Native retail static layout, stdshader_dx9 10024010. No original programs
+// are loaded by the target. Singleton tools/SM3 dimensions preserve the stride.
+// STATIC: "HALFLAMBERT" "0..1"
+// STATIC: "CUBEMAP" "0..1"
+// STATIC: "SELFILLUM" "0..1"
+// STATIC: "SELFILLUMFRESNEL" "0..1"
+// STATIC: "FLASHLIGHT" "0..1"
+// STATIC: "LIGHTWARPTEXTURE" "0..1"
+// STATIC: "PHONGWARPTEXTURE" "0..0"
+// STATIC: "WRINKLEMAP" "0..1"
+// STATIC: "DETAIL_BLEND_MODE" "0..6"
+// STATIC: "DETAILTEXTURE" "0..1"
+// STATIC: "WOUNDED" "0..0"
+// STATIC: "RIMLIGHT" "0..0"
+// STATIC: "FLASHLIGHTDEPTHFILTERMODE" "0..2"
+// STATIC: "SHADER_SRGB_READ" "0..0"
+// STATIC: "BLENDTINTBYBASEALPHA" "0..1"
+// STATIC: "SHINYBLOOD" "0..1"
+// STATIC: "ALPHATEST" "0..1"
+// STATIC: "WORLD_NORMAL" "0..0"
+// DYNAMIC: "WRITEWATERFOGTODESTALPHA" "0..1"
+// DYNAMIC: "NUM_LIGHTS" "0..4"
+// DYNAMIC: "FLASHLIGHTSHADOWS" "0..1"
+// SKIP: (!$DETAILTEXTURE) && ($DETAIL_BLEND_MODE != 0)
+// SKIP: (!$FLASHLIGHT) && ($FLASHLIGHTSHADOWS || $FLASHLIGHTDEPTHFILTERMODE)
+// SKIP: (!$SELFILLUM) && $SELFILLUMFRESNEL
+// SKIP: $FLASHLIGHT && ($SELFILLUM || $CUBEMAP || $NUM_LIGHTS || $LIGHTWARPTEXTURE || $WRITEWATERFOGTODESTALPHA)
+// SKIP: $FLASHLIGHT && $ALPHATEST
+// SKIP: $BLENDTINTBYBASEALPHA && $SELFILLUM
+#include "l4d2_model_flashlight.hlsli"
+
+#include "common_vertexlitgeneric_dx9.h"
+#include "shader_constant_register_map.h"
+
+
+cbuffer l4d2_phong_ps20b : register( b1, space1 )
+{
+	float4 g_SelfIllumTintAndDetail; // @legacy ps:c0
+	float4 g_DiffuseModulation; // @legacy ps:c1
+	float4 g_EnvmapTintAndMask; // @legacy ps:c2
+	float4 g_SelfIllumFresnel; // @legacy ps:c3
+	float4 g_ShaderControls2; // @legacy ps:c10
+	float4 g_EyePosition; // @legacy ps:c11
+	float4 g_FlashlightAttenuation; // @legacy ps:c13
+	float4 g_FlashlightPosition; // @legacy ps:c14
+	float4x4 g_FlashlightWorldToTexture; // @legacy ps:c15
+	float4 g_FresnelSpecParams; // @legacy ps:c19
+	float4 g_SpecularTint; // @legacy ps:c26
+	float4 g_ShaderControls; // @legacy ps:c27
+	float4 cFlashlightColor; // @legacy ps:c28
+	float4 cFlashlightScreenScale; // @legacy ps:c31
+};
+#define g_FogParams cPixelFogParams	// engine-owned (DX12PSEngine)
+
+
+#if SELFILLUMFRESNEL
+
+#endif
+
+// envmap Fresnel / luminance Phong mask / fixed exponent / selfillum mask.
+
+
+#if FLASHLIGHT
+
+#endif
+
+
+// base-alpha Phong mask (shiny-blood exponent in the blood variant),
+// inverse fog distance, dynamic-light diffuse exponent, invert envmap mask.
+
+
+Texture2D BaseTextureSampler_Texture : register( t0 );
+SamplerState BaseTextureSampler_Sampler : register( s0 );
+static DX12Sampler2D BaseTextureSampler = { BaseTextureSampler_Texture, BaseTextureSampler_Sampler };
+Texture2D SpecularWarpSampler_Texture : register( t1 );
+SamplerState SpecularWarpSampler_Sampler : register( s1 );
+static DX12Sampler2D SpecularWarpSampler = { SpecularWarpSampler_Texture, SpecularWarpSampler_Sampler };
+Texture2D DiffuseWarpSampler_Texture : register( t2 );
+SamplerState DiffuseWarpSampler_Sampler : register( s2 );
+static DX12Sampler2D DiffuseWarpSampler = { DiffuseWarpSampler_Texture, DiffuseWarpSampler_Sampler };
+Texture2D NormalMapSampler_Texture : register( t3 );
+SamplerState NormalMapSampler_Sampler : register( s3 );
+static DX12Sampler2D NormalMapSampler = { NormalMapSampler_Texture, NormalMapSampler_Sampler };
+Texture2D ShadowDepthSampler_Texture : register( t4 );
+SamplerComparisonState ShadowDepthSampler_Sampler : register( s4 );
+static DX12ShadowSampler ShadowDepthSampler = { ShadowDepthSampler_Texture, ShadowDepthSampler_Sampler };
+Texture2D RandomRotationSampler_Texture : register( t5 );
+SamplerState RandomRotationSampler_Sampler : register( s5 );
+static DX12Sampler2D RandomRotationSampler = { RandomRotationSampler_Texture, RandomRotationSampler_Sampler };
+Texture2D FlashlightSampler_Texture : register( t6 );
+SamplerState FlashlightSampler_Sampler : register( s6 );
+static DX12Sampler2D FlashlightSampler = { FlashlightSampler_Texture, FlashlightSampler_Sampler };
+Texture2D SpecExponentSampler_Texture : register( t7 );
+SamplerState SpecExponentSampler_Sampler : register( s7 );
+static DX12Sampler2D SpecExponentSampler = { SpecExponentSampler_Texture, SpecExponentSampler_Sampler };
+TextureCube EnvmapSampler_Texture : register( t8 );
+SamplerState EnvmapSampler_Sampler : register( s8 );
+static DX12SamplerCube EnvmapSampler = { EnvmapSampler_Texture, EnvmapSampler_Sampler };
+#if WRINKLEMAP
+Texture2D WrinkleSampler_Texture : register( t9 );
+SamplerState WrinkleSampler_Sampler : register( s9 );
+static DX12Sampler2D WrinkleSampler = { WrinkleSampler_Texture, WrinkleSampler_Sampler };
+#endif
+#if DETAILTEXTURE
+Texture2D DetailSampler_Texture : register( t13 );
+SamplerState DetailSampler_Sampler : register( s13 );
+static DX12Sampler2D DetailSampler = { DetailSampler_Texture, DetailSampler_Sampler };
+#endif
+Texture2D SelfIllumMaskSampler_Texture : register( t14 );
+SamplerState SelfIllumMaskSampler_Sampler : register( s14 );
+static DX12Sampler2D SelfIllumMaskSampler = { SelfIllumMaskSampler_Texture, SelfIllumMaskSampler_Sampler };
+
+struct PS_INPUT
+{
+	float4 texcoord;
+	float4 attenuation;
+	float3 tangent;
+	float3 bitangent;
+	float3 normal;
+	float4 projectionAndWrinkle;
+	float3 worldPosition;
+};
+// Exact mirror of the paired vertex output (same types, order and interpolation) so the signatures
+// link register-for-register.
+struct DX12_PS_INPUT
+{
+	float4 position : SV_Position;
+	float4 texcoord : TEXCOORD0;
+	float4 attenuation : TEXCOORD1;
+	float3 tangent : TEXCOORD2;
+	float3 bitangent : TEXCOORD3;
+	float3 normal : TEXCOORD4;
+	float4 projectionAndWrinkle : TEXCOORD5;
+	float3 worldPosition : TEXCOORD6;
+};
+PS_INPUT DX12ConvertInput( DX12_PS_INPUT dx12In )
+{
+	PS_INPUT l = (PS_INPUT)0;
+	l.texcoord = dx12In.texcoord;
+	l.attenuation = dx12In.attenuation;
+	l.tangent = dx12In.tangent;
+	l.bitangent = dx12In.bitangent;
+	l.normal = dx12In.normal;
+	l.projectionAndWrinkle = dx12In.projectionAndWrinkle;
+	l.worldPosition = dx12In.worldPosition;
+	return l;
+}
+
+
+float NativeFresnel( float cosine, float3 ranges )
+{
+	float value = 1 - cosine;
+	value *= value;
+	return value > 0.5 ? lerp( ranges.y, ranges.z, 2 * value - 1 ) : lerp( ranges.x, ranges.y, 2 * value );
+}
+
+float4 main( DX12_PS_INPUT dx12In ) : SV_Target0
+{
+	PS_INPUT i = DX12ConvertInput( dx12In );
+	float4 base = BaseTextureSampler.tex.Sample( BaseTextureSampler.smp, i.texcoord.xy );
+#if WRINKLEMAP
+	base.rgb = lerp( base.rgb, WrinkleSampler.tex.Sample( WrinkleSampler.smp, i.texcoord.xy ).rgb, saturate( -i.projectionAndWrinkle.w ) );
+#endif
+#if DETAILTEXTURE
+	float4 detail = DetailSampler.tex.Sample( DetailSampler.smp, i.texcoord.zw );
+	base = TextureCombine( base, detail, DETAIL_BLEND_MODE, g_SelfIllumTintAndDetail.w );
+#endif
+	float4 normalSample = NormalMapSampler.tex.Sample( NormalMapSampler.smp, i.texcoord.xy );
+	float3 tangentNormal = 2 * normalSample.xyz - 1;
+	float3 normal = normalize( tangentNormal.x * i.tangent + tangentNormal.y * i.bitangent + tangentNormal.z * i.normal );
+	float3 eye = normalize( g_EyePosition.xyz - i.worldPosition );
+	float ndotv = saturate( dot( normal, eye ) );
+	float4 exponentMap = SpecExponentSampler.tex.Sample( SpecExponentSampler.smp, i.texcoord.xy );
+	float exponent = g_ShaderControls2.z == 0 ? 1 + 149 * exponentMap.r : g_ShaderControls2.z;
+#if SHINYBLOOD
+	float bloodMask = saturate( base.r - 1.1 * base.g );
+	float3 fresnelRanges = float3( g_FresnelSpecParams.x * bloodMask, g_FresnelSpecParams.yz );
+	float bloodExponent = pow( saturate( 1 - dot( base.rgb, float3( .3, .59, .11 ) ) ) + .5, g_ShaderControls.x );
+	float bloodFixedExponent = g_ShaderControls2.z * bloodExponent;
+	exponent = bloodFixedExponent == 0 ? 1 + 149 * exponentMap.r : bloodFixedExponent;
+	float mask = 1;
+#else
+	float3 fresnelRanges = g_FresnelSpecParams.xyz;
+	float mask = lerp( normalSample.a, base.a, g_ShaderControls.x );
+	mask = lerp( mask, dot( base.rgb, float3( .3, .59, .11 ) ), g_ShaderControls2.y );
+#endif
+	float fresnel = NativeFresnel( ndotv, fresnelRanges );
+	float3 specularTint = g_SpecularTint.r >= 0 ? g_SpecularTint.rgb : lerp( float3( 1, 1, 1 ), base.rgb, exponentMap.g );
+	float3 diffuseLighting = 0;
+	float3 specularLighting = 0;
+	float3 reflection = reflect( -eye, normal );
+#if FLASHLIGHT
+	float4 flashlightPosition = mul( float4( i.worldPosition, 1 ), g_FlashlightWorldToTexture );
+	float2 screenPosition = i.projectionAndWrinkle.xy / i.projectionAndWrinkle.z;
+	DoSpecularFlashlight( g_FlashlightPosition.xyz, i.worldPosition, flashlightPosition, normal, g_FlashlightAttenuation.xyz, g_FlashlightAttenuation.w, FlashlightSampler, ShadowDepthSampler, RandomRotationSampler, FLASHLIGHTDEPTHFILTERMODE, FLASHLIGHTSHADOWS != 0, true, screenPosition, exponent, eye, false, SpecularWarpSampler, fresnel, g_EnvmapTintAndMask, diffuseLighting, specularLighting, cFlashlightColor, cFlashlightScreenScale );
+#else
+	diffuseLighting = AmbientLight( normal, cAmbientCube );
+	[unroll]
+	for ( int light = 0; light < NUM_LIGHTS; ++light )
+	{
+		float3 direction = PixelShaderGetLightVector( i.worldPosition, cLightInfo, light );
+		float3 color = PixelShaderGetLightColor( cLightInfo, light ) * i.attenuation[light];
+		float lambert = dot( normal, direction );
+#if HALFLAMBERT
+		float diffuse = saturate( .5 * lambert + .5 );
+#if !LIGHTWARPTEXTURE
+		diffuse *= diffuse;
+#endif
+#else
+		float diffuse = pow( saturate( lambert ), g_ShaderControls.z );
+#endif
+#if LIGHTWARPTEXTURE
+		diffuseLighting += color * (2 * DiffuseWarpSampler.tex.Sample( DiffuseWarpSampler.smp, float2( diffuse, diffuse ) ).rgb);
+#else
+		diffuseLighting += color * diffuse;
+#endif
+		float specularMask = saturate( lambert );
+#if SHINYBLOOD && HALFLAMBERT && !CUBEMAP && !SELFILLUM && !LIGHTWARPTEXTURE && !WRINKLEMAP && !DETAILTEXTURE && !BLENDTINTBYBASEALPHA && (NUM_LIGHTS == 3)
+		// Retail static10753/dynamic6 uses raw N.L for light1; dynamic7
+		// uses it for light0 (dp3 r1.xw followed by the specular mul).
+		// Preserve the compiled native arithmetic, including the old
+		// compiler's missing saturation, rather than correcting it.
+		if ( light == (WRITEWATERFOGTODESTALPHA ? 0 : 1) )
+			specularMask = lambert;
+#endif
+		specularLighting += color * (pow( saturate( dot( reflection, direction ) ), exponent ) * specularMask);
+	}
+#endif
+	specularLighting *= mask * fresnel * g_FresnelSpecParams.w;
+	float3 environment = 0;
+#if CUBEMAP
+	float environmentMask = lerp( base.a, mask, g_EnvmapTintAndMask.w );
+	environmentMask = lerp( environmentMask, 1 - environmentMask, g_ShaderControls.w );
+	float3 cubeReflection = 2 * normal * dot( normal, eye ) - eye * dot( normal, normal );
+	environment = EnvmapSampler.tex.Sample( EnvmapSampler.smp, cubeReflection ).rgb * g_EnvmapTintAndMask.rgb * environmentMask;
+	environment *= cLightScale.z * lerp( 1, fresnel, g_ShaderControls2.x );
+#endif
+	float3 albedo = base.rgb;
+#if BLENDTINTBYBASEALPHA
+	albedo = lerp( albedo, albedo * g_DiffuseModulation.rgb, base.a );
+#else
+	albedo *= g_DiffuseModulation.rgb;
+#endif
+	float3 diffuseComponent = albedo * diffuseLighting;
+#if SELFILLUM && !FLASHLIGHT
+#if SELFILLUMFRESNEL
+	float selfFresnel = pow( saturate( dot( normalize( i.normal ), eye ) ), g_SelfIllumFresnel.z );
+	float selfMask = base.a * saturate( selfFresnel * g_SelfIllumFresnel.x + g_SelfIllumFresnel.y );
+	diffuseComponent = lerp( diffuseComponent, g_SelfIllumTintAndDetail.rgb * base.rgb * g_SelfIllumFresnel.w, selfMask );
+#else
+	float3 selfMask = lerp( base.aaa, SelfIllumMaskSampler.tex.Sample( SelfIllumMaskSampler.smp, i.texcoord.xy ).rgb, g_ShaderControls2.w );
+	diffuseComponent = lerp( diffuseComponent, g_SelfIllumTintAndDetail.rgb * base.rgb, selfMask );
+#endif
+	diffuseComponent = max( 0, diffuseComponent );
+#endif
+#if DETAILTEXTURE
+	diffuseComponent = TextureCombinePostLighting( diffuseComponent, detail, DETAIL_BLEND_MODE, g_SelfIllumTintAndDetail.w );
+#endif
+	float3 result = diffuseComponent + specularLighting * specularTint + environment;
+	float fog = min( saturate( length( g_EyePosition.xy - i.worldPosition.xy ) * g_FogParams.w - g_FogParams.x ), g_FogParams.z );
+	result *= cLightScale.x;
+	result = lerp( result, g_LinearFogColor.rgb, fog * fog );
+	float alpha = g_DiffuseModulation.a;
+#if WRITEWATERFOGTODESTALPHA
+	alpha = saturate( (g_FogParams.y - i.worldPosition.z - 2) * g_ShaderControls.y );
+#elif !SHINYBLOOD
+#if SELFILLUM
+	alpha *= lerp( 1, base.a, (1 - g_ShaderControls.x) * g_ShaderControls2.w );
+#else
+	alpha *= lerp( base.a, 1, g_ShaderControls.x );
+#endif
+#endif
+	return DX12FinishPixel( float4( result, alpha ), 0.0f );
+}

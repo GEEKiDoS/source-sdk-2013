@@ -54,7 +54,6 @@ int MaterialFlagCount();
 const char *MaterialFlagName( int index );
 IMaterial &ErrorMaterial();
 IMaterial *BindMaterial( IMaterial *material, void *proxyData ); // Resolves a replacement and runs proxies now.
-IMaterialVar **ReplayMaterialParams( IMaterial &material );
 IMaterial *BackingMaterial( IMaterial *material ); // Unwrap subrects; null stays null.
 // Shader system fills these at snapshot time; material owns their lifetime and increments varChangeID
 // on replay writes. Drain before invalidation; destroy contexts before unloading their shader DLL.
@@ -74,6 +73,7 @@ struct MaterialPasses
 	bool translucent = false, alphaTested = false;
 };
 MaterialPasses &ReplayMaterialPasses( IMaterial &material );
+MaterialPasses &ReplayMaterialPasses( IMaterial &material, IMaterialVar **&params );
 void RetainMaterial( IMaterial *material );
 void ReleaseMaterial( IMaterial *material );
 
@@ -81,14 +81,13 @@ void ReleaseMaterial( IMaterial *material );
 IShaderSystem &ShaderSystemInterface();
 bool InitShaders( CreateInterfaceFn factory );
 void ShutdownShaders();
-bool LoadModShaders( CreateInterfaceFn factory );
-void UnloadModShaders();
 IShader *FindShader( const char *name );
 void InitMaterialShaderParams( IShader &shader, IMaterialVar **params, const char *materialName );
 void InitMaterialShaderInstance( IShader &shader, IMaterialVar **params, const char *materialName,
 	const char *textureGroup );
 bool BuildMaterialSnapshots( IMaterial &material, IShader &shader );
 void DrawMaterialPasses( IMaterial &material, VertexCompressionType_t compression );
+void DispatchMaterialPasses( IMaterial &material, GroupCount groups );
 
 // Textures and color correction (4). Identity/descriptors live in the producer's registry; the immediate
 // owner performs uploads and maintains the resident handles. Bindings are resolved on replay.
@@ -120,13 +119,6 @@ StandardTextureView ResolveStandardTexture( StandardTextureId_t id );
 void RetainTexture( ITexture *texture );
 void ReleaseTexture( ITexture *texture );
 
-// Prepare backing generations and shader combos on the drained material lifecycle, not in a view.
-void InitBounceTargets();
-void RestoreContactShaders();
-void RestoreBounceShaders();
-void ReleaseContactResources();
-void ReleaseBounceShaders();
-void ShutdownBounceTargets();
 IColorCorrectionSystem &ColorCorrectionInterface();
 
 // Lightmaps (5). Producer allocates sort IDs and publishes the page table after updates drain.

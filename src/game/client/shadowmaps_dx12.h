@@ -269,7 +269,7 @@ struct DeferredLight_t;
 void ShadowMapsDX12_SetDynamicLights( const DeferredLight_t *lights, int count );
 
 //-----------------------------------------------------------------------------
-// Volumetric lighting (screenspace_dx12.cpp owns the CVARs and the backend scope; this file owns light opt-in).
+// Volumetric lighting (screenspace_dx12.cpp owns the cvars and main-view scope; this file owns light opt-in).
 //-----------------------------------------------------------------------------
 // Map light_environment `_volumetric 1` (parsed once from the BSP entity string at admission through
 // ShadowMapLightDisk::sourceEntity); false on ordinary maps or when the key is absent/0. CVAR overrides live in ClientView.
@@ -311,6 +311,12 @@ struct ShadowMapViewModelCasters_t
 bool ShadowMapsDX12_BeginReceiverView( const CViewSetup &viewSetup, ShadowMapReceiverViewKind_t kind, float maxReceiverDepth = FLT_MAX,
 	const ShadowMapViewModelCasters_t *viewModel = NULL );
 void ShadowMapsDX12_EndReceiverView();
+const DX12LightingViewPacket *ShadowMapsDX12_CurrentLightingView();
+class IMatRenderContext;
+class IMatRenderContextDX12;
+struct DX12ShadowSkyClip;
+void ShadowMapsDX12_RasterSkyClip( IMatRenderContext &context, IMatRenderContextDX12 &native,
+	const DX12ShadowSkyClip &clip, int size );
 
 // Exact sprp ordinal/public renderable registration; no name or proximity lookup.
 // Prepare publishes immutable hardware-mesh identity + authored pose once per
@@ -318,7 +324,6 @@ void ShadowMapsDX12_EndReceiverView();
 void ShadowMapsDX12_RegisterStaticPropReceiver( uint32 ordinal, ICollideable *prop, const StaticPropLump_t &authored );
 void ShadowMapsDX12_PrepareStaticPropReceiver( IClientRenderable *renderable );
 void ShadowMapsDX12_PrepareStaticPropReceivers();
-class IMatRenderContext;
 // r_dx12_prop_cull_pixels: whether a static prop is too small on screen to be drawn in this view (every pass of it).
 bool ShadowMapsDX12_PropCulled( IClientRenderable *renderable, IMatRenderContext *context );
 

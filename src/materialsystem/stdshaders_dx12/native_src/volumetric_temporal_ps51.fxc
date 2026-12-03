@@ -1,16 +1,15 @@
 // Provider-independent volumetric history: RGB in-scattering + FP16 view depth.
-// Current inverse/eye/forward and previous world-to-clip use the existing space-6
-// camera ABI; temporal-only depth.yzw/eye.w encode the previous depth projection.
+// Current inverse/eye/ray and previous world-to-clip are separate material parameters.
 // The closest scene sample in the footprint supplies motion at silhouettes.
 #define DX12_NATIVE_PS 1
 #include "dx12_preamble.h"
-#include "screenspace_view.hlsli"
+#include "volumetric_view.h"
 
 Texture2D<float4> g_CurrentScatter : register( t0 );
 Texture2D<float> g_CurrentDepth : register( t1 );
 Texture2D<float4> g_Motion : register( t2 );
 Texture2D<float4> g_HistoryScatter : register( t3 );
-SamplerState LinearSampler : register( s0 );
+SamplerState LinearSampler : register( s3 );
 
 float4 main( float4 position : SV_Position ) : SV_Target0
 {

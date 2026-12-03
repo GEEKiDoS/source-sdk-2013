@@ -2,9 +2,13 @@
 // arrives flat from dx12_detailshadowlit_vs51 (TEXCOORD1, with the eye position for pixel fog in TEXCOORD2); this stage
 // only samples the card, cuts it out and applies the light, tint and fog.
 #define DX12_NATIVE_PS 1
+#if !ALPHATEST
+#define DX12_EARLY_DEPTH 1
+#endif
 #include "dx12_preamble.h"
 // DYNAMIC: "PIXELFOGTYPE" "0..2"
 // STATIC: "HDRTYPE" "0..2"
+// STATIC: "ALPHATEST" "0..1"
 #include "common_ps_fxc.h"
 
 Texture2D g_DetailTexture : register( t0 );

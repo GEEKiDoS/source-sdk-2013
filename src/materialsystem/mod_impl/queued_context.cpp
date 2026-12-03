@@ -1,9 +1,7 @@
 // Record and replay the ordered material queue across the frame boundary.
 #include "context_internal.h"
 #include "frame_pool.h"
-#include "scene_effects.h"
 #include "materialsystem/shaderapidx12/queue_geometry_dx12.h"
-#include "shaderapi/ishaderapidx12screenspace.h"
 #include "materialsystem/deformations.h"
 #include "materialsystem/imorph.h"
 #include "mathlib/mathlib.h"
@@ -18,11 +16,6 @@ namespace materialsystem_mod
 namespace
 {
 using Tag = PacketTag;
-
-struct alignas( ProjectedLightDX12 ) ProjectedLightsHeader
-{
-	uint32 count;
-};
 
 template <typename T>
 const T &Read( const PacketHeader &header )
@@ -155,8 +148,19 @@ public:
 #undef Q_ARG
 #undef Q_VALUE
 
-	void Dispatch( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants,
-		GroupCount groups ) override;
+	void SetGeometryReplay( const GeometryReplayDX12 &replay ) override
+	{
+		if ( replay.material )
+			RetainPacketMaterial( Frame(), replay.material );
+		Queue( Tag::GeometryReplay, replay );
+	}
+	void SetGeometryReplayObject( uint32 object ) override { Queue( Tag::GeometryReplayObject, object ); }
+	void PublishFrameMotion( const FrameMotionDX12 &motion ) override
+	{
+		RetainPacketTexture( Frame(), motion.vectors );
+		Queue( Tag::FrameMotion, motion );
+	}
+
 	void BeginSceneView() override
 	{
 		Frame().ReserveComputePackets();
@@ -168,41 +172,67 @@ public:
 		CMatRenderContext::EndSceneView();
 		Queue( Tag::EndSceneView );
 	}
-	void SetForwardInputs( const ForwardInputsDX12 &inputs ) override
+	void Dispatch( IMaterial *material, uint32 x, uint32 y, uint32 z ) override
 	{
-		RetainPacketTexture( Frame(), inputs.ambientOcclusion );
-		Queue( Tag::ForwardInputs, inputs );
+		material = BindMaterial( material, nullptr );
+		RetainPacketMaterial( Frame(), material );
+		Queue( Tag::DispatchMaterial, packet::DispatchMaterial{ material, { x, y, z } } );
 	}
-	void SetPostSceneOutput( ITexture *texture ) override
+	void SetPassState( const RenderPassStateDX12 &state ) override
+	{
+		State().m_Pass = state;
+		Queue( Tag::PassState, state );
+	}
+	void OverrideDepthFunc( bool enable, ShaderDepthFunc_t func ) override
+	{
+		Queue( Tag::DepthFuncOverride, packet::DepthFuncOverride{ enable, func } );
+	}
+	void SetDepthAttachment( ITexture *page, DepthAccessDX12 access ) override
+	{
+		RetainPacketTexture( Frame(), page );
+		Queue( Tag::DepthAttachment, packet::DepthAttachment{ page, access } );
+	}
+	void ClearDepthRect( const Rect_t &rect, float depth ) override
+	{
+		Queue( Tag::ClearDepthRect, packet::ClearDepthRect{ rect, depth } );
+	}
+	void SetSceneTexture( CUtlStringToken name, ITexture *texture ) override
+	{
+		SetSceneTextureView( name, texture, {} );
+	}
+	void SetSceneTextureView( CUtlStringToken name, ITexture *texture, const TextureViewDX12 &view ) override
 	{
 		RetainPacketTexture( Frame(), texture );
-		Queue( Tag::PostSceneOutput, texture );
+		Queue( Tag::SceneTexture, packet::SceneTexture{ name, texture, view } );
 	}
-	void DispatchSceneSSR() override { Queue( Tag::SceneSSR ); }
-	void BeginSceneWaterSSR( ITexture *opaqueColor ) override
+	void SetSceneBuffer( CUtlStringToken name, const ComputeBufferView &view ) override
 	{
-		RetainPacketTexture( Frame(), opaqueColor );
-		Queue( Tag::BeginSceneWaterSSR, opaqueColor );
+		if ( view.buffer )
+		{
+			view.buffer->AddRef();
+			Frame().Retain( view.buffer, []( void *p ) { static_cast<IComputeBuffer *>( p )->Release(); } );
+		}
+		Queue( Tag::SceneBuffer, packet::SceneBuffer{ name, view } );
 	}
-	void EndSceneWaterSSR() override { Queue( Tag::EndSceneWaterSSR ); }
-	void BeginSceneVolumetrics( const DX12VolumetricSettings &settings ) override
+	void SetSceneConstants( CUtlStringToken name, const void *data, uint32 size ) override
 	{
-		Queue( Tag::BeginSceneVolumetrics, settings );
+		if ( size > kMaxSceneConstantBytesDX12 || ( size && !data ) )
+		{
+			Assert( false );
+			return;
+		}
+		auto *entry = new ( AppendPacket( Frame(), Tag::SceneConstants, sizeof( packet::SceneConstants ) + size ) )
+			packet::SceneConstants{ name, size };
+		if ( size )
+			memcpy( entry + 1, data, size );
 	}
-	void DrawSceneVolumetrics() override { Queue( Tag::DrawSceneVolumetrics ); }
-
-	void SetProjectedLights( const ProjectedLightDX12 *lights, uint32 count ) override;
-
-	void BeginSceneContacts( bool viewModel, bool reuseDepth ) override
+	void OverrideStencil( const StencilStateDX12 *state ) override
 	{
-		Queue( Tag::BeginSceneContacts, packet::SceneContacts{ viewModel, reuseDepth } );
+		Queue( Tag::NativeStencilOverride, packet::NativeStencilOverride{ state != nullptr,
+			state ? *state : StencilStateDX12{} } );
 	}
-
-	void EndSceneContacts() override { Queue( Tag::EndSceneContacts ); }
-
-	void EndSceneViewModelContacts() override { Queue( Tag::EndSceneViewModelContacts ); }
-
-	void DrawSceneBounce( bool viewModel ) override { Queue( Tag::DrawSceneBounce, viewModel ); }
+	void ExternalCommand( ExternalCommandFnDX12 callback, const ExternalTextureDX12 *textures,
+		uint32 count, const void *payload, uint32 size ) override;
 
 	void BeginRender() override;
 	void EndRender() override;
@@ -336,57 +366,26 @@ private:
 	bool m_ComputingTone = false;
 };
 
-void CQueuedContext::SetProjectedLights( const ProjectedLightDX12 *lights, uint32 count )
+void CQueuedContext::ExternalCommand( ExternalCommandFnDX12 callback, const ExternalTextureDX12 *textures,
+	uint32 count, const void *payload, uint32 size )
 {
-	Assert( count <= DX12_PBR_MAX_PROJECTED_LIGHTS );
-	auto &slot = Frame();
-	for ( uint32 i = 0; i < count; ++i )
+	if ( !callback || count > kMaxExternalTexturesDX12 || size > kMaxExternalPayloadDX12 ||
+		( count && !textures ) || ( size && !payload ) )
 	{
-		RetainPacketTexture( slot, lights[i].cookie );
-		RetainPacketTexture( slot, lights[i].depth );
-	}
-	const size_t bytes = count * sizeof( *lights );
-	auto *packet = new ( AppendPacket( slot, Tag::ProjectedLights, sizeof( ProjectedLightsHeader ) + bytes ) )
-	    ProjectedLightsHeader{ count };
-	if ( count )
-		memcpy( packet + 1, lights, bytes );
-}
-
-void CQueuedContext::Dispatch( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants,
-	GroupCount groups )
-{
-	if ( !ContextAccess::ValidDispatch( shader, bindings, constants ) )
+		Assert( false );
 		return;
-	CFrameSlot &slot = Frame();
-	using Packet = packet::DispatchCompute;
-	const size_t bytes = sizeof( Packet ) + ( bindings.srvCount + bindings.uavCount ) * sizeof( ComputeView ) +
-		constants.size;
-	auto *packet = new ( AppendPacket( slot, Tag::DispatchCompute, bytes ) )
-		Packet{ shader, groups, bindings.srvCount, bindings.uavCount, constants.size };
-	const auto retain = [&slot]( IRefCounted *object )
-	{
-		object->AddRef();
-		slot.Retain( object, []( void *p ) { static_cast<IRefCounted *>( p )->Release(); } );
-	};
-	retain( shader );
-	auto *entry = reinterpret_cast<ComputeView *>( packet + 1 );
-	const auto copy = [&]( const ComputeView *views, uint32 count )
-	{
-		for ( uint32 i = 0; i < count; ++i )
-		{
-			const ComputeView &view = views[i];
-			new ( entry++ ) ComputeView( view );
-			// Replacing a texture's storage requires an exclusive transaction that drains this prefix.
-			if ( view.kind == ComputeView::Kind::Texture )
-				RetainPacketTexture( slot, view.texture.texture );
-			else if ( view.kind == ComputeView::Kind::Buffer )
-				retain( view.buffer.buffer );
-		}
-	};
-	copy( bindings.srvs, bindings.srvCount );
-	copy( bindings.uavs, bindings.uavCount );
-	if ( constants.size )
-		memcpy( entry, constants.data, constants.size );
+	}
+	auto &frame = Frame();
+	for ( uint32 i = 0; i < count; ++i )
+		RetainPacketTexture( frame, textures[i].texture );
+	const size_t textureBytes = count * sizeof( *textures );
+	auto *entry = new ( AppendPacket( frame, Tag::ExternalCommand,
+		sizeof( packet::ExternalCommand ) + textureBytes + size ) ) packet::ExternalCommand{ callback, count, size };
+	auto *data = reinterpret_cast<unsigned char *>( entry + 1 );
+	if ( count )
+		memcpy( data, textures, textureBytes );
+	if ( size )
+		memcpy( data + textureBytes, payload, size );
 }
 
 void CQueuedContext::Seed( CMatRenderContext &from, bool keepProxy )
@@ -1148,7 +1147,12 @@ void DrainQueuedPrefix()
 	if ( s_Worker )
 		s_Worker->HandToProducer();
 	if ( s_Producer )
+	{
+		// HandToProducer joined the sealed slot. Its packet references no
+		// longer cover work in flight and may otherwise survive map teardown.
+		s_Producer->NextFrame().Recycle();
 		Replay( s_Producer->Frame() );
+	}
 }
 
 void FinishQueuedTransaction()

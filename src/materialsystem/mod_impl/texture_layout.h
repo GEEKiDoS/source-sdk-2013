@@ -88,6 +88,8 @@ inline TextureFormatLayout TextureLayout( ImageFormat format )
 	case IMAGE_FORMAT_ATI_DST24:
 	case IMAGE_FORMAT_RG1616F:
 	case IMAGE_FORMAT_RGBA1010102:
+	case IMAGE_FORMAT_RG1616:
+	case IMAGE_FORMAT_R11G11B10F:
 		return { 4, 1 };
 	case IMAGE_FORMAT_RGBA16161616:
 	case IMAGE_FORMAT_RGBA16161616F:

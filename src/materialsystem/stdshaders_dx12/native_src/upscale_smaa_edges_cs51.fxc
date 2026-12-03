@@ -1,0 +1,43 @@
+// Detect edges in perceptual luminance with a shared tile and halo.
+#include "upscale_temporal.hlsli"
+
+Texture2D<float4> Input0 : register(t0);
+RWTexture2D<float4> Output : register(u0);
+
+#define SMAA_THRESHOLD 0.1
+#define SMAA_LOCAL_CONTRAST_ADAPTATION_FACTOR 2.0
+
+groupshared float LumaTile[121];
+float LinearLuma(float3 c) { return max(dot(c, float3(0.2126, 0.7152, 0.0722)), 0); }
+float PerceptualLuma(float3 c)
+{
+    // A display-like luma without clipping HDR highlights or depending on exposure.
+    float l = LinearLuma(c);
+    return sqrt(l / (1.0 + l));
+}
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID,
+             uint3 local : SV_GroupThreadID, uint lane : SV_GroupIndex)
+{
+    // Share perceptual-luma conversions including the two-pixel left/top halo.
+    for (uint i = lane; i < 121; i += 64)
+    {
+        int2 p = int2(group.xy * 8) + int2(i % 11, i / 11) - 2;
+        LumaTile[i] = PerceptualLuma(Input0.Load(int3(ClampedPixel(p), 0)).rgb);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (any(id.xy >= uint2(gMetrics.zw))) return;
+    uint p = (local.y + 2) * 11 + local.x + 2;
+    float l = LumaTile[p], left = LumaTile[p - 1], top = LumaTile[p - 11];
+    float2 delta = abs(l - float2(left, top));
+    float2 edges = step(SMAA_THRESHOLD, delta);
+    if (any(edges))
+    {
+        float2 opposite = abs(l - float2(LumaTile[p + 1], LumaTile[p + 11]));
+        float2 second = abs(float2(left, top) - float2(LumaTile[p - 2], LumaTile[p - 22]));
+        float2 maximum = max(delta, max(opposite, second));
+        edges *= step(max(maximum.x, maximum.y), SMAA_LOCAL_CONTRAST_ADAPTATION_FACTOR * delta);
+    }
+    // Unlike a stencil-masked pixel shader, compute writes zero on every non-edge.
+    Output[id.xy] = float4(edges, 0, 0);
+}

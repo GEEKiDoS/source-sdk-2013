@@ -42,8 +42,9 @@ BEGIN_VS_SHADER( DX12_DetailShadowLit, "Runtime shadow-map detail lighting" )
 			pShaderShadow->EnableSRGBRead( SHADER_SAMPLER0, !depth );
 			pShaderShadow->EnableSRGBWrite( !depth );
 			pShaderShadow->EnableCulling( false );
-			pShaderShadow->EnableAlphaTest( IS_FLAG_SET( MATERIAL_VAR_ALPHATEST ) );
-			if ( IS_FLAG_SET( MATERIAL_VAR_ALPHATEST ) )
+			const bool alphaTest = IS_FLAG_SET( MATERIAL_VAR_ALPHATEST );
+			pShaderShadow->EnableAlphaTest( alphaTest );
+			if ( alphaTest )
 				pShaderShadow->AlphaFunc( SHADER_ALPHAFUNC_GEQUAL, params[ALPHATESTREFERENCE]->GetFloatValue() );
 			pShaderShadow->EnableDepthWrites( depth || !IS_FLAG_SET( MATERIAL_VAR_TRANSLUCENT ) );
 			pShaderShadow->EnableColorWrites( !depth );
@@ -68,6 +69,7 @@ BEGIN_VS_SHADER( DX12_DetailShadowLit, "Runtime shadow-map detail lighting" )
 			{
 				DECLARE_STATIC_PIXEL_SHADER( dx12_detailshadowlit_ps51 );
 				SET_STATIC_PIXEL_SHADER_COMBO( HDRTYPE, g_pHardwareConfig->GetHDRType() );
+				SET_STATIC_PIXEL_SHADER_COMBO( ALPHATEST, alphaTest );
 				SET_STATIC_PIXEL_SHADER( dx12_detailshadowlit_ps51 );
 			}
 		}

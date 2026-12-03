@@ -55,9 +55,9 @@ bool CShaderAPIDX12::SubmitPropRange( const CStudioPropRange &range, const CStud
     CStudioPropDrawCounts &counts )
 {
 	if ( !m_pDevice || !g_pMaterialSystem || m_pPropRangeDraw || range.m_Pass != StudioPropPass::Surface ||
-		!( m_bDepthPrepass || m_bDepthPrepassResolved || m_ScreenSpace.active ) || m_bSkyboxPass ||
-		m_ScreenSpace.contactReplay || MotionPassActive() || m_pDevice->Lighting().ShadowPassActive() ||
-		( m_RenderingInts[INT_RENDERPARM_DX12_VIEW_FLAGS] & ( DX12_VIEW_FLAG_REFLECTION | DX12_VIEW_FLAG_REFRACTION ) ) ||
+		( m_PassState.pass != RenderPassDX12::DepthOnly && !m_bDepthPrepassResolved && !m_PassState.gbufferTargetCount ) ||
+		SkyStencilActive() || MotionPassActive() || ShadowCasterPassActive() ||
+		m_PassState.view != RenderViewDX12::Main ||
 		InFlashlightMode() || m_bStencilEnabled || m_bColorWriteOverride || m_bAlphaWriteOverride ||
 		m_bOverrideDepthEnable || m_bMorphing || m_Deformations.Count() != 0 ||
 		m_hBoundGS != GEOMETRY_SHADER_HANDLE_INVALID )
@@ -149,7 +149,7 @@ bool CShaderAPIDX12::RenderPropPass( CMeshDX12 &mesh )
 		return true; // The public fallback will run the adapter in order.
 	draw.consumed = true;
 
-	const bool depth = m_bDepthPrepass;
+	const bool depth = m_PassState.pass == RenderPassDX12::DepthOnly;
 	if ( depth && ( m_ActiveSnapshot.translucent || !m_ActiveSnapshot.depthTest || !m_ActiveSnapshot.depthWrite ||
 		m_ActiveSnapshot.polygonOffset == SHADER_POLYOFFSET_DECAL ) )
 		return true;

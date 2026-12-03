@@ -537,8 +537,7 @@ bool DrawSurfaceGroup( IMatRenderContext &ctx, const CStudioPacket &draw, const 
 	}
 
 	const CStudioColorMesh *pColor = SurfaceColor( draw, strip );
-	static unsigned lightmapToken = 0;
-	if ( IMaterialVar *pVar = pMaterial->FindVarFast( "$lightmap", &lightmapToken ) )
+	if ( IMaterialVar *pVar = FindStudioLightmapVar( *pMaterial ) )
 	{
 		if ( pColor && pColor->m_pLightmap )
 			pVar->SetTextureValue( pColor->m_pLightmap );

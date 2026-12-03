@@ -1,7 +1,6 @@
 //========= Copyright Valve Corporation, All rights reserved. ============//
 //
-// Purpose: DX12 temporal upscaler client trigger. The client decides which RenderView is the temporal main view, its
-//          render scale and when its history breaks; the backend owns provider selection, jitter and the fail-closed dispatch.
+// Purpose: Client-owned temporal AA, SDK inputs, and the Neural Rendering pass chain.
 //
 //===========================================================================//
 #include "cbase.h"
@@ -9,11 +8,23 @@
 #include "motionvectors_dx12.h"
 #include "framegen_dx12.h"
 #include "screenspace_dx12.h"
+#include "scene_passes_dx12.h"
+#include "postprocess_dx12.h"
 #include "igamesystem.h"
 #include "materialsystem/imaterialsystem.h"
+#include "materialsystem/MaterialSystemUtil.h"
+#include "materialsystem/imaterialvar.h"
+#include "materialsystem/itexture.h"
 #include "materialsystem/imaterialsystemhardwareconfig.h"
 #include "shaderapi/ishaderapi.h"
 #include "tier1/interface.h"
+#include "tier1/KeyValues.h"
+#include "tier1/fmtstr.h"
+#include "shaderapi/upscalermaterial_dx12.h"
+#include "shaderapi/upscaler_provider_dx12.h"
+#include "../../materialsystem/mod_impl/imatgpu_dx12.h"
+#include "../../thirdparty/smaa/AreaTex.h"
+#include "../../thirdparty/smaa/SearchTex.h"
 #include "renderparm.h"
 #include "view_shared.h"
 #ifdef L4D2
@@ -21,6 +32,7 @@
 #endif
 
 #include <math.h>
+#include <initializer_list>
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -111,7 +123,7 @@ static ConVar r_dlss_nr_colour_strength( "r_dlss_nr_colour_strength", "1", FCVAR
 	"DLSS-NR colour strength: 0 keeps the frame's hue, 1 takes the model's colour, above 1 over-saturates", true, 0, true, 4 );
 static ConVar r_dlss_nr_max_ratio( "r_dlss_nr_max_ratio", "2", FCVAR_ARCHIVE, "DLSS-NR highlight guard: the most a pixel may be brightened or darkened by", true, 1, true, 8 );
 static ConVar r_dlss_nr_reversible_mode( "r_dlss_nr_reversible_mode", "0", FCVAR_ARCHIVE,
-	"DLSS-NR proxy curve: 0 soft knee, 1 Neutwo composed, 2 Neutwo replace, 3 hybrid composed, 4 hybrid replace (replace modes flash on highlights)", true, 0, true, 4 );
+	"DLSS-NR proxy curve: 0 soft knee, 1 neutral composed, 2 neutral replace, 3 hybrid composed, 4 hybrid replace", true, 0, true, 4 );
 static ConVar r_dlss_nr_apply_model( "r_dlss_nr_apply_model", "1", FCVAR_ARCHIVE, "DLSS-NR: 0 runs the model but shows each layer's input (A/B)", true, 0, true, 1 );
 static ConVar r_dlss_nr_debug_view( "r_dlss_nr_debug_view", "0", 0, "DLSS-NR debug view: 0 off, 1 model input proxy, 2 model answer, 3 amplified edit", true, 0, true, 3 );
 static ConVar r_dlss_nr_compare( "r_dlss_nr_compare", "0", 0, "DLSS-NR comparison per layer: 0 off, 1 side by side, 2 wipe", true, 0, true, 2 );
@@ -121,24 +133,292 @@ static ConVar r_dlss_nr_compare_swap( "r_dlss_nr_compare_swap", "0", 0, "DLSS-NR
 
 static void SubmitNrConfig( IMatRenderContext *pRenderContext )
 {
-	const int nConfig = ( r_dlss_nr_layers.GetInt() << DX12_NR_CONFIG_LAYERS_SHIFT ) | ( r_dlss_nr_preset.GetInt() << DX12_NR_CONFIG_PRESET_SHIFT ) |
-		( r_dlss_nr_style.GetInt() << DX12_NR_CONFIG_STYLE_SHIFT ) | ( r_dlss_nr_reversible_mode.GetInt() << DX12_NR_CONFIG_REVERSIBLE_SHIFT ) |
-		( r_dlss_nr_debug_view.GetInt() << DX12_NR_CONFIG_DEBUG_VIEW_SHIFT ) | ( r_dlss_nr_compare.GetInt() << DX12_NR_CONFIG_COMPARE_SHIFT ) |
-		( r_dlss_nr_auto_mask.GetBool() ? DX12_NR_CONFIG_AUTO_MASK : 0 ) | ( r_dlss_nr_ui_correction.GetBool() ? DX12_NR_CONFIG_UI_CORRECTION : 0 ) |
-		( r_dlss_nr_apply_model.GetBool() ? DX12_NR_CONFIG_APPLY_MODEL : 0 ) | ( r_dlss_nr_compare_swap.GetBool() ? DX12_NR_CONFIG_COMPARE_SWAP : 0 );
+	const int nConfig = ( r_dlss_nr_layers.GetInt() << DX12_NR_CONFIG_LAYERS_SHIFT ) |
+		( r_dlss_nr_preset.GetInt() << DX12_NR_CONFIG_PRESET_SHIFT ) |
+		( r_dlss_nr_style.GetInt() << DX12_NR_CONFIG_STYLE_SHIFT ) |
+		( r_dlss_nr_auto_mask.GetBool() ? DX12_NR_CONFIG_AUTO_MASK : 0 ) |
+		( r_dlss_nr_ui_correction.GetBool() ? DX12_NR_CONFIG_UI_CORRECTION : 0 );
 	pRenderContext->SetFloatRenderingParameter( FLOAT_RENDERPARM_DX12_NR_INTENSITY, r_dlss_nr_intensity.GetFloat() );
 	pRenderContext->SetFloatRenderingParameter( FLOAT_RENDERPARM_DX12_NR_LOCAL_STRUCTURE, r_dlss_nr_local_structure.GetFloat() );
 	pRenderContext->SetFloatRenderingParameter( FLOAT_RENDERPARM_DX12_NR_LOCAL_TONE, r_dlss_nr_local_tone.GetFloat() );
 	pRenderContext->SetFloatRenderingParameter( FLOAT_RENDERPARM_DX12_NR_SKIN_STRUCTURE, r_dlss_nr_skin_structure.GetFloat() );
-	pRenderContext->SetFloatRenderingParameter( FLOAT_RENDERPARM_DX12_NR_WHITE_POINT, r_dlss_nr_white_point.GetFloat() );
-	pRenderContext->SetFloatRenderingParameter( FLOAT_RENDERPARM_DX12_NR_TRANSFER_STRENGTH, r_dlss_nr_transfer_strength.GetFloat() );
-	pRenderContext->SetFloatRenderingParameter( FLOAT_RENDERPARM_DX12_NR_COLOUR_STRENGTH, r_dlss_nr_colour_strength.GetFloat() );
-	pRenderContext->SetFloatRenderingParameter( FLOAT_RENDERPARM_DX12_NR_MAX_RATIO, r_dlss_nr_max_ratio.GetFloat() );
-	pRenderContext->SetFloatRenderingParameter( FLOAT_RENDERPARM_DX12_NR_COMPARE_SPLIT, r_dlss_nr_compare_split.GetFloat() );
-	pRenderContext->SetFloatRenderingParameter( FLOAT_RENDERPARM_DX12_NR_COMPARE_ZOOM, r_dlss_nr_compare_zoom.GetFloat() );
 	pRenderContext->SetIntRenderingParameter( INT_RENDERPARM_DX12_NR_CONFIG, nConfig );
 }
 
+namespace
+{
+namespace Pass = UpscaleMaterialsDX12;
+namespace SDK = UpscalerProviderDX12;
+constexpr uint32 kShaderRead = SDK::ShaderReadState;
+constexpr uint32 kUav = SDK::UnorderedAccessState;
+constexpr ImageFormat kHdr = IMAGE_FORMAT_RGBA16161616F;
+
+IMaterialSystemDX12 *s_pGpu;
+const SDK::EntryPoints *s_pCommands;
+struct MaterialPass
+{
+	CMaterialReference material;
+	unsigned input[ARRAYSIZE( Pass::kInputVars )]{}, output[ARRAYSIZE( Pass::kOutputVars )]{};
+	unsigned constants[ARRAYSIZE( Pass::kConstantVars )]{};
+} s_Passes[Pass::Count];
+
+enum Target
+{
+	Resolve, Edges, Weights, Spatial, History0, History1, DepthClone, VelocityClone,
+	RrDiffuse, RrSpecular, RrNormal, RrHit, NrDepth, NrVelocity, NrProxy, NrAnswer, NrOut0, NrOut1, TargetCount
+};
+CTextureReference s_Targets[TargetCount], s_AreaLut, s_SearchLut;
+Vector s_RasterJitter;
+int s_FrameMode, s_PriorMode, s_LastDispatchFrame = -1, s_LastNrCurve = -1;
+uint32 s_JitterIndex, s_WriteHistory;
+double s_LastDispatchTime;
+
+void CreateMaterials( IMaterialSystem &system )
+{
+	for ( int i = 0; i < Pass::Count; ++i )
+	{
+		auto *params = new KeyValues( "DX12_Upscale" );
+		params->SetInt( "$pass", i );
+		auto &pass = s_Passes[i];
+		auto *material = system.CreateMaterial( CFmtStr( "dx12/%s", Pass::kLayouts[i].logical ), params );
+		pass.material.Init( material );
+		if ( material ) material->DecrementReferenceCount();
+	}
+}
+
+void CreateTargets()
+{
+	struct Desc { const char *name; ImageFormat format; };
+	static constexpr Desc desc[TargetCount] = {
+		{ "_rt_Upscale", kHdr }, { "_rt_SMAAEdges", IMAGE_FORMAT_RGBA8888 },
+		{ "_rt_SMAAWeights", IMAGE_FORMAT_RGBA8888 }, { "_rt_SMAASpatial", kHdr },
+		{ "_rt_UpscaleHistory0", kHdr }, { "_rt_UpscaleHistory1", kHdr },
+		{ "_rt_UpscaleDepth", IMAGE_FORMAT_R32F }, { "_rt_UpscaleRRVelocity", IMAGE_FORMAT_RG1616F },
+		{ "_rt_UpscaleRRDiffuse", kHdr }, { "_rt_UpscaleRRSpecular", kHdr }, { "_rt_UpscaleRRNormalRoughness", kHdr },
+		{ "_rt_UpscaleRRHitDistance", IMAGE_FORMAT_R32F }, { "_rt_UpscaleNRDepth", IMAGE_FORMAT_R32F },
+		{ "_rt_UpscaleNRVelocity", IMAGE_FORMAT_RG1616F }, { "_rt_UpscaleNRProxy", kHdr }, { "_rt_UpscaleNRAnswer", kHdr },
+		{ "_rt_UpscaleNROutput0", kHdr }, { "_rt_UpscaleNROutput1", kHdr }
+	};
+	for ( int i = 0; i < TargetCount; ++i )
+		s_Targets[i].Init( s_pGpu->CreateRenderTarget( { desc[i].name, 1, 1, RT_SIZE_FULL_FRAME_BUFFER, desc[i].format,
+			MATERIAL_RT_DEPTH_NONE, TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT, CREATERENDERTARGETFLAGS_TEMP,
+			RenderTargetDescDX12::AllowUAV } ) );
+}
+
+void CreateLuts( IMaterialSystem &system )
+{
+	// The normal upload path copies these bytes. SMAA uses rg from the area LUT and r from the search LUT.
+	CUtlVector<byte> area;
+	area.SetCount( AREATEX_WIDTH * AREATEX_HEIGHT * 4 );
+	for ( int i = 0; i < AREATEX_WIDTH * AREATEX_HEIGHT; ++i )
+	{
+		area[4 * i] = areaTexBytes[2 * i];
+		area[4 * i + 1] = areaTexBytes[2 * i + 1];
+		area[4 * i + 2] = area[4 * i + 3] = 0;
+	}
+	const auto upload = [&]( CTextureReference &ref, const char *name, int w, int h, ImageFormat fmt, int size, byte *data )
+	{
+		ITexture *texture = system.CreateNamedTextureFromBitsEx( name, TEXTURE_GROUP_OTHER, w, h, 1, fmt, size, data,
+			TEXTUREFLAGS_SINGLECOPY | TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT );
+		ref.Init( texture );
+		if ( texture ) texture->DecrementReferenceCount();
+	};
+	upload( s_AreaLut, "dx12/smaa_area", AREATEX_WIDTH, AREATEX_HEIGHT, IMAGE_FORMAT_RGBA8888, area.Count(), area.Base() );
+	upload( s_SearchLut, "dx12/smaa_search", SEARCHTEX_WIDTH, SEARCHTEX_HEIGHT, IMAGE_FORMAT_R8,
+		sizeof( searchTexBytes ), const_cast<byte *>( searchTexBytes ) );
+}
+
+bool RunPass( IMatRenderContextDX12 &context, Pass::Pass which, uint32 w, uint32 h,
+	std::initializer_list<ITexture *> inputs, std::initializer_list<ITexture *> outputs, const float ( &constants )[4][4] )
+{
+	auto &pass = s_Passes[which];
+	if ( !pass.material.IsValid() || pass.material->IsErrorMaterial() )
+		return false;
+	Assert( inputs.size() == static_cast<size_t>( Pass::kLayouts[which].inputs ) &&
+		outputs.size() == static_cast<size_t>( Pass::kLayouts[which].outputs ) );
+	for ( auto *texture : inputs )
+		if ( !texture || texture->IsError() ) return false;
+	for ( auto *texture : outputs )
+		if ( !texture || texture->IsError() ) return false;
+	int i = 0;
+	for ( auto *texture : inputs )
+	{
+		pass.material->FindVarFast( Pass::kInputVars[i], &pass.input[i] )->SetTextureValue( texture );
+		++i;
+	}
+	i = 0;
+	for ( auto *texture : outputs )
+	{
+		pass.material->FindVarFast( Pass::kOutputVars[i], &pass.output[i] )->SetTextureValue( texture );
+		++i;
+	}
+	for ( i = 0; i < Pass::kLayouts[which].constants; ++i )
+		pass.material->FindVarFast( Pass::kConstantVars[i], &pass.constants[i] )->SetVecValue( constants[i], 4 );
+	context.Dispatch( pass.material, ( w + 7 ) / 8, ( h + 7 ) / 8, 1 );
+	return true;
+}
+
+void CopyToScene( IMatRenderContext &context, ITexture *source, uint32 w, uint32 h )
+{
+	Rect_t rect{ 0, 0, int( w ), int( h ) };
+	context.CopyTextureToRenderTargetEx( 0, source, &rect, &rect );
+}
+
+int ResolveMode( int mode, int caps )
+{
+	if ( mode == 1 )
+	{
+		if ( caps & DX12_UPSCALE_CAP_DLSS ) return 2;
+		if ( caps & DX12_UPSCALE_CAP_AUTO_XESS ) return 4;
+		if ( caps & DX12_UPSCALE_CAP_FSR ) return 3;
+		return 0;
+	}
+	if ( mode == 7 && !( caps & DX12_UPSCALE_CAP_RR ) ) return 2;
+	return mode;
+}
+
+float RadicalInverse( uint32 index, uint32 base )
+{
+	float fraction = 1.f, value = 0.f;
+	for ( ; index; index /= base )
+	{
+		fraction /= float( base );
+		value += fraction * float( index % base );
+	}
+	return value;
+}
+
+void SampleJitter( int mode, const CViewSetup &view )
+{
+	const uint32 index = s_JitterIndex++;
+	const bool haveHistory = s_PriorMode == mode && s_LastDispatchFrame + 1 == gpGlobals->framecount;
+	if ( haveHistory && mode == 5 )
+	{
+		const float phase = ( index & 1 ) ? -.25f : .25f;
+		s_RasterJitter.Init( phase, phase, 0.f );
+		return;
+	}
+	uint32 phases = 8;
+	if ( haveHistory )
+	{
+		if ( mode == 2 || mode == 6 || mode == 7 ) phases = 32;
+		if ( mode == 3 )
+		{
+			const float ratio = float( view.m_nUnscaledWidth ) / float( view.width );
+			phases = Max( 8u, static_cast<uint32>( 8.f * ratio * ratio ) );
+		}
+	}
+	const uint32 phase = index % phases + 1;
+	s_RasterJitter.Init( RadicalInverse( phase, 2 ) - .5f, RadicalInverse( phase, 3 ) - .5f, 0.f );
+}
+
+bool RunNativeAA( IMatRenderContextDX12 &context, const SceneTargets &scene, ITexture *motion, ITexture *output,
+	const SDK::Temporal &frame, bool inverted, bool taau )
+{
+	const uint32 w = frame.width, h = frame.height;
+	const float subsample = frame.jitter[0] > 0.f ? 2.f : frame.jitter[0] < 0.f ? 1.f : 0.f;
+	const float constants[4][4] = {
+		{ 1.f / w, 1.f / h, float( w ), float( h ) },
+		{ frame.jitter[0], frame.jitter[1], frame.cameraNear, frame.cameraFar },
+		{ float( frame.reset ), subsample, float( inverted ), float( frame.renderWidth ) },
+		{ float( frame.renderHeight ) }
+	};
+	ITexture *read = s_Targets[History0 + ( s_WriteHistory ^ 1u )], *write = s_Targets[History0 + s_WriteHistory];
+	if ( taau )
+		return RunPass( context, Pass::Taau, w, h, { scene.color, read, motion, scene.depth }, { output, write }, constants );
+	return RunPass( context, Pass::SmaaEdges, w, h, { scene.color }, { s_Targets[Edges] }, constants ) &&
+		RunPass( context, Pass::SmaaWeights, w, h, { s_Targets[Edges], s_AreaLut, s_SearchLut }, { s_Targets[Weights] }, constants ) &&
+		RunPass( context, Pass::SmaaNeighborhood, w, h, { scene.color, s_Targets[Weights] }, { s_Targets[Spatial] }, constants ) &&
+		RunPass( context, Pass::SmaaTemporal, w, h, { s_Targets[Spatial], read, motion }, { output, write }, constants );
+}
+
+bool RunAligned( IMatRenderContextDX12 &context, Pass::Pass pass, ITexture *source, ITexture *output,
+	uint32 w, uint32 h, const SDK::Temporal &frame, bool align )
+{
+	const float constants[4][4] = {
+		{ float( w ), float( h ), float( frame.renderWidth ), float( frame.renderHeight ) },
+		{ align ? frame.jitter[0] : 0.f, align ? frame.jitter[1] : 0.f }
+	};
+	return RunPass( context, pass, w, h, { source }, { output }, constants );
+}
+
+bool RunRrGuides( IMatRenderContextDX12 &context, const SceneTargets &scene, SDK::Temporal &frame,
+	const VMatrix &view, VMatrix proj, bool inverted )
+{
+	const uint32 w = frame.renderWidth, h = frame.renderHeight;
+	const float dx = 1.f / w, dy = 1.f / h;
+	for ( int col = 0; col < 4; ++col )
+	{
+		proj[0][col] += dx * proj[3][col];
+		proj[1][col] -= dy * proj[3][col];
+		for ( int row = 0; row < 4; ++row )
+		{
+			frame.worldToView[col * 4 + row] = view[row][col];
+			frame.viewToClip[col * 4 + row] = proj[row][col];
+		}
+	}
+	const float x = ( 1.f - dx + 2.f * dx * frame.jitter[0] - proj[0][2] ) / proj[0][0];
+	const float y = ( dy - 1.f - 2.f * dy * frame.jitter[1] - proj[1][2] ) / proj[1][1];
+	float constants[4][4] = { { float( w ), float( h ), 0.f, inverted ? 0.f : 1.f } };
+	for ( int axis = 0; axis < 3; ++axis )
+	{
+		constants[1][axis] = -2.f * dx / proj[0][0] * view[0][axis];
+		constants[2][axis] = 2.f * dy / proj[1][1] * view[1][axis];
+		constants[3][axis] = x * view[0][axis] + y * view[1][axis] + view[2][axis];
+	}
+	const auto &guides = SceneDX12_GetGBufferTargets();
+	return RunPass( context, Pass::RrGuides, w, h,
+		{ guides.albedo, guides.normal, guides.specular, scene.depth, scene.depth },
+		{ s_Targets[RrDiffuse], s_Targets[RrSpecular], s_Targets[RrNormal], s_Targets[RrHit] }, constants );
+}
+
+void RunNeural( IMatRenderContext &context, IMatRenderContextDX12 &native, const SceneTargets &scene, ITexture *motion,
+	const SDK::Temporal &frame, bool inverted, bool haveModel )
+{
+	const int curve = r_dlss_nr_reversible_mode.GetInt();
+	const int debug = r_dlss_nr_debug_view.GetInt();
+	const uint32 w = frame.width, h = frame.height;
+	const bool scaled = w != frame.renderWidth || h != frame.renderHeight;
+	ITexture *depth = s_Targets[NrDepth];
+	if ( haveModel )
+	{
+		if ( !RunAligned( native, Pass::Depth, scene.depth, depth, w, h, frame, scaled ) ) return;
+		if ( scaled )
+		{
+			if ( !RunAligned( native, Pass::Motion, motion, s_Targets[NrVelocity], w, h, frame, true ) ) return;
+			motion = s_Targets[NrVelocity];
+		}
+	}
+	const float constants[4][4] = {
+		{ float( w ), float( h ), r_dlss_nr_white_point.GetFloat(), float( curve ) },
+		{ r_dlss_nr_transfer_strength.GetFloat(), r_dlss_nr_colour_strength.GetFloat(), r_dlss_nr_max_ratio.GetFloat(),
+			float( r_dlss_nr_apply_model.GetBool() ) },
+		{ float( debug ), float( r_dlss_nr_compare.GetInt() ), r_dlss_nr_compare_split.GetFloat(),
+			r_dlss_nr_compare_zoom.GetFloat() },
+		{ float( r_dlss_nr_compare_swap.GetBool() ) }
+	};
+	ITexture *input = scene.color, *proxy = s_Targets[NrProxy];
+	ITexture *answer = haveModel ? static_cast<ITexture *>( s_Targets[NrAnswer] ) : proxy;
+	const uint32 layers = haveModel ? r_dlss_nr_layers.GetInt() : 1;
+	for ( uint32 i = 0; i < layers; ++i )
+	{
+		if ( !RunPass( native, Pass::NrEncode, w, h, { input }, { proxy }, constants ) ) return;
+		if ( haveModel )
+		{
+			const ExternalTextureDX12 resources[SDK::NrTextureCount] = {
+				{ proxy, kShaderRead }, { depth, kShaderRead }, { motion, kShaderRead }, { answer, kUav },
+			};
+			const SDK::Neural payload{ i, w, h, inverted, frame.reset || s_LastNrCurve != curve };
+			native.ExternalCommand( s_pCommands->neural, resources, ARRAYSIZE( resources ), &payload, sizeof( payload ) );
+		}
+		ITexture *output = s_Targets[NrOut0 + ( i & 1 )];
+		if ( !RunPass( native, Pass::NrCompose, w, h, { proxy, answer, input }, { output }, constants ) ) return;
+		input = output;
+	}
+	CopyToScene( context, input, w, h );
+	s_LastNrCurve = curve;
+}
+}
 class CUpscalerDX12GameSystem : public CAutoGameSystem
 {
 public:
@@ -148,29 +428,45 @@ public:
 };
 static CUpscalerDX12GameSystem s_UpscalerDX12GameSystem;
 
-void UpscalerDX12_Init( IMaterialSystemHardwareConfig *pHardwareConfig )
+void UpscalerDX12_Init( IMaterialSystem *system, IMaterialSystemHardwareConfig *pHardwareConfig )
 {
 	const char *shaderDLL = pHardwareConfig ? pHardwareConfig->GetShaderDLLName() : nullptr;
 	s_bDX12 = shaderDLL && !V_stricmp( shaderDLL, "stdshader_dx12" );
-	s_pShaderAPI = nullptr;
 	s_bResetPending = true;
 	s_bHaveLastOrigin = false;
 	if ( !s_bDX12 )
 		return;
-	CreateInterfaceFn f = Sys_GetFactory( "shaderapidx12" );
-	s_pShaderAPI = f ? static_cast< IShaderAPI * >( f( SHADERAPI_INTERFACE_VERSION, nullptr ) ) : nullptr;
+	CreateInterfaceFn factory = Sys_GetFactory( "shaderapidx12" );
+	s_pShaderAPI = factory ? static_cast<IShaderAPI *>( factory( SHADERAPI_INTERFACE_VERSION, nullptr ) ) : nullptr;
+	s_pCommands = factory ? static_cast<SDK::EntryPoints *>( factory( UPSCALER_PROVIDER_DX12_INTERFACE_VERSION, nullptr ) ) : nullptr;
+	s_pGpu = static_cast<IMaterialSystemDX12 *>( system->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) );
+	if ( s_pGpu )
+	{
+		CreateTargets();
+		CreateMaterials( *system );
+		CreateLuts( *system );
+	}
 	if ( r_upscaler.GetInt() != 0 )
 		UpscalerDX12_ReconcileMSAA();
 }
 
 void UpscalerDX12_Shutdown()
 {
+	for ( auto &pass : s_Passes )
+		pass.material.Shutdown();
+	for ( auto &target : s_Targets )
+		target.Shutdown();
+	s_AreaLut.Shutdown();
+	s_SearchLut.Shutdown();
 	s_bDX12 = false;
 	s_pShaderAPI = nullptr;
+	s_pGpu = nullptr;
+	s_pCommands = nullptr;
 	s_bResetPending = true;
-	s_bFrameLatched = false;
-	s_bLastFrameEligible = false;
-	s_bHaveLastOrigin = false;
+	s_bFrameLatched = s_bLastFrameEligible = s_bHaveLastOrigin = false;
+	s_LastDispatchFrame = s_LastNrCurve = -1;
+	s_JitterIndex = s_WriteHistory = 0;
+	s_LastDispatchTime = 0;
 }
 
 bool UpscalerDX12_Enabled()
@@ -187,6 +483,15 @@ bool UpscalerDX12_RequiresMotionVectors()
 bool UpscalerDX12_RayReconstructionView()
 {
 	return s_bFrameLatched && s_bRayReconstructionView;
+}
+bool UpscalerDX12_RayReconstructionView( int width, int height )
+{
+	return UpscalerDX12_RayReconstructionView() && width == s_nLastWidth && height == s_nLastHeight;
+}
+void UpscalerDX12_RasterJitter( float &x, float &y )
+{
+	x = s_bFrameLatched ? s_RasterJitter.x : 0.f;
+	y = s_bFrameLatched ? s_RasterJitter.y : 0.f;
 }
 
 static float UpscalerDX12_ViewLodBias( const CViewSetup &view )
@@ -225,75 +530,164 @@ void UpscalerDX12_BeginFrame( IMatRenderContext *pRenderContext, bool bMainTempo
 		bMainTemporalViewEligible ? UpscalerDX12_ViewLodBias( view ) : 0.f );
 	int mode = bMainTemporalViewEligible ? r_upscaler.GetInt() : 0;
 	// RR guides and the traced hit positions cover the render rectangle at (0, 0).
-	if ( mode == 7 && ( !ScreenSpaceDX12_NativeEffectsAvailable() || view.x != 0 || view.y != 0 ) )
+	if ( mode == 7 && ( !ScreenSpaceDX12_Available() || view.x != 0 || view.y != 0 ) )
 		mode = 2;
 #ifdef L4D2
 	// L4D2 DoF operates on render-resolution world depth before drawing the sharp viewmodel.
 	// Without a DoF guide, blurred input must not be passed to RR.
 	if ( mode == 7 && Terror_IsDepthOfFieldEnabled( &view ) ) mode = 2;
 #endif
-	s_bRayReconstructionView = mode == 7;
-	if ( s_bRayReconstructionView )
+	const int caps = UpscalerDX12_Capabilities();
+	s_FrameMode = ResolveMode( mode, caps );
+	s_bRayReconstructionView = s_FrameMode == 7 && UpscalerDX12_Status() == DX12_UPSCALE_STATUS_RR;
+	if ( r_dlss_nr_layers.GetInt() && !( caps & DX12_UPSCALE_CAP_NR_CHECKED ) )
+		UpscalerDX12_RequestCapabilityProbe();
+	if ( mode )
 	{
-		// Create (or reject) DLSS-D before choosing the SSR path, not after the noisy scene was drawn.
+		SampleJitter( s_FrameMode, view );
 		pRenderContext->SetFloatRenderingParameter( FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_WIDTH, float( view.width ) );
 		pRenderContext->SetFloatRenderingParameter( FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_HEIGHT, float( view.height ) );
 	}
+	else
+		s_RasterJitter.Init();
+	pRenderContext->SetVectorRenderingParameter( VECTOR_RENDERPARM_DX12_UPSCALE_JITTER, s_RasterJitter );
 	pRenderContext->SetIntRenderingParameter( INT_RENDERPARM_DX12_UPSCALE_MODE, mode );
 }
 
-bool UpscalerDX12_Dispatch( IMatRenderContext *pRenderContext, const CViewSetup &view, bool bReset )
+bool UpscalerDX12_Dispatch( IMatRenderContext *context, const CViewSetup &view, bool reset )
 {
-	if ( !s_bFrameLatched || !pRenderContext )
+	if ( !s_bFrameLatched || !context )
 		return false;
 	s_bFrameLatched = false;
-
-	// Camera cut / teleport: a large origin step between dispatches breaks the history.
+	const bool scaled = view.x == 0 && view.y == 0 &&
+		( view.width < view.m_nUnscaledWidth || view.height < view.m_nUnscaledHeight );
 	if ( s_bHaveLastOrigin && view.origin.DistToSqr( s_vecLastOrigin ) > 512.f * 512.f )
 		s_bResetPending = true;
 	s_vecLastOrigin = view.origin;
 	s_bHaveLastOrigin = true;
+	reset = reset || s_bResetPending || s_nLastStatus < 0 || s_PriorMode != s_FrameMode ||
+		s_LastDispatchFrame + 1 != gpGlobals->framecount;
 
-	// A failed or rejected dispatch on the previous frame left the history unusable.
-	if ( s_nLastStatus < 0 )
-		s_bResetPending = true;
+	auto *native = s_pGpu ? s_pGpu->QueryRenderContext( context, MATRENDERCONTEXT_DX12_INTERFACE_VERSION ) : nullptr;
+	const SceneTargets *scene = native ? &native->GetSceneTargets() : nullptr;
+	ITexture *motion = MotionVectorsDX12_RenderTarget();
+	bool ready = scene && scene->color && scene->depth && motion && MotionVectorsDX12_FrameValid( nullptr ) &&
+		scene->sampleCount == 1 && scene->width > 0 && scene->height > 0;
+	const bool softwareAA = s_FrameMode == 5 || s_FrameMode == 6;
+	bool post = false;
+	bool inverted = false;
+	SDK::Temporal frame{};
+	ITexture *output = s_Targets[Resolve];
+	ITexture *typedDepth = nullptr, *typedVelocity = nullptr;
+	bool rrGuides = false;
+	if ( ready )
+	{
+		frame.width = scene->width;
+		frame.height = scene->height;
+		frame.renderWidth = scaled ? static_cast<uint32>( view.width ) : frame.width;
+		frame.renderHeight = scaled ? static_cast<uint32>( view.height ) : frame.height;
+		frame.jitter[0] = s_RasterJitter.x;
+		frame.jitter[1] = s_RasterJitter.y;
+		frame.cameraNear = view.zNear;
+		frame.cameraFar = view.zFar;
+		const float aspect = view.m_flAspectRatio > 0.f ? view.m_flAspectRatio : float( view.width ) / view.height;
+		frame.fovY = 2.f * atanf( tanf( DEG2RAD( view.fov ) * 0.5f ) / aspect );
+		const double now = Plat_FloatTime();
+		frame.frameTimeMs = s_LastDispatchTime ? float( Clamp( ( now - s_LastDispatchTime ) * 1000.0, 1.0, 100.0 ) ) : 16.6667f;
+		s_LastDispatchTime = now;
+		frame.reset = reset;
+		VMatrix projection;
+		context->GetMatrix( MATERIAL_PROJECTION, &projection );
+		if ( projection[2][2] != 0.f && projection[2][2] != projection[3][2] )
+			inverted = fabsf( projection[2][3] / projection[2][2] ) >
+				fabsf( ( projection[3][3] - projection[2][3] ) / ( projection[2][2] - projection[3][2] ) );
+		if ( softwareAA )
+		{
+			static ConVarRef reduction( "mat_postfx_taau_reduction" );
+			static ConVarRef compact( "mat_postfx_compact" );
+			ITexture *postScene = PostProcessDX12_UpscalerOutput();
+			post = s_FrameMode == 6 && scaled && !r_dlss_nr_layers.GetInt() && compact.GetBool() && reduction.GetBool() &&
+				postScene && !postScene->IsError() && postScene->GetImageFormat() == kHdr &&
+				postScene->GetActualWidth() == scene->width && postScene->GetActualHeight() == scene->height;
+			if ( post ) output = postScene;
+			ready = RunNativeAA( *native, *scene, motion, output, frame, inverted, s_FrameMode == 6 );
+			if ( ready )
+			{
+				CopyToScene( *context, output, frame.width, frame.height );
+				s_WriteHistory ^= 1u;
+			}
+		}
+		else if ( s_FrameMode && s_pCommands && output && !output->IsError() )
+		{
+			if ( s_FrameMode == 2 || s_FrameMode == 7 || ( s_FrameMode == 4 && scaled ) )
+			{
+				typedDepth = s_Targets[DepthClone];
+				ready = RunAligned( *native, Pass::Depth, scene->depth, typedDepth, frame.renderWidth,
+					frame.renderHeight, frame, false );
+			}
+			if ( ready && s_FrameMode == 7 )
+			{
+				VMatrix mainView;
+				context->GetMatrix( MATERIAL_VIEW, &mainView );
+				typedVelocity = s_Targets[VelocityClone];
+				rrGuides = RunAligned( *native, Pass::Motion, motion, typedVelocity, frame.renderWidth,
+					frame.renderHeight, frame, false ) && RunRrGuides( *native, *scene, frame, mainView, projection, inverted );
+				ready = rrGuides;
+			}
+		}
+		else
+			ready = false;
+	}
 
-	// FSR camera values: vertical FOV from the horizontal view.fov and the main view aspect.
-	const float flAspect = view.m_flAspectRatio > 0.f ? view.m_flAspectRatio : ( view.height > 0 ? float( view.width ) / float( view.height ) : 1.f );
-	const float flFovY = 2.f * atanf( tanf( DEG2RAD( view.fov ) * 0.5f ) / flAspect );
-	pRenderContext->SetFloatRenderingParameter( FLOAT_RENDERPARM_DX12_UPSCALE_FOV_Y, flFovY );
-	pRenderContext->SetFloatRenderingParameter( FLOAT_RENDERPARM_DX12_UPSCALE_NEAR, view.zNear );
-	pRenderContext->SetFloatRenderingParameter( FLOAT_RENDERPARM_DX12_UPSCALE_FAR, view.zFar );
-	// The backend reads the render size at the top-left of the scene targets; anything else is native AA.
-	const bool bScaled = view.x == 0 && view.y == 0 && ( view.width < view.m_nUnscaledWidth || view.height < view.m_nUnscaledHeight );
-	pRenderContext->SetFloatRenderingParameter( FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_WIDTH, bScaled ? float( view.width ) : 0.f );
-	pRenderContext->SetFloatRenderingParameter( FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_HEIGHT, bScaled ? float( view.height ) : 0.f );
+	// This ordered marker disarms raster jitter and prepares SDK features, not a shader pass.
+	SubmitNrConfig( context );
+	context->SetFloatRenderingParameter( FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_WIDTH, scaled ? float( view.width ) : 0.f );
+	context->SetFloatRenderingParameter( FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_HEIGHT, scaled ? float( view.height ) : 0.f );
+	context->SetFloatRenderingParameter( FLOAT_RENDERPARM_DX12_UPSCALE_NEAR, view.zNear );
+	context->SetFloatRenderingParameter( FLOAT_RENDERPARM_DX12_UPSCALE_FAR, view.zFar );
+	context->SetFloatRenderingParameter( FLOAT_RENDERPARM_DX12_UPSCALE_FOV_Y, frame.fovY );
+	context->SetIntRenderingParameter( INT_RENDERPARM_DX12_UPSCALE_DISPATCH,
+		DX12_UPSCALE_DISPATCH_RUN | ( ready ? DX12_UPSCALE_DISPATCH_INPUTS : 0 ) |
+		( ready && post ? DX12_UPSCALE_DISPATCH_POST_SCENE : 0 ) );
+	if ( ready && !softwareAA )
+	{
+		const ExternalTextureDX12 resources[SDK::TemporalTextureCount] = {
+			{ scene->color, kShaderRead }, { s_FrameMode == 3 ? scene->depth : nullptr, kShaderRead },
+			{ typedDepth, kShaderRead }, { motion, kShaderRead }, { typedVelocity, kShaderRead }, { output, kUav },
+			{ rrGuides ? static_cast<ITexture *>( s_Targets[RrDiffuse] ) : nullptr, kShaderRead },
+			{ rrGuides ? static_cast<ITexture *>( s_Targets[RrSpecular] ) : nullptr, kShaderRead },
+			{ rrGuides ? static_cast<ITexture *>( s_Targets[RrNormal] ) : nullptr, kShaderRead },
+			{ rrGuides ? static_cast<ITexture *>( s_Targets[RrHit] ) : nullptr, kShaderRead },
+		};
+		native->ExternalCommand( s_pCommands->temporal, resources, ARRAYSIZE( resources ), &frame, sizeof( frame ) );
+	}
+	const bool haveModel = s_pCommands && ( UpscalerDX12_Capabilities() & DX12_UPSCALE_CAP_NR ) != 0;
+	// Show the display-referred proxy without running NGX when the diagnostic is requested on a non-RTX GPU.
+	if ( ready && r_dlss_nr_layers.GetInt() && ( haveModel || r_dlss_nr_debug_view.GetInt() == 1 ) )
+		RunNeural( *context, *native, *scene, motion, frame, inverted, haveModel );
+	if ( ready )
+	{
+		s_LastDispatchFrame = gpGlobals->framecount;
+		s_PriorMode = s_FrameMode;
+	}
+	s_bResetPending = !ready;
+	s_RasterJitter.Init();
 
-	const bool bResetDispatch = bReset || s_bResetPending;
-	SubmitNrConfig( pRenderContext );
-	static ConVarRef reduction( "mat_postfx_taau_reduction" );
-	static ConVarRef compact( "mat_postfx_compact" );
-	pRenderContext->SetIntRenderingParameter( INT_RENDERPARM_DX12_UPSCALE_DISPATCH,
-		DX12_UPSCALE_DISPATCH_RUN | ( bResetDispatch ? DX12_UPSCALE_DISPATCH_RESET : 0 ) |
-		( bScaled && compact.GetBool() && reduction.GetBool() ? DX12_UPSCALE_DISPATCH_POST_SCENE : 0 ) );
-	s_bResetPending = false;
-	// Under mat_queue_mode 2 the status lags the queued dispatch by the queue depth; it is a diagnostic, not a gate.
-	const int nStatus = UpscalerDX12_Status();
-	if ( nStatus != s_nLastStatus )
-		DevMsg( "r_upscaler: status %d -> %d\n", s_nLastStatus, nStatus );
-	s_nLastStatus = nStatus;
-	// -1 no provider, -2 feature creation failed, -6 provider replay error: this adapter cannot upscale at this scale.
-	if ( bScaled && !s_bScaleFailed && ( nStatus == -1 || nStatus == -2 || nStatus == -6 ) )
+	const int status = UpscalerDX12_Status();
+	if ( status != s_nLastStatus )
+		DevMsg( "r_upscaler: status %d -> %d\n", s_nLastStatus, status );
+	s_nLastStatus = status;
+	if ( scaled && !s_bScaleFailed && ( status == -1 || status == -2 || status == -6 ) )
 	{
 		s_bScaleFailed = true;
-		Warning( "r_upscaler_scale: the upscaler failed at %dx%d -> %dx%d (status %d); rendering at native resolution\n",
-			view.width, view.height, view.m_nUnscaledWidth, view.m_nUnscaledHeight, nStatus );
+		Warning( "r_upscaler_scale: upscaler failed at %dx%d -> %dx%d (status %d); rendering at native resolution\n",
+			view.width, view.height, view.m_nUnscaledWidth, view.m_nUnscaledHeight, status );
 	}
-	const int nNrStatus = s_pShaderAPI ? s_pShaderAPI->GetIntRenderingParameter( INT_RENDERPARM_DX12_NR_STATUS ) : 0;
-	if ( nNrStatus != s_nLastNrStatus )
-		DevMsg( "r_dlss_nr: status %d -> %d\n", s_nLastNrStatus, nNrStatus );
-	s_nLastNrStatus = nNrStatus;
-	return bScaled;
+	const int nrStatus = s_pShaderAPI ? s_pShaderAPI->GetIntRenderingParameter( INT_RENDERPARM_DX12_NR_STATUS ) : 0;
+	if ( nrStatus != s_nLastNrStatus )
+		DevMsg( "r_dlss_nr: status %d -> %d\n", s_nLastNrStatus, nrStatus );
+	s_nLastNrStatus = nrStatus;
+	return scaled;
 }
 
 float UpscalerDX12_RenderScale()

@@ -1,7 +1,9 @@
 // Forward reflection against the opaque scene copied before the water-only draw.
 #ifndef WATER_SSR_HLSLI
 #define WATER_SSR_HLSLI
+#define SSR_WATER
 #include "pbr_forward_screenspace.hlsli"
+#undef SSR_WATER
 
 static const float WATER_SLOPE_PER_REFLECTAMOUNT = 2.0;
 static const float WATER_SSR_MIN_WEIGHT = 1.0 / 128.0;
@@ -15,17 +17,17 @@ float3 Water_SSRBlend( float3 fallback, float3 P, float3 N, float3 V, float3 fac
 
 	float3 R = reflect( -V, N );
 	R -= 2.0 * min( dot( R, facing ), 0.0 ) * facing;
-	float3 start = P + facing * cScreenDepth.y + R * cScreenDepth.z;
+	float3 start = P + facing * gForwardLimits.z + R * gForwardLimits.w;
 	float4 hit;
 	float penetration;
 	// Use the same regular sample phase for neighbouring ripple rays, then refine the crossing.
 	[branch] if ( !SSR_TraceForward( start, R, float2( 0.0, 0.0 ), hit, penetration ) )
 		return fallback;
-	const float2 viewport = cScreenViewport.zw;
+	const float2 viewport = gForwardViewport.zw;
 	const float2 edge = min( hit.xy, viewport - hit.xy );
-	float confidence = smoothstep( 0.0, cScreenDepth.w * 3.0, min( edge.x, edge.y ) ) *
+	float confidence = smoothstep( 0.0, gForwardFade.x * 3.0, min( edge.x, edge.y ) ) *
 		( 1.0 - smoothstep( 0.65, 1.0, hit.z ) ) *
-		( 1.0 - smoothstep( 0.125, 0.75, penetration / cScreenForwardThickness.w ) );
+		( 1.0 - smoothstep( 0.125, 0.75, penetration / gForwardLimits.y ) );
 	// Only filter radiance across texels that support the hit. A depth discontinuity is a silhouette,
 	// not a surface the ray can enter, and bilinear filtering across it stretches that silhouette.
 	const float2 p = clamp( hit.xy - 0.5, 0.0, viewport - 1.0 );
@@ -35,7 +37,7 @@ float3 Water_SSRBlend( float3 fallback, float3 P, float3 N, float3 V, float3 fac
 		g_ScreenSSRDepth.Load( int3( hi.x, hi.y, 0 ) ) );
 	const float viewDepth = rcp( hit.w );
 	const float4 error = abs( depth - viewDepth );
-	const float tolerance = max( cScreenForwardThickness.w, 4.0 * viewDepth / viewport.y );
+	const float tolerance = max( gForwardLimits.y, 4.0 * viewDepth / viewport.y );
 	confidence *= 1.0 - smoothstep( tolerance, 2.0 * tolerance,
 		max( max( error.x, error.y ), max( error.z, error.w ) ) );
 	[branch] if ( confidence <= 0.0 )
@@ -45,7 +47,7 @@ float3 Water_SSRBlend( float3 fallback, float3 P, float3 N, float3 V, float3 fac
 	// crossing and fade rays nearly tangent to the plane, where the projected footprint stretches.
 	const float2 slope = float2( lerp( depth.y - depth.x, depth.w - depth.z, f.y ),
 		lerp( depth.z - depth.x, depth.w - depth.y, f.x ) );
-	const float4 clipR = mul( cScreenWorldToClip, float4( R, 0.0 ) );
+	const float4 clipR = mul( gForwardWorldToClip, float4( R, 0.0 ) );
 	const float2 ndc = hit.xy / viewport * float2( 2.0, -2.0 ) + float2( -1.0, 1.0 );
 	const float2 pixelRate = ( clipR.xy - ndc * clipR.w ) * ( viewport * float2( 0.5, -0.5 ) * hit.w );
 	const float surfaceRate = dot( slope, pixelRate );
@@ -70,7 +72,7 @@ float3 Water_SSRBlend( float3 fallback, float3 P, float3 N, float3 V, float3 fac
 		return fallback;
 
 	// Depth is viewport-local, but the full-frame colour copy is in absolute scene coordinates.
-	const int2 offset = int2( cScreenViewport.xy );
+	const int2 offset = int2( gForwardViewport.xy );
 	const int2 first = lo + offset, next = hi + offset;
 	const float3 a = g_ScreenSSRScene.Load( int3( first.x, first.y, 0 ) ).rgb;
 	const float3 b = g_ScreenSSRScene.Load( int3( next.x, first.y, 0 ) ).rgb;

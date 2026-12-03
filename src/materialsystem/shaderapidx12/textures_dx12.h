@@ -18,9 +18,8 @@ class CShaderAPIDX12;
 
 struct RenderTargetBindingDX12
 {
-	// Internal binding capacity (D3D12 maximum); engine MRT slots stay at kMaxEngineRenderTargets, the rest are backend G-buffer attachments.
+	// D3D12's eight output-merger color slots are available to the render context.
 	static constexpr int kMaxColorTargets = 8;
-	static constexpr int kMaxEngineRenderTargets = 4;
 	ID3D12Resource *colors[kMaxColorTargets]{};
 	D3D12_CPU_DESCRIPTOR_HANDLE rtvs[kMaxColorTargets]{};
 	DXGI_FORMAT colorFormats[kMaxColorTargets]{};
@@ -42,7 +41,8 @@ ImageFormat DXGI12ToImageFormat( DXGI_FORMAT format );
 
 // Native texture entry points are implemented separately from the API state machine.
 bool PrepareSampledTextureDX12( CShaderAPIDX12 &, ShaderAPITextureHandle_t, bool, ID3D12Resource **, D3D12_SHADER_RESOURCE_VIEW_DESC &, D3D12_SAMPLER_DESC &, D3D12_CPU_DESCRIPTOR_HANDLE *, bool, int, int );
-bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &binding, bool bEncodeSRGB );
+bool PrepareRenderTargetsDX12( CShaderAPIDX12 &api, RenderTargetBindingDX12 &binding, bool bEncodeSRGB,
+	bool depthCoverage );
 } // namespace shaderapidx12
 
 #endif // TEXTURES_DX12_H

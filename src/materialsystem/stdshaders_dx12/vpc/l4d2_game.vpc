@@ -1,0 +1,24 @@
+// L4D2 material passes compiled into the DX12 shader library.
+$Project "stdshader_dx12"
+{
+    $Folder "Source Files"
+    {
+        $File "cpp\infected_dx12.cpp"
+        $File "cpp\l4d2_glow_dx12.cpp"
+        $File "cpp\l4d2_lightmappedgeneric_helper.cpp"
+        $File "cpp\l4d2_phong_helper.cpp"
+        $File "cpp\l4d2_vertexlitgeneric_helper.cpp"
+        $File "cpp\splinerope_dx12.cpp"
+        $File "cpp\terror_depth_of_field_dx12.cpp"
+        $File "cpp\terror_engine_post_dx12.cpp"
+        $File "cpp\terror_fade_blur_dx12.cpp"
+        $File "cpp\terror_post_prepare_dx12.cpp"
+        $File "cpp\terror_spritecard_dx12.cpp"
+    }
+    $Folder "Header Files"
+    {
+        $File "cpp\l4d2_lightmappedgeneric_helper.h"
+        $File "cpp\l4d2_phong_helper.h"
+        $File "cpp\l4d2_vertexlitgeneric_helper.h"
+    }
+}

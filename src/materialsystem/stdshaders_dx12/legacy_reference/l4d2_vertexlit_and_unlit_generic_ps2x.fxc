@@ -1,0 +1,3 @@
+// The native snapshots extend the retained retail combo ABI with the raster alpha-test bit.
+#include "../../stdshaders/l4d2_vertexlit_and_unlit_generic_ps2x.fxc"
+// STATIC: "ALPHATEST" "0..1"

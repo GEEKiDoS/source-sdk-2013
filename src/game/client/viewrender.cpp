@@ -18,10 +18,12 @@
 #include "upscaler_dx12.h"
 #include "postprocess_dx12.h"
 #include "../../materialsystem/mod_impl/imatgpu_dx12.h"
+#include "../../materialsystem/mod_impl/imatcaster_dx12.h"
 #include "gtao_dx12.h"
 #include "pbr_debug_dx12.h"
 #include "screenspace_dx12.h"
-#include "shaderapi/ishaderapidx12screenspace.h"
+#include "scene_passes_dx12.h"
+#include "ssr_dx12.h"
 #include "framegen_dx12.h"
 #include "iclientmode.h"
 #include "voice_status.h"
@@ -1303,6 +1305,7 @@ CViewRender::CViewRender()
 //-----------------------------------------------------------------------------
 void CViewRender::LevelShutdown( void )
 {
+	SSRDX12_LevelShutdown();
 	g_pScreenSpaceEffects->ShutdownScreenSpaceEffects();
 	g_CurrentViewID = VIEW_NONE;
 
@@ -1454,22 +1457,16 @@ void CViewRender::DrawViewModelMotionVectors( const CViewSetup &viewRender, CUtl
 	// Empty automatic passes advance camera history without copying unchanged
 	// motion. Force mode retains the ordinary pass for custom target users.
 
-	ITexture *pRT = MotionVectorsDX12_RenderTarget();
-	if ( !pRT )
-		return;
-
 	CMatRenderContextPtr pRenderContext( materials );
-	pRenderContext->PushRenderTargetAndViewport( pRT, viewRender.x, viewRender.y, viewRender.width, viewRender.height );
 	// The pushed viewport is 0..1 deep. The viewmodels were drawn (and, with r_viewmodel_depth_prepass, put into the
 	// depth buffer) through DepthRange( 0, kViewModelDepthRangeMax ): their velocity draws must land on that same depth
 	// or the LEQUAL test rejects them, leaving the camera reprojection of their compressed depth (a large bogus velocity
 	// that motion blur smears the weapon with).
 	if ( bDepthHack )
 		pRenderContext->DepthRange( 0.0f, kViewModelDepthRangeMax );
-	static ConVarRef motionMode( "r_motionvectors" );
-	const int nMotionPass = list.Count() == 0 && motionMode.GetInt() < 2 ?
-		DX12_MOTION_PASS_HISTORY_VIEWMODEL : DX12_MOTION_PASS_BEGIN_VIEWMODEL;
-	pRenderContext->SetIntRenderingParameter( INT_RENDERPARM_DX12_MOTION_PASS, nMotionPass );
+	const Rect_t viewport{ viewRender.x, viewRender.y, viewRender.width, viewRender.height };
+	if ( !MotionVectorsDX12_BeginPass( pRenderContext, viewport, true, list.Count() != 0 ) )
+		return;
 
 	Assert( m_pCurrentlyDrawingEntity == NULL );
 	int nCount = list.Count();
@@ -1481,16 +1478,14 @@ void CViewRender::DrawViewModelMotionVectors( const CViewSetup &viewRender, CUtl
 
 		if ( pRenderable->ShouldDraw() )
 		{
-			pRenderContext->SetIntRenderingParameter( INT_RENDERPARM_DX12_MOTION_OBJECT, MotionVectorsDX12_ObjectKey( pRenderable ) );
+			MotionVectorsDX12_SetObject( pRenderable );
 			m_pCurrentlyDrawingEntity = pUnk->GetBaseEntity();
 			pRenderable->DrawModel( STUDIO_RENDER );
 		}
 	}
 	m_pCurrentlyDrawingEntity = NULL;
 
-	pRenderContext->SetIntRenderingParameter( INT_RENDERPARM_DX12_MOTION_OBJECT, 0 );
-	pRenderContext->SetIntRenderingParameter( INT_RENDERPARM_DX12_MOTION_PASS, DX12_MOTION_PASS_END );
-	pRenderContext->PopRenderTargetAndViewport();
+	MotionVectorsDX12_EndPass( pRenderContext );
 }
 
 
@@ -1747,21 +1742,30 @@ void CViewRender::DrawViewModels( const CViewSetup &viewRender, bool drawViewmod
 				{
 					PIXEVENT( pRenderContext, "Viewmodel contact depth" );
 					const bool reuseMainDepth = m_bViewModelDepthInScene;
-					pNativeScene->BeginSceneContacts( true, reuseMainDepth );
-					if ( !reuseMainDepth )
+					if ( ScreenSpaceDX12_BeginContacts( pRenderContext, true, reuseMainDepth, false ) )
 					{
 						DrawRenderablesInList( opaqueViewModelList );
 						// Game-owned alpha/modulation from the replay must not leak into its first colour draw.
 						render->SetColorModulation( one );
 						render->SetBlend( 1.0f );
 					}
-					pNativeScene->EndSceneContacts();
+					ScreenSpaceDX12_EndContacts( pRenderContext );
 				}
 			}
 
-			const bool captureViewModel = ( pNativeScene && bViewModelBounce ) || UpscalerDX12_RayReconstructionView();
-			if ( captureViewModel )
-				pRenderContext->SetIntRenderingParameter( INT_RENDERPARM_DX12_PBR_GBUFFER_PASS, DX12_GBUFFER_PASS_VIEWMODEL );
+			IMatRenderContextDX12 *forward = bUseDepthHack && CurrentViewID() == VIEW_MAIN &&
+				viewRender.m_eStereoEye == STEREO_EYE_MONO && pRenderContext->GetRenderTarget() == nullptr
+				? ScreenSpaceDX12_NativeContext( pRenderContext ) : nullptr;
+			if ( forward )
+				SSRDX12_BeginForward( pRenderContext, *forward, true );
+			const bool rayReconstruction = UpscalerDX12_RayReconstructionView();
+			const unsigned handsGuides = rayReconstruction
+				? GBUFFER_GUIDE_NORMAL | GBUFFER_GUIDE_SPECULAR | GBUFFER_GUIDE_ALBEDO
+				: bViewModelBounce ? GBUFFER_GUIDE_NORMAL | GBUFFER_GUIDE_ALBEDO : 0;
+			IMatRenderContextDX12 *pGuideContext = SceneDX12_Context( pRenderContext );
+			const bool captureViewModel = pGuideContext && pRenderContext->GetRenderTarget() == nullptr &&
+				handsGuides && SceneDX12_GetGBufferTargets().albedo &&
+				SceneDX12_BeginGBuffer( pRenderContext, pGuideContext, false, handsGuides, rayReconstruction, true );
 			{
 				PIXEVENT( pRenderContext, "Viewmodel opaque lighting" );
 				DrawRenderablesInList( opaqueViewModelList );
@@ -1769,9 +1773,9 @@ void CViewRender::DrawViewModels( const CViewSetup &viewRender, bool drawViewmod
 			if ( captureViewModel )
 			{
 				PIXEVENT( pRenderContext, "Viewmodel material guides" );
-				pRenderContext->SetIntRenderingParameter( INT_RENDERPARM_DX12_PBR_GBUFFER_PASS, DX12_GBUFFER_PASS_END );
+				SceneDX12_EndGBuffer( pRenderContext, pGuideContext );
 				if ( pNativeScene && bViewModelBounce )
-					pNativeScene->DrawSceneBounce( true );
+					ScreenSpaceDX12_DrawBounce( pRenderContext, true );
 			}
 			if ( MotionVectorsDX12_Enabled() && viewRender.m_eStereoEye == STEREO_EYE_MONO && !building_cubemaps.GetBool() )
 			{
@@ -1782,8 +1786,10 @@ void CViewRender::DrawViewModels( const CViewSetup &viewRender, bool drawViewmod
 				PIXEVENT( pRenderContext, "Viewmodel transparency" );
 				DrawRenderablesInList( translucentViewModelList, STUDIO_TRANSPARENCY );
 			}
+			if ( forward )
+				SSRDX12_EndForward( *forward );
 			if ( pNativeScene && bViewModelContacts )
-				pNativeScene->EndSceneViewModelContacts();
+				ScreenSpaceDX12_ClearContacts( pRenderContext );
 		}
 	}
 
@@ -2136,7 +2142,7 @@ void CViewRender::ViewDrawScene( bool bDrew3dSkybox, SkyboxVisibility_t nSkyboxV
 #endif
 		);
 	m_pViewModelPrepassView = NULL;
-	ScreenSpaceDX12_DrawVolumetrics();
+	ScreenSpaceDX12_EndVolumetrics();
 
 	// Disable fog for the rest of the stuff
 	DisableFog();
@@ -3039,8 +3045,14 @@ void CViewRender::RenderView( const CViewSetup &viewRender, int nClearFlags, int
 		pRenderContext.GetFrom( materials );
 		static auto *const nativeSystem = static_cast<IMaterialSystemDX12 *>(
 			materials->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) );
-		if ( nativeSystem )
-			nativeSystem->QueryRenderContext( pRenderContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION )->BeginSceneView();
+		auto *native = nativeSystem ? nativeSystem->QueryRenderContext( pRenderContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION ) : nullptr;
+		if ( native )
+		{
+			native->BeginSceneView();
+			SSRDX12_BeginFrame( *native );
+			ScreenSpaceDX12_BeginFrame();
+		}
+		SceneDX12_ResetGBuffer();
 		// The native integer-HDR capture sets an exposure bracket before each view and divides by it
 		// when merging the readbacks. Don't replace it with the player camera's exposure.
 		const bool bDX12HDRCubemap = building_cubemaps.GetBool() && ScreenSpaceDX12_Available() &&
@@ -3055,16 +3067,17 @@ void CViewRender::RenderView( const CViewSetup &viewRender, int nClearFlags, int
 		}
 		// Native-AA latch for this RenderView: the mode (or 0) is submitted before the skybox and every 3D draw, so
 		// monitor/intro/loading/stereo/render-target views never leave a provider armed for later draws.
-		const bool bMainTemporalViewEligible = UpscalerDX12_Enabled() && viewRender.m_eStereoEye == STEREO_EYE_MONO &&
+		const bool mainView = viewRender.m_eStereoEye == STEREO_EYE_MONO &&
 			!building_cubemaps.GetBool() && viewRender.m_bDoBloomAndToneMapping && saveRenderTarget == NULL &&
 			!g_pIntroData && !engine->IsDrawingLoadingImage();
+		const bool bMainTemporalViewEligible = mainView && UpscalerDX12_Enabled();
 		UpscalerDX12_BeginFrame( pRenderContext, bMainTemporalViewEligible, viewRender );
+		if ( mainView && native )
+			SSRDX12_PrepareTargets( *native, { viewRender.x, viewRender.y, viewRender.width, viewRender.height } );
 		// Frame generation: the same main-view gate, minus paused/menu/background-map frames, which keep the provider
 		// selected but present in pass-through (the interpolators must not see static or UI-only frames).
-		const bool bFrameGenEligible = FrameGenDX12_Enabled() && viewRender.m_eStereoEye == STEREO_EYE_MONO &&
-			!building_cubemaps.GetBool() && viewRender.m_bDoBloomAndToneMapping && saveRenderTarget == NULL &&
-			!g_pIntroData && !engine->IsDrawingLoadingImage() && !engine->IsPaused() && !engine->IsLevelMainMenuBackground() &&
-			!enginevgui->IsGameUIVisible();
+		const bool bFrameGenEligible = mainView && FrameGenDX12_Enabled() && !engine->IsPaused() &&
+			!engine->IsLevelMainMenuBackground() && !enginevgui->IsGameUIVisible();
 		FrameGenDX12_BeginFrame( pRenderContext, bFrameGenEligible );
 		const bool bDoMotionBlur = !building_cubemaps.GetBool() && viewRender.m_bDoBloomAndToneMapping && !PostProcessDX12_BodycamActive();
 		static ConVarRef mat_motion_blur_enabled( "mat_motion_blur_enabled" );
@@ -3200,7 +3213,6 @@ void CViewRender::RenderView( const CViewSetup &viewRender, int nClearFlags, int
 		if ( bMainTemporalViewEligible )
 		{
 			pRenderContext.GetFrom( materials );
-			PostProcessDX12_SetUpscalerOutput( pRenderContext );
 			bTemporalUpscaled = UpscalerDX12_Dispatch( pRenderContext, viewRender, !MotionVectorsDX12_FrameValid( NULL ) );
 			pRenderContext.SafeRelease();
 		}
@@ -6299,11 +6311,12 @@ bool CViewRender::DrawDeferredSkybox()
 	if ( !pSkybox )
 		return false;
 	m_pDeferredSkybox = NULL;
-	IShaderAPIDX12ScreenSpace *pScreenSpace = ScreenSpaceDX12_GetAPI();
-	Assert( pScreenSpace );
-	pScreenSpace->BeginSkybox();
+	CMatRenderContextPtr context( materials );
+	auto *native = SceneDX12_Context( context );
+	Assert( native );
+	SceneDX12_BeginSkybox( context, native );
 	AddViewToScene( pSkybox );
-	pScreenSpace->EndSkybox();
+	SceneDX12_EndSkybox( context, native );
 	return true;
 }
 
@@ -6846,9 +6859,15 @@ public:
 		bool savedClipping = context->EnableClipping( false );
 		context->SetHeightClipMode( MATERIAL_HEIGHTCLIPMODE_DISABLE );
 		context->FogMode( MATERIAL_FOG_NONE );
-		{
-			s.lighting->BeginShadowPass( s.target, s.x, s.y, s.size, s.size, s.clear, s.skyClip );
-		}
+		auto *native = s.passMaterials->QueryRenderContext( context, MATRENDERCONTEXT_DX12_INTERFACE_VERSION );
+		const RenderPassStateDX12 savedPass = native->GetPassState();
+		if ( s.skyClip )
+			ShadowMapsDX12_RasterSkyClip( *context, *native, *s.skyClip, s.size );
+		context->PushRenderTargetAndViewport( s.target, s.target, s.x, s.y, s.size, s.size );
+		native->SetPassState( { RenderPassDX12::DepthOnly, RenderViewDX12::Main, 0 } );
+		if ( s.clear ) native->ClearDepthRect( { s.x, s.y, s.size, s.size }, 1.f );
+		s.casterDraw->BeginCasterDepth( s.skyClip ? s.skyClip->target : nullptr, s.x, s.y,
+			s.skyClip ? s.skyClip->depthBias : 0.f );
 		MDLCACHE_CRITICAL_SECTION();
 		if ( s.drawWorld )
 		{
@@ -6883,7 +6902,7 @@ public:
 		{
 			if ( !batchCount ) return;
 			render->SetColorModulation( white );
-			if ( s.skyClip ) s.lighting->SetShadowCasterSkyClipExempt( exempt );
+			if ( s.skyClip ) s.casterDraw->SetCasterClipExempt( exempt );
 			staticpropmgr->DrawStaticProps( props, batchCount, DEPTH_MODE_SHADOW, false );
 			batchCount = 0;
 		};
@@ -6896,7 +6915,7 @@ public:
 		// duplicate entries nor leave their depth geometry undrawn.
 		// Rigid opaque depthwrite casters inside the markers are batched into instanced draws by the backend
 		// (r_shadowmap_instancing); ropes/particles and detail casters below use other shaders and stay outside.
-		if ( s.instanceCasters ) s.lighting->BeginShadowCasterBatch();
+		if ( s.instanceCasters ) s.casterDraw->BeginCasterBatch();
 		{
 			VPROF_BUDGET( "CFeatureShadowDepthView::Draw.Casters", "Shadowmaps" );
 			RopeManager()->ResetRenderCache();
@@ -6956,21 +6975,21 @@ public:
 				{
 					const model_t *model = caster.renderable->GetModel();
 					const bool modelCaster = model && modelinfo->GetModelType( model ) == mod_studio;
-					if ( s.skyClip ) s.lighting->SetShadowCasterSkyClipExempt( modelCaster && caster.skyRegion >= 0 && caster.skyRegion == s.skyRegion );
+					if ( s.skyClip ) s.casterDraw->SetCasterClipExempt( modelCaster && caster.skyRegion >= 0 && caster.skyRegion == s.skyRegion );
 					const uint64 key = modelCaster && s.instanceCasters && r_shadowmap_caster_reuse.GetBool() ?
 						ShadowCasterReuseKey( caster.renderable ) : 0;
-					const int state = key ? s.lighting->ShadowCasterReplayState( key, gpGlobals->framecount ) : 2;
+					const int state = key ? s.casterDraw->CasterReplayState( key, gpGlobals->framecount ) : 2;
 					const bool captured = key && reuse.HasElement( key );
 					if ( captured && state == 1 )
-						s.lighting->ReplayShadowCaster( key );
+						s.casterDraw->ReplayCaster( key );
 					else
 					{
 						const bool capture = key && !captured && state != 2;
-						if ( capture ) s.lighting->BeginShadowCasterCapture( key, gpGlobals->framecount );
+						if ( capture ) s.casterDraw->BeginCasterCapture( key, gpGlobals->framecount );
 						DrawOpaqueRenderable( caster.renderable, modelinfo->IsTranslucentTwoPass(caster.renderable->GetModel()), DEPTH_MODE_SHADOW );
 						if ( capture )
 						{
-							s.lighting->EndShadowCasterCapture();
+							s.casterDraw->EndCasterCapture();
 							reuse.Insert( key );
 						}
 					}
@@ -6981,8 +7000,8 @@ public:
 			drawStaticBatch( statics, count, false );
 			drawStaticBatch( exemptStatics, exemptCount, true );
 		}
-		if ( s.instanceCasters ) s.lighting->EndShadowCasterBatch();
-		if ( s.skyClip ) s.lighting->SetShadowCasterSkyClipExempt( false );
+		if ( s.instanceCasters ) s.casterDraw->EndCasterBatch();
+		if ( s.skyClip ) s.casterDraw->SetCasterClipExempt( false );
 		{
 			VPROF_BUDGET( "CFeatureShadowDepthView::Draw.DeferredCasters", "Shadowmaps" );
 			RopeManager()->DrawRenderCache( true, s.overlayRopeFootprint );
@@ -6996,7 +7015,9 @@ public:
 		modelrender->ForcedMaterialOverride( NULL );
 		{
 			VPROF_BUDGET( "CFeatureShadowDepthView::Draw.EndShadowPass", "Shadowmaps" );
-			s.lighting->EndShadowPass();
+			s.casterDraw->EndCasterDepth();
+			native->SetPassState( savedPass );
+			context->PopRenderTargetAndViewport();
 		}
 		{
 			VPROF_BUDGET( "CFeatureShadowDepthView::Draw.RestoreViewState", "Shadowmaps" );
@@ -7413,32 +7434,19 @@ void CBaseWorldView::DrawMotionVectors( const CUtlVector< CClientRenderablesList
 {
 	VPROF_BUDGET( "CBaseWorldView::DrawMotionVectors", VPROF_BUDGETGROUP_OTHER_UNACCOUNTED );
 
-	ITexture *pRT = MotionVectorsDX12_RenderTarget();
-	if ( !pRT )
-		return;
-
-	// Water views draw VIEW_MAIN several times per frame: the first call begins the pass, later calls append.
-	static int s_nLastFrame = -1;
-	const bool bFirstThisFrame = s_nLastFrame != gpGlobals->framecount;
-	s_nLastFrame = gpGlobals->framecount;
-
 	CMatRenderContextPtr pRenderContext( materials );
 	PIXEVENT( pRenderContext, "Motion vectors" );
-	pRenderContext->PushRenderTargetAndViewport( pRT, x, y, width, height );
-	pRenderContext->SetIntRenderingParameter( INT_RENDERPARM_DX12_MOTION_PASS, bFirstThisFrame ? DX12_MOTION_PASS_BEGIN_MAIN : DX12_MOTION_PASS_APPEND_MAIN );
-	if ( bFirstThisFrame )
-		MotionVectorsDX12_RecordMainPassBegin();
+	if ( !MotionVectorsDX12_BeginPass( pRenderContext, { x, y, width, height }, false, true ) )
+		return;
 
 	for ( int i = 0; i < list.Count(); ++i )
 	{
 		const CClientRenderablesList::CEntry &entry = list[i];
-		pRenderContext->SetIntRenderingParameter( INT_RENDERPARM_DX12_MOTION_OBJECT, MotionVectorsDX12_ObjectKey( entry.m_pRenderable ) );
+		MotionVectorsDX12_SetObject( entry.m_pRenderable );
 		DrawOpaqueRenderable( entry.m_pRenderable, entry.m_TwoPass != 0, DEPTH_MODE_NORMAL );
 	}
 
-	pRenderContext->SetIntRenderingParameter( INT_RENDERPARM_DX12_MOTION_OBJECT, 0 );
-	pRenderContext->SetIntRenderingParameter( INT_RENDERPARM_DX12_MOTION_PASS, DX12_MOTION_PASS_END );
-	pRenderContext->PopRenderTargetAndViewport();
+	MotionVectorsDX12_EndPass( pRenderContext );
 }
 
 void CBaseWorldView::DrawDeferredSkybox( view_id_t viewID )
@@ -7469,17 +7477,20 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 {
 	int savedViewID = g_CurrentViewID;
 
-	// Publish the view classification before shadow preparation and any material
-	// draw. DX12 uses these explicit bits for the reduced auxiliary path.
-	int iDrawFlagsBackup = m_DrawFlags;
-	const int nDX12DrawFlags = m_DrawFlags | m_pMainView->GetBaseDrawFlags();
-	int nDX12ViewFlags = 0;
-	if ( nDX12DrawFlags & DF_RENDER_REFLECTION )
-		nDX12ViewFlags |= DX12_VIEW_FLAG_REFLECTION;
-	if ( nDX12DrawFlags & DF_RENDER_REFRACTION )
-		nDX12ViewFlags |= DX12_VIEW_FLAG_REFRACTION;
+	// Publish the classification before shadow preparation and restore the containing view on exit.
+	const int iDrawFlagsBackup = m_DrawFlags;
+	const int drawFlags = m_DrawFlags | m_pMainView->GetBaseDrawFlags();
 	CMatRenderContextPtr pRenderContext( materials );
-	pRenderContext->SetIntRenderingParameter( INT_RENDERPARM_DX12_VIEW_FLAGS, nDX12ViewFlags );
+	auto *nativeView = SceneDX12_Context( pRenderContext );
+	RenderPassStateDX12 savedPass;
+	if ( nativeView )
+	{
+		savedPass = nativeView->GetPassState();
+		auto pass = savedPass;
+		pass.view = drawFlags & DF_RENDER_REFLECTION ? RenderViewDX12::Reflection :
+			drawFlags & DF_RENDER_REFRACTION ? RenderViewDX12::Refraction : RenderViewDX12::Main;
+		nativeView->SetPassState( pass );
+	}
 
 	// @MULTICORE (toml 8/16/2006): rethink how, where, and when this is done...
 	g_CurrentViewID = VIEW_SHADOW_DEPTH_TEXTURE;
@@ -7512,7 +7523,7 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 #if defined( L4D2 )
 	const bool bCheapWaterSSR = bCheapWaterView && bMainSceneView && ( m_DrawFlags & DF_RENDER_WATER ) &&
 		( m_DrawFlags & DF_DRAW_ENTITITES ) && r_drawopaqueworld.GetBool() &&
-		pRenderContext->GetRenderTarget() == nullptr && ScreenSpaceDX12_WaterSSREnabled();
+		pRenderContext->GetRenderTarget() == nullptr && SSRDX12_WaterEnabled();
 	if ( bCheapWaterSSR )
 		m_DrawFlags &= ~DF_RENDER_WATER;
 	if ( bWaterFrameBuffer )
@@ -7533,18 +7544,17 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 
 	// Use the normal world/model submission, never the flashlight shadow list or shadow-LOD studio path.
 	// The backend changes only pixel coverage/color writes, so vertex transforms, skinning, flex and LOD match.
-	// The backend keeps alpha-tested opaque draws on depth-EQUAL from the end of the prepass to the screen-space EndView.
-	// Without a bracket (no contacts, SSR or volumetrics) the prepass alone must close that scope before translucency,
-	// or alpha-tested materials drawn in the translucent pass (fences) fail EQUAL against depth they never wrote.
-	IShaderAPIDX12ScreenSpace *pPrepassScope = nullptr;
-	if ( bMainSceneView )
+	bool bDepthPrepass = false;
+	if ( bMainSceneView && nativeView && SceneDX12_DepthPrepassEnabled() )
 	{
-		IShaderAPIDX12ScreenSpace *pDepthPrepass = ScreenSpaceDX12_DepthPrepass();
+		auto pass = nativeView->GetPassState();
 		CMatRenderContextPtr pDepthContext( materials );
-		if ( pDepthPrepass && pDepthContext->GetRenderTarget() == nullptr )
+		if ( pDepthContext->GetRenderTarget() == nullptr )
 		{
 			PIXEVENT( pDepthContext, "Opaque depth prepass" );
-			pDepthPrepass->BeginDepthPrepass();
+			auto depth = pass;
+			depth.pass = RenderPassDX12::DepthOnly;
+			nativeView->SetPassState( depth );
 			// Viewmodels first: neither the rest of this prepass nor the scene then shades under them.
 			m_pMainView->DrawViewModelDepthPrepass();
 			if ( r_drawopaqueworld.GetBool() )
@@ -7555,48 +7565,51 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 			}
 			if ( bDrawEntities )
 				DrawOpaqueRenderables( DEPTH_MODE_NORMAL, true );
-			pDepthPrepass->EndDepthPrepass();
-			pPrepassScope = pDepthPrepass;
+			nativeView->SetPassState( pass );
+			nativeView->OverrideDepthFunc( true, SHADER_DEPTHFUNC_EQUAL );
+			bDepthPrepass = true;
 		}
 	}
 
-	IShaderAPIDX12ScreenSpace *pScreenSpace = nullptr;
 	CMatRenderContextPtr pEffectContext;
 	IMatRenderContextDX12 *pNativeScene = nullptr;
 	bool bContacts = false, bSSR = false;
-	const bool bBounce = ScreenSpaceDX12_ViewModelBounce();
+	const bool bBounce = bDrawEntities && bMainSceneView && ScreenSpaceDX12_WantsBounce();
 	if ( bDrawEntities && bMainSceneView )
 	{
 		pEffectContext.GetFrom( materials );
-		// Native color is represented by NULL; BeginView replay verifies the actual scene color/depth pair.
-		if ( pEffectContext->GetRenderTarget() == nullptr )
+		if ( !pEffectContext->GetRenderTarget() )
+			pNativeScene = ScreenSpaceDX12_NativeContext( pEffectContext );
+		if ( pNativeScene )
 		{
 			Vector forward;
 			AngleVectors( angles, &forward );
-			pScreenSpace = ScreenSpaceDX12_BeginView( pEffectContext, origin, forward, bContacts, bSSR );
-			if ( pScreenSpace )
-				pNativeScene = ScreenSpaceDX12_NativeContext( pEffectContext );
+			bContacts = ScreenSpaceDX12_BeginEffects( pEffectContext, origin, forward, bBounce );
+			bSSR = SSRDX12_Enabled();
 		}
 	}
 	if ( pNativeScene && bContacts )
 	{
-		pNativeScene->BeginSceneContacts( false, m_pMainView->ViewModelDepthInScene() );
-		if ( !pPrepassScope )
+		if ( ScreenSpaceDX12_BeginContacts( pEffectContext, false,
+			m_pMainView->ViewModelDepthInScene(), bDepthPrepass ) )
 		{
 			DrawWorld( waterZAdjust );
 			DrawOpaqueRenderables( DEPTH_MODE_NORMAL, true );
 		}
-		pNativeScene->EndSceneContacts();
+		ScreenSpaceDX12_EndContacts( pEffectContext );
 	}
 
-	// PBR shaders write their G-buffer (world normal, F0/roughness) beside the scene color in the opaque scene pass of the main view only.
-	const bool bGBuffer = bDrawEntities && ( viewID == VIEW_MAIN ) && ( m_eStereoEye == STEREO_EYE_MONO ) && !building_cubemaps.GetBool() && PBRDebugDX12_GBufferEnabled();
-	if ( bGBuffer )
-	{
-		CMatRenderContextPtr pGBufferContext( materials );
-		pGBufferContext->SetIntRenderingParameter( INT_RENDERPARM_DX12_PBR_GBUFFER_PASS,
-			bBounce ? DX12_GBUFFER_PASS_BOUNCE : DX12_GBUFFER_PASS_BEGIN );
-	}
+	const int gbufferDebug = pNativeScene && !ScreenSpaceDX12_ContactDebug() ? PBRDebugDX12_GBufferChannel() : 0;
+	unsigned guides = 0;
+	if ( pNativeScene && UpscalerDX12_RayReconstructionView() )
+		guides = GBUFFER_GUIDE_NORMAL | GBUFFER_GUIDE_SPECULAR | GBUFFER_GUIDE_ALBEDO;
+	if ( bBounce )
+		guides |= GBUFFER_GUIDE_NORMAL | GBUFFER_GUIDE_ALBEDO;
+	if ( gbufferDebug )
+		guides |= gbufferDebug == 1 ? GBUFFER_GUIDE_NORMAL :
+			gbufferDebug == 4 ? GBUFFER_GUIDE_ALBEDO : GBUFFER_GUIDE_SPECULAR;
+	const bool bGBuffer = pNativeScene && ( bSSR || guides ) &&
+		SceneDX12_BeginGBuffer( pEffectContext, pNativeScene, bSSR, guides, false );
 	if ( viewID == VIEW_MAIN )
 	{
 		CMatRenderContextPtr pPass( materials );
@@ -7627,10 +7640,9 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 			DrawOpaqueRenderables( DepthMode );
 	}
 	if ( bGBuffer )
-	{
-		CMatRenderContextPtr pGBufferContext( materials );
-		pGBufferContext->SetIntRenderingParameter( INT_RENDERPARM_DX12_PBR_GBUFFER_PASS, DX12_GBUFFER_PASS_END );
-	}
+		SceneDX12_EndGBuffer( pEffectContext, pNativeScene );
+	if ( bDepthPrepass )
+		nativeView->OverrideDepthFunc( false );
 	if ( bMotionVectors )
 		DrawMotionVectors( motionEntries );
 
@@ -7643,7 +7655,7 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 		ITexture *pOpaqueColor = CopyL4D2WaterRefractionTexture( pRenderContext, *this );
 		const bool bWaterScope = pNativeScene && bSSR && r_drawopaqueworld.GetBool();
 		if ( bWaterScope )
-			pNativeScene->BeginSceneWaterSSR( pOpaqueColor );
+			SSRDX12_BeginWater( pRenderContext, *pNativeScene, pOpaqueColor );
 		pRenderContext.SafeRelease();
 
 		int nOpaqueDrawFlags = m_DrawFlags;
@@ -7654,7 +7666,7 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 			DrawWorld( waterZAdjust );
 		}
 		if ( bWaterScope )
-			pNativeScene->EndSceneWaterSSR();
+			SSRDX12_EndWater( *pNativeScene );
 		m_DrawFlags = nOpaqueDrawFlags | DF_RENDER_WATER;
 	}
 #endif
@@ -7673,16 +7685,14 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 			PIXEVENT( pGtaoContext, "GTAO compute" );
 			GTAODX12_Compute( pGtaoContext, m_pMainView->ViewModelDepthInScene() );
 		}
-		if ( pScreenSpace )
+		if ( pNativeScene )
 		{
-			if ( pNativeScene && bBounce )
-				pNativeScene->DrawSceneBounce( false );
-			if ( pNativeScene && bSSR )
-				pNativeScene->DispatchSceneSSR();
-			pScreenSpace->EndView();
+			if ( bBounce )
+				ScreenSpaceDX12_DrawBounce( pEffectContext, false );
+			if ( bSSR )
+				SSRDX12_Draw( pEffectContext, *pNativeScene, bMotionVectors );
+			ScreenSpaceDX12_ClearContacts( pEffectContext );
 		}
-		else if ( pPrepassScope )
-			pPrepassScope->EndView();
 		if ( bGtao )
 		{
 			CMatRenderContextPtr pGtaoContext( materials );
@@ -7690,8 +7700,8 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 			GTAODX12_Apply( pGtaoContext );
 		}
 		// mat_pbr_showgbuffer replaces the opaque scene color with the selected G-buffer channel (after GTAO, so AO does not tint it).
-		if ( bGBuffer && !ScreenSpaceDX12_ContactDebug() )
-			PBRDebugDX12_Dispatch();
+		if ( bGBuffer && gbufferDebug )
+			PBRDebugDX12_Dispatch( gbufferDebug );
 
 #ifdef TF_CLIENT_DLL
 		bool bVisionOverride = ( localplayer_visionflags.GetInt() & ( 0x01 ) ); // Pyro-vision Goggles
@@ -7704,9 +7714,13 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 		if ( viewID == VIEW_MAIN )
 		{
 			CMatRenderContextPtr pPass( materials );
+			if ( pNativeScene )
+				SSRDX12_BeginForward( pPass, *pNativeScene, false );
 			PIXEVENT( pPass, "Translucent" );
 			DrawTranslucentRenderables( false, false );
 			DrawNoZBufferTranslucentRenderables();
+			if ( pNativeScene )
+				SSRDX12_EndForward( *pNativeScene );
 		}
 		else
 		{
@@ -7744,9 +7758,13 @@ void CBaseWorldView::DrawExecute( float waterHeight, view_id_t viewID, float wat
 
 	pRenderContext.GetFrom( materials );
 	pRenderContext->SetFrameBufferCopyTexture( pSaveFrameBufferCopyTexture );
+	// Use the still-active receiver lighting packet after the last scene draw.
+	if ( bMainSceneView && shadowScope.CanDraw() )
+		ScreenSpaceDX12_DrawVolumetrics( pRenderContext );
 	shadowScope.Finish();
 	PopView();
-	pRenderContext->SetIntRenderingParameter( INT_RENDERPARM_DX12_VIEW_FLAGS, 0 );
+	if ( nativeView )
+		nativeView->SetPassState( savedPass );
 
 	m_DrawFlags = iDrawFlagsBackup;
 

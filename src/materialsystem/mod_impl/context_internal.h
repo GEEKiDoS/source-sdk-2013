@@ -9,7 +9,7 @@
 
 namespace materialsystem_mod
 {
-inline constexpr int kContextTargets = 4;
+inline constexpr int kContextTargets = 8;
 inline constexpr int kContextFrameCopies = 2;
 inline constexpr int kContextLocalLights = 4;
 inline constexpr int kContextRenderParams = 64; // Includes the DX12 renderparm extensions.
@@ -52,6 +52,7 @@ struct ContextState
 	ContextTargets m_Targets;
 	CCopyableUtlVectorFixedGrowable<ContextTargets, 8> m_TargetStack;
 	float m_MinDepth = 0.0f, m_MaxDepth = 1.0f;
+	RenderPassStateDX12 m_Pass;
 
 	VMatrix m_Matrices[kContextMatrices];
 	CCopyableUtlVectorFixedGrowable<VMatrix, 4> m_MatrixStacks[kContextMatrices];
@@ -118,8 +119,13 @@ struct ContextAccess
 {
 	static ContextState &Logical( CMatRenderContext &context );
 	static void BindResolved( CMatRenderContext &context, IMaterial *material, void *proxyData );
+	static void DispatchResolved( IMaterial *material, GroupCount groups );
+	static bool ResolveTextureView( ITexture *texture, const TextureViewDX12 &view, bool writable,
+		shaderapidx12::ResolvedComputeViewDX12 &out );
+	static ITexture *GetSceneTexture( CUtlStringToken name, TextureViewDX12 &view );
+	static ComputeBufferView GetSceneBuffer( CUtlStringToken name );
+	static ConstantBytes GetSceneConstants( CUtlStringToken name );
 	static void PublishSceneView( CMatRenderContext &context, int width, int height );
-	static bool ValidDispatch( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants );
 	static int CachedOcclusionQueryResult( OcclusionQueryObjectHandle_t query );
 };
 

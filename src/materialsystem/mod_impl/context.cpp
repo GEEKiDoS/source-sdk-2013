@@ -1,12 +1,12 @@
 // Maintain render-context state and execute immediate commands on the render owner.
 #include "context_internal.h"
-#include "scene_effects_dx12.h"
 #include "texture_internal.h"
 #include "../shaderapidx12/matsys_backend_dx12.h"
 #include "materialsystem/imaterialsystemhardwareconfig.h"
 #include "mathlib/mathlib.h"
 #include "tier0/threadtools.h"
 #include "tier1/convar.h"
+#include "tier1/utlmap.h"
 #include "winlite.h"
 #include <intrin.h>
 #include <new>
@@ -297,12 +297,7 @@ struct CMatRenderContext::State
 {
 	explicit State( MaterialContextType_t type ) : m_Type( type )
 	{
-		if ( type == MATERIAL_HARDWARE_CONTEXT )
-			m_Effects = new SceneEffectsDX12;
-		static constexpr const char *names[SceneAttachmentCount] = {
-			"scene color", "scene depth", "scene stencil", "contact depth", "G-buffer normal", "G-buffer specular",
-			"G-buffer albedo", "SSR environment", "SSR response", "SSR direct specular", "SSR specular distance"
-		};
+		static constexpr const char *names[SceneAttachmentCount] = { "scene color", "scene depth", "scene stencil" };
 		for ( uint32 i = 0; i < SceneAttachmentCount; ++i )
 		{
 			auto &alias = m_SceneAliases[i];
@@ -314,7 +309,16 @@ struct CMatRenderContext::State
 		}
 	}
 
-	~State() { delete m_Effects; }
+	~State()
+	{
+		for ( auto i = m_NamedTextures.FirstInorder(); i != m_NamedTextures.InvalidIndex();
+			i = m_NamedTextures.NextInorder( i ) )
+			ReleaseTexture( m_NamedTextures[i].texture );
+		for ( auto i = m_NamedBuffers.FirstInorder(); i != m_NamedBuffers.InvalidIndex();
+			i = m_NamedBuffers.NextInorder( i ) )
+			m_NamedBuffers[i].buffer->Release();
+		ReleaseTexture( m_DepthPage );
+	}
 
 	ContextState m_Logical;
 	CImmediateRenderData m_RenderData;
@@ -323,7 +327,13 @@ struct CMatRenderContext::State
 	// Producer and immediate contexts each own their view-facing ITexture identities.
 	CTexture m_SceneAliases[SceneAttachmentCount];
 	SceneTargets m_SceneTargets{};
-	SceneEffectsDX12 *m_Effects = nullptr; // Immediate context only; mutated by the recording owner.
+	struct SceneTexture { ITexture *texture; TextureViewDX12 view; };
+	struct SceneConstants { uint32 size; unsigned char bytes[kMaxSceneConstantBytesDX12]; };
+	// Published references and their views belong to the immediate recording owner.
+	CUtlMap<uint32, SceneTexture> m_NamedTextures{ 0, 96, DefLessFunc( uint32 ) };
+	CUtlMap<uint32, ComputeBufferView> m_NamedBuffers{ 0, 16, DefLessFunc( uint32 ) };
+	CUtlMap<uint32, SceneConstants> m_NamedConstants{ 0, 8, DefLessFunc( uint32 ) };
+	ITexture *m_DepthPage = nullptr;
 };
 
 void ContextAccess::PublishSceneView( CMatRenderContext &context, int width, int height )
@@ -331,9 +341,7 @@ void ContextAccess::PublishSceneView( CMatRenderContext &context, int width, int
 	auto &state = *context.m_State;
 	auto &alias = state.m_SceneAliases;
 	auto &scene = state.m_SceneTargets;
-	scene = { &alias[SceneColor], &alias[SceneDepth], &alias[SceneStencil], &alias[SceneContactDepth],
-		&alias[SceneNormal], &alias[SceneSpecular], &alias[SceneAlbedo], &alias[SceneEnvironment],
-		&alias[SceneResponse], &alias[SceneDirectSpecular], &alias[SceneSpecularDistance], 0, 0, width, height };
+	scene = { &alias[SceneColor], &alias[SceneDepth], &alias[SceneStencil], 0, 0, width, height };
 	TextureBackend().GetSceneSampling( scene.sampleCount, scene.sampleQuality );
 	for ( auto &texture : alias )
 	{
@@ -342,14 +350,28 @@ void ContextAccess::PublishSceneView( CMatRenderContext &context, int width, int
 	}
 }
 
-bool ContextAccess::ValidDispatch( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants )
+void CMatRenderContext::SetGeometryReplay( const GeometryReplayDX12 &replay )
 {
-	const bool valid = shader && bindings.srvCount <= ComputeBindings::kMaxSRVs &&
-		bindings.uavCount <= ComputeBindings::kMaxUAVs && ( !bindings.srvCount || bindings.srvs ) &&
-		( !bindings.uavCount || bindings.uavs ) && constants.size <= ConstantBytes::kMaxBytes &&
-		( !constants.size || constants.data );
-	Assert( valid );
-	return valid;
+	StateSnapshot_t snapshot = -1;
+	if ( replay.material )
+	{
+		const auto &passes = ReplayMaterialPasses( *BackingMaterial( replay.material ) );
+		Assert( passes.variants.Count() && passes.variants[0].snapshots.Count() == 1 );
+		snapshot = passes.variants[0].snapshots[0];
+	}
+	g_pShaderAPI->FlushBufferedPrimitives();
+	TextureBackend().SetGeometryReplay( replay, snapshot );
+}
+
+void CMatRenderContext::SetGeometryReplayObject( uint32 object )
+{
+	g_pShaderAPI->FlushBufferedPrimitives();
+	TextureBackend().SetGeometryReplayObject( object );
+}
+
+void CMatRenderContext::PublishFrameMotion( const FrameMotionDX12 &motion )
+{
+	TextureBackend().PublishFrameMotion( TextureHandle( motion.vectors ), motion );
 }
 
 const SceneTargets &CMatRenderContext::GetSceneTargets() const
@@ -362,8 +384,6 @@ void CMatRenderContext::BeginSceneView()
 	int width, height;
 	g_pShaderDevice->GetBackBufferDimensions( width, height );
 	ContextAccess::PublishSceneView( *this, width, height );
-	SetForwardInputs( {} );
-	SetPostSceneOutput( nullptr );
 	TextureBackend().ReserveMaterialComputeDispatch( 0 );
 }
 
@@ -372,123 +392,181 @@ void CMatRenderContext::EndSceneView()
 	m_State->m_SceneTargets = {};
 }
 
-void CMatRenderContext::SetForwardInputs( const ForwardInputsDX12 &inputs )
-{
-	if ( m_State->m_Effects )
-		m_State->m_Effects->ao = inputs;
-	g_pShaderAPI->FlushBufferedPrimitives();
-	TextureBackend().SetAmbientOcclusionTerm( inputs.ambientOcclusion ? TextureHandle( inputs.ambientOcclusion ) : 0,
-		inputs.width, inputs.height, inputs.packed, inputs.viewModel );
-}
-
-void CMatRenderContext::SetPostSceneOutput( ITexture *texture )
-{
-	TextureBackend().SetPostSceneOutput( TextureHandle( texture ) );
-}
-
-void CMatRenderContext::DispatchSceneSSR()
-{
-	m_State->m_Effects->ssr.Draw( m_State->m_Effects->ao );
-}
-
-void CMatRenderContext::BeginSceneWaterSSR( ITexture *opaqueColor )
+void ContextAccess::DispatchResolved( IMaterial *material, GroupCount groups )
 {
 	g_pShaderAPI->FlushBufferedPrimitives();
-	m_State->m_Effects->ssr.BeginWater( opaqueColor );
+	DispatchMaterialPasses( *material, groups );
 }
 
-void CMatRenderContext::EndSceneWaterSSR()
+void CMatRenderContext::Dispatch( IMaterial *material, uint32 x, uint32 y, uint32 z )
+{
+	ContextAccess::DispatchResolved( BindMaterial( material, nullptr ), { x, y, z } );
+}
+
+void CMatRenderContext::SetPassState( const RenderPassStateDX12 &state )
 {
 	g_pShaderAPI->FlushBufferedPrimitives();
-	TextureBackend().SetWaterSSR( false, 0, 0, 0 );
+	m_State->m_Logical.m_Pass = state;
+	TextureBackend().SetPassState( state );
 }
 
-void CMatRenderContext::BeginSceneVolumetrics( const DX12VolumetricSettings &settings )
+RenderPassStateDX12 CMatRenderContext::GetPassState() const
+{
+	return m_State->m_Logical.m_Pass;
+}
+
+void CMatRenderContext::OverrideDepthFunc( bool enable, ShaderDepthFunc_t func )
 {
 	g_pShaderAPI->FlushBufferedPrimitives();
-	m_State->m_Effects->volume.Begin( settings );
+	TextureBackend().OverrideDepthFunc( enable, func );
 }
 
-void CMatRenderContext::DrawSceneVolumetrics()
+void CMatRenderContext::SetDepthAttachment( ITexture *page, DepthAccessDX12 access )
 {
 	g_pShaderAPI->FlushBufferedPrimitives();
-	m_State->m_Effects->volume.Draw();
+	ReplaceTextureReference( m_State->m_DepthPage, page );
+	TextureBackend().SetDepthAttachment( page ? TextureHandle( page ) : INVALID_SHADERAPI_TEXTURE_HANDLE, access );
 }
 
-void CMatRenderContext::Dispatch( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants,
-	GroupCount groups )
+void CMatRenderContext::ClearDepthRect( const Rect_t &rect, float depth )
 {
 	g_pShaderAPI->FlushBufferedPrimitives();
-	DispatchSceneCompute( shader, bindings, constants, groups );
+	TextureBackend().ClearDepthRect( rect, depth );
 }
 
-bool CMatRenderContext::DispatchSceneCompute( IComputeShader *shader, const ComputeBindings &bindings,
-    ConstantBytes constants, GroupCount groups )
+void CMatRenderContext::OverrideStencil( const StencilStateDX12 *state )
 {
-	if ( !ContextAccess::ValidDispatch( shader, bindings, constants ) )
-		return false;
-	using shaderapidx12::ResolvedComputeViewDX12;
-	using Views = shaderapidx12::SceneComputeViewsDX12;
-	auto &backend = TextureBackend();
-	ResolvedComputeViewDX12 srvs[ComputeBindings::kMaxSRVs], uavs[ComputeBindings::kMaxUAVs];
-	Views scene;
-	static constexpr ResolvedComputeViewDX12 Views::*members[SceneAttachmentCount] = {
-		&Views::color, &Views::depth, &Views::stencil, &Views::contactDepth, &Views::normal, &Views::specular,
-		&Views::albedo, &Views::environment, &Views::response, &Views::directSpecular, &Views::specularDistance
-	};
-	bool hasScene = false;
-	uint32 barriers = 0;
-	const auto lower = [&]( const ComputeView *views, uint32 count, ResolvedComputeViewDX12 *resolved, bool writable )
+	g_pShaderAPI->FlushBufferedPrimitives();
+	TextureBackend().OverrideStencil( state );
+}
+
+void CMatRenderContext::SetSceneTexture( CUtlStringToken name, ITexture *texture )
+{
+	SetSceneTextureView( name, texture, {} );
+}
+
+void CMatRenderContext::SetSceneTextureView( CUtlStringToken name, ITexture *texture, const TextureViewDX12 &view )
+{
+	g_pShaderAPI->FlushBufferedPrimitives();
+	auto &inputs = m_State->m_NamedTextures;
+	const uint32 key = name.GetHashCode();
+	const auto index = inputs.Find( key );
+	if ( inputs.IsValidIndex( index ) )
 	{
-		for ( uint32 i = 0; i < count; ++i )
-		{
-			const auto &view = views[i];
-			auto &out = resolved[i];
-			bool valid = true;
-			switch ( view.kind )
-			{
-			case ComputeView::Kind::Null:
-				break;
-			case ComputeView::Kind::Buffer:
-				valid = backend.ResolveComputeBuffer( view.buffer, writable, out );
-				break;
-			case ComputeView::Kind::Texture:
-			{
-				const auto &desc = view.texture;
-				const auto attachment = TextureAccess::Data( *desc.texture ).m_SceneAttachment;
-				if ( attachment == SceneAttachmentCount )
-				{
-					valid = backend.ResolveComputeTexture( TextureHandle( desc.texture, desc.frame ), desc.firstMip,
-					    desc.mipCount, desc.srgb, writable, out );
-					break;
-				}
-				valid = m_State->m_SceneTargets.color && !writable && !desc.firstMip && desc.mipCount <= 1 &&
-				    !desc.srgb && !desc.frame;
-				if ( !valid )
-					break;
-				if ( !hasScene )
-				{
-					scene = backend.ResolveSceneComputeViews();
-					hasScene = true;
-				}
-				out = scene.*members[attachment];
-				break;
-			}
-			}
-			Assert( valid );
-			if ( !valid )
-				return false;
-			if ( out.resource )
-				barriers += out.arrayCount * out.mipCount;
-		}
-		return true;
-	};
-	if ( !lower( bindings.srvs, bindings.srvCount, srvs, false ) ||
-		!lower( bindings.uavs, bindings.uavCount, uavs, true ) ||
-		!backend.ReserveMaterialComputeDispatch( constants.size ) )
+		auto &input = inputs[index];
+		ReplaceTextureReference( input.texture, texture );
+		if ( texture )
+			input.view = view;
+		else
+			inputs.RemoveAt( index );
+	}
+	else if ( texture )
+	{
+		RetainTexture( texture );
+		inputs.Insert( key, { texture, view } );
+	}
+	TextureBackend().SceneInputsChanged();
+}
+
+void CMatRenderContext::SetSceneBuffer( CUtlStringToken name, const ComputeBufferView &view )
+{
+	g_pShaderAPI->FlushBufferedPrimitives();
+	auto &inputs = m_State->m_NamedBuffers;
+	const uint32 key = name.GetHashCode();
+	const auto index = inputs.Find( key );
+	if ( view.buffer )
+		view.buffer->AddRef();
+	if ( inputs.IsValidIndex( index ) )
+	{
+		inputs[index].buffer->Release();
+		if ( view.buffer )
+			inputs[index] = view;
+		else
+			inputs.RemoveAt( index );
+	}
+	else if ( view.buffer )
+		inputs.Insert( key, view );
+	TextureBackend().SceneInputsChanged();
+}
+
+void CMatRenderContext::SetSceneConstants( CUtlStringToken name, const void *data, uint32 size )
+{
+	if ( size > kMaxSceneConstantBytesDX12 || ( size && !data ) )
+	{
+		Assert( false );
+		return;
+	}
+	g_pShaderAPI->FlushBufferedPrimitives();
+	auto &inputs = m_State->m_NamedConstants;
+	const uint32 key = name.GetHashCode();
+	if ( size )
+	{
+		const auto index = inputs.Find( key );
+		auto &input = inputs[inputs.IsValidIndex( index ) ? index : inputs.Insert( key )];
+		input.size = size;
+		memcpy( input.bytes, data, size );
+	}
+	else
+		inputs.Remove( key );
+	TextureBackend().SceneInputsChanged();
+}
+
+ITexture *ContextAccess::GetSceneTexture( CUtlStringToken name, TextureViewDX12 &view )
+{
+	const auto &inputs = s_Immediate->m_State->m_NamedTextures;
+	const auto index = inputs.Find( name.GetHashCode() );
+	if ( !inputs.IsValidIndex( index ) )
+		return nullptr;
+	view = inputs[index].view;
+	return inputs[index].texture;
+}
+
+ComputeBufferView ContextAccess::GetSceneBuffer( CUtlStringToken name )
+{
+	const auto &inputs = s_Immediate->m_State->m_NamedBuffers;
+	const auto index = inputs.Find( name.GetHashCode() );
+	return inputs.IsValidIndex( index ) ? inputs[index] : ComputeBufferView{};
+}
+
+ConstantBytes ContextAccess::GetSceneConstants( CUtlStringToken name )
+{
+	const auto &inputs = s_Immediate->m_State->m_NamedConstants;
+	const auto index = inputs.Find( name.GetHashCode() );
+	return inputs.IsValidIndex( index ) ? ConstantBytes{ inputs[index].bytes, inputs[index].size } : ConstantBytes{};
+}
+
+void CMatRenderContext::ExternalCommand( ExternalCommandFnDX12 callback, const ExternalTextureDX12 *textures,
+	uint32 count, const void *payload, uint32 size )
+{
+	if ( !callback || count > kMaxExternalTexturesDX12 || size > kMaxExternalPayloadDX12 ||
+		( count && !textures ) || ( size && !payload ) )
+	{
+		Assert( false );
+		return;
+	}
+	g_pShaderAPI->FlushBufferedPrimitives();
+	TextureBackend().RecordExternalCommand( callback, textures, count, payload, size );
+}
+
+bool ContextAccess::ResolveTextureView( ITexture *texture, const TextureViewDX12 &view, bool writable,
+	shaderapidx12::ResolvedComputeViewDX12 &out )
+{
+	auto &backend = TextureBackend();
+	const auto attachment = TextureAccess::Data( *texture ).m_SceneAttachment;
+	if ( attachment == SceneAttachmentCount )
+		return backend.ResolveTextureView( TextureHandle( texture, view.frame ), view, writable, out );
+	if ( writable || view.firstMip || view.mipCount > 1 || view.frame )
 		return false;
-	backend.PrepareComputeRecorder( 1, barriers );
-	return backend.ExecuteDispatch( shader, { srvs, uavs, bindings.srvCount, bindings.uavCount }, constants, groups );
+	using Views = shaderapidx12::SceneComputeViewsDX12;
+	using View = shaderapidx12::ResolvedComputeViewDX12;
+	static constexpr View Views::*members[SceneAttachmentCount] = {
+		&Views::color, &Views::depth, &Views::stencil
+	};
+	const auto plane = attachment == SceneDepth && view.plane == 1 ? SceneStencil : attachment;
+	out = backend.ResolveSceneComputeViews().*members[plane];
+	if ( view.format != DXGI_FORMAT_UNKNOWN )
+		out.srv.Format = view.format;
+	return true;
 }
 
 ContextState &ContextAccess::Logical( CMatRenderContext &context )
@@ -581,12 +659,6 @@ IMatRenderContext *SetThreadContext( IMatRenderContext *context )
 
 void ReleaseContextResources()
 {
-	if ( auto *effects = s_Immediate->m_State->m_Effects )
-	{
-		effects->ssr.Release();
-		effects->volume.Release();
-		effects->ao = {};
-	}
 	ContextState &state = ImmediateState();
 	state.m_BatchMesh = state.m_BatchIndices = nullptr;
 	for ( int stream = 0; stream < kContextVertexStreams; ++stream )
@@ -602,8 +674,6 @@ void ReleaseContextResources()
 void RestoreContextResources()
 {
 	ResetImmediateState();
-	if ( auto *effects = s_Immediate->m_State->m_Effects )
-		effects->ssr.LoadShaders();
 }
 
 void ResetImmediateState()
@@ -658,8 +728,6 @@ void BeginImmediateFrame( float frameTime )
 {
 	s_Immediate->m_State->m_RenderData.BeginFrame();
 	ImmediateState().m_FrameTime = frameTime;
-	if ( auto *effects = s_Immediate->m_State->m_Effects )
-		effects->ssr.BeginFrame();
 }
 
 void SyncImmediateMatrices()

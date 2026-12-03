@@ -6,6 +6,7 @@
 #include "materialsystem/materialsystem_config.h"
 #include "shaderapi/IShaderDevice.h"
 #include "shaderapi/ishadershadow.h"
+#include "../shaderapidx12/matsys_backend_dx12.h"
 #include "shaderlib/BaseShader.h"
 #include "texture_group_names.h"
 #include "tier1/strtools.h"
@@ -22,9 +23,8 @@ struct ShaderModule
 	IShaderDLLInternal *shaders;
 };
 
-CUtlVector<ShaderModule> s_ShaderModules;
+ShaderModule s_ShaderModule{};
 CUtlMap<const char *, IShader *> s_Shaders( CaselessStringLessThan );
-int s_BaseModuleCount = 0;
 CShaderSystem s_ShaderSystem;
 CShaderInit s_ShaderInit;
 
@@ -34,14 +34,13 @@ void RegisterShaders( IShaderDLLInternal &dll )
 	for ( int i = 0; i < count; ++i )
 	{
 		IShader *shader = dll.GetShader( i );
-		// Later GAMEBIN DLLs may intentionally override base shaders, as in the SDK runtime.
-		s_Shaders.InsertOrReplace( shader->GetName(), shader );
+		s_Shaders.Insert( shader->GetName(), shader );
 	}
 }
 
-bool LoadShaderModule( const char *name, CreateInterfaceFn factory, bool gameShader = false )
+bool LoadShaderModule( const char *name, CreateInterfaceFn factory )
 {
-	CSysModule *module = g_pFullFileSystem->LoadModule( name, nullptr, !gameShader );
+	CSysModule *module = g_pFullFileSystem->LoadModule( name, nullptr, true );
 	if ( module )
 	{
 		const CreateInterfaceFn create = ModuleFactory( module );
@@ -50,7 +49,7 @@ bool LoadShaderModule( const char *name, CreateInterfaceFn factory, bool gameSha
 		{
 			if ( shaders->Connect( factory, false ) )
 			{
-				s_ShaderModules.AddToTail( { module, shaders } );
+				s_ShaderModule = { module, shaders };
 				RegisterShaders( *shaders );
 				return true;
 			}
@@ -62,28 +61,6 @@ bool LoadShaderModule( const char *name, CreateInterfaceFn factory, bool gameSha
 	return false;
 }
 
-bool LoadGameShader( const char *name, CreateInterfaceFn factory )
-{
-	char path[MAX_PATH];
-	// An executable add-on must resolve to a loose file under GAMEBIN, never a VPK or DLL-search-path fallback.
-	PathTypeQuery_t type;
-	return g_pFullFileSystem->RelativePathToFullPath( name, "GAMEBIN", path, sizeof( path ), FILTER_CULLPACK, &type ) &&
-	    !IS_PACKFILE( type ) && LoadShaderModule( path, factory, true );
-}
-
-void UnloadShaderModulesFrom( int first )
-{
-	s_Shaders.RemoveAll();
-	for ( int i = s_ShaderModules.Count(); i-- > first; )
-	{
-		const ShaderModule &module = s_ShaderModules[i];
-		module.shaders->Disconnect( false );
-		g_pFullFileSystem->UnloadModule( module.module );
-	}
-	s_ShaderModules.SetCountNonDestructively( first );
-	for ( const ShaderModule &module : s_ShaderModules )
-		RegisterShaders( *module.shaders );
-}
 
 // Shaderlib's modulation indices and the minimum context array size it receives before the pass count is known.
 constexpr int kColor = 0x01, kAlpha = 0x02, kFlashlight = 0x04, kBakedLighting = 0x08, kEditor = 0x10;
@@ -93,7 +70,8 @@ constexpr int kShaderContextSlots = 4;
 class CShaderPassScope
 {
 public:
-	explicit CShaderPassScope( MaterialSnapshotSet &variant ) : m_Variant( variant ), m_Previous( s_Current )
+	explicit CShaderPassScope( MaterialSnapshotSet &variant, const GroupCount *groups = nullptr ) :
+		m_Variant( variant ), m_Groups( groups ), m_Previous( s_Current )
 	{
 		s_Current = this;
 	}
@@ -102,6 +80,7 @@ public:
 
 	static CShaderPassScope *s_Current;
 	MaterialSnapshotSet &m_Variant;
+	const GroupCount *m_Groups;
 	int m_NextPass = 0;
 
 private:
@@ -118,75 +97,17 @@ IShaderSystem &ShaderSystemInterface()
 
 bool InitShaders( CreateInterfaceFn factory )
 {
-	Assert( s_ShaderModules.IsEmpty() );
-	const char *base[] = {
-	    "stdshader_dbg.dll", "stdshader_dx6.dll", "stdshader_dx7.dll", "stdshader_dx8.dll", "stdshader_dx9.dll" };
-	for ( const char *name : base )
-	{
-		if ( !LoadShaderModule( name, factory ) )
-		{
-			ShutdownShaders();
-			return false;
-		}
-	}
-
-	char native[MAX_PATH];
-	V_snprintf( native, sizeof( native ), "%s.dll", HardwareCaps().GetShaderDLLName() );
-	if ( !LoadShaderModule( native, factory ) )
-	{
-		ShutdownShaders();
-		return false;
-	}
-	s_BaseModuleCount = s_ShaderModules.Count();
-	return true;
+	Assert( !s_ShaderModule.module );
+	return LoadShaderModule( "stdshader_dx12.dll", factory );
 }
 
 void ShutdownShaders()
 {
 	// The material registry and its per-pass contexts must already be retired.
-	UnloadShaderModulesFrom( 0 );
-	s_BaseModuleCount = 0;
-}
-
-bool LoadModShaders( CreateInterfaceFn factory )
-{
-	Assert( s_ShaderModules.Count() == s_BaseModuleCount );
-	char name[MAX_PATH];
-	constexpr char kGameShaders[] = "game_shader_generic_l4d2.dll";
-	bool loadedGameShaders = false;
-	const int dxLevel = HardwareCaps().GetMaxDXSupportLevel() / 10;
-	for ( int i = 6; i <= dxLevel; ++i )
-	{
-		V_snprintf( name, sizeof( name ), "game_shader_dx%d.dll", i );
-		LoadGameShader( name, factory );
-	}
-
-	FileFindHandle_t find = FILESYSTEM_INVALID_FIND_HANDLE;
-	for ( const char *file = g_pFullFileSystem->FindFirstEx( "game_shader_generic*.dll", "GAMEBIN", &find ); file;
-	    file = g_pFullFileSystem->FindNext( find ) )
-	{
-		if ( g_pFullFileSystem->FindIsDirectory( find ) )
-			continue;
-		const bool required = !V_stricmp( file, kGameShaders );
-		const bool loaded = LoadGameShader( file, factory );
-		loadedGameShaders |= required && loaded;
-	}
-	if ( find != FILESYSTEM_INVALID_FIND_HANDLE )
-		g_pFullFileSystem->FindClose( find );
-
-	if ( !loadedGameShaders )
-	{
-		Warning( "MaterialSystem: required game shader DLL '%s' was not loaded from GAMEBIN\n", kGameShaders );
-		UnloadModShaders();
-	}
-	return loadedGameShaders;
-}
-
-void UnloadModShaders()
-{
-	// No retained material may reference these shaders when a mod shuts down.
-	if ( s_ShaderModules.Count() != s_BaseModuleCount )
-		UnloadShaderModulesFrom( s_BaseModuleCount );
+	s_Shaders.RemoveAll();
+	s_ShaderModule.shaders->Disconnect( false );
+	g_pFullFileSystem->UnloadModule( s_ShaderModule.module );
+	s_ShaderModule = {};
 }
 
 IShader *FindShader( const char *name )
@@ -359,8 +280,17 @@ void CShaderSystem::DrawSnapshot( bool draw )
 	if ( pass >= snapshots.Count() )
 		return;
 	if ( draw )
-		g_pShaderAPI->RenderPass( pass, snapshots.Count() );
-	g_pShaderAPI->InvalidateDelayedShaderConstants();
+	{
+		if ( scope->m_Groups )
+		{
+			if ( TextureBackend().IsComputeSnapshot( snapshots[pass] ) )
+				TextureBackend().DispatchMaterialPass( *scope->m_Groups );
+		}
+		else
+			g_pShaderAPI->RenderPass( pass, snapshots.Count() );
+	}
+	if ( !scope->m_Groups )
+		g_pShaderAPI->InvalidateDelayedShaderConstants();
 	if ( ++scope->m_NextPass < snapshots.Count() )
 		g_pShaderAPI->BeginPass( snapshots[scope->m_NextPass] );
 }
@@ -449,10 +379,10 @@ bool BuildMaterialSnapshots( IMaterial &material, IShader &shader )
 
 void DrawMaterialPasses( IMaterial &material, VertexCompressionType_t compression )
 {
-	MaterialPasses &passes = ReplayMaterialPasses( material );
+	IMaterialVar **params;
+	MaterialPasses &passes = ReplayMaterialPasses( material, params );
 	if ( passes.variants.IsEmpty() )
 		return;
-	IMaterialVar **params = ReplayMaterialParams( material );
 	const int flags = params[FLAGS]->GetIntValue();
 	if ( flags & MATERIAL_VAR_NO_DRAW )
 		return;
@@ -485,5 +415,28 @@ void DrawMaterialPasses( IMaterial &material, VertexCompressionType_t compressio
 	api.BeginPass( variant.snapshots[0] );
 	passes.shader->DrawElements( params, mod, nullptr, &dynamic, compression, variant.contexts.Base() );
 	api.ForceDepthFuncEquals( false );
+}
+
+void DispatchMaterialPasses( IMaterial &material, GroupCount groups )
+{
+	IMaterialVar **params;
+	MaterialPasses &passes = ReplayMaterialPasses( material, params );
+	if ( passes.variants.IsEmpty() )
+		return;
+	MaterialSnapshotSet &variant = passes.variants[0];
+	if ( ( params[FLAGS]->GetIntValue() & MATERIAL_VAR_NO_DRAW ) || variant.snapshots.IsEmpty() ||
+		!TextureBackend().IsComputeSnapshot( variant.snapshots[0] ) )
+		return;
+	for ( CBasePerMaterialContextData *context : variant.contexts )
+	{
+		if ( context && context->m_nVarChangeID != passes.varChangeID )
+		{
+			context->m_nVarChangeID = passes.varChangeID;
+			context->m_bMaterialVarsChanged = true;
+		}
+	}
+	CShaderPassScope scope( variant, &groups );
+	g_pShaderAPI->BeginPass( variant.snapshots[0] );
+	passes.shader->DrawElements( params, 0, nullptr, &DynamicAPI(), VERTEX_COMPRESSION_NONE, variant.contexts.Base() );
 }
 } // namespace materialsystem_mod

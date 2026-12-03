@@ -8,11 +8,7 @@
 #include "command_recorder_dx12.h"
 #include "shaderapi_dx12.h"
 #include "shaderdevice_dx12.h"
-#include "upscaler_nr_shaders_dx12.h"
-#include "upscaler_smaa_shaders_dx12.h"
-#include "../../thirdparty/smaa/SMAA_reference.h"
-#include "../../thirdparty/smaa/AreaTex.h"
-#include "../../thirdparty/smaa/SearchTex.h"
+#include "shaderapi/upscaler_provider_dx12.h"
 #include "provider_module_dx12.h"
 #include "materialsystem/imaterialsystem.h"
 #include "renderparm.h"
@@ -21,9 +17,6 @@
 #include "tier0/platform.h"
 #include "tier1/convar.h"
 #include "tier1/strtools.h"
-#include <d3dcompiler.h>
-#include <type_traits>
-#include <string>
 #include <xess/xess_d3d12.h>
 // FidelityFX SDK v2 (split runtime): amd_fidelityfx_loader_dx12.dll dispatches to amd_fidelityfx_upscaler_dx12.dll.
 #include <upscalers/include/ffx_upscale.h>
@@ -62,28 +55,12 @@ const char *UpscalerKindNameDX12( UpscalerKindDX12 kind )
 
 namespace
 {
-// Failure codes in UpscalerReplayResultDX12::code/nrCode; provider results are folded into the low 16 bits.
+// Provider failures are folded into the low 16 bits.
 constexpr uint32_t kReplayNoContext = 0x10002u;
-constexpr D3D12_RESOURCE_STATES kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-constexpr D3D12_RESOURCE_STATES kNpsr = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-constexpr D3D12_RESOURCE_STATES kUav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-// Descriptor block per compute pass: t0..t3 then u0..u1.
-constexpr uint32_t kPassDescriptors = 6;
-constexpr uint32_t kTaauPass = 4; // After the four native SMAA compute entries.
-
-//-----------------------------------------------------------------------------
-// Purpose: Radical inverse of `nIndex` in `nBase` (one Halton sequence coordinate)
-//-----------------------------------------------------------------------------
-float Halton( uint32_t nIndex, uint32_t nBase )
-{
-	float flFraction = 1.f, flResult = 0.f;
-	for ( ; nIndex; nIndex /= nBase )
-	{
-		flFraction /= static_cast<float>( nBase );
-		flResult += flFraction * static_cast<float>( nIndex % nBase );
-	}
-	return flResult;
-}
+constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+constexpr auto kUav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+static_assert( kRead == UpscalerProviderDX12::ShaderReadState && kUav == UpscalerProviderDX12::UnorderedAccessState,
+	"External SDK packet states match D3D12_RESOURCE_STATES" );
 
 //-----------------------------------------------------------------------------
 // Purpose: Appends a whole-resource transition to `pBarriers` unless the states match
@@ -110,46 +87,8 @@ void Transition( ID3D12GraphicsCommandList *pList, ID3D12Resource *pResource, D3
 		pList->ResourceBarrier( 1, &barrier );
 }
 
-//-----------------------------------------------------------------------------
-// Purpose: Committed single-mip UAV-capable 2D texture; null on failure
-//-----------------------------------------------------------------------------
-Microsoft::WRL::ComPtr<ID3D12Resource> CreateTexture( ID3D12Device *pDevice, uint32_t nWidth, uint32_t nHeight, DXGI_FORMAT format, D3D12_RESOURCE_STATES state, const char *pszName )
-{
-	D3D12_HEAP_PROPERTIES heap{};
-	heap.Type = D3D12_HEAP_TYPE_DEFAULT;
-	D3D12_RESOURCE_DESC desc{};
-	desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-	desc.Width = nWidth;
-	desc.Height = nHeight;
-	desc.DepthOrArraySize = 1;
-	desc.MipLevels = 1;
-	desc.Format = format;
-	desc.SampleDesc.Count = 1;
-	desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-	desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-	Microsoft::WRL::ComPtr<ID3D12Resource> pResource;
-	if ( FAILED( CreateCommittedResourceDX12( pDevice, &heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS( &pResource ), "upscaler", pszName ) ) )
-		pResource.Reset();
-	return pResource;
-}
-
 } // namespace
 
-// Recorded payload: the stable provider object plus the dispatch copied at record time.
-struct UpscalerReplayPayloadDX12
-{
-	const CUpscalerDX12 *owner;
-	UpscalerDispatchDX12 dispatch;
-};
-
-static_assert( std::is_trivially_copyable<UpscalerReplayPayloadDX12>::value, "external command payloads are copied bytewise" );
-
-struct CUpscalerDX12::SmaaState
-{
-	Microsoft::WRL::ComPtr<ID3D12Resource> edges, weights, spatial, history[2], area, search;
-	// Only the replay worker writes these. They also reject a gap before the recording owner consumes its result.
-	uint64_t lastFrame = ~0ull, lastSerial = ~0ull;
-};
 
 struct CUpscalerDX12::XeSSApi
 {
@@ -227,10 +166,7 @@ struct CUpscalerDX12::NrChain
 {
 	DlssNrTuningDX12 tuning;
 	uint32_t layers = 0, width = 0, height = 0;
-	ID3D12Resource *source = nullptr;
-	// proxy: NON_PIXEL_SHADER_RESOURCE between replays; answer and out[]: UNORDERED_ACCESS.
-	Microsoft::WRL::ComPtr<ID3D12Resource> proxy, answer, out[2];
-	Microsoft::WRL::ComPtr<ID3D12Resource> alignedDepth, alignedMotion;
+	uint32_t historyMask = 0; // Submission thread, one validity bit per SDK feature.
 	void *handles[kNrMaxLayersDX12] = {};
 };
 
@@ -679,229 +615,6 @@ bool CUpscalerDX12::InitNrSnippet()
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: Lazily builds the compute root signature and the DLSS-NR / depth-clone pipelines
-//-----------------------------------------------------------------------------
-bool CUpscalerDX12::EnsureCompute()
-{
-	if ( m_pComputeRoot && m_pNrPso && m_pDepthPso )
-		return true;
-	D3D12_DESCRIPTOR_RANGE ranges[2]{};
-	ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-	ranges[0].NumDescriptors = 4;
-	ranges[0].OffsetInDescriptorsFromTableStart = 0;
-	ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-	ranges[1].NumDescriptors = 2;
-	ranges[1].OffsetInDescriptorsFromTableStart = 0;
-	D3D12_ROOT_PARAMETER parameters[3]{};
-	parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-	parameters[0].Constants.Num32BitValues = sizeof( NrConstantsDX12 ) / 4;
-	parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-	parameters[1].DescriptorTable.NumDescriptorRanges = 1;
-	parameters[1].DescriptorTable.pDescriptorRanges = &ranges[0];
-	parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-	parameters[2].DescriptorTable.NumDescriptorRanges = 1;
-	parameters[2].DescriptorTable.pDescriptorRanges = &ranges[1];
-	D3D12_STATIC_SAMPLER_DESC sampler{};
-	sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
-	sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-	sampler.MaxLOD = D3D12_FLOAT32_MAX;
-	D3D12_ROOT_SIGNATURE_DESC desc{};
-	desc.NumParameters = 3;
-	desc.pParameters = parameters;
-	desc.NumStaticSamplers = 1;
-	desc.pStaticSamplers = &sampler;
-	Microsoft::WRL::ComPtr<ID3DBlob> blob, error, mainCode, depthCode;
-	HRESULT hr = D3D12SerializeRootSignature( &desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error );
-	if ( SUCCEEDED( hr ) )
-		hr = m_pDevice->CreateRootSignature( 0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS( &m_pComputeRoot ) );
-	if ( FAILED( hr ) )
-	{
-		Warning( "ShaderAPIDX12 upscaler: compute root signature failed (0x%08x)\n", static_cast<unsigned>( hr ) );
-		return false;
-	}
-	for ( int pass = 0; pass < 2; ++pass )
-	{
-		Microsoft::WRL::ComPtr<ID3DBlob> &code = pass ? depthCode : mainCode;
-		error.Reset();
-		hr = D3DCompile( kNrShaderSourceDX12, sizeof( kNrShaderSourceDX12 ) - 1, "upscaler_nr", nullptr, nullptr, pass ? "CSDepth" : "CSMain", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &error );
-		if ( FAILED( hr ) )
-		{
-			Warning( "ShaderAPIDX12 upscaler: compute shader compile failed (0x%08x): %s\n", static_cast<unsigned>( hr ), error ? static_cast<const char *>( error->GetBufferPointer() ) : "" );
-			m_pComputeRoot.Reset();
-			return false;
-		}
-		D3D12_COMPUTE_PIPELINE_STATE_DESC pso{};
-		pso.pRootSignature = m_pComputeRoot.Get();
-		pso.CS = { code->GetBufferPointer(), code->GetBufferSize() };
-		hr = m_pDevice->CreateComputePipelineState( &pso, IID_PPV_ARGS( pass ? &m_pDepthPso : &m_pNrPso ) );
-		if ( FAILED( hr ) )
-		{
-			Warning( "ShaderAPIDX12 upscaler: compute PSO failed (0x%08x)\n", static_cast<unsigned>( hr ) );
-			m_pComputeRoot.Reset();
-			m_pNrPso.Reset();
-			return false;
-		}
-	}
-	m_nDescriptorStride = m_pDevice->GetDescriptorHandleIncrementSize( D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV );
-	return true;
-}
-
-//-----------------------------------------------------------------------------
-// Purpose: Native TAAU uses only output-size histories. SMAA additionally needs spatial scratch and immutable LUTs.
-//-----------------------------------------------------------------------------
-bool CUpscalerDX12::EnsureNativeAAPipelines( UpscalerKindDX12 kind )
-{
-	const bool taau = kind == UpscalerKindDX12::Taau;
-	if ( !EnsureCompute() )
-		return false;
-	const uint32_t first = taau ? kTaauPass : 0;
-	const uint32_t end = taau ? kTaauPass + 1 : kTaauPass;
-	if ( !m_pSmaaPso[end - 1] )
-	{
-		std::string source;
-		source.reserve( sizeof( kSmaaShaderPrefixDX12 ) + sizeof( kSmaaReferenceSourceDX12 ) + sizeof( kSmaaShaderEntriesDX12 ) );
-		source.append( kSmaaShaderPrefixDX12 ).append( kSmaaReferenceSourceDX12 ).append( kSmaaShaderEntriesDX12 );
-		const char *const entries[] = { "CSEdges", "CSWeights", "CSNeighborhood", "CSTemporal", "CSTaau" };
-		for ( uint32_t pass = first; pass < end; ++pass )
-		{
-			Microsoft::WRL::ComPtr<ID3DBlob> code, error;
-			HRESULT hr = D3DCompile( source.data(), source.size(), "upscaler_smaa", nullptr, nullptr, entries[pass], "cs_5_0",
-			    D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &error );
-			if ( SUCCEEDED( hr ) )
-			{
-				D3D12_COMPUTE_PIPELINE_STATE_DESC pso{};
-				pso.pRootSignature = m_pComputeRoot.Get();
-				pso.CS = { code->GetBufferPointer(), code->GetBufferSize() };
-				hr = m_pDevice->CreateComputePipelineState( &pso, IID_PPV_ARGS( &m_pSmaaPso[pass] ) );
-			}
-			if ( FAILED( hr ) )
-			{
-				Warning( "ShaderAPIDX12 upscaler: SMAA %s compile/PSO failed (0x%08x): %s\n", entries[pass], static_cast<unsigned>( hr ),
-				    error ? static_cast<const char *>( error->GetBufferPointer() ) : "" );
-				for ( auto &pso : m_pSmaaPso )
-					pso.Reset();
-				return false;
-			}
-		}
-	}
-	return true;
-}
-
-bool CUpscalerDX12::CreateSmaa( const UpscalerFeatureDescDX12 &desc, ID3D12CommandQueue *pQueue )
-{
-	const bool taau = desc.kind == UpscalerKindDX12::Taau;
-	if ( ( desc.Scaled() && !taau ) || !EnsureNativeAAPipelines( desc.kind ) )
-		return false;
-	SmaaState *state = new SmaaState;
-	for ( uint32_t i = 0; i < 2; ++i )
-		state->history[i] = CreateTexture( m_pDevice, desc.width, desc.height, DXGI_FORMAT_R16G16B16A16_FLOAT, kNpsr,
-		    i ? "Native AA history 1" : "Native AA history 0" );
-	if ( !state->history[0] || !state->history[1] )
-	{
-		delete state;
-		return false;
-	}
-	if ( taau )
-	{
-		m_pSmaa = state;
-		return true;
-	}
-	state->edges = CreateTexture( m_pDevice, desc.width, desc.height, DXGI_FORMAT_R8G8_UNORM, kNpsr, "SMAA T2x edges" );
-	state->weights = CreateTexture( m_pDevice, desc.width, desc.height, DXGI_FORMAT_R8G8B8A8_UNORM, kNpsr, "SMAA T2x weights" );
-	state->spatial = CreateTexture( m_pDevice, desc.width, desc.height, DXGI_FORMAT_R16G16B16A16_FLOAT, kNpsr, "SMAA T2x neighborhood" );
-	if ( !state->edges || !state->weights || !state->spatial )
-	{
-		delete state;
-		return false;
-	}
-	ID3D12GraphicsCommandList *list = BeginImmediate();
-	if ( !list )
-	{
-		delete state;
-		return false;
-	}
-	Microsoft::WRL::ComPtr<ID3D12Resource> uploads[2];
-	const auto uploadLut = [&]( Microsoft::WRL::ComPtr<ID3D12Resource> &texture, Microsoft::WRL::ComPtr<ID3D12Resource> &upload,
-	                           uint32_t width, uint32_t height, DXGI_FORMAT format, uint32_t pitch, const unsigned char *bytes, const char *name )
-	{
-		D3D12_HEAP_PROPERTIES heap{};
-		heap.Type = D3D12_HEAP_TYPE_DEFAULT;
-		D3D12_RESOURCE_DESC textureDesc{};
-		textureDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-		textureDesc.Width = width;
-		textureDesc.Height = height;
-		textureDesc.DepthOrArraySize = textureDesc.MipLevels = 1;
-		textureDesc.Format = format;
-		textureDesc.SampleDesc.Count = 1;
-		if ( FAILED( CreateCommittedResourceDX12( m_pDevice, &heap, D3D12_HEAP_FLAG_NONE, &textureDesc,
-		    D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS( &texture ), "upscaler", name ) ) )
-			return false;
-		D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
-		UINT64 size = 0;
-		m_pDevice->GetCopyableFootprints( &textureDesc, 0, 1, 0, &footprint, nullptr, nullptr, &size );
-		D3D12_RESOURCE_DESC buffer{};
-		buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-		buffer.Width = size;
-		buffer.Height = buffer.DepthOrArraySize = buffer.MipLevels = 1;
-		buffer.SampleDesc.Count = 1;
-		buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-		heap.Type = D3D12_HEAP_TYPE_UPLOAD;
-		if ( FAILED( CreateCommittedResourceDX12( m_pDevice, &heap, D3D12_HEAP_FLAG_NONE, &buffer,
-		    D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS( &upload ), "upscaler", "SMAA T2x LUT upload" ) ) )
-			return false;
-		void *mapped = nullptr;
-		const D3D12_RANGE noRead{};
-		if ( FAILED( upload->Map( 0, &noRead, &mapped ) ) )
-			return false;
-		for ( uint32_t row = 0; row < height; ++row )
-			memcpy( static_cast<unsigned char *>( mapped ) + footprint.Offset + row * footprint.Footprint.RowPitch, bytes + row * pitch, pitch );
-		upload->Unmap( 0, nullptr );
-		D3D12_TEXTURE_COPY_LOCATION dest{}, source{};
-		dest.pResource = texture.Get();
-		dest.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-		source.pResource = upload.Get();
-		source.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-		source.PlacedFootprint = footprint;
-		list->CopyTextureRegion( &dest, 0, 0, 0, &source, nullptr );
-		Transition( list, texture.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kNpsr );
-		return true;
-	};
-	if ( !uploadLut( state->area, uploads[0], AREATEX_WIDTH, AREATEX_HEIGHT, DXGI_FORMAT_R8G8_UNORM, AREATEX_PITCH, areaTexBytes, "SMAA AreaTex" ) ||
-	     !uploadLut( state->search, uploads[1], SEARCHTEX_WIDTH, SEARCHTEX_HEIGHT, DXGI_FORMAT_R8_UNORM, SEARCHTEX_PITCH, searchTexBytes, "SMAA SearchTex" ) )
-	{
-		list->Close();
-		delete state;
-		return false;
-	}
-	const bool uploaded = EndImmediate( pQueue ); // uploads remain alive until every copy completes
-	if ( !uploaded )
-	{
-		delete state;
-		return false;
-	}
-	m_pSmaa = state;
-	return true;
-}
-
-//-----------------------------------------------------------------------------
-// Purpose: (Re)creates the R32F depth clone at the given size
-//-----------------------------------------------------------------------------
-bool CUpscalerDX12::EnsureDepthClone( uint32_t nWidth, uint32_t nHeight )
-{
-	if ( m_pDepthClone )
-	{
-		const D3D12_RESOURCE_DESC desc = m_pDepthClone->GetDesc();
-		if ( desc.Width == nWidth && desc.Height == nHeight )
-			return true;
-		m_pDepthClone.Reset(); // only reached behind the GPU-idle boundary that precedes feature/chain creation
-	}
-	m_pDepthClone = CreateTexture( m_pDevice, nWidth, nHeight, DXGI_FORMAT_R32_FLOAT, kNpsr, "DX12 upscaler depth clone" );
-	if ( !m_pDepthClone )
-		Warning( "ShaderAPIDX12 upscaler: depth clone %ux%u creation failed\n", nWidth, nHeight );
-	return m_pDepthClone != nullptr;
-}
-
-//-----------------------------------------------------------------------------
 // Purpose: Opens the private creation list (allocator, fence and list are created on first use)
 //-----------------------------------------------------------------------------
 ID3D12GraphicsCommandList *CUpscalerDX12::BeginImmediate()
@@ -965,14 +678,12 @@ bool CUpscalerDX12::PrepareFeature( const UpscalerFeatureDescDX12 &desc, ID3D12C
 		bCreated = CreateFfx( desc );
 	else if ( desc.kind == UpscalerKindDX12::DLSS || desc.kind == UpscalerKindDX12::RayReconstruction )
 		bCreated = CreateDlss( desc, pQueue );
-	else if ( desc.kind == UpscalerKindDX12::SmaaT2x || desc.kind == UpscalerKindDX12::Taau )
-		bCreated = CreateSmaa( desc, pQueue );
 	m_State = bCreated ? State::Ready : State::Failed;
 	const Provider &provider = desc.kind == UpscalerKindDX12::XeSS ? m_Xess : desc.kind == UpscalerKindDX12::FSR ? m_Fsr :
 	                                                                                                               m_Dlss;
 	if ( bCreated )
 		Msg( "ShaderAPIDX12 upscaler: %s ready, %ux%u -> %ux%u (%s)\n", UpscalerKindNameDX12( desc.kind ), desc.renderWidth, desc.renderHeight, desc.width, desc.height,
-		    m_pSmaa ? "built-in HDR reconstruction" : desc.kind == UpscalerKindDX12::RayReconstruction ? "NGX DLSS-D, packed guides, HW depth" : provider.version.Get() );
+		desc.kind == UpscalerKindDX12::RayReconstruction ? "NGX DLSS-D, packed guides, HW depth" : provider.version.Get() );
 	else
 		Warning( "ShaderAPIDX12 upscaler: %s feature creation failed, %ux%u -> %ux%u\n", UpscalerKindNameDX12( desc.kind ), desc.renderWidth, desc.renderHeight, desc.width, desc.height );
 	return bCreated;
@@ -1059,8 +770,6 @@ bool CUpscalerDX12::CreateXeSS( const UpscalerFeatureDescDX12 &desc )
 		if ( input.x != desc.width || input.y != desc.height )
 			return fail( "XeSS AA native input resolution check", static_cast<int>( input.x ) );
 	}
-	else if ( !EnsureCompute() || !EnsureDepthClone( desc.width, desc.height ) )
-		return fail( "XeSS depth clone", 0 );
 	// _rt_MotionVectors holds current-minus-previous viewport UV; XeSS wants previous-minus-current pixels of the
 	// motion-vector resolution, which is the render size either way.
 	result = m_pXessApi->setVelocityScale( hContext, -static_cast<float>( desc.renderWidth ), -static_cast<float>( desc.renderHeight ) );
@@ -1120,39 +829,6 @@ bool CUpscalerDX12::CreateFfx( const UpscalerFeatureDescDX12 &desc )
 	provider.header.type = FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION;
 	if ( m_pFfxApi->query( &context, &provider.header ) == FFX_API_RETURN_OK && provider.versionName )
 		Msg( "ShaderAPIDX12 upscaler: FSR context provider %s\n", provider.versionName );
-	// The provider supplies its phase count (8 at native, more as the ratio grows) and offsets.
-	int32_t nPhases = 0;
-	ffxQueryDescUpscaleGetJitterPhaseCount phaseQuery{};
-	phaseQuery.header.type = FFX_API_QUERY_DESC_TYPE_UPSCALE_GETJITTERPHASECOUNT;
-	phaseQuery.renderWidth = desc.renderWidth;
-	phaseQuery.displayWidth = desc.width;
-	phaseQuery.pOutPhaseCount = &nPhases;
-	if ( m_pFfxApi->query( &context, &phaseQuery.header ) != FFX_API_RETURN_OK || nPhases <= 0 || nPhases > 1024 )
-	{
-		Warning( "ShaderAPIDX12 upscaler: FSR jitter phase query failed\n" );
-		m_pFfxApi->destroyContext( &context, nullptr );
-		return false;
-	}
-	m_FfxJitter.SetCount( nPhases * 2 );
-	m_FfxJitter.FillWithValue( 0.f );
-	for ( int32_t i = 0; i < nPhases; ++i )
-	{
-		ffxQueryDescUpscaleGetJitterOffset offset{};
-		offset.header.type = FFX_API_QUERY_DESC_TYPE_UPSCALE_GETJITTEROFFSET;
-		offset.index = i;
-		offset.phaseCount = nPhases;
-		offset.pOutX = &m_FfxJitter[i * 2];
-		offset.pOutY = &m_FfxJitter[i * 2 + 1];
-		if ( m_pFfxApi->query( &context, &offset.header ) != FFX_API_RETURN_OK )
-		{
-			Warning( "ShaderAPIDX12 upscaler: FSR jitter offset query failed\n" );
-			m_FfxJitter.RemoveAll();
-			m_pFfxApi->destroyContext( &context, nullptr );
-			return false;
-		}
-	}
-	if ( m_bVerbose )
-		Msg( "ShaderAPIDX12 upscaler: FSR jitter phases %d\n", nPhases );
 	m_pFfxContext = context;
 	return true;
 }
@@ -1165,15 +841,8 @@ bool CUpscalerDX12::CreateFfx( const UpscalerFeatureDescDX12 &desc )
 bool CUpscalerDX12::CreateDlss( const UpscalerFeatureDescDX12 &desc, ID3D12CommandQueue *pQueue )
 {
 	const bool rr = desc.kind == UpscalerKindDX12::RayReconstruction;
-	if ( !m_pNgxApi || !m_pNgxApi->dlssParams || !EnsureCompute() ||
-	     !EnsureDepthClone( rr ? desc.renderWidth : desc.width, rr ? desc.renderHeight : desc.height ) )
+	if ( !m_pNgxApi || !m_pNgxApi->dlssParams )
 		return false;
-	if ( rr )
-	{
-		m_pRrMotion = CreateTexture( m_pDevice, desc.renderWidth, desc.renderHeight, DXGI_FORMAT_R16G16_FLOAT, kNpsr, "DLSS-RR motion" );
-		if ( !m_pRrMotion )
-			return false;
-	}
 	NVSDK_NGX_PerfQuality_Value quality = NVSDK_NGX_PerfQuality_Value_DLAA;
 	const char *pszPresetHint = NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA;
 	if ( desc.Scaled() )
@@ -1243,42 +912,11 @@ bool CUpscalerDX12::CreateDlss( const UpscalerFeatureDescDX12 &desc, ID3D12Comma
 	m_pDlssHandle = pHandle;
 	return true;
 }
-
-//-----------------------------------------------------------------------------
-// Purpose: Jitter offset for frame `nIndex` from the active provider's preferred sequence
-//-----------------------------------------------------------------------------
-bool CUpscalerDX12::ProviderJitter( uint64_t nIndex, float &flX, float &flY ) const
+// Each model layer has a feature handle; the client owns its image and guide resources.
+bool CUpscalerDX12::NrReady( const DlssNrTuningDX12 &tuning, uint32_t layers, uint32_t width, uint32_t height ) const
 {
-	if ( m_State != State::Ready )
-		return false;
-	if ( m_Feature.kind == UpscalerKindDX12::SmaaT2x )
-	{
-		// Alternate raster-space diagonal shifts (Y down); the reference's camera jitter has the opposite sign.
-		flX = flY = ( nIndex & 1u ) ? -.25f : .25f;
-		return true;
-	}
-	if ( m_Feature.kind == UpscalerKindDX12::DLSS || m_Feature.kind == UpscalerKindDX12::RayReconstruction || m_Feature.kind == UpscalerKindDX12::Taau )
-	{
-		// DLAA converges better on a longer sequence than the backend's default eight phases.
-		const uint32_t nPhase = static_cast<uint32_t>( nIndex % 32 ) + 1;
-		flX = Halton( nPhase, 2 ) - .5f;
-		flY = Halton( nPhase, 3 ) - .5f;
-		return true;
-	}
-	if ( m_Feature.kind != UpscalerKindDX12::FSR || m_FfxJitter.Count() < 2 )
-		return false;
-	const int nPhase = static_cast<int>( nIndex % static_cast<uint64_t>( m_FfxJitter.Count() / 2 ) );
-	flX = m_FfxJitter[nPhase * 2];
-	flY = m_FfxJitter[nPhase * 2 + 1];
-	return true;
-}
-
-//-----------------------------------------------------------------------------
-// DLSS-NR chain accessors
-//-----------------------------------------------------------------------------
-bool CUpscalerDX12::NrReady( const DlssNrTuningDX12 &tuning, uint32_t nLayers, ID3D12Resource *pSource ) const
-{
-	return m_pNrChain && m_pNrChain->layers == nLayers && m_pNrChain->tuning == tuning && m_pNrChain->source == pSource;
+	return m_pNrChain && m_pNrChain->layers == layers && m_pNrChain->tuning == tuning &&
+		m_pNrChain->width == width && m_pNrChain->height == height;
 }
 
 uint32_t CUpscalerDX12::NrLayers() const
@@ -1286,61 +924,18 @@ uint32_t CUpscalerDX12::NrLayers() const
 	return m_pNrChain ? m_pNrChain->layers : 0;
 }
 
-ID3D12Resource *CUpscalerDX12::NrResult() const
+bool CUpscalerDX12::PrepareNr( const DlssNrTuningDX12 &tuning, uint32_t nLayers, uint32_t nWidth,
+	uint32_t nHeight, ID3D12CommandQueue *pQueue )
 {
-	return m_pNrChain ? m_pNrChain->out[( m_pNrChain->layers - 1 ) & 1].Get() : nullptr;
-}
-
-//-----------------------------------------------------------------------------
-// Purpose: Creates the chain textures and one DLSS-NR feature per layer on the private list
-//-----------------------------------------------------------------------------
-bool CUpscalerDX12::PrepareNr( const DlssNrTuningDX12 &tuning, uint32_t nLayers, ID3D12Resource *pSource, ID3D12CommandQueue *pQueue )
-{
-	if ( NrReady( tuning, nLayers, pSource ) )
-		return true;
-	// The only caller (PrepareUpscalerNr) passes the live upscaler output and 1..kNrMaxLayersDX12 layers; the bound
-	// still guards the fixed handles[] array.
-	if ( m_pNrChain || nLayers > kNrMaxLayersDX12 || !InitNrSnippet() || !EnsureCompute() )
-		return false;
-	const D3D12_RESOURCE_DESC sourceDesc = pSource->GetDesc();
-	const uint32_t nWidth = static_cast<uint32_t>( sourceDesc.Width ), nHeight = sourceDesc.Height;
-	// At 64x64 the model creates, then faults the GPU on its first evaluate (device removed). 320x180 is the smallest
-	// size verified to run; every game mode is larger.
-	if ( nWidth < kNrMinWidth || nHeight < kNrMinHeight )
-	{
-		Warning( "ShaderAPIDX12 upscaler: DLSS-NR needs at least %ux%u (scene is %ux%u)\n", kNrMinWidth, kNrMinHeight, nWidth, nHeight );
-		return false;
-	}
-	if ( !m_Feature.Scaled() && !EnsureDepthClone( nWidth, nHeight ) )
+	Assert( !m_pNrChain && nLayers && nLayers <= kNrMaxLayersDX12 );
+	// The model requires a minimum extent, including for its internal history.
+	if ( nWidth < kNrMinWidth || nHeight < kNrMinHeight || !InitNrSnippet() )
 		return false;
 	NrChain *pChain = new NrChain;
 	pChain->tuning = tuning;
 	pChain->layers = nLayers;
 	pChain->width = nWidth;
 	pChain->height = nHeight;
-	pChain->source = pSource;
-	// The model reads an sRGB-encoded display-referred proxy; it is stored in the scene's FP16 format as the fork does.
-	pChain->proxy = CreateTexture( m_pDevice, nWidth, nHeight, sourceDesc.Format, kNpsr, "DX12 DLSS-NR proxy" );
-	pChain->answer = CreateTexture( m_pDevice, nWidth, nHeight, sourceDesc.Format, kUav, "DX12 DLSS-NR answer" );
-	pChain->out[0] = CreateTexture( m_pDevice, nWidth, nHeight, sourceDesc.Format, kUav, "DX12 DLSS-NR output 0" );
-	if ( nLayers > 1 )
-		pChain->out[1] = CreateTexture( m_pDevice, nWidth, nHeight, sourceDesc.Format, kUav, "DX12 DLSS-NR output 1" );
-	if ( m_Feature.Scaled() )
-	{
-		pChain->alignedDepth = CreateTexture( m_pDevice, nWidth, nHeight, DXGI_FORMAT_R32_FLOAT, kNpsr, "DX12 DLSS-NR aligned depth" );
-		pChain->alignedMotion = CreateTexture( m_pDevice, nWidth, nHeight, DXGI_FORMAT_R16G16B16A16_FLOAT, kNpsr, "DX12 DLSS-NR aligned motion" );
-		if ( !pChain->alignedDepth || !pChain->alignedMotion )
-		{
-			delete pChain;
-			return false;
-		}
-	}
-	if ( !pChain->proxy || !pChain->answer || !pChain->out[0] || ( nLayers > 1 && !pChain->out[1] ) )
-	{
-		Warning( "ShaderAPIDX12 upscaler: DLSS-NR chain textures %ux%u failed\n", nWidth, nHeight );
-		delete pChain;
-		return false;
-	}
 	NVSDK_NGX_Parameter *p = m_pNgxApi->caps;
 	ID3D12GraphicsCommandList *pList = BeginImmediate();
 	if ( !pList )
@@ -1402,387 +997,144 @@ void CUpscalerDX12::ReleaseNr()
 	m_pNrChain = nullptr;
 }
 
-//-----------------------------------------------------------------------------
-// Purpose: Writes the depth-clone and DLSS-NR pass descriptors into the dispatch's shader-visible block
-//-----------------------------------------------------------------------------
-void CUpscalerDX12::WriteDescriptors( const UpscalerDispatchDX12 &d ) const
+namespace
 {
-	ID3D12Device *device = m_pDevice;
-	const auto slot = [&]( uint32_t pass, uint32_t index )
+// Preserve the declared external states on return, so following material passes use tracked states.
+void CopyExternal( ID3D12GraphicsCommandList *list, ID3D12Resource *src, D3D12_RESOURCE_STATES srcState,
+	ID3D12Resource *dst, D3D12_RESOURCE_STATES dstState )
+{
+	D3D12_RESOURCE_BARRIER barriers[2];
+	UINT count = 0;
+	AddTransition( src, srcState, D3D12_RESOURCE_STATE_COPY_SOURCE, barriers, count );
+	AddTransition( dst, dstState, D3D12_RESOURCE_STATE_COPY_DEST, barriers, count );
+	list->ResourceBarrier( count, barriers );
+	list->CopyResource( dst, src );
+	for ( UINT i = 0; i < count; ++i )
+		V_swap( barriers[i].Transition.StateBefore, barriers[i].Transition.StateAfter );
+	list->ResourceBarrier( count, barriers );
+}
+}
+
+void CUpscalerDX12::ReplayTemporal( ID3D12GraphicsCommandList *list, ID3D12Device *,
+	ID3D12Resource *const *resources, uint32 count, const void *payload ) noexcept
+{
+	using namespace UpscalerProviderDX12;
+	Assert( count == TemporalTextureCount );
+	if ( count != TemporalTextureCount )
+		return;
+	auto &owner = g_pShaderAPIDX12->m_Upscaler;
+	Temporal params;
+	memcpy( &params, payload, sizeof( params ) );
+	const auto &feature = owner.Feature();
+	if ( owner.m_State != State::Ready || feature.width != params.width || feature.height != params.height ||
+		feature.renderWidth != params.renderWidth || feature.renderHeight != params.renderHeight )
+		return;
+	params.reset |= owner.m_TemporalError() != 0;
+	const uint32 code = owner.Execute( list, resources, params );
+	owner.m_TemporalError = code;
+	if ( !code )
+		CopyExternal( list, resources[Output], kUav, resources[SceneColor], kRead );
+}
+
+void CUpscalerDX12::ReplayNeural( ID3D12GraphicsCommandList *list, ID3D12Device *,
+	ID3D12Resource *const *resources, uint32 count, const void *payload ) noexcept
+{
+	using namespace UpscalerProviderDX12;
+	Assert( count == NrTextureCount );
+	if ( count != NrTextureCount )
+		return;
+	auto &owner = g_pShaderAPIDX12->m_Upscaler;
+	Neural params;
+	memcpy( &params, payload, sizeof( params ) );
+	if ( !params.layer )
+		owner.m_NeuralError = 0;
+	const uint32 code = owner.EvaluateNr( list, resources, params );
+	if ( code )
 	{
-		D3D12_CPU_DESCRIPTOR_HANDLE h = d.cpu;
-		h.ptr += static_cast<SIZE_T>( pass * kPassDescriptors + index ) * m_nDescriptorStride;
-		return h;
-	};
-	const auto srv = [&]( uint32_t pass, uint32_t index, ID3D12Resource *resource, DXGI_FORMAT format )
-	{
-		D3D12_SHADER_RESOURCE_VIEW_DESC v{};
-		v.Format = format;
-		v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-		v.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-		v.Texture2D.MipLevels = 1;
-		device->CreateShaderResourceView( resource, &v, slot( pass, index ) );
-	};
-	const auto uav = [&]( uint32_t pass, uint32_t index, ID3D12Resource *resource, DXGI_FORMAT format )
-	{
-		D3D12_UNORDERED_ACCESS_VIEW_DESC v{};
-		v.Format = format;
-		v.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-		device->CreateUnorderedAccessView( resource, nullptr, &v, slot( pass, index ) );
-	};
-	const DXGI_FORMAT color = d.output->GetDesc().Format;
-	const auto pass = [&]( uint32_t index, ID3D12Resource *t0, DXGI_FORMAT f0, ID3D12Resource *t1, ID3D12Resource *t2, ID3D12Resource *u0, ID3D12Resource *u1 )
-	{
-		srv( index, 0, t0, f0 );
-		srv( index, 1, t1, color );
-		srv( index, 2, t2, color );
-		srv( index, 3, nullptr, color );
-		uav( index, 4, u0, color );
-		uav( index, 5, u1, DXGI_FORMAT_R32_FLOAT );
-	};
-	// Pass 0: scene depth -> typed R32F clone.
-	if ( d.rr )
-	{
-		srv( 0, 0, d.depth, DXGI_FORMAT_R24_UNORM_X8_TYPELESS );
-		srv( 0, 1, d.motion, DXGI_FORMAT_R16G16B16A16_FLOAT );
-		srv( 0, 2, nullptr, color );
-		srv( 0, 3, nullptr, color );
-		uav( 0, 4, m_pRrMotion.Get(), DXGI_FORMAT_R16G16_FLOAT );
-		uav( 0, 5, m_pDepthClone.Get(), DXGI_FORMAT_R32_FLOAT );
-	}
-	else if ( NeedsDepthClone( d ) )
-		pass( 0, d.depth, DXGI_FORMAT_R24_UNORM_X8_TYPELESS, nullptr, nullptr, nullptr, m_pDepthClone.Get() );
-	for ( uint32_t layer = 0; layer < d.nrLayers; ++layer )
-	{
-		ID3D12Resource *input = layer ? m_pNrChain->out[( layer - 1 ) & 1].Get() : d.output;
-		ID3D12Resource *output = m_pNrChain->out[layer & 1].Get();
-		pass( 1 + layer * 2, input, color, nullptr, nullptr, m_pNrChain->proxy.Get(), nullptr );                 // encode
-		pass( 2 + layer * 2, m_pNrChain->proxy.Get(), color, m_pNrChain->answer.Get(), input, output, nullptr ); // resolve
-	}
-	if ( d.nrLayers && m_Feature.Scaled() )
-	{
-		const uint32_t index = 1 + 2 * d.nrLayers;
-		srv( index, 0, d.depth, DXGI_FORMAT_R24_UNORM_X8_TYPELESS );
-		srv( index, 1, d.motion, DXGI_FORMAT_R16G16B16A16_FLOAT );
-		srv( index, 2, nullptr, color );
-		srv( index, 3, nullptr, color );
-		uav( index, 4, m_pNrChain->alignedMotion.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT );
-		uav( index, 5, m_pNrChain->alignedDepth.Get(), DXGI_FORMAT_R32_FLOAT );
-	}
-	if ( m_pSmaa )
-	{
-		const uint32_t base = d.nrLayers ? 1 + 2 * d.nrLayers + ( m_Feature.Scaled() ? 1u : 0u ) : 0, write = static_cast<uint32_t>( d.serial & 1u );
-		const auto smaaPass = [&]( uint32_t index, ID3D12Resource *t0, DXGI_FORMAT f0, ID3D12Resource *t1, DXGI_FORMAT f1,
-		                          ID3D12Resource *t2, DXGI_FORMAT f2, ID3D12Resource *t3, DXGI_FORMAT f3,
-		                          ID3D12Resource *u0, DXGI_FORMAT fOut, ID3D12Resource *u1 )
-		{
-			srv( index, 0, t0, f0 );
-			srv( index, 1, t1, f1 );
-			srv( index, 2, t2, f2 );
-			srv( index, 3, t3, f3 );
-			uav( index, 4, u0, fOut );
-			uav( index, 5, u1, color );
-		};
-		const bool taau = m_Feature.kind == UpscalerKindDX12::Taau;
-		if ( !taau )
-		{
-			smaaPass( base, d.color, color, nullptr, color, nullptr, color, nullptr, color, m_pSmaa->edges.Get(), DXGI_FORMAT_R8G8_UNORM, nullptr );
-			smaaPass( base + 1, m_pSmaa->edges.Get(), DXGI_FORMAT_R8G8_UNORM, m_pSmaa->area.Get(), DXGI_FORMAT_R8G8_UNORM,
-			    m_pSmaa->search.Get(), DXGI_FORMAT_R8_UNORM, nullptr, color, m_pSmaa->weights.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, nullptr );
-			smaaPass( base + 2, d.color, color, m_pSmaa->weights.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, nullptr, color,
-			    nullptr, color, m_pSmaa->spatial.Get(), color, nullptr );
-		}
-		smaaPass( base + ( taau ? 0u : 3u ), taau ? d.color : m_pSmaa->spatial.Get(), color, m_pSmaa->history[write ^ 1u].Get(), color, d.motion, DXGI_FORMAT_R16G16B16A16_FLOAT,
-		    d.depth, DXGI_FORMAT_R24_UNORM_X8_TYPELESS, d.output, color, m_pSmaa->history[write].Get() );
+		if ( code != kReplayNoContext )
+			owner.m_NeuralError = code;
+		// A failed evaluate must not feed an uninitialized or partial answer into composition.
+		CopyExternal( list, resources[Proxy], kRead, resources[Answer], kUav );
 	}
 }
 
-//-----------------------------------------------------------------------------
-// Purpose: Writes the dispatch's descriptors and records the replay callback as one external command
-//-----------------------------------------------------------------------------
-bool CUpscalerDX12::RecordDispatch( CCommandRecorderDX12 &recorder, const UpscalerDispatchDX12 &dispatch )
+static void *GetUpscalerCommands()
 {
-	if ( m_State != State::Ready )
-		return false;
-	if ( dispatch.nrLayers && ( !m_pNrChain || m_pNrChain->layers != dispatch.nrLayers || m_pNrChain->source != dispatch.output ) )
-		return false;
-	if ( NeedsDescriptors( dispatch ) )
-	{
-		if ( !dispatch.heap || !dispatch.cpu.ptr || !m_pComputeRoot || ( NeedsDepthClone( dispatch ) && !m_pDepthClone ) )
-			return false;
-		WriteDescriptors( dispatch );
-	}
-	const UpscalerReplayPayloadDX12 payload{ this, dispatch };
-	recorder.ExternalCommand( &CUpscalerDX12::ReplayThunk, payload );
-	return true;
+	static UpscalerProviderDX12::EntryPoints commands{ &CUpscalerDX12::ReplayTemporal, &CUpscalerDX12::ReplayNeural };
+	return &commands;
 }
+EXPOSE_INTERFACE_FN( GetUpscalerCommands, UpscalerProvider, UPSCALER_PROVIDER_DX12_INTERFACE_VERSION )
 
-//-----------------------------------------------------------------------------
-// Purpose: Binds the compute root/pipeline/tables for pass `nPass` and dispatches over the constants' extent
-//-----------------------------------------------------------------------------
-void CUpscalerDX12::BindCompute( ID3D12GraphicsCommandList *pList, const UpscalerDispatchDX12 &d, ID3D12PipelineState *pPso, uint32_t nPass, const NrConstantsDX12 &constants ) const
+uint32_t CUpscalerDX12::EvaluateNr( ID3D12GraphicsCommandList *pList, ID3D12Resource *const *resources,
+	const UpscalerProviderDX12::Neural &d ) const noexcept
 {
-	pList->SetComputeRootSignature( m_pComputeRoot.Get() );
-	ID3D12DescriptorHeap *pHeap = d.heap;
-	pList->SetDescriptorHeaps( 1, &pHeap );
-	pList->SetPipelineState( pPso );
-	D3D12_GPU_DESCRIPTOR_HANDLE srvs = d.gpu;
-	srvs.ptr += static_cast<UINT64>( nPass * kPassDescriptors ) * m_nDescriptorStride;
-	D3D12_GPU_DESCRIPTOR_HANDLE uavs = srvs;
-	uavs.ptr += static_cast<UINT64>( 4 ) * m_nDescriptorStride;
-	pList->SetComputeRoot32BitConstants( 0, sizeof( constants ) / 4, &constants, 0 );
-	pList->SetComputeRootDescriptorTable( 1, srvs );
-	pList->SetComputeRootDescriptorTable( 2, uavs );
-	pList->Dispatch( ( constants.width + 7 ) / 8, ( constants.height + 7 ) / 8, 1 );
-}
-
-//-----------------------------------------------------------------------------
-// Purpose: Worker-side replay: transitions, depth clone, provider evaluate, DLSS-NR chain, copy back, result publish
-//-----------------------------------------------------------------------------
-void CUpscalerDX12::ReplayThunk( ID3D12GraphicsCommandList *pList, ID3D12Device *, const void *pPayload ) noexcept
-{
-	UpscalerReplayPayloadDX12 payload;
-	memcpy( &payload, pPayload, sizeof( payload ) );
-	const UpscalerDispatchDX12 &d = payload.dispatch;
-	const CUpscalerDX12 &owner = *payload.owner;
-	// Native XeSS (high-resolution motion vectors) takes no depth; FSR reads it through its R24 SRV mapping; DLSS,
-	// scaled XeSS and DLSS-NR read the typed clone written from the render region here.
-	const bool bClone = owner.NeedsDepthClone( d );
-	const bool bDepthInput = owner.m_Feature.kind == UpscalerKindDX12::FSR || owner.m_pSmaa || bClone;
-	const D3D12_RESOURCE_STATES depthDuring = bDepthInput ? kRead : D3D12_RESOURCE_STATE_DEPTH_WRITE;
-	D3D12_RESOURCE_BARRIER barriers[8];
-	UINT nCount = 0;
-	AddTransition( d.color, d.colorBefore, kRead, barriers, nCount );
-	AddTransition( d.depth, d.depthBefore, depthDuring, barriers, nCount );
-	AddTransition( d.motion, d.motionBefore, kRead, barriers, nCount );
-	AddTransition( d.output, d.outputBefore, kUav, barriers, nCount );
-	AddTransition( bClone ? owner.m_pDepthClone.Get() : nullptr, kNpsr, kUav, barriers, nCount );
-	if ( d.rr ) AddTransition( owner.m_pRrMotion.Get(), kNpsr, kUav, barriers, nCount );
-	if ( nCount )
-		pList->ResourceBarrier( nCount, barriers );
-	if ( bClone )
-	{
-		NrConstantsDX12 constants{};
-		constants.width = d.renderWidth;
-		constants.height = d.renderHeight;
-		constants.mode = d.rr ? 3u : 0u;
-		owner.BindCompute( pList, d, owner.m_pDepthPso.Get(), 0, constants );
-		Transition( pList, owner.m_pDepthClone.Get(), kUav, kNpsr );
-		if ( d.rr ) Transition( pList, owner.m_pRrMotion.Get(), kUav, kNpsr );
-	}
-	const uint32_t nCode = owner.Execute( pList, d );
-	uint32_t nNrCode = 0;
-	ID3D12Resource *pResult = d.output;
-	if ( !nCode && d.nrLayers )
-	{
-		nNrCode = owner.ExecuteNr( pList, d );
-		if ( !nNrCode )
-			pResult = owner.NrResult();
-	}
-	nCount = 0;
-	if ( !nCode )
-	{
-		// The temporal-AA output, or the last DLSS-NR layer when the chain ran; both rest in UNORDERED_ACCESS.
-		AddTransition( pResult, kUav, D3D12_RESOURCE_STATE_COPY_SOURCE, barriers, nCount );
-		AddTransition( d.color, kRead, D3D12_RESOURCE_STATE_COPY_DEST, barriers, nCount );
-		pList->ResourceBarrier( nCount, barriers );
-		nCount = 0;
-		pList->CopyResource( d.color, pResult );
-		AddTransition( pResult, D3D12_RESOURCE_STATE_COPY_SOURCE, kUav, barriers, nCount );
-		AddTransition( d.color, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET, barriers, nCount );
-	}
-	else
-		AddTransition( d.color, kRead, D3D12_RESOURCE_STATE_RENDER_TARGET, barriers, nCount );
-	AddTransition( d.depth, depthDuring, D3D12_RESOURCE_STATE_DEPTH_WRITE, barriers, nCount );
-	AddTransition( d.motion, kRead, D3D12_RESOURCE_STATE_RENDER_TARGET, barriers, nCount );
-	if ( nCount )
-		pList->ResourceBarrier( nCount, barriers );
-	// The owner reads `serial` before `code`/`nrCode`/`frame`; each store is an interlocked exchange (full barrier),
-	// so `serial` is published last.
-	d.result->code = nCode;
-	d.result->nrCode = nNrCode;
-	d.result->frame = d.frame;
-	d.result->serial = d.serial;
-}
-
-//-----------------------------------------------------------------------------
-// Purpose: Runs every DLSS-NR layer (encode, model, resolve) on the worker's list
-//-----------------------------------------------------------------------------
-uint32_t CUpscalerDX12::ExecuteNr( ID3D12GraphicsCommandList *pList, const UpscalerDispatchDX12 &d ) const noexcept
-{
-	// A chain implies InitNrSnippet succeeded: m_pNrApi and the NGX capability block outlive it.
-	if ( !m_pNrChain )
+	using namespace UpscalerProviderDX12;
+	if ( !m_pNrChain || d.layer >= m_pNrChain->layers || d.width != m_pNrChain->width ||
+		d.height != m_pNrChain->height || m_TemporalError )
 		return kReplayNoContext;
 	NVSDK_NGX_Parameter *p = m_pNgxApi->caps;
-	const NrChain &chain = *m_pNrChain;
-	if ( chain.alignedDepth )
+	NrChain &chain = *m_pNrChain;
+	const uint32 mask = 1u << d.layer;
+	p->Set( "DLSSNR.Color", resources[Proxy] );
+	p->Set( "DLSSNR.Depth", resources[NrDepth] );
+	p->Set( "DLSSNR.MVec", resources[NrVelocity] );
+	p->Set( "DLSSNR.Output", resources[Answer] );
+	p->Set( "DLSSNR.Enabled", 1u );
+	p->Set( "DLSSNR.Width", d.width );
+	p->Set( "DLSSNR.Height", d.height );
+	p->Set( "DLSSNR.DepthInverted", d.depthInverted ? 1u : 0u );
+	p->Set( "DLSSNR.Reset", d.reset || !( chain.historyMask & mask ) ? 1u : 0u );
+	const char *const prefixes[] = { "DLSSNR.Color", "DLSSNR.Output", "DLSSNR.Depth", "DLSSNR.MVec" };
+	for ( const char *prefix : prefixes )
 	{
-		NrConstantsDX12 align{};
-		align.width = d.width;
-		align.height = d.height;
-		align.renderWidth = d.renderWidth;
-		align.renderHeight = d.renderHeight;
-		align.jitterX = d.jitter[0];
-		align.jitterY = d.jitter[1];
-		Transition( pList, chain.alignedDepth.Get(), kNpsr, kUav );
-		Transition( pList, chain.alignedMotion.Get(), kNpsr, kUav );
-		BindCompute( pList, d, m_pDepthPso.Get(), 1 + 2 * d.nrLayers, align );
-		Transition( pList, chain.alignedMotion.Get(), kUav, kNpsr );
-		Transition( pList, chain.alignedDepth.Get(), kUav, kNpsr );
+		char name[64];
+		V_snprintf( name, sizeof( name ), "%sSubrectBaseX", prefix );
+		p->Set( name, 0u );
+		V_snprintf( name, sizeof( name ), "%sSubrectBaseY", prefix );
+		p->Set( name, 0u );
+		V_snprintf( name, sizeof( name ), "%sSubrectWidth", prefix );
+		p->Set( name, d.width );
+		V_snprintf( name, sizeof( name ), "%sSubrectHeight", prefix );
+		p->Set( name, d.height );
 	}
-	// Layer N reads layer N-1's output (layer 0 reads the temporal-AA output). Every resource returns to its resting
-	// state -- proxy NON_PIXEL_SHADER_RESOURCE, the rest UNORDERED_ACCESS -- before an evaluate failure returns.
-	for ( uint32_t nLayer = 0; nLayer < chain.layers; ++nLayer )
+	p->Set( "DLSSNR.MVecScaleX", -static_cast<float>( d.width ) );
+	p->Set( "DLSSNR.MVecScaleY", -static_cast<float>( d.height ) );
+	const DlssNrTuningDX12 &t = chain.tuning;
+	p->Set( "DLSSNR.Intensity", t.intensity );
+	p->Set( "DLSSNR.Style", t.style );
+	p->Set( "DLSSNR.LocalStructureStrength", t.localStructure );
+	p->Set( "DLSSNR.LocalToneStrength", t.localTone );
+	p->Set( "DLSSNR.SkinStructureStrength", t.skinStructure );
+	p->Set( "DLSSNR.UseAutoMask", t.autoMask ? 1u : 0u );
+	const int result = m_pNrApi->evaluate( pList, chain.handles[d.layer], p );
+	if ( NVSDK_NGX_FAILED( static_cast<NVSDK_NGX_Result>( result ) ) )
 	{
-		ID3D12Resource *pInput = nLayer ? chain.out[( nLayer - 1 ) & 1].Get() : d.output;
-		NrConstantsDX12 constants{};
-		constants.width = d.width;
-		constants.height = d.height;
-		constants.whitePoint = d.nr.whitePoint;
-		constants.transferStrength = d.nr.transferStrength;
-		constants.colourStrength = d.nr.colourStrength;
-		constants.maxRatio = d.nr.maxRatio;
-		constants.reversibleMode = d.nr.reversibleMode;
-		constants.debugView = d.nr.debugView;
-		constants.applyModel = d.nr.applyModel ? 1u : 0u;
-		constants.compareMode = d.nr.compareMode;
-		constants.compareSplit = d.nr.compareSplit;
-		constants.compareZoom = d.nr.compareZoom;
-		constants.compareSwap = d.nr.compareSwap ? 1u : 0u;
-		// Encode: input -> proxy.
-		D3D12_RESOURCE_BARRIER barriers[3];
-		UINT nCount = 0;
-		AddTransition( pInput, kUav, kNpsr, barriers, nCount );
-		AddTransition( chain.proxy.Get(), kNpsr, kUav, barriers, nCount );
-		pList->ResourceBarrier( nCount, barriers );
-		constants.mode = 0;
-		BindCompute( pList, d, m_pNrPso.Get(), 1 + nLayer * 2, constants );
-		Transition( pList, chain.proxy.Get(), kUav, kNpsr );
-		// The model: proxy + depth clone + motion -> answer.
-		p->Set( "DLSSNR.Color", chain.proxy.Get() );
-		p->Set( "DLSSNR.Depth", chain.alignedDepth ? chain.alignedDepth.Get() : m_pDepthClone.Get() );
-		p->Set( "DLSSNR.MVec", chain.alignedMotion ? chain.alignedMotion.Get() : d.motion );
-		p->Set( "DLSSNR.Output", chain.answer.Get() );
-		p->Set( "DLSSNR.Enabled", 1u );
-		p->Set( "DLSSNR.Width", d.width );
-		p->Set( "DLSSNR.Height", d.height );
-		p->Set( "DLSSNR.DepthInverted", m_Feature.depthInverted ? 1u : 0u );
-		p->Set( "DLSSNR.Reset", d.nrReset ? 1u : 0u );
-		const char *const pszPrefixes[] = { "DLSSNR.Color", "DLSSNR.Output", "DLSSNR.Depth", "DLSSNR.MVec" };
-		for ( size_t i = 0; i < ARRAYSIZE( pszPrefixes ); ++i )
-		{
-			char szName[64];
-			V_snprintf( szName, sizeof( szName ), "%sSubrectBaseX", pszPrefixes[i] );
-			p->Set( szName, 0u );
-			V_snprintf( szName, sizeof( szName ), "%sSubrectBaseY", pszPrefixes[i] );
-			p->Set( szName, 0u );
-			V_snprintf( szName, sizeof( szName ), "%sSubrectWidth", pszPrefixes[i] );
-			p->Set( szName, d.width );
-			V_snprintf( szName, sizeof( szName ), "%sSubrectHeight", pszPrefixes[i] );
-			p->Set( szName, d.height );
-		}
-		p->Set( "DLSSNR.MVecScaleX", -static_cast<float>( d.width ) );
-		p->Set( "DLSSNR.MVecScaleY", -static_cast<float>( d.height ) );
-		const DlssNrTuningDX12 &t = chain.tuning;
-		p->Set( "DLSSNR.Intensity", t.intensity );
-		p->Set( "DLSSNR.Style", t.style );
-		p->Set( "DLSSNR.LocalStructureStrength", t.localStructure );
-		p->Set( "DLSSNR.LocalToneStrength", t.localTone );
-		p->Set( "DLSSNR.SkinStructureStrength", t.skinStructure );
-		p->Set( "DLSSNR.UseAutoMask", t.autoMask ? 1u : 0u );
-		const int nResult = m_pNrApi->evaluate( pList, chain.handles[nLayer], p );
-		if ( NVSDK_NGX_FAILED( static_cast<NVSDK_NGX_Result>( nResult ) ) )
-		{
-			Transition( pList, pInput, kNpsr, kUav );
-			return 0x40000u | ( static_cast<uint32_t>( nResult ) & 0xffffu );
-		}
-		// Resolve: proxy + answer + input -> output.
-		Transition( pList, chain.answer.Get(), kUav, kNpsr );
-		constants.mode = 1;
-		BindCompute( pList, d, m_pNrPso.Get(), 2 + nLayer * 2, constants );
-		nCount = 0;
-		AddTransition( chain.answer.Get(), kNpsr, kUav, barriers, nCount );
-		AddTransition( pInput, kNpsr, kUav, barriers, nCount );
-		pList->ResourceBarrier( nCount, barriers );
+		chain.historyMask &= ~mask;
+		return 0x40000u | ( static_cast<uint32_t>( result ) & 0xffffu );
 	}
+	chain.historyMask |= mask;
 	return 0;
 }
-
-//-----------------------------------------------------------------------------
-// Purpose: Native TAAU resolve, or reference SMAA 1x at the T2x subsample followed by its temporal resolve
-//-----------------------------------------------------------------------------
-uint32_t CUpscalerDX12::ExecuteSmaa( ID3D12GraphicsCommandList *pList, const UpscalerDispatchDX12 &d ) const noexcept
-{
-	if ( !m_pSmaa )
-		return kReplayNoContext;
-	SmaaState &state = *m_pSmaa;
-	const bool taau = m_Feature.kind == UpscalerKindDX12::Taau;
-	const uint32_t first = taau ? 3u : 0u; // Both native methods finish with a temporal resolve.
-	SmaaConstantsDX12 constants{};
-	constants.renderWidth = d.renderWidth;
-	constants.renderHeight = d.renderHeight;
-	constants.metrics[0] = 1.f / d.width;
-	constants.metrics[1] = 1.f / d.height;
-	constants.metrics[2] = static_cast<float>( d.width );
-	constants.metrics[3] = static_cast<float>( d.height );
-	constants.jitter[0] = d.jitter[0];
-	constants.jitter[1] = d.jitter[1];
-	constants.cameraNear = d.cameraNear;
-	constants.cameraFar = d.cameraFar;
-	constants.reset = d.reset || state.lastFrame == ~0ull || state.lastFrame + 1 != d.frame || state.lastSerial + 1 != d.serial;
-	// Reference demo: negative raster X uses area 1, positive X area 2 (camera jitter is opposite).
-	// An unjittered reset frame uses the SMAA 1x area.
-	constants.subsample = d.jitter[0] > 0.f ? 2u : d.jitter[0] < 0.f ? 1u : 0u;
-	constants.depthInverted = m_Feature.depthInverted;
-	const uint32_t base = d.nrLayers ? 1 + 2 * d.nrLayers + ( m_Feature.Scaled() ? 1u : 0u ) : 0, write = static_cast<uint32_t>( d.serial & 1u );
-	ID3D12Resource *const targets[] = { state.edges.Get(), state.weights.Get(), state.spatial.Get() };
-	pList->SetComputeRootSignature( m_pComputeRoot.Get() );
-	ID3D12DescriptorHeap *heap = d.heap;
-	pList->SetDescriptorHeaps( 1, &heap );
-	pList->SetComputeRoot32BitConstants( 0, sizeof( constants ) / 4, &constants, 0 );
-	for ( uint32_t pass = first; pass < 4; ++pass )
-	{
-		if ( pass < 3 )
-			Transition( pList, targets[pass], kNpsr, kUav );
-		else
-			Transition( pList, state.history[write].Get(), kNpsr, kUav );
-		D3D12_GPU_DESCRIPTOR_HANDLE srvs = d.gpu;
-		srvs.ptr += static_cast<UINT64>( ( base + pass - first ) * kPassDescriptors ) * m_nDescriptorStride;
-		D3D12_GPU_DESCRIPTOR_HANDLE uavs = srvs;
-		uavs.ptr += static_cast<UINT64>( 4 ) * m_nDescriptorStride;
-		pList->SetPipelineState( m_pSmaaPso[taau ? kTaauPass : pass].Get() );
-		pList->SetComputeRootDescriptorTable( 1, srvs );
-		pList->SetComputeRootDescriptorTable( 2, uavs );
-		pList->Dispatch( ( d.width + 7 ) / 8, ( d.height + 7 ) / 8, 1 );
-		if ( pass < 3 )
-			Transition( pList, targets[pass], kUav, kNpsr );
-		else
-			Transition( pList, state.history[write].Get(), kUav, kNpsr );
-	}
-	state.lastFrame = d.frame;
-	state.lastSerial = d.serial;
-	return 0;
-}
-
 //-----------------------------------------------------------------------------
 // Purpose: Evaluates the active temporal-AA provider; 0 on success, otherwise a folded failure code
 //-----------------------------------------------------------------------------
-uint32_t CUpscalerDX12::Execute( ID3D12GraphicsCommandList *pList, const UpscalerDispatchDX12 &d ) const noexcept
+uint32_t CUpscalerDX12::Execute( ID3D12GraphicsCommandList *pList, ID3D12Resource *const *resources,
+	const UpscalerProviderDX12::Temporal &d ) const noexcept
 {
+	using namespace UpscalerProviderDX12;
+	const bool rr = m_Feature.kind == UpscalerKindDX12::RayReconstruction;
+	const float motionScale[] = { -float( d.renderWidth ), -float( d.renderHeight ) };
 	switch ( m_Feature.kind )
 	{
-	case UpscalerKindDX12::Taau:
-	case UpscalerKindDX12::SmaaT2x:
-		return ExecuteSmaa( pList, d );
 	case UpscalerKindDX12::XeSS:
 	{
 		if ( !m_pXessContext )
 			return kReplayNoContext;
 		xess_d3d12_execute_params_t params{};
-		params.pColorTexture = d.color;
-		params.pVelocityTexture = d.motion;
-		params.pDepthTexture = m_Feature.Scaled() ? m_pDepthClone.Get() : nullptr;
-		params.pOutputTexture = d.output;
+		params.pColorTexture = resources[SceneColor];
+		params.pVelocityTexture = resources[Velocity];
+		params.pDepthTexture = m_Feature.Scaled() ? resources[TypedDepth] : nullptr;
+		params.pOutputTexture = resources[Output];
 		params.jitterOffsetX = d.jitter[0];
 		params.jitterOffsetY = d.jitter[1];
 		params.exposureScale = 1.f;
@@ -1799,12 +1151,12 @@ uint32_t CUpscalerDX12::Execute( ID3D12GraphicsCommandList *pList, const Upscale
 		ffxDispatchDescUpscale dispatch{};
 		dispatch.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
 		dispatch.commandList = pList;
-		dispatch.color = ffxApiGetResourceDX12( d.color, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ );
-		dispatch.depth = ffxApiGetResourceDX12( d.depth, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ );
-		dispatch.motionVectors = ffxApiGetResourceDX12( d.motion, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ );
-		dispatch.output = ffxApiGetResourceDX12( d.output, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS );
+		dispatch.color = ffxApiGetResourceDX12( resources[SceneColor], FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ );
+		dispatch.depth = ffxApiGetResourceDX12( resources[SceneDepth], FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ );
+		dispatch.motionVectors = ffxApiGetResourceDX12( resources[Velocity], FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ );
+		dispatch.output = ffxApiGetResourceDX12( resources[Output], FFX_API_RESOURCE_STATE_UNORDERED_ACCESS );
 		dispatch.jitterOffset = { d.jitter[0], d.jitter[1] };
-		dispatch.motionVectorScale = { d.motionScale[0], d.motionScale[1] };
+		dispatch.motionVectorScale = { motionScale[0], motionScale[1] };
 		dispatch.renderSize = { d.renderWidth, d.renderHeight };
 		dispatch.upscaleSize = { d.width, d.height };
 		dispatch.enableSharpening = false;
@@ -1824,28 +1176,28 @@ uint32_t CUpscalerDX12::Execute( ID3D12GraphicsCommandList *pList, const Upscale
 	case UpscalerKindDX12::DLSS:
 	{
 		// A DLSS handle implies CreateDlss found m_pNgxApi and its dlssParams block.
-		if ( !m_pDlssHandle )
+		if ( !m_pDlssHandle || !resources[TypedDepth] || ( rr && !resources[HitDistance] ) )
 			return kReplayNoContext;
 		NVSDK_NGX_Parameter *p = m_pNgxApi->dlssParams;
-		p->Set( NVSDK_NGX_Parameter_Color, d.color );
-		p->Set( NVSDK_NGX_Parameter_Output, d.output );
-		p->Set( NVSDK_NGX_Parameter_Depth, m_pDepthClone.Get() );
-		p->Set( NVSDK_NGX_Parameter_MotionVectors, d.rr ? m_pRrMotion.Get() : d.motion );
+		p->Set( NVSDK_NGX_Parameter_Color, resources[SceneColor] );
+		p->Set( NVSDK_NGX_Parameter_Output, resources[Output] );
+		p->Set( NVSDK_NGX_Parameter_Depth, resources[TypedDepth] );
+		p->Set( NVSDK_NGX_Parameter_MotionVectors, resources[rr ? TypedVelocity : Velocity] );
 		p->Set( NVSDK_NGX_Parameter_Jitter_Offset_X, d.jitter[0] );
 		p->Set( NVSDK_NGX_Parameter_Jitter_Offset_Y, d.jitter[1] );
-		p->Set( NVSDK_NGX_Parameter_MV_Scale_X, d.motionScale[0] );
-		p->Set( NVSDK_NGX_Parameter_MV_Scale_Y, d.motionScale[1] );
+		p->Set( NVSDK_NGX_Parameter_MV_Scale_X, motionScale[0] );
+		p->Set( NVSDK_NGX_Parameter_MV_Scale_Y, motionScale[1] );
 		p->Set( NVSDK_NGX_Parameter_Reset, d.reset ? 1 : 0 );
 		p->Set( NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width, d.renderWidth );
 		p->Set( NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Height, d.renderHeight );
-		if ( d.rr )
+		if ( rr )
 		{
-			p->Set( NVSDK_NGX_Parameter_DiffuseAlbedo, d.rr->diffuse );
-			p->Set( NVSDK_NGX_Parameter_SpecularAlbedo, d.rr->specular );
-			p->Set( NVSDK_NGX_Parameter_GBuffer_Normals, d.rr->normalRoughness );
-			p->Set( NVSDK_NGX_Parameter_DLSSD_SpecularHitDistance, d.rr->hitDistance );
-			p->Set( NVSDK_NGX_Parameter_DLSS_WORLD_TO_VIEW_MATRIX, const_cast<float *>( d.rr->worldToView ) );
-			p->Set( NVSDK_NGX_Parameter_DLSS_VIEW_TO_CLIP_MATRIX, const_cast<float *>( d.rr->viewToClip ) );
+			p->Set( NVSDK_NGX_Parameter_DiffuseAlbedo, resources[Diffuse] );
+			p->Set( NVSDK_NGX_Parameter_SpecularAlbedo, resources[Specular] );
+			p->Set( NVSDK_NGX_Parameter_GBuffer_Normals, resources[NormalRoughness] );
+			p->Set( NVSDK_NGX_Parameter_DLSSD_SpecularHitDistance, resources[HitDistance] );
+			p->Set( NVSDK_NGX_Parameter_DLSS_WORLD_TO_VIEW_MATRIX, const_cast<float *>( d.worldToView ) );
+			p->Set( NVSDK_NGX_Parameter_DLSS_VIEW_TO_CLIP_MATRIX, const_cast<float *>( d.viewToClip ) );
 		}
 		else
 		{
@@ -1855,7 +1207,7 @@ uint32_t CUpscalerDX12::Execute( ID3D12GraphicsCommandList *pList, const Upscale
 		}
 		p->Set( NVSDK_NGX_Parameter_FrameTimeDeltaInMsec, d.frameTimeMs );
 		const NVSDK_NGX_Result result = m_pNgxApi->evaluate( pList, static_cast<const NVSDK_NGX_Handle *>( m_pDlssHandle ), p, nullptr );
-		if ( d.rr ) return NVSDK_NGX_SUCCEED( result ) ? 0u : unsigned( result );
+		if ( rr ) return NVSDK_NGX_SUCCEED( result ) ? 0u : unsigned( result );
 		return NVSDK_NGX_SUCCEED( result ) ? 0u : 0x50000u | ( static_cast<uint32_t>( result ) & 0xffffu );
 	}
 	default:
@@ -1869,8 +1221,6 @@ uint32_t CUpscalerDX12::Execute( ID3D12GraphicsCommandList *pList, const Upscale
 void CUpscalerDX12::ReleaseFeature()
 {
 	ReleaseNr();
-	delete m_pSmaa;
-	m_pSmaa = nullptr;
 	// Each context is only created after its provider API was loaded, and the APIs outlive every context.
 	if ( m_pXessContext )
 		m_pXessApi->destroyContext( static_cast<xess_context_handle_t>( m_pXessContext ) );
@@ -1886,8 +1236,8 @@ void CUpscalerDX12::ReleaseFeature()
 	m_pDlssHandle = nullptr;
 	if ( m_Feature.kind == UpscalerKindDX12::RayReconstruction && m_pNgxApi )
 		m_pNgxApi->dlssParams->Reset(); // no RR-only pointers or settings survive an SR fallback
-	m_pRrMotion.Reset();
-	m_FfxJitter.RemoveAll();
+	m_TemporalError = 0;
+	m_NeuralError = 0;
 	m_State = State::Disabled;
 	m_Feature = {};
 }
@@ -1932,17 +1282,11 @@ void CUpscalerDX12::Shutdown()
 			FreeLibrary( pProviders[i]->module );
 		*pProviders[i] = Provider{};
 	}
-	m_pDepthClone.Reset();
 	m_bRrAvailable = false;
 	m_pImmediateList.Reset();
 	m_pImmediateAllocator.Reset();
 	m_pImmediateFence.Reset();
 	m_nImmediateValue = 0;
-	m_pNrPso.Reset();
-	m_pDepthPso.Reset();
-	for ( auto &pso : m_pSmaaPso )
-		pso.Reset();
-	m_pComputeRoot.Reset();
 	m_pDevice = nullptr;
 	m_nVendor = m_nDeviceId = 0;
 	m_szDir[0] = 0;
@@ -1981,73 +1325,22 @@ float ClampFinite( float flValue, float flLo, float flHi )
 }
 } // namespace
 
-//-----------------------------------------------------------------------------
-// Purpose: Folds replayed dispatch results into the status/history state, in serial order; `bWait` blocks on
-//          submission progress for results that have not replayed yet
-//-----------------------------------------------------------------------------
-void CShaderAPIDX12::ConsumeUpscalerReplays( bool bWait )
+// Report native replay failures on the recording owner, once per failure code.
+void CShaderAPIDX12::ConsumeUpscalerReplays()
 {
-	while ( m_nUpscalerConsumedSerial < m_nUpscalerPendingSerial )
+	const uint32 code = m_Upscaler.TemporalError(), nrCode = m_Upscaler.NeuralError();
+	if ( code && code != m_nUpscalerReplayError )
 	{
-		const uint64_t nSerial = m_nUpscalerConsumedSerial + 1;
-		UpscalerReplayResultDX12 &slot = m_UpscalerReplay[nSerial % kUpscalerReplaySlots];
-		if ( slot.serial() != nSerial )
-		{
-			if ( !bWait )
-				return;
-			// The dispatch chunk was flushed when recorded, so its replay is queued ahead of anything still pending.
-			if ( m_pDevice && m_pDevice->WaitForSubmissionProgress() )
-				continue;
-			// Queue empty: the callback has either run (serial now visible through the tail's release) or never will.
-			if ( slot.serial() != nSerial )
-			{
-				m_nUpscalerConsumedSerial = nSerial;
-				m_bUpscalerHistoryGap = m_bUpscalerNrHistoryGap = true;
-				m_RenderingInts[INT_RENDERPARM_DX12_UPSCALE_STATUS] = -6;
-				Warning( "ShaderAPIDX12 upscaler: dispatch %llu never replayed; history reset\n", static_cast<unsigned long long>( nSerial ) );
-				continue;
-			}
-		}
-		m_nUpscalerConsumedSerial = nSerial;
-		const uint32_t nCode = slot.code(), nNrCode = slot.nrCode();
-		const uint64_t nFrame = slot.frame();
-		if ( nNrCode )
-		{
-			m_bUpscalerNrHistoryGap = true;
-			m_RenderingInts[INT_RENDERPARM_DX12_NR_STATUS] = -6;
-			Warning( "ShaderAPIDX12 upscaler: DLSS-NR replay failed for frame %llu (code 0x%x); the temporal-AA result was shown\n", static_cast<unsigned long long>( nFrame ), nNrCode );
-		}
-		if ( !nCode )
-		{
-			m_nUpscalerLastSuccessFrame = nFrame;
-			continue;
-		}
-		m_bUpscalerHistoryGap = m_bUpscalerNrHistoryGap = true;
-		m_RenderingInts[INT_RENDERPARM_DX12_UPSCALE_STATUS] = -6;
 		if ( m_UpscalerKind == UpscalerKindDX12::RayReconstruction )
-			m_bRrFailed = true; // next view uses SR and restores both engine denoisers
-		Warning( "ShaderAPIDX12 upscaler: %s replay failed for frame %llu (code 0x%x); history reset\n", UpscalerKindNameDX12( m_UpscalerKind ), static_cast<unsigned long long>( nFrame ), nCode );
+			m_bRrFailed = true;
+		Warning( "ShaderAPIDX12 upscaler: %s replay failed (0x%x)\n", UpscalerKindNameDX12( m_UpscalerKind ), code );
 	}
-}
-
-//-----------------------------------------------------------------------------
-// Purpose: Picks this frame's sub-pixel jitter (provider sequence, else Halton(2,3) over eight phases)
-//-----------------------------------------------------------------------------
-void CShaderAPIDX12::SampleUpscalerJitter()
-{
-	m_UpscalerJitter[0] = m_UpscalerJitter[1] = 0.f;
-	// The first frame after enable/reset renders unjittered; jitter starts only once the previous frame's
-	// dispatch replayed successfully, so no unfiltered jittered frame reaches the screen.
-	const uint64_t nIndex = m_nUpscalerJitterIndex++;
-	float flX = 0.f, flY = 0.f;
-	if ( !m_Upscaler.ProviderJitter( nIndex, flX, flY ) )
+	if ( nrCode && nrCode != m_nUpscalerNrReplayError )
 	{
-		const uint32_t nPhase = static_cast<uint32_t>( nIndex % 8 ) + 1;
-		flX = Halton( nPhase, 2 ) - .5f;
-		flY = Halton( nPhase, 3 ) - .5f;
+		Warning( "ShaderAPIDX12 upscaler: DLSS-NR replay failed (0x%x)\n", nrCode );
 	}
-	m_UpscalerJitter[0] = Clamp( flX, -.5f, .5f );
-	m_UpscalerJitter[1] = Clamp( flY, -.5f, .5f );
+	m_nUpscalerReplayError = code;
+	m_nUpscalerNrReplayError = nrCode;
 }
 
 //-----------------------------------------------------------------------------
@@ -2074,10 +1367,8 @@ void CShaderAPIDX12::ReleaseUpscalerFeature()
 	if ( !m_pDevice || !m_pDevice->IsRecordingOwner() || !WaitUpscalerGpuIdle() )
 		return;
 	m_Pipeline.InvalidateGraphicsBindings();
-	ConsumeUpscalerReplays( false );
+	ConsumeUpscalerReplays();
 	m_Upscaler.ReleaseFeature();
-	ReleaseRayReconstructionGuides();
-	m_bUpscalerHistoryGap = m_bUpscalerNrHistoryGap = true;
 }
 
 //-----------------------------------------------------------------------------
@@ -2088,16 +1379,14 @@ void CShaderAPIDX12::ReleaseUpscalerNr()
 	if ( !m_Upscaler.NrLayers() || !m_pDevice || !m_pDevice->IsRecordingOwner() || !WaitUpscalerGpuIdle() )
 		return;
 	m_Pipeline.InvalidateGraphicsBindings();
-	ConsumeUpscalerReplays( false );
+	ConsumeUpscalerReplays();
 	m_Upscaler.ReleaseNr();
-	m_bUpscalerNrHistoryGap = true;
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: Reads the DLSS-NR render parameters, (re)builds the chain when they changed and fills `compose`;
-//          returns the layer count to dispatch (0: no DLSS-NR this frame)
+// Purpose: Reads SDK model tuning and prepares the per-layer feature handles once for this configuration.
 //-----------------------------------------------------------------------------
-uint32_t CShaderAPIDX12::PrepareUpscalerNr( DlssNrComposeDX12 &compose )
+void CShaderAPIDX12::PrepareUpscalerNr( uint32 width, uint32 height )
 {
 	const int nConfig = m_RenderingInts[INT_RENDERPARM_DX12_NR_CONFIG];
 	int &nStatus = m_RenderingInts[INT_RENDERPARM_DX12_NR_STATUS];
@@ -2108,7 +1397,7 @@ uint32_t CShaderAPIDX12::PrepareUpscalerNr( DlssNrComposeDX12 &compose )
 			ReleaseUpscalerNr();
 		m_bUpscalerNrFailed = false;
 		nStatus = 0;
-		return 0;
+		return;
 	}
 	if ( !m_Upscaler.NrAvailable() )
 	{
@@ -2116,7 +1405,7 @@ uint32_t CShaderAPIDX12::PrepareUpscalerNr( DlssNrComposeDX12 &compose )
 			Warning( "ShaderAPIDX12 upscaler: DLSS-NR requested but unavailable: %s\n", m_Upscaler.NrReason().Get() );
 		m_bUpscalerNrUnavailableLogged = true;
 		nStatus = -1;
-		return 0;
+		return;
 	}
 	const float *f = m_RenderingFloats;
 	DlssNrTuningDX12 tuning;
@@ -2128,44 +1417,33 @@ uint32_t CShaderAPIDX12::PrepareUpscalerNr( DlssNrComposeDX12 &compose )
 	tuning.skinStructure = ClampFinite( f[FLOAT_RENDERPARM_DX12_NR_SKIN_STRUCTURE], -1.f, 2.f );
 	tuning.autoMask = ( nConfig & DX12_NR_CONFIG_AUTO_MASK ) != 0;
 	tuning.uiCorrection = ( nConfig & DX12_NR_CONFIG_UI_CORRECTION ) != 0;
-	ID3D12Resource *pSource = m_pUpscalerOutput.Get();
-	if ( !m_Upscaler.NrReady( tuning, nLayers, pSource ) )
+	if ( !m_Upscaler.NrReady( tuning, nLayers, width, height ) )
 	{
 		// A failed configuration is not retried every frame; any change to it is.
-		if ( m_bUpscalerNrFailed && m_UpscalerNrFailedTuning == tuning && m_nUpscalerNrFailedLayers == nLayers && m_pUpscalerNrFailedSource == pSource )
+		if ( m_bUpscalerNrFailed && m_UpscalerNrFailedTuning == tuning && m_nUpscalerNrFailedLayers == nLayers &&
+			m_nUpscalerNrFailedWidth == width && m_nUpscalerNrFailedHeight == height )
 		{
 			nStatus = -2;
-			return 0;
+			return;
 		}
 		ReleaseUpscalerNr();
-		if ( !m_pDevice->CommandList() || !m_Upscaler.PrepareNr( tuning, nLayers, pSource, m_pDevice->Queue() ) )
+		if ( !m_pDevice->CommandList() || !m_Upscaler.PrepareNr( tuning, nLayers, width, height, m_pDevice->Queue() ) )
 		{
 			m_bUpscalerNrFailed = true;
 			m_UpscalerNrFailedTuning = tuning;
 			m_nUpscalerNrFailedLayers = nLayers;
-			m_pUpscalerNrFailedSource = pSource;
+			m_nUpscalerNrFailedWidth = width;
+			m_nUpscalerNrFailedHeight = height;
 			nStatus = -2;
-			return 0;
+			return;
 		}
 		m_bUpscalerNrFailed = false;
-		m_bUpscalerNrHistoryGap = true;
 	}
-	compose.whitePoint = ClampFinite( f[FLOAT_RENDERPARM_DX12_NR_WHITE_POINT], .01f, 64.f );
-	compose.transferStrength = ClampFinite( f[FLOAT_RENDERPARM_DX12_NR_TRANSFER_STRENGTH], 0.f, 2.f );
-	compose.colourStrength = ClampFinite( f[FLOAT_RENDERPARM_DX12_NR_COLOUR_STRENGTH], 0.f, 4.f );
-	compose.maxRatio = ClampFinite( f[FLOAT_RENDERPARM_DX12_NR_MAX_RATIO], 1.f, 8.f );
-	compose.compareSplit = ClampFinite( f[FLOAT_RENDERPARM_DX12_NR_COMPARE_SPLIT], 0.f, 1.f );
-	compose.compareZoom = ClampFinite( f[FLOAT_RENDERPARM_DX12_NR_COMPARE_ZOOM], 1.f, 2.f );
-	compose.reversibleMode = Min( Field( nConfig, DX12_NR_CONFIG_REVERSIBLE_SHIFT, 3 ), 4u );
-	compose.debugView = Field( nConfig, DX12_NR_CONFIG_DEBUG_VIEW_SHIFT, 2 );
-	compose.compareMode = Min( Field( nConfig, DX12_NR_CONFIG_COMPARE_SHIFT, 2 ), 2u );
-	compose.applyModel = ( nConfig & DX12_NR_CONFIG_APPLY_MODEL ) != 0;
-	compose.compareSwap = ( nConfig & DX12_NR_CONFIG_COMPARE_SWAP ) != 0;
-	return nLayers;
+	nStatus = static_cast<int>( nLayers );
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: (Re)creates the scene-sized UAV the providers write into
+// Purpose: Scene-sized scratch for the exceptional scaled-frame fallback.
 //-----------------------------------------------------------------------------
 bool CShaderAPIDX12::EnsureUpscalerOutput( UINT nWidth, UINT nHeight )
 {
@@ -2198,7 +1476,6 @@ bool CShaderAPIDX12::EnsureUpscalerOutput( UINT nWidth, UINT nHeight )
 		return false;
 	}
 	m_UpscalerOutputState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-	m_bUpscalerHistoryGap = m_bUpscalerNrHistoryGap = true;
 	return true;
 }
 
@@ -2248,6 +1525,10 @@ void CShaderAPIDX12::ProbeUpscalerCapabilities()
 		caps |= DX12_UPSCALE_CAP_FSR;
 	if ( m_Upscaler.Resolve( 4 ) == UpscalerKindDX12::XeSS )
 		caps |= DX12_UPSCALE_CAP_XESS;
+	if ( m_Upscaler.Resolve( 1 ) == UpscalerKindDX12::XeSS )
+		caps |= DX12_UPSCALE_CAP_AUTO_XESS;
+	if ( m_Upscaler.Resolve( 7 ) == UpscalerKindDX12::RayReconstruction )
+		caps |= DX12_UPSCALE_CAP_RR;
 	m_UpscalerCapabilities = caps;
 }
 
@@ -2274,8 +1555,7 @@ void CShaderAPIDX12::SetUpscalerMode( int nMode )
 		return;
 	if ( nMode < 0 || nMode > 7 )
 		nMode = 0;
-	// Jitter sampling needs the previous dispatch's result; mode 0 only disarms and never waits on the worker.
-	ConsumeUpscalerReplays( nMode != 0 );
+	ConsumeUpscalerReplays();
 	m_nUpscalerMode = nMode;
 	m_nUpscalerFrameToken = m_nFrameCounter;
 	// Mode 0 disarms: ineligible views (monitors, intro, loading, model panels) submit it every frame, before or after
@@ -2295,23 +1575,21 @@ void CShaderAPIDX12::SetUpscalerMode( int nMode )
 	{
 		m_nUpscalerSelectedMode = nMode;
 		m_bRrFailed = false;
-		m_bUpscalerHistoryGap = m_bUpscalerNrHistoryGap = true;
 	}
 	ProbeUpscalerCapabilities();
 	const UpscalerKindDX12 kind = m_Upscaler.Resolve( nMode == 7 && m_bRrFailed ? 2 : nMode );
 	if ( kind != m_UpscalerKind )
 	{
-		if ( m_Upscaler.Feature().kind != UpscalerKindDX12::None )
+		if ( m_Upscaler.Feature().kind != UpscalerKindDX12::None || m_Upscaler.NrLayers() )
 			ReleaseUpscalerFeature();
 		m_UpscalerKind = kind;
-		m_bUpscalerHistoryGap = m_bUpscalerNrHistoryGap = true;
 		if ( kind != UpscalerKindDX12::None )
 			Msg( "ShaderAPIDX12 upscaler: mode %d selects %s\n", nMode, UpscalerKindNameDX12( kind ) );
 		else
 			Warning( "ShaderAPIDX12 upscaler: mode %d has no available provider on this adapter\n", nMode );
 	}
 	SetUpscalerLodBias( kind == UpscalerKindDX12::None ? 0.f : m_RenderingFloats[FLOAT_RENDERPARM_DX12_UPSCALE_LOD_BIAS] );
-	// The eligible main view was begun this frame; SampleUpscalerJitter and DispatchUpscaler handle a missing provider.
+	// The client has latched this main raster view; zero mode leaves other views unjittered.
 	m_bUpscalerViewEligible = true;
 	if ( kind == UpscalerKindDX12::None )
 	{
@@ -2325,193 +1603,59 @@ void CShaderAPIDX12::SetUpscalerMode( int nMode )
 		m_bRrFailed = true;
 		m_UpscalerKind = UpscalerKindDX12::DLSS;
 	}
-	// A frame of the eligible view without a dispatch breaks the history.
-	if ( m_nUpscalerLastDispatchFrame == ~0ull || m_nUpscalerLastDispatchFrame + 1 < m_nFrameCounter )
-		m_bUpscalerHistoryGap = m_bUpscalerNrHistoryGap = true;
-	SampleUpscalerJitter();
+	const Vector &jitter = m_RenderingVectors[VECTOR_RENDERPARM_DX12_UPSCALE_JITTER];
+	m_UpscalerJitter[0] = jitter.x;
+	m_UpscalerJitter[1] = jitter.y;
 }
 
-//-----------------------------------------------------------------------------
-// Purpose: Validates this frame's inputs and records one provider dispatch (plus DLSS-NR layers) over the scene.
-//          The render-size floats select the input viewport; a scaled frame whose dispatch is rejected here is
-//          stretched over the scene so the caller's full-resolution passes still see a whole image.
-//-----------------------------------------------------------------------------
+// Prepare SDK handles on the recording thread before ordered ExternalCommand packets evaluate them.
 void CShaderAPIDX12::DispatchUpscaler( int nFlags )
 {
-	if ( !( nFlags & DX12_UPSCALE_DISPATCH_RUN ) || !m_nUpscalerMode )
+	if ( !( nFlags & DX12_UPSCALE_DISPATCH_RUN ) || !m_nUpscalerMode || !m_pDevice )
 		return;
-	int &nStatus = m_RenderingInts[INT_RENDERPARM_DX12_UPSCALE_STATUS];
-	int &nNrStatus = m_RenderingInts[INT_RENDERPARM_DX12_NR_STATUS];
-	const float *pCamera = m_RenderingFloats;
-	// Render size: the client's viewport at (0, 0) of the scene-sized targets; <= 0 or >= the scene size is native.
-	const UINT nWidth = m_pDevice ? static_cast<UINT>( m_pDevice->SceneWidth() ) : 0u, nHeight = m_pDevice ? static_cast<UINT>( m_pDevice->SceneHeight() ) : 0u;
-	UINT nRenderWidth = nWidth, nRenderHeight = nHeight;
-	if ( nWidth && nHeight && pCamera[FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_WIDTH] > 0.f && pCamera[FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_HEIGHT] > 0.f )
-	{
-		nRenderWidth = Clamp( static_cast<UINT>( pCamera[FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_WIDTH] + .5f ), 1u, nWidth );
-		nRenderHeight = Clamp( static_cast<UINT>( pCamera[FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_HEIGHT] + .5f ), 1u, nHeight );
-	}
-	const bool bScaled = nRenderWidth < nWidth || nRenderHeight < nHeight;
-	// Every rejection records no provider bytes and breaks the history; requested DLSS-NR layers report -3.
-	const auto reject = [&]( int nCode, const char *pszWhy )
-	{
-		if ( nStatus != nCode )
-			Warning( "ShaderAPIDX12 upscaler: dispatch rejected (%d): %s\n", nCode, pszWhy );
-		nStatus = nCode;
-		m_bUpscalerHistoryGap = m_bUpscalerNrHistoryGap = true;
-		m_UpscalerJitter[0] = m_UpscalerJitter[1] = 0.f;
-		nNrStatus = Field( m_RenderingInts[INT_RENDERPARM_DX12_NR_CONFIG], DX12_NR_CONFIG_LAYERS_SHIFT, 4 ) ? -3 : 0;
-		if ( bScaled )
-			StretchUpscalerInput( nRenderWidth, nRenderHeight, nWidth, nHeight );
-	};
-	if ( !m_bUpscalerViewEligible || m_nUpscalerFrameToken != m_nFrameCounter )
-		return reject( -4, "no eligible main view was begun this frame" );
-	if ( !m_pDevice || m_pDevice->SceneSampleCount() > 1 )
-		return reject( -3, "MSAA is active" );
-	if ( !m_pDevice->IsRecordingOwner() || !m_pDevice->CommandList() || m_RenderTargets[0] != SHADER_RENDERTARGET_BACKBUFFER || !m_pDevice->SceneColor() || !m_pDevice->SceneDepth() )
-		return reject( -4, "render target 0 is not the scene or the caller does not own recording" );
-	if ( RayReconstructionView() && m_nMotionMainFrame != m_nFrameCounter )
-		return reject( -5, "RR has no matching main-view camera" );
-	TextureRecord *pMotion = m_nMotionResolvedFrame == m_nFrameCounter ? FindTexture( m_hMotionResolvedHandle ) : nullptr;
-	if ( !pMotion || !( pMotion->flags & TEXTURE_CREATE_RENDERTARGET ) || pMotion->format != IMAGE_FORMAT_RGBA16161616F || pMotion->width != static_cast<int>( nWidth ) ||
-	    pMotion->height != static_cast<int>( nHeight ) || !EnsureTextureResident( *pMotion ) || !pMotion->resource )
-		return reject( -5, "no scene-sized motion-vector resolve this frame" );
-	if ( DX12NrInputAvailability( m_UpscalerKind != UpscalerKindDX12::None ) != DX12_NR_READY )
-		return reject( -1, "no provider for the selected mode" );
-	if ( bScaled && m_UpscalerKind == UpscalerKindDX12::SmaaT2x )
-		return reject( -2, "SMAA T2x requires native resolution" );
-	if ( m_nUpscalerQueuedFrame == m_nFrameCounter )
-		return; // one dispatch per frame
-	float flDerivedNear = 0.f, flDerivedFar = 0.f, flDerivedFov = 0.f;
-	bool bInverted = false;
-	ProjectionDepthRange( m_Matrices[MATERIAL_PROJECTION], flDerivedNear, flDerivedFar, bInverted, flDerivedFov );
-	const UpscalerFeatureDescDX12 desc{ m_UpscalerKind, nWidth, nHeight, nRenderWidth, nRenderHeight, bInverted };
-	if ( m_Upscaler.Feature().kind != UpscalerKindDX12::None && m_Upscaler.Feature() != desc )
-		ReleaseUpscalerFeature();
-	// Reuse post's sampleable scene instead of allocating another full-size scratch.
-	// Other providers, NR and incompatible render targets keep the private provider output;
-	// the ordinary scene copy-back is unchanged in both cases.
-	TextureRecord *post = nullptr;
-	if ( ( nFlags & DX12_UPSCALE_DISPATCH_POST_SCENE ) && m_UpscalerKind == UpscalerKindDX12::Taau &&
-		!Field( m_RenderingInts[INT_RENDERPARM_DX12_NR_CONFIG], DX12_NR_CONFIG_LAYERS_SHIFT, 4 ) )
-	{
-		post = FindTexture( m_hPostSceneOutput );
-		if ( post && ( post->width != static_cast<int>( nWidth ) || post->height != static_cast<int>( nHeight ) ||
-			post->mipLevels != 1 || post->copies != 1 || !post->uavCapable || !EnsureTextureResident( *post ) ||
-			!post->resource || post->resource->GetDesc().Format != m_pDevice->SceneColorFormat() ) )
-			post = nullptr;
-	}
-	if ( !post && !EnsureUpscalerOutput( nWidth, nHeight ) )
-		return reject( -2, "output allocation failed" );
-	if ( !m_Upscaler.PrepareFeature( desc, m_pDevice->Queue() ) )
-		return reject( -2, "provider feature creation failed" );
-	DlssNrComposeDX12 compose;
-	const uint32_t nNrLayers = PrepareUpscalerNr( compose );
-	FlushBufferedPrimitives();
-	CommitTransforms();
-	CCommandRecorderDX12 *pList = m_pDevice->CommandList();
-	if ( !pList )
-		return reject( -4, "recording ended during feature preparation" );
-	while ( m_nUpscalerPendingSerial + 1 - m_nUpscalerConsumedSerial > kUpscalerReplaySlots )
-		ConsumeUpscalerReplays( true );
-	const int nFaces = ( pMotion->flags & TEXTURE_CREATE_CUBEMAP ) ? 6 : 1, nSub = pMotion->currentCopy * nFaces * pMotion->mipLevels;
-	UpscalerDispatchDX12 d;
-	if ( RayReconstructionView() )
-	{
-		auto &guides = m_RrInputs[( m_nUpscalerPendingSerial + 1 ) % kUpscalerReplaySlots];
-		if ( !PackRayReconstructionGuides( guides ) )
-		{
-			m_bRrFailed = true;
-			return reject( -4, "RR guide packing failed; next view uses DLSS SR" );
-		}
-		d.rr = &guides;
-	}
-	d.color = m_pDevice->SceneColor();
-	d.colorBefore = m_pDevice->SceneColorState();
-	d.depth = m_pDevice->SceneDepth();
-	d.depthBefore = m_pDevice->SceneDepthState();
-	d.motion = pMotion->resource.Get();
-	d.motionBefore = pMotion->subresourceStates[nSub];
-	d.output = post ? post->resource.Get() : m_pUpscalerOutput.Get();
-	d.outputBefore = post ? post->subresourceStates[0] : m_UpscalerOutputState;
-	d.jitter[0] = m_UpscalerJitter[0];
-	d.jitter[1] = m_UpscalerJitter[1];
-	// _rt_MotionVectors.xy = current - previous in viewport UV; providers take previous - current in render pixels.
-	d.motionScale[0] = -static_cast<float>( nRenderWidth );
-	d.motionScale[1] = -static_cast<float>( nRenderHeight );
-	d.fovY = pCamera[FLOAT_RENDERPARM_DX12_UPSCALE_FOV_Y] > 0.f ? pCamera[FLOAT_RENDERPARM_DX12_UPSCALE_FOV_Y] : flDerivedFov;
-	d.cameraNear = pCamera[FLOAT_RENDERPARM_DX12_UPSCALE_NEAR] > 0.f ? pCamera[FLOAT_RENDERPARM_DX12_UPSCALE_NEAR] : flDerivedNear;
-	d.cameraFar = pCamera[FLOAT_RENDERPARM_DX12_UPSCALE_FAR] > 0.f ? pCamera[FLOAT_RENDERPARM_DX12_UPSCALE_FAR] : flDerivedFar;
-	const double flNow = Plat_FloatTime();
-	// FFX validates frameTimeDelta >= 1 ms; above 1000 fps the provider sees 1 ms.
-	d.frameTimeMs = m_flUpscalerLastDispatchTime > 0.0 ? static_cast<float>( Clamp( ( flNow - m_flUpscalerLastDispatchTime ) * 1000.0, 1.0, 100.0 ) ) : 16.6667f;
-	d.width = nWidth;
-	d.height = nHeight;
-	d.renderWidth = nRenderWidth;
-	d.renderHeight = nRenderHeight;
-	d.reset = ( nFlags & DX12_UPSCALE_DISPATCH_RESET ) != 0 || m_bUpscalerHistoryGap;
-	d.nrLayers = nNrLayers;
-	d.nr = compose;
-	// The model's history breaks with the temporal AA's, on chain rebuild and on a change of proxy curve.
-	d.nrReset = d.reset || m_bUpscalerNrHistoryGap || compose.reversibleMode != m_nUpscalerNrLastReversible;
-	if ( m_Upscaler.NeedsDescriptors( d ) )
-	{
-		const DescriptorRangeDX12 range = m_Pipeline.AllocateTransientResources( m_Upscaler.DescriptorCount( nNrLayers ), m_pDevice->NextFenceValue() );
-		if ( range.count != m_Upscaler.DescriptorCount( nNrLayers ) )
-			return reject( -2, "descriptor allocation failed" );
-		d.heap = m_Pipeline.ResourceDescriptorHeap();
-		d.cpu = range.cpu;
-		d.gpu = range.gpu;
-	}
-	const uint64_t nSerial = m_nUpscalerPendingSerial + 1;
-	d.frame = m_nFrameCounter;
-	d.serial = nSerial;
-	d.result = &m_UpscalerReplay[nSerial % kUpscalerReplaySlots];
-	BeginPIXEvent( 0, "Temporal AA" );
-	const bool bRecorded = m_Upscaler.RecordDispatch( *pList, d );
-	EndPIXEvent();
-	if ( !bRecorded )
-		return reject( -2, "provider feature not ready" );
-	m_nUpscalerPendingSerial = nSerial;
-	// Flushed now so a later wait for this result only waits for this chunk's replay.
-	pList->Flush();
-	m_Pipeline.InvalidateGraphicsBindings();
-	ID3D12Resource *const pRetained[] = { d.color, d.depth, d.motion, d.output };
-	for ( size_t i = 0; i < ARRAYSIZE( pRetained ); ++i )
-		m_pDevice->RetainResource( pRetained[i] );
-	// The callback leaves every resource in its normal state on success and failure alike.
-	m_pDevice->SetSceneStatesAfterExternal( D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_DEPTH_WRITE );
-	if ( pMotion->subresourceStates[nSub] != D3D12_RESOURCE_STATE_RENDER_TARGET )
-	{
-		pMotion->subresourceStates[nSub] = D3D12_RESOURCE_STATE_RENDER_TARGET;
-		pMotion->sampledStateValid = false;
-		++m_nTextureStateEpoch;
-	}
-	if ( post )
-	{
-		post->subresourceStates[0] = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-		post->sampledStateValid = false;
-		post->gpuAuthoritativeSubresources[0] = 1;
-		++m_nTextureStateEpoch;
-	}
-	else
-		m_UpscalerOutputState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-	m_nUpscalerQueuedFrame = m_nUpscalerLastDispatchFrame = m_nFrameCounter;
-	m_flUpscalerLastDispatchTime = flNow;
-	m_bUpscalerHistoryGap = false;
-	if ( nNrLayers )
-	{
-		m_bUpscalerNrHistoryGap = false;
-		m_nUpscalerNrLastReversible = compose.reversibleMode;
-		nNrStatus = static_cast<int>( nNrLayers );
-	}
-	// The frame generator de-jitters with the same offset after this zeroing.
+	const auto width = static_cast<uint32>( m_pDevice->SceneWidth() );
+	const auto height = static_cast<uint32>( m_pDevice->SceneHeight() );
+	const float *params = m_RenderingFloats;
+	const auto renderWidth = params[FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_WIDTH] > 0.f
+		? Clamp( static_cast<uint32>( params[FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_WIDTH] ), 1u, width ) : width;
+	const auto renderHeight = params[FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_HEIGHT] > 0.f
+		? Clamp( static_cast<uint32>( params[FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_HEIGHT] ), 1u, height ) : height;
+	const bool scaled = renderWidth < width || renderHeight < height;
 	m_UpscalerFrameJitter[0] = m_UpscalerJitter[0];
 	m_UpscalerFrameJitter[1] = m_UpscalerJitter[1];
 	m_UpscalerJitter[0] = m_UpscalerJitter[1] = 0.f;
-	nStatus = 1 | ( static_cast<int>( m_UpscalerKind ) << 8 );
-	if ( post )
-		nStatus |= DX12_UPSCALE_STATUS_POST_SCENE;
+	int &status = m_RenderingInts[INT_RENDERPARM_DX12_UPSCALE_STATUS];
+	const auto reject = [&]( int code )
+	{
+		status = code;
+		m_RenderingInts[INT_RENDERPARM_DX12_NR_STATUS] =
+			Field( m_RenderingInts[INT_RENDERPARM_DX12_NR_CONFIG], DX12_NR_CONFIG_LAYERS_SHIFT, 4 ) ? -3 : 0;
+		if ( scaled )
+			StretchUpscalerInput( renderWidth, renderHeight, width, height );
+	};
+	if ( !m_bUpscalerViewEligible || m_nUpscalerFrameToken != m_nFrameCounter )
+		return reject( -4 );
+	if ( m_pDevice->SceneSampleCount() != 1 )
+		return reject( -3 );
+	if ( m_UpscalerKind == UpscalerKindDX12::None )
+		return reject( -1 );
+	if ( !( nFlags & DX12_UPSCALE_DISPATCH_INPUTS ) )
+		return reject( -5 );
+	if ( m_nUpscalerQueuedFrame == m_nFrameCounter )
+		return;
+	if ( m_UpscalerKind != UpscalerKindDX12::SmaaT2x && m_UpscalerKind != UpscalerKindDX12::Taau )
+	{
+		const UpscalerFeatureDescDX12 desc{ m_UpscalerKind, width, height, renderWidth, renderHeight, ProjectionIsInverted() };
+		if ( m_Upscaler.Feature().kind != UpscalerKindDX12::None && m_Upscaler.Feature() != desc )
+			ReleaseUpscalerFeature();
+		if ( !m_Upscaler.PrepareFeature( desc, m_pDevice->Queue() ) )
+			return reject( -2 );
+	}
+	PrepareUpscalerNr( width, height );
+	m_nUpscalerQueuedFrame = m_nFrameCounter;
+	status = 1 | ( static_cast<int>( m_UpscalerKind ) << 8 );
+	if ( nFlags & DX12_UPSCALE_DISPATCH_POST_SCENE )
+		status |= DX12_UPSCALE_STATUS_POST_SCENE;
 }
 
 //-----------------------------------------------------------------------------
@@ -2545,7 +1689,7 @@ void CShaderAPIDX12::ReleaseIdleUpscaler()
 		return;
 	m_nUpscalerEnabledFrame = ~0ull;
 	SetUpscalerLodBias( 0.f );
-	if ( m_Upscaler.Feature().kind != UpscalerKindDX12::None || m_pUpscalerOutput )
+	if ( m_Upscaler.Feature().kind != UpscalerKindDX12::None || m_Upscaler.NrLayers() || m_pUpscalerOutput )
 	{
 		ReleaseUpscalerFeature();
 		m_pUpscalerOutput.Reset();
@@ -2553,7 +1697,6 @@ void CShaderAPIDX12::ReleaseIdleUpscaler()
 	}
 	m_UpscalerKind = UpscalerKindDX12::None;
 	m_nUpscalerSelectedMode = 0;
-	m_bUpscalerHistoryGap = m_bUpscalerNrHistoryGap = true;
 }
 
 //-----------------------------------------------------------------------------
@@ -2562,14 +1705,9 @@ void CShaderAPIDX12::ReleaseIdleUpscaler()
 void CShaderAPIDX12::ReleaseUpscalerResources()
 {
 	m_UpscalerCapabilities = 0;
-	if ( m_Upscaler.Initialized() || m_pUpscalerOutput || m_nUpscalerPendingSerial != m_nUpscalerConsumedSerial )
-	{
-		// No callback may run after the provider modules unload: replay everything and wait for the GPU.
+	if ( m_Upscaler.Initialized() || m_pUpscalerOutput )
 		WaitUpscalerGpuIdle();
-		ConsumeUpscalerReplays( false );
-	}
 	m_Upscaler.Shutdown();
-	ReleaseRayReconstructionGuides();
 	m_bRrFailed = false;
 	m_pUpscalerOutput.Reset();
 	m_UpscalerOutputState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
@@ -2579,22 +1717,11 @@ void CShaderAPIDX12::ReleaseUpscalerResources()
 	m_nUpscalerEnabledFrame = ~0ull;
 	SetUpscalerLodBias( 0.f );
 	m_bUpscalerViewEligible = false;
-	m_bUpscalerHistoryGap = m_bUpscalerNrHistoryGap = true;
 	m_bUpscalerNrFailed = m_bUpscalerNrUnavailableLogged = false;
-	m_pUpscalerNrFailedSource = nullptr;
-	m_nUpscalerNrLastReversible = 0;
-	m_nUpscalerFrameToken = m_nUpscalerQueuedFrame = m_nUpscalerLastDispatchFrame = m_nUpscalerLastSuccessFrame = ~0ull;
-	m_nUpscalerPendingSerial = m_nUpscalerConsumedSerial = 0;
-	m_nUpscalerJitterIndex = 0;
-	m_flUpscalerLastDispatchTime = 0.0;
+	m_nUpscalerNrFailedWidth = m_nUpscalerNrFailedHeight = 0;
+	m_nUpscalerFrameToken = m_nUpscalerQueuedFrame = ~0ull;
+	m_nUpscalerReplayError = m_nUpscalerNrReplayError = 0;
 	m_UpscalerJitter[0] = m_UpscalerJitter[1] = 0.f;
-	for ( UpscalerReplayResultDX12 &slot : m_UpscalerReplay )
-	{
-		slot.serial = 0;
-		slot.code = 0;
-		slot.nrCode = 0;
-		slot.frame = ~0ull;
-	}
 	m_hMotionResolvedHandle = 0;
 	m_nMotionResolvedFrame = ~0ull;
 	m_RenderingInts[INT_RENDERPARM_DX12_UPSCALE_STATUS] = m_RenderingInts[INT_RENDERPARM_DX12_NR_STATUS] = 0;
@@ -2623,120 +1750,20 @@ void TransposeTo( const VMatrix &m, float ( &out )[16] )
 }
 } // namespace
 
-// The render size is latched before the first main-view draw. Only select raw SSR once the feature and
-// all four guide targets actually exist. A change of fixed render size starts a new feature/history.
+// Admission is known before scene draws; guide resources themselves are client-owned.
 bool CShaderAPIDX12::PrepareRayReconstructionView()
 {
-	const uint32_t outputWidth = m_pDevice->SceneWidth(), outputHeight = m_pDevice->SceneHeight();
-	const uint32_t w = uint32_t( m_RenderingFloats[FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_WIDTH] );
-	const uint32_t h = uint32_t( m_RenderingFloats[FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_HEIGHT] );
-	if ( !w || !h || w > outputWidth || h > outputHeight || m_pDevice->SceneSampleCount() != 1 )
+	const auto width = static_cast<uint32>( m_pDevice->SceneWidth() );
+	const auto height = static_cast<uint32>( m_pDevice->SceneHeight() );
+	const auto w = static_cast<uint32>( m_RenderingFloats[FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_WIDTH] );
+	const auto h = static_cast<uint32>( m_RenderingFloats[FLOAT_RENDERPARM_DX12_UPSCALE_RENDER_HEIGHT] );
+	if ( !w || !h || w > width || h > height || m_pDevice->SceneSampleCount() != 1 )
 		return false;
-	const UpscalerFeatureDescDX12 desc{ UpscalerKindDX12::RayReconstruction, outputWidth, outputHeight, w, h, false };
-	if ( m_Upscaler.Feature() == desc && m_RrHitDistance )
-		return true;
-	if ( m_Upscaler.Feature().kind != UpscalerKindDX12::None )
+	const UpscalerFeatureDescDX12 desc{ UpscalerKindDX12::RayReconstruction, width, height, w, h, false };
+	if ( m_Upscaler.Feature().kind != UpscalerKindDX12::None && m_Upscaler.Feature() != desc )
 		ReleaseUpscalerFeature();
-	if ( !m_Upscaler.PrepareFeature( desc, m_pDevice->Queue() ) )
-		return false;
-	m_pRrGuideCompute = LoadComputeShader( "rr_guides_cs51", 0, 0 );
-	if ( !m_pRrGuideCompute )
-		return false;
-	const auto create = [&]( ShaderAPITextureHandle_t &target, ImageFormat format, const char *name )
-	{
-		target = CreateMaterialRenderTarget( w, h, format, 1, 0, true, name, TEXTURE_GROUP_RENDER_TARGET );
-		return target != 0;
-	};
-	return create( m_RrDiffuse, IMAGE_FORMAT_RGBA16161616F, "DLSS-RR linear diffuse albedo" ) &&
-		create( m_RrSpecular, IMAGE_FORMAT_RGBA16161616F, "DLSS-RR specular albedo" ) &&
-		create( m_RrNormalRoughness, IMAGE_FORMAT_RGBA16161616F, "DLSS-RR world normal and roughness" ) &&
-		create( m_RrHitDistance, IMAGE_FORMAT_R32F, "DLSS-RR specular hit distance" );
+	return m_Upscaler.PrepareFeature( desc, m_pDevice->Queue() );
 }
-
-void CShaderAPIDX12::ReleaseRayReconstructionGuides()
-{
-	SafeRelease( m_pRrGuideCompute );
-	ShaderAPITextureHandle_t *const targets[] = { &m_RrDiffuse, &m_RrSpecular, &m_RrNormalRoughness, &m_RrHitDistance };
-	for ( auto *target : targets )
-	{
-		if ( *target )
-			DeleteTexture( *target );
-		*target = 0;
-	}
-}
-
-bool CShaderAPIDX12::PackRayReconstructionGuides( RayReconstructionInputsDX12 &inputs )
-{
-	if ( !m_pGBufferAlbedo )
-		return false;
-	const auto &desc = m_Upscaler.Feature();
-	struct
-	{
-		uint32_t width, height, hasTrace;
-		float clear, rayX[4], rayY[4], rayCenter[4];
-	} c{};
-	c.width = desc.renderWidth;
-	c.height = desc.renderHeight;
-	c.hasTrace = m_SSR.rawTraceFrame == m_nFrameCounter;
-	c.clear = 1.f;
-
-	VMatrix view, proj;
-	memcpy( view.Base(), m_MotionMainView, sizeof( m_MotionMainView ) );
-	memcpy( proj.Base(), m_MotionMainProj, sizeof( m_MotionMainProj ) );
-	const float dx = 1.f / c.width, dy = 1.f / c.height;
-	// Factor the native raster half-pixel into the unjittered projection. NGX gets the jitter separately.
-	for ( int col = 0; col < 4; ++col )
-	{
-		proj[0][col] += dx * proj[3][col];
-		proj[1][col] -= dy * proj[3][col];
-	}
-	TransposeTo( view, inputs.worldToView );
-	TransposeTo( proj, inputs.viewToClip );
-	// N.V for the material's EnvBRDF: evaluate the eye ray at the actual jittered sample.
-	const float x = ( 1.f - dx + 2.f * dx * m_UpscalerJitter[0] - proj[0][2] ) / proj[0][0];
-	const float y = ( dy - 1.f - 2.f * dy * m_UpscalerJitter[1] - proj[1][2] ) / proj[1][1];
-	for ( int i = 0; i < 3; ++i )
-	{
-		c.rayX[i] = -2.f * dx / proj[0][0] * view[0][i];
-		c.rayY[i] =  2.f * dy / proj[1][1] * view[1][i];
-		c.rayCenter[i] = x * view[0][i] + y * view[1][i] + view[2][i];
-	}
-
-	const ShaderAPITextureHandle_t targets[] = { m_RrDiffuse, m_RrSpecular, m_RrNormalRoughness, m_RrHitDistance };
-	if ( !DispatchRayReconstructionGuides( targets, c.hasTrace != 0, { &c, sizeof( c ) },
-		{ ( c.width + 7 ) / 8, ( c.height + 7 ) / 8, 1 } ) )
-		return false;
-	if ( m_bUpscalerHistoryGap )
-		Msg( "ShaderAPIDX12 upscaler: RR guides %ux%u, linear diffuse/specular, packed world normal/roughness, raw SSR hit distance: %s\n",
-		    c.width, c.height, c.hasTrace ? "current trace" : "no SSR hits submitted" );
-	ID3D12Resource **const guides[] = { &inputs.diffuse, &inputs.specular, &inputs.normalRoughness, &inputs.hitDistance };
-	for ( int i = 0; i < ARRAYSIZE( guides ); ++i )
-	{
-		D3D12_SHADER_RESOURCE_VIEW_DESC srv;
-		D3D12_SAMPLER_DESC sampler;
-		if ( !PrepareSampledTexture( targets[i], false, guides[i], srv, sampler ) )
-			return false;
-	}
-	return true;
-}
-
-bool CShaderAPIDX12::DispatchRayReconstructionGuides( const ShaderAPITextureHandle_t ( &targets )[4],
-	bool hasTrace, ConstantBytes constants, GroupCount groups )
-{
-	const auto scene = ResolveSceneComputeViews();
-	ResolvedComputeViewDX12 srvs[] = { scene.albedo, scene.normal, scene.specular, scene.stencil, scene.depth, {} };
-	ResolvedComputeViewDX12 uavs[ARRAYSIZE( targets )];
-	if ( hasTrace && !ResolveComputeTexture( m_SSR.rawDelta, 0, 1, false, false, srvs[5] ) )
-		return false;
-	for ( int i = 0; i < ARRAYSIZE( targets ); ++i )
-		if ( !ResolveComputeTexture( targets[i], 0, 1, false, true, uavs[i] ) )
-			return false;
-	if ( !ReserveMaterialComputeDispatch( constants.size ) )
-		return false;
-	PrepareComputeRecorder( 1, ARRAYSIZE( srvs ) + ARRAYSIZE( uavs ) );
-	return ExecuteDispatch( m_pRrGuideCompute, { srvs, uavs, ARRAYSIZE( srvs ), ARRAYSIZE( uavs ) }, constants, groups );
-}
-
 //-----------------------------------------------------------------------------
 // IShaderAPIDX12: the client thread only stores requests; BeginFrame applies them on the recording thread
 //-----------------------------------------------------------------------------
@@ -2969,10 +1996,10 @@ void CShaderAPIDX12::DispatchFrameGen( int nFlags )
 	if ( m_nFrameGenQueuedFrame == m_nFrameCounter )
 		return; // one dispatch per frame
 	CFrameGenDX12 &frameGen = m_pDevice->FrameGen();
-	// Camera of the main pass (captured at DX12_MOTION_PASS_BEGIN_MAIN, the pass the motion resolve came from).
+	// Camera from the client pass that produced the velocity texture.
 	VMatrix view, proj;
-	memcpy( view.Base(), m_MotionMainView, sizeof( m_MotionMainView ) );
-	memcpy( proj.Base(), m_MotionMainProj, sizeof( m_MotionMainProj ) );
+	memcpy( view.Base(), m_FrameMotion.view, sizeof( m_FrameMotion.view ) );
+	memcpy( proj.Base(), m_FrameMotion.projection, sizeof( m_FrameMotion.projection ) );
 	// Depth range/FOV come from the projection; the client's camera floats take precedence below and cover
 	// projections the derivation rejects.
 	float flDerivedNear = 0.f, flDerivedFar = 0.f, flDerivedFov = 0.f;
@@ -3047,7 +2074,7 @@ void CShaderAPIDX12::DispatchFrameGen( int nFlags )
 	d.motionScale[1] = -static_cast<float>( nHeight );
 	const double flNow = Plat_FloatTime();
 	d.frameTimeMs = m_flFrameGenLastDispatchTime > 0.0 ? static_cast<float>( Clamp( ( flNow - m_flFrameGenLastDispatchTime ) * 1000.0, 1.0, 100.0 ) ) : 16.6667f;
-	d.reset = ( nFlags & DX12_FRAMEGEN_DISPATCH_RESET ) != 0 || m_bFrameGenHistoryGap || !m_MotionPrevViewProjValid[0];
+	d.reset = ( nFlags & DX12_FRAMEGEN_DISPATCH_RESET ) != 0 || m_bFrameGenHistoryGap || !m_FrameMotion.previousCameraValid;
 	FrameGenCameraDX12 &camera = d.camera;
 	camera.nearPlane = pCamera[FLOAT_RENDERPARM_DX12_UPSCALE_NEAR] > 0.f ? pCamera[FLOAT_RENDERPARM_DX12_UPSCALE_NEAR] : flDerivedNear;
 	camera.farPlane = pCamera[FLOAT_RENDERPARM_DX12_UPSCALE_FAR] > 0.f ? pCamera[FLOAT_RENDERPARM_DX12_UPSCALE_FAR] : flDerivedFar;
@@ -3060,10 +2087,7 @@ void CShaderAPIDX12::DispatchFrameGen( int nFlags )
 	if ( !MatrixInverseGeneral( view, cameraToWorld ) || !MatrixInverseGeneral( proj, invProj ) )
 		return reject( -4, "the main pass view/projection is singular" );
 	curVP = proj * view;
-	if ( m_MotionPrevViewProjValid[0] )
-		memcpy( prevVP.Base(), m_MotionPrevViewProj[0], sizeof( float ) * 16 );
-	else
-		prevVP = curVP;
+	memcpy( prevVP.Base(), m_FrameMotion.previousViewProjection, sizeof( m_FrameMotion.previousViewProjection ) );
 	if ( !MatrixInverseGeneral( curVP, invCurVP ) || !MatrixInverseGeneral( prevVP, invPrevVP ) )
 		return reject( -4, "the main pass view-projection is singular" );
 	TransposeTo( view, camera.view );

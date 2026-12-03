@@ -1,5 +1,6 @@
 // Own the material app system, DX12 device and lifecycle transactions.
 #include "material_internal.h"
+#include "context_internal.h"
 #include "mod_core.h"
 #include "mod_queue.h"
 #include "../shaderapidx12/matsys_backend_dx12.h"
@@ -74,8 +75,6 @@ bool s_MaterialsReady;
 bool s_TexturesReady;
 bool s_ShadersReady;
 bool s_ContextsReady;
-bool s_ModActive;
-bool s_ModShadersReady;
 bool s_Released;
 bool s_DeviceSuspended;
 bool s_EditorMode;
@@ -116,6 +115,25 @@ public:
 	}
 
 	bool IsQueuedRenderFrame() const override { return s_ActualMode == MATERIAL_QUEUED_THREADED; }
+	bool ResolveTextureView( ITexture *texture, const TextureViewDX12 &view, bool writable,
+		shaderapidx12::ResolvedComputeViewDX12 &out ) override
+	{
+		return ContextAccess::ResolveTextureView( texture, view, writable, out );
+	}
+	ITexture *GetSceneTexture( CUtlStringToken name, TextureViewDX12 &view ) const override
+	{
+		return ContextAccess::GetSceneTexture( name, view );
+	}
+	ComputeBufferView GetSceneBuffer( CUtlStringToken name ) const override
+	{
+		return ContextAccess::GetSceneBuffer( name );
+	}
+	const void *GetSceneConstants( CUtlStringToken name, uint32 &size ) const override
+	{
+		const ConstantBytes constants = ContextAccess::GetSceneConstants( name );
+		size = constants.size;
+		return constants.data;
+	}
 };
 
 CDX12Host s_DX12Host;
@@ -341,8 +359,6 @@ bool InitMaterialGraph()
 	}
 	if ( !s_ShadersReady && !( s_ShadersReady = InitShaders( HostFactory ) ) )
 		return false;
-	if ( s_ModActive && !s_ModShadersReady && !( s_ModShadersReady = LoadModShaders( HostFactory ) ) )
-		return false;
 	if ( !s_MaterialsReady && !( s_MaterialsReady = InitMaterials() ) )
 		return false;
 	return true;
@@ -496,8 +512,8 @@ void *CreateOwnedInterface( const char *name, int *result )
 		return InterfaceResult( static_cast<IMaterialSystem *>( &s_MaterialSystem ), result );
 	if ( !V_strcmp( name, MATERIALSYSTEM_DX12_INTERFACE_VERSION ) )
 		return InterfaceResult( static_cast<IMaterialSystemDX12 *>( &s_MaterialSystem ), result );
-	if ( !V_strcmp( name, kStudioDepthMaterialVarsVersion ) )
-		return InterfaceResult( &StudioDepthMaterialVars(), result );
+	if ( !V_strcmp( name, kStudioMaterialVarsVersion ) )
+		return InterfaceResult( &StudioMaterialVars(), result );
 	if ( !V_strcmp( name, MATERIALSYSTEM_CONFIG_VERSION ) )
 		return InterfaceResult( &g_config, result );
 	if ( !V_strcmp( name, SHADER_UTIL_INTERFACE_VERSION ) )
@@ -596,21 +612,9 @@ void *CMaterialSystem::QueryInterface( const char *name )
 
 IMatRenderContextDX12 *CMaterialSystem::QueryRenderContext( IMatRenderContext *context, const char *version )
 {
-	return context && !V_strcmp( version, MATRENDERCONTEXT_DX12_INTERFACE_VERSION ) ?
+	return context && ( !V_strcmp( version, MATRENDERCONTEXT_DX12_INTERFACE_VERSION ) ||
+		!V_strcmp( version, MATRENDERCONTEXT_GEOMETRY_REPLAY_DX12_VERSION ) ) ?
 		static_cast<CMatRenderContext *>( context ) : nullptr;
-}
-
-IComputeShader *CMaterialSystem::LoadComputeShader( const char *name, int staticIndex, int dynamicIndex )
-{
-	CMaterialTransaction transaction;
-	return TextureBackend().LoadComputeShader( name, staticIndex, dynamicIndex );
-}
-
-IComputeBuffer *CMaterialSystem::CreateComputeBuffer( uint64 byteSize, uint32 stride, bool allowUAV,
-	const void *initialBytes )
-{
-	CMaterialTransaction transaction;
-	return TextureBackend().CreateComputeBuffer( byteSize, stride, allowUAV, initialBytes );
 }
 
 InitReturnVal_t CMaterialSystem::Init()
@@ -654,8 +658,6 @@ void CMaterialSystem::Shutdown()
 {
 	ShutdownQueue();
 	s_ActualMode = MATERIAL_SINGLE_THREADED;
-	ReleaseContactResources();
-	ShutdownBounceTargets();
 	ModShutdown();
 	if ( s_ContextsReady )
 		ShutdownContexts();
@@ -681,7 +683,7 @@ void CMaterialSystem::Shutdown()
 	while ( s_ThreadEvents.PopItem( &event ) )
 	{
 	}
-	s_ModShadersReady = s_ShadersReady = s_TexturesReady = false;
+	s_ShadersReady = s_TexturesReady = false;
 	s_InFrame = s_Initialized = s_Released = s_DeviceSuspended = false;
 	s_ModeFactory = nullptr;
 }
@@ -701,21 +703,7 @@ void CMaterialSystem::SetAdapter( int adapter, int flags )
 
 void CMaterialSystem::ModInit()
 {
-	const bool changingMod = s_ModShadersReady && !s_ModActive;
-	s_ModActive = true;
 	UpdateConfig( false );
-	if ( s_ShadersReady )
-	{
-		CMaterialTransaction transaction;
-		if ( changingMod )
-		{
-			UncacheAllMaterials();
-			UnloadModShaders();
-			s_ModShadersReady = false;
-		}
-		if ( !InitMaterialGraph() )
-			Warning( "MaterialSystem: could not initialize the mounted material graph\n" );
-	}
 }
 
 void CMaterialSystem::ModShutdown()
@@ -724,7 +712,6 @@ void CMaterialSystem::ModShutdown()
 	// The engine may already have disconnected its client proxy delegate when it calls ModShutdown.
 	// As in the SDK, stop using the factory without invoking it. Explicit replacement clears live proxies.
 	s_ProxyFactory = nullptr;
-	s_ModActive = false;
 }
 
 IMaterialSystemHardwareConfig *CMaterialSystem::GetHardwareConfig( const char *version, int *result )
@@ -1126,8 +1113,6 @@ void ReleaseShaderObjects()
 		return;
 	s_Released = true;
 	g_pShaderAPI->FlushBufferedPrimitives();
-	ReleaseContactResources();
-	ReleaseBounceShaders();
 	if ( s_ContextsReady )
 		ReleaseContextResources();
 	if ( s_TexturesReady )
@@ -1161,8 +1146,6 @@ void RestoreShaderObjects( CreateInterfaceFn factory, int changeFlags )
 	RestoreLightmapPages();
 	if ( s_ContextsReady )
 		RestoreContextResources();
-	RestoreContactShaders();
-	RestoreBounceShaders();
 	for ( auto restore : s_RestoreCallbacks )
 		restore( changeFlags );
 	if ( s_TexturesReady )

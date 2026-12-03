@@ -1,0 +1,207 @@
+// Native SM5.1 rewrite of materialsystem/stdshaders/terror_engine_post_ps2x.fxc for logical terror_engine_post_ps20b (legacy profile ps20b);
+// ported to native input/output and constant buffers. Combo directives are the ps20b set.
+#define DX12_LEGACY_PS20B 1
+#include "dx12_preamble.h"
+// L4D2 Engine_Post reconstruction from the pinned retail shader bytecode.
+// Original source CRC AA426DD5, engine_post_ps20b.vcs static 0/8, dynamics
+// 0..251. See E:/l4d2_work/m4/postprocess_integration.txt for IDs and order.
+// STATIC: "CONVERT_FROM_LINEAR" "0..1"
+// STATIC: "LINEAR_OUTPUT" "0..1"
+// DYNAMIC: "COL_CORRECT_NUM_LOOKUPS" "0..3"
+// DYNAMIC: "NOISE_ENABLE" "0..1"
+// DYNAMIC: "VIGNETTE_ENABLE" "0..1"
+// DYNAMIC: "LOCAL_CONTRAST_ENABLE" "0..1"
+// DYNAMIC: "BLURRED_VIGNETTE_ENABLE" "0..1"
+// DYNAMIC: "VOMIT_ENABLE" "0..1"
+// SKIP: $BLURRED_VIGNETTE_ENABLE && !$LOCAL_CONTRAST_ENABLE
+// SKIP: $LINEAR_OUTPUT && !$CONVERT_FROM_LINEAR
+
+#ifndef DX12_LEGACY_PS20B
+#define CONVERT_FROM_LINEAR 0
+#define LINEAR_OUTPUT 0
+#define NOISE_ENABLE 0
+#define VIGNETTE_ENABLE 0
+#define LOCAL_CONTRAST_ENABLE 0
+#define BLURRED_VIGNETTE_ENABLE 0
+#endif
+
+Texture2D BaseTextureSampler_Texture : register( t0 );
+SamplerState BaseTextureSampler_Sampler : register( s0 );
+static DX12Sampler2D BaseTextureSampler = { BaseTextureSampler_Texture, BaseTextureSampler_Sampler };
+Texture2D FBTextureSampler_Texture : register( t1 );
+SamplerState FBTextureSampler_Sampler : register( s1 );
+static DX12Sampler2D FBTextureSampler = { FBTextureSampler_Texture, FBTextureSampler_Sampler };
+Texture3D ColorCorrectionVolumeTexture0_Texture : register( t2 );
+SamplerState ColorCorrectionVolumeTexture0_Sampler : register( s2 );
+static DX12Sampler3D ColorCorrectionVolumeTexture0 = { ColorCorrectionVolumeTexture0_Texture, ColorCorrectionVolumeTexture0_Sampler };
+Texture3D ColorCorrectionVolumeTexture1_Texture : register( t3 );
+SamplerState ColorCorrectionVolumeTexture1_Sampler : register( s3 );
+static DX12Sampler3D ColorCorrectionVolumeTexture1 = { ColorCorrectionVolumeTexture1_Texture, ColorCorrectionVolumeTexture1_Sampler };
+Texture3D ColorCorrectionVolumeTexture2_Texture : register( t4 );
+SamplerState ColorCorrectionVolumeTexture2_Sampler : register( s4 );
+static DX12Sampler3D ColorCorrectionVolumeTexture2 = { ColorCorrectionVolumeTexture2_Texture, ColorCorrectionVolumeTexture2_Sampler };
+Texture2D NoiseSampler_Texture : register( t6 );
+SamplerState NoiseSampler_Sampler : register( s6 );
+static DX12Sampler2D NoiseSampler = { NoiseSampler_Texture, NoiseSampler_Sampler };
+Texture2D VignetteSampler_Texture : register( t7 );
+SamplerState VignetteSampler_Sampler : register( s7 );
+static DX12Sampler2D VignetteSampler = { VignetteSampler_Texture, VignetteSampler_Sampler };
+
+cbuffer terror_engine_post_ps2x : register( b1, space1 )
+{
+	float4 uvTransform; // @legacy ps:c2
+	float ColorCorrectionDefaultWeight; // @legacy ps:c3
+	float4 ColorCorrectionVolumeWeights; // @legacy ps:c4
+	float BloomFactor; // @legacy ps:c5
+	float NoiseScale; // @legacy ps:c6
+	float NoiseTime; // @legacy ps:c7
+	float4 LocalContrastParams; // @legacy ps:c8
+	float4 LocalContrastVignetteParams; // @legacy ps:c9
+	float2 ScaleParams; // @legacy ps:c10
+	float4 VomitColor1; // @legacy ps:c11
+	float4 VomitColor2; // @legacy ps:c12
+	float4 ViewportTransform; // @legacy ps:c13
+	float4 InvViewportTransform; // @legacy ps:c14
+	float4 ViewFadeColor; // @legacy ps:c15
+	float2 DesaturationAndFade; // @legacy ps:c16
+	float HDRPeak; // @legacy ps:c17
+};
+
+
+float3 RetailLinearToSRGB( float3 color )
+{
+	float3 high = 1.055f * pow( color, 1.0f / 2.4f ) - 0.055f;
+	return float3( color.r <= 0.0031308f ? 12.92f * color.r : high.r,
+		color.g <= 0.0031308f ? 12.92f * color.g : high.g,
+		color.b <= 0.0031308f ? 12.92f * color.b : high.b );
+}
+
+float3 RetailSRGBToLinear( float3 color )
+{
+	float3 high = pow( ( color + 0.055f ) / 1.055f, 2.4f );
+	return float3( color.r <= 0.04045f ? color.r / 12.92f : high.r,
+		color.g <= 0.04045f ? color.g / 12.92f : high.g,
+		color.b <= 0.04045f ? color.b / 12.92f : high.b );
+}
+
+float2 MirrorViewport( float2 uv )
+{
+	uv = uv * ViewportTransform.xy + ViewportTransform.zw;
+	// Retail uses min(abs(uv), 2-uv), not clamp, frac or mirrored texture wrap.
+	uv = min( abs( uv ), 2.0f - uv );
+	return uv * InvViewportTransform.xy + InvViewportTransform.zw;
+}
+
+struct DX12_LEGACY_PS_INPUT
+{
+	float2 bloomUV;
+};
+// Exact mirror of the paired vertex output (same types, order and interpolation) so the signatures
+// link register-for-register.
+struct DX12_PS_INPUT
+{
+	float4 projPos : SV_Position;
+	float2 baseTexCoord : TEXCOORD0;
+	float2 ZeroTexCoord : TEXCOORD1;
+	float2 bloomTexCoord : TEXCOORD2;
+	float4 vColor : TEXCOORD3;
+};
+DX12_LEGACY_PS_INPUT DX12ConvertInput( DX12_PS_INPUT dx12In )
+{
+	DX12_LEGACY_PS_INPUT l = (DX12_LEGACY_PS_INPUT)0;
+	l.bloomUV = dx12In.baseTexCoord;
+	return l;
+}
+
+
+float4 main( DX12_PS_INPUT dx12In ) : SV_Target0
+{
+	DX12_LEGACY_PS_INPUT dx12Legacy = DX12ConvertInput( dx12In );
+	float2 bloomUV = dx12Legacy.bloomUV;
+	float2 fbUV = bloomUV * uvTransform.wz + uvTransform.xy;
+	float4 bloom;
+	float3 color;
+	float hdrPeak = max( HDRPeak, 1.0f );
+#if VOMIT_ENABLE
+	float4 screen = BaseTextureSampler.tex.Sample( BaseTextureSampler.smp, bloomUV );
+	float2 refract = ( screen.rg - 0.5f ) * VomitColor1.w;
+#if defined( DX12_LEGACY_PS20B )
+	fbUV = MirrorViewport( fbUV + refract );
+	float2 refractedBloomUV = MirrorViewport( bloomUV + refract );
+#else
+	// Retail PS20 does not mirror the viewport, and samples SmallFB0 using
+	// the refracted framebuffer UV, unlike the independent PS20b bloom UV.
+	fbUV += refract;
+	float2 refractedBloomUV = fbUV;
+#endif
+	color = FBTextureSampler.tex.Sample( FBTextureSampler.smp, fbUV ).rgb;
+#if CONVERT_FROM_LINEAR
+	color = RetailLinearToSRGB( color / hdrPeak );
+#endif
+	bloom = BaseTextureSampler.tex.Sample( BaseTextureSampler.smp, refractedBloomUV );
+	float3 vomitColor = screen.b * ( VomitColor2.rgb - VomitColor1.rgb ) + VomitColor1.rgb;
+	float3 tinted = color * ( screen.b * ( vomitColor - 1.0f ) + 1.0f );
+	// Blue is the original particle coverage, alpha is the separately blurred
+	// scene luminance. Neither is a network timer or a synthetic screen fade.
+	color = screen.b * ( vomitColor * bloom.a - tinted ) + tinted;
+#else
+	color = FBTextureSampler.tex.Sample( FBTextureSampler.smp, fbUV ).rgb;
+#if CONVERT_FROM_LINEAR
+	color = RetailLinearToSRGB( color / hdrPeak );
+#endif
+	bloom = BaseTextureSampler.tex.Sample( BaseTextureSampler.smp, bloomUV );
+#endif
+
+#if LOCAL_CONTRAST_ENABLE
+	float2 viewportUV = bloomUV * ViewportTransform.xy + ViewportTransform.zw;
+	float radial = length( viewportUV * 2.0f - 1.0f );
+	float vignette = saturate( ( radial - LocalContrastVignetteParams.x ) /
+		( LocalContrastVignetteParams.y - LocalContrastVignetteParams.x ) );
+	vignette = vignette * vignette * ( 3.0f - 2.0f * vignette );
+	float contrast = vignette * ( LocalContrastVignetteParams.z - LocalContrastParams.x ) + LocalContrastParams.x;
+	float delta = ( dot( color, float3( 0.299f, 0.587f, 0.114f ) ) - bloom.a ) * contrast;
+	color += max( delta, contrast >= 0.0f ? 0.0f : -1.0f );
+#if BLURRED_VIGNETTE_ENABLE
+	color = lerp( color, bloom.a, vignette * LocalContrastParams.z );
+#endif
+#endif
+
+	color = BloomFactor * bloom.rgb + color;
+	float3 fadeColor = DesaturationAndFade.y * ( ViewFadeColor.rgb * color - ViewFadeColor.rgb ) + ViewFadeColor.rgb;
+	color = lerp( color, fadeColor, ViewFadeColor.a );
+
+#if COL_CORRECT_NUM_LOOKUPS > 0
+	float3 lookupUV = color * ( 31.0f / 32.0f ) + ( 0.5f / 32.0f );
+	float3 corrected = ColorCorrectionVolumeTexture0.tex.Sample( ColorCorrectionVolumeTexture0.smp, lookupUV ).rgb * ColorCorrectionVolumeWeights.x;
+	corrected = color * ColorCorrectionDefaultWeight + corrected;
+#if COL_CORRECT_NUM_LOOKUPS > 1
+	corrected = ColorCorrectionVolumeTexture1.tex.Sample( ColorCorrectionVolumeTexture1.smp, lookupUV ).rgb * ColorCorrectionVolumeWeights.y + corrected;
+#endif
+#if COL_CORRECT_NUM_LOOKUPS > 2
+	corrected = ColorCorrectionVolumeTexture2.tex.Sample( ColorCorrectionVolumeTexture2.smp, lookupUV ).rgb * ColorCorrectionVolumeWeights.z + corrected;
+#endif
+	color = corrected;
+#endif
+
+#if VIGNETTE_ENABLE
+	float topVignette = saturate( VignetteSampler.tex.Sample( VignetteSampler.smp, bloomUV * ( 31.0f / 32.0f ) + ( 0.5f / 32.0f ) ).r * 0.55f + 0.46f );
+	color *= ScaleParams.y * ( topVignette - 1.0f ) + 1.0f;
+#endif
+#if NOISE_ENABLE
+	float n0 = NoiseSampler.tex.Sample( NoiseSampler.smp, bloomUV * 10.0f + NoiseTime ).g;
+	float n1 = NoiseSampler.tex.Sample( NoiseSampler.smp, bloomUV.yx * 20.0f - NoiseTime ).g;
+	float noise = NoiseSampler.tex.Sample( NoiseSampler.smp, float2( n0, n1 ) ).g;
+	// Strength is modulated by display luminance: shadows retain more grain than highlights.
+	float luminance = saturate( dot( color, float3( 0.2125f, 0.7154f, 0.0721f ) ) );
+	float shadow = saturate( pow( 1.0f - luminance, 12.0f ) ) * 0.8f + 0.2f;
+	color += ( noise * 0.3f - 0.15f ) * NoiseScale * shadow;
+#endif
+	color = ScaleParams.x * -color + color;
+	// Native pre-bloom tonemapping owns exposure. Retail static 0/8 does not
+	// call SDK FinalOutput or apply another tone-map / output sRGB transform.
+#if LINEAR_OUTPUT
+	// Effects above operate in normalized display-sRGB; restore the HDR scene scale for scRGB.
+	color = RetailSRGBToLinear( color ) * hdrPeak;
+#endif
+	return DX12FinishPixel( float4( color, 1.0f ), 0.0f );
+}

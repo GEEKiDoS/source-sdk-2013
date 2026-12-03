@@ -54,6 +54,13 @@ cbuffer DX12VSBones : register(b1, space1)
 {
     column_major float4x3 cModel[53]; // @legacy none
 };
+cbuffer DX12MotionVS : register(b7, space1)
+{
+    column_major float4x4 cPrevViewProj; // @legacy none
+    float4 cMotionParams; // @legacy none
+    float4 cBaseTexTransform[2]; // @legacy none
+    column_major float4x3 cPrevModel[53]; // @legacy none
+};
 #endif
 
 #if defined(DX12_STAGE_PIXEL)

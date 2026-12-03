@@ -46,6 +46,7 @@ $Project "stdshader_dx12"
         $File "cpp\dx12_detailshadowlit.cpp"
         $File "cpp\pbr_helper.cpp"
         $File "cpp\pbr_dx12.cpp"
+        $File "cpp\upscale_dx12.cpp"
     }
     $Folder "Header Files"
     {
@@ -76,3 +77,4 @@ $Include "vpc\sprites_particles.vpc"
 $Include "vpc\world_misc.vpc"
 $Include "vpc\effects_misc.vpc"
 $Include "vpc\morph_debug.vpc"
+$Include "vpc\l4d2_game.vpc"

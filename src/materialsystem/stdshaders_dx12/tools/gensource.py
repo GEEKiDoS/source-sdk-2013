@@ -208,9 +208,8 @@ def resolve_register(name, defs, depth=0):
 
 
 def game_register_block(text, stage, members):
-    """These twins are selected behind a game DLL's back: it writes the API
-    register file, never a stdshader_dx12 material block. Expose its prefix
-    through one validated engine block; retain the original column layout."""
+    """Expose the same live register prefix as the original game shader,
+    retaining its column layout."""
     count = 64 if stage == 'vs' else 32
     block = [f'cbuffer DX12GameRegisters{stage.upper()} : register( b4, space1 )', '{',
              f'\tfloat4 gameRegisters[{count}]; // @legacy none', '};']
@@ -1288,6 +1287,11 @@ def caster_sky_clip(text):
         if not conv: raise RuntimeError('shadow caster pixel main lacks input conversion')
         body = body[:conv.end()] + f'\n\tShadowSkyClip_Discard( dx12In.{pos} );' + body[conv.end():]
         text = text[:bs + 1] + body + text[be:]
+    declaration = 'float4 main( DX12_PS_INPUT dx12In ) : SV_Target0'
+    text = text.replace(declaration, '#if !PBR_RTV_MASK\nvoid main( DX12_PS_INPUT dx12In )\n#else\n'
+                        + declaration + '\n#endif', 1)
+    text = text.replace('#if ( COLOR_DEPTH == 1 )', '#if !PBR_RTV_MASK\n'
+                        '\tDX12AlphaTest( COLOR_DEPTH ? 1.0f : color.a );\n#elif ( COLOR_DEPTH == 1 )', 1)
     return text
 
 
@@ -1309,6 +1313,9 @@ def convert(source, profile, logical, interp=None, centroid=(), engine_regs=None
         import genhighres
         text = genhighres.prepare(text, logical, stage)
     text = inline_includes(text)
+    if logical == 'l4d2_water_ps20b':
+        # The inlined game flashlight uses the same depth sampler as the shared helper.
+        text = gc.shadow_sampler_reads(text)
     if output_struct_from:
         # Several vertex shaders feeding one pixel shader must emit one output layout: this vertex shader adopts the
         # other's VS_OUTPUT declaration (its own members are a subset; the rest stay zero).
@@ -1335,11 +1342,19 @@ def convert(source, profile, logical, interp=None, centroid=(), engine_regs=None
     # Twins that add a receiver-only member (g_ShadowDirectTint) are a different layout; the packer's
     # shared-cbuffer check is keyed by block name, and the C++ writer is selected per logical anyway.
     if 'g_ShadowDirectTint : register( c223 )' in text: cbname += '_shadowmap'
-    game_owned = highres and logical.startswith('l4d2_')
+    game_owned = logical.startswith('l4d2_water_')
     if game_owned:
         # Read exactly the registers this pass writes (the flashlight pass
         # reuses the world's tint register for fog).
         engine_regs = {}
+        if stage == 'ps' and not highres:
+            # The stock lightmap and fog math uses the game's PS2b scales,
+            # not the canonical native materials' HDR scaling.
+            for name, reg in {'LINEAR_LIGHT_SCALE': 'gameRegisters[30].x',
+                              'LIGHT_MAP_SCALE': 'gameRegisters[30].y',
+                              'ENV_MAP_SCALE': 'gameRegisters[30].z',
+                              'g_LinearFogColor': 'gameRegisters[29]'}.items():
+                text = re.sub(r'\b' + name + r'\b', reg, text)
     text, members = hoist_constants(text, stage, cbname, defs, extra, engine_regs if stage == 'ps' else None)
     if game_owned: text = game_register_block(text, stage, members)
     text = hp.convert(text, known)
@@ -1360,10 +1375,12 @@ def convert(source, profile, logical, interp=None, centroid=(), engine_regs=None
         head = head.replace('#include "dx12_preamble.h"', '#define DX12_COMBO_FOLD 1\n#include "dx12_preamble.h"')
     if shadowmaps: head = '#define DX12_SHADOWMAPS 1\n' + head
     if highres: head = '#define DX12_HIGHRES_LIGHTMAPS 1\n#define DX12_SHADOWMAPS 1\n' + head
-    if logical in SKY_CLIP_CASTERS: head += '#include "shadow_sky_clip.hlsli"\n'
+    if logical in SKY_CLIP_CASTERS:
+        head += ('#include "shadow_sky_clip.hlsli"\n// PBR_RTV_VARIANTS: depth\n'
+                 '#ifndef PBR_RTV_MASK\n#define PBR_RTV_MASK 0x01\n#endif\n')
     if stage == 'ps':
         if logical.startswith(('shatteredglass_', 'refract_', 'vertexlit_and_unlit_generic_', 'skin_',
-                               'lightmappedgeneric_', 'l4d2_lightmappedgeneric_', 'l4d2_water_',
+                               'lightmappedgeneric_', 'l4d2_lightmappedgeneric_',
                                'watercheap_', 'windowimposter_', 'vortwarp_')):
             # The unbumped legacy shader has both a cube and a 2D spheremap. Rewrite only the cube lookup.
             text, envmap_samples = re.subn(

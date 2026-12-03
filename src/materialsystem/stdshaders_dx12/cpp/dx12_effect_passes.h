@@ -35,22 +35,10 @@ inline Extent GtaoExtent( Extent full, float scale )
 		static_cast<uint32>( ceilf( static_cast<float>( full.height ) * scale ) ) };
 }
 
-struct Combo
+enum GtaoShader
 {
-	const char *name;
-	int staticIndex;
-	int dynamicIndex;
+	GtaoPrefilter = 0, GtaoViewDepth = 2, GtaoMain = 4, GtaoDenoise = 5, GtaoTemporal = 7, GtaoPassCount,
 };
-
-// Each static axis is the only axis of its shader; all these shaders have one dynamic combo.
-constexpr Combo kGtaoShaders[] = {
-	{ "gtao_prefilter_cs51", 0, 0 }, { "gtao_prefilter_cs51", 1, 0 },
-	{ "gtao_viewdepth_cs51", 0, 0 }, { "gtao_viewdepth_cs51", 1, 0 },
-	{ "gtao_main_cs51", 0, 0 },
-	{ "gtao_denoise_cs51", 0, 0 }, { "gtao_denoise_cs51", 1, 0 },
-	{ "gtao_temporal_cs51", 0, 0 },
-};
-enum GtaoShader { GtaoPrefilter = 0, GtaoViewDepth = 2, GtaoMain = 4, GtaoDenoise = 5, GtaoTemporal = 7 };
 constexpr uint32 kGtaoDepthMipLevels = 5;
 
 struct GtaoLayout
@@ -164,6 +152,35 @@ inline void SetGtaoDenoiseFinal( GtaoConstantsDX12 &constants, bool final )
 
 static_assert( sizeof( GtaoConstantsDX12 ) == 144 && sizeof( GtaoTemporalConstantsDX12 ) == 192, "GTAO cbuffers" );
 
+// Material vectors carry numeric values. Encode the integer cbuffer lanes without passing denormal float bit patterns.
+inline void PackGtaoMaterialConstants( const GtaoConstantsDX12 &constants, float ( &rows )[9][4] )
+{
+	memcpy( rows, &constants, sizeof( rows ) );
+	rows[0][0] = static_cast<float>( constants.viewportSize[0] );
+	rows[0][1] = static_cast<float>( constants.viewportSize[1] );
+	rows[5][2] = static_cast<float>( constants.noiseIndex );
+	rows[5][3] = static_cast<float>( constants.sliceCount );
+	rows[6][0] = static_cast<float>( constants.stepsPerSlice );
+	rows[6][1] = static_cast<float>( constants.denoiseFinal );
+	rows[6][2] = static_cast<float>( constants.sceneOrigin[0] );
+	rows[6][3] = static_cast<float>( constants.sceneOrigin[1] );
+}
+
+inline GtaoConstantsDX12 UnpackGtaoMaterialConstants( const float ( &rows )[9][4] )
+{
+	GtaoConstantsDX12 constants;
+	memcpy( &constants, rows, sizeof( rows ) );
+	constants.viewportSize[0] = static_cast<int32>( rows[0][0] );
+	constants.viewportSize[1] = static_cast<int32>( rows[0][1] );
+	constants.noiseIndex = static_cast<int32>( rows[5][2] );
+	constants.sliceCount = static_cast<int32>( rows[5][3] );
+	constants.stepsPerSlice = static_cast<int32>( rows[6][0] );
+	constants.denoiseFinal = static_cast<int32>( rows[6][1] );
+	constants.sceneOrigin[0] = static_cast<int32>( rows[6][2] );
+	constants.sceneOrigin[1] = static_cast<int32>( rows[6][3] );
+	return constants;
+}
+
 // PostConstants : register( b0, space1 ) in postfx_common.hlsli.
 struct PostConstantsDX12
 {
@@ -179,13 +196,6 @@ enum PostPass : int
 	PostGlare, PostBloomFirst, PostGlareReduce, PostAwb, PostJpeg, PostDof, PostDofMSAA, PostPassCount
 };
 
-constexpr Combo kPostShaders[PostPassCount] = {
-	{ "postfx_downsample_cs51", 0, 0 }, { "postfx_upsample_cs51", 0, 0 }, { "postfx_downsample_cs51", 1, 0 },
-	{ "postfx_flare_cs51", 0, 0 }, { "postfx_kawase_down_cs51", 0, 0 }, { "postfx_kawase_up_cs51", 0, 0 },
-	{ "postfx_glare_cs51", 0, 0 }, { "postfx_downsample_cs51", 2, 0 }, { "postfx_glare_cs51", 1, 0 },
-	{ "postfx_glare_cs51", 2, 0 }, { "postfx_jpeg_cs51", 0, 0 }, { "postfx_dof_input_cs51", 0, 0 },
-	{ "postfx_dof_input_cs51", 1, 0 },
-};
 
 inline constexpr GroupCount PostGroups( int pass, Extent destination )
 {
@@ -244,63 +254,14 @@ struct MotionTileDilateConstantsDX12
 static_assert( sizeof( MotionTileReduceConstantsDX12 ) == 16 && sizeof( MotionTileDilateConstantsDX12 ) == 32,
 	"motion tile cbuffers" );
 
-constexpr Combo kMotionTileShaders[] = {
-	{ "motion_blur_tile_cs51", 0, 0 }, { "motion_blur_tile_dilate_cs51", 0, 0 },
-};
-
 struct MotionTileLayout
 {
-	MotionTileReduceConstantsDX12 constants;
 	GroupCount reduce, dilate;
 };
 
 inline constexpr MotionTileLayout MakeMotionTileLayout( Extent velocity )
 {
 	const GroupCount reduce = Groups( velocity, 16, 16 );
-	return { { { velocity.width, velocity.height }, { reduce.x, reduce.y } }, reduce,
-		Groups( { reduce.x, reduce.y }, 8, 8 ) };
-}
-
-inline constexpr MotionTileDilateConstantsDX12 MakeMotionTileDilate( const MotionTileLayout &layout, float radius )
-{
-	const auto &c = layout.constants;
-	return { { c.m_nVelocitySize[0], c.m_nVelocitySize[1] }, { c.m_nTileCount[0], c.m_nTileCount[1] }, radius, {} };
-}
-
-inline constexpr ComputeView Texture( ITexture *texture, uint32 mip = 0, uint32 count = 1 )
-{
-	return texture ? ComputeView{ ComputeView::Kind::Texture, { { texture, mip, count, false } } } : ComputeView{};
-}
-
-template <class Constants, size_t NSrv, size_t NUav>
-inline void Dispatch( IMatRenderContextDX12 &context, IComputeShader *shader, const Constants &constants,
-	GroupCount groups, const ComputeView ( &srvs )[NSrv], const ComputeView ( &uavs )[NUav] )
-{
-	static_assert( NSrv <= ComputeBindings::kMaxSRVs && NUav <= ComputeBindings::kMaxUAVs, "effect bindings" );
-	context.Dispatch( shader, { srvs, uavs, NSrv, NUav }, { &constants, sizeof( constants ) }, groups );
-}
-
-template <size_t N>
-inline bool Load( IMaterialSystemDX12 &system, IComputeShader *( &shaders )[N], const Combo ( &combos )[N] )
-{
-	bool ready = true;
-	for ( size_t i = 0; i < N; ++i )
-	{
-		const Combo &combo = combos[i];
-		shaders[i] = system.LoadComputeShader( combo.name, combo.staticIndex, combo.dynamicIndex );
-		ready &= shaders[i] != nullptr;
-	}
-	return ready;
-}
-
-template <size_t N>
-inline void Release( IComputeShader *( &shaders )[N] )
-{
-	for ( IComputeShader *&shader : shaders )
-	{
-		if ( shader )
-			shader->Release();
-		shader = nullptr;
-	}
+	return { reduce, Groups( { reduce.x, reduce.y }, 8, 8 ) };
 }
 }

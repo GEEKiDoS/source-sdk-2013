@@ -26,7 +26,6 @@
 #include "tier1/utlstring.h"
 #include "tier2/tier2.h"
 #include <windows.h>
-#include <d3dcompiler.h>
 #include <d3d12sdklayers.h>
 #include <math.h>
 #include <atomic>
@@ -900,17 +899,21 @@ D3D12_CPU_DESCRIPTOR_HANDLE CShaderDeviceDX12::SceneRTV( bool bSRGB ) const
 	return handle;
 }
 
-D3D12_CPU_DESCRIPTOR_HANDLE CShaderDeviceDX12::SceneDSV() const
+D3D12_CPU_DESCRIPTOR_HANDLE CShaderDeviceDX12::NullColorRTV( int samples ) const
 {
-	return m_pCurrentView && m_pCurrentView->sceneDSVHeap ? m_pCurrentView->sceneDSVStart : D3D12_CPU_DESCRIPTOR_HANDLE{};
+	return { m_pCurrentView->sceneRTVStart.ptr + ( samples > 1 ? 3u : 2u ) * m_nRtvStride };
+}
+
+D3D12_CPU_DESCRIPTOR_HANDLE CShaderDeviceDX12::SceneDSV( DepthAccessDX12 access ) const
+{
+	return m_pCurrentView && m_pCurrentView->sceneDSVHeap ?
+		D3D12_CPU_DESCRIPTOR_HANDLE{ m_pCurrentView->sceneDSVStart.ptr + static_cast<UINT>( access ) * m_nDsvStride } :
+		D3D12_CPU_DESCRIPTOR_HANDLE{};
 }
 
 D3D12_CPU_DESCRIPTOR_HANDLE CShaderDeviceDX12::SceneReadOnlyDSV() const
 {
-	D3D12_CPU_DESCRIPTOR_HANDLE handle = SceneDSV();
-	if ( handle.ptr )
-		handle.ptr += m_nDsvStride;
-	return handle;
+	return SceneDSV( DepthAccessDX12::ReadOnlyDepthStencil );
 }
 
 uint32_t CShaderDeviceDX12::CurrentBackBufferIndex() const
@@ -995,10 +998,10 @@ bool CShaderDeviceDX12::CreateViewTargets( View &view )
 	heap.NumDescriptors = kBackBufferCount;
 	if ( FAILED( m_pDevice->CreateDescriptorHeap( &heap, IID_PPV_ARGS( &view.rtvHeap ) ) ) )
 		return false;
-	heap.NumDescriptors = 2;
+	heap.NumDescriptors = 4;
 	if ( FAILED( m_pDevice->CreateDescriptorHeap( &heap, IID_PPV_ARGS( &view.sceneRTVHeap ) ) ) )
 		return false;
-	heap.NumDescriptors = 2;
+	heap.NumDescriptors = 4;
 	heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
 	if ( FAILED( m_pDevice->CreateDescriptorHeap( &heap, IID_PPV_ARGS( &view.sceneDSVHeap ) ) ) )
 		return false;
@@ -1048,6 +1051,10 @@ bool CShaderDeviceDX12::CreateViewTargets( View &view )
 	m_pDevice->CreateRenderTargetView( view.sceneColor.Get(), &colorView, sceneViewStart );
 	D3D12_CPU_DESCRIPTOR_HANDLE gammaView{ sceneViewStart.ptr + m_nRtvStride };
 	m_pDevice->CreateRenderTargetView( view.sceneColor.Get(), &colorView, gammaView );
+	colorView.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+	m_pDevice->CreateRenderTargetView( nullptr, &colorView, { gammaView.ptr + m_nRtvStride } );
+	colorView.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DMS;
+	m_pDevice->CreateRenderTargetView( nullptr, &colorView, { gammaView.ptr + 2 * m_nRtvStride } );
 	resource.Format = DXGI_FORMAT_R24G8_TYPELESS;
 	resource.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
 	D3D12_CLEAR_VALUE depth{};
@@ -1064,10 +1071,12 @@ bool CShaderDeviceDX12::CreateViewTargets( View &view )
 	D3D12_DEPTH_STENCIL_VIEW_DESC dsv{};
 	dsv.Format = SceneDepthFormat();
 	dsv.ViewDimension = m_nSampleCount > 1 ? D3D12_DSV_DIMENSION_TEXTURE2DMS : D3D12_DSV_DIMENSION_TEXTURE2D;
-	m_pDevice->CreateDepthStencilView( view.sceneDepth.Get(), &dsv, view.sceneDSVStart );
-	dsv.Flags = D3D12_DSV_FLAG_READ_ONLY_DEPTH | D3D12_DSV_FLAG_READ_ONLY_STENCIL;
-	D3D12_CPU_DESCRIPTOR_HANDLE readOnly{ view.sceneDSVStart.ptr + m_nDsvStride };
-	m_pDevice->CreateDepthStencilView( view.sceneDepth.Get(), &dsv, readOnly );
+	for ( UINT access = 0; access < 4; ++access )
+	{
+		dsv.Flags = static_cast<D3D12_DSV_FLAGS>( access );
+		m_pDevice->CreateDepthStencilView( view.sceneDepth.Get(), &dsv,
+			{ view.sceneDSVStart.ptr + access * m_nDsvStride } );
+	}
 	return true;
 }
 
@@ -3901,31 +3910,11 @@ void CShaderDeviceDX12::ReleaseRecordingOwnership()
 	m_nOwnerThread = 0;
 }
 
-//-----------------------------------------------------------------------------
-// Purpose: Wraps DXBC directly; compiles HLSL source with D3DCompile
-//-----------------------------------------------------------------------------
-IShaderBuffer *CShaderDeviceDX12::CompileShader( const char *pProgram, size_t nBufLen, const char *pShaderVersion )
+// ShaderDevice001 retains this ABI slot; no runtime source compiler is provided.
+IShaderBuffer *CShaderDeviceDX12::CompileShader( const char *, size_t, const char * )
 {
-	if ( !pProgram || !nBufLen )
-		return nullptr;
-	if ( nBufLen >= 4 && memcmp( pProgram, "DXBC", 4 ) == 0 )
-		return new CShaderBufferDX12( pProgram, nBufLen );
-	if ( !pShaderVersion || !*pShaderVersion )
-		return nullptr;
-	Microsoft::WRL::ComPtr<ID3DBlob> code, errors;
-	const bool bLegacy = V_strlen( pShaderVersion ) > 3 && pShaderVersion[3] < '4';
-	const UINT nFlags = ( bLegacy ? D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY : D3DCOMPILE_ENABLE_STRICTNESS ) | ( ( g_pHardwareConfigDX12 && g_pHardwareConfigDX12->DisableShaderOptimizations() ) ? D3DCOMPILE_SKIP_OPTIMIZATION : 0 );
-	HRESULT hr = D3DCompile( pProgram, nBufLen, "shaderapidx12", nullptr, nullptr, "main", pShaderVersion,
-	    nFlags, 0, &code, &errors );
-	if ( FAILED( hr ) )
-	{
-		if ( errors )
-			Warning( "ShaderAPIDX12: shader compile failed: %s\n", static_cast<const char *>( errors->GetBufferPointer() ) );
-		else
-			Warning( "ShaderAPIDX12: shader compile failed (0x%08x)\n", static_cast<unsigned>( hr ) );
-		return nullptr;
-	}
-	return new CShaderBufferDX12( code->GetBufferPointer(), code->GetBufferSize() );
+	Warning( "ShaderAPIDX12: runtime shader compilation is unavailable; use offline bytecode\n" );
+	return nullptr;
 }
 
 //-----------------------------------------------------------------------------
@@ -4627,7 +4616,7 @@ CreateInterfaceFn CShaderDeviceMgrDX12::SetMode( void *hWnd, int nAdapter, const
 	if ( g_pHardwareConfigDX12 )
 	{
 		g_pHardwareConfigDX12->SetAdapter( info, caps.memory, mode.m_nAASamples > 1 );
-		g_pHardwareConfigDX12->SetSupportCaps( caps.fastClipping, caps.centroidHack, caps.disableShaderOptimizations );
+		g_pHardwareConfigDX12->SetSupportCaps( caps.fastClipping, caps.centroidHack );
 	}
 	if ( !g_pShaderAPIDX12 || !g_pShaderAPIDX12->InitializeDeviceResources( &m_Device ) )
 	{

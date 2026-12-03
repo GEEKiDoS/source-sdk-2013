@@ -162,9 +162,9 @@ ITexture *CreateTarget( const char *name, const TargetRequest &request, bool add
 
 TargetRequest EngineTargetRequest( const char *name, TargetRequest request )
 {
-	// The engine owns this named frame copy. DOF writes it in compute before its ordinary raster use.
+	// DOF writes the engine-owned frame copy in compute; glow clears it to transparent black.
 	if ( name && !V_stricmp( name, "_rt_FullFrameFB" ) )
-		request.gpuFlags = RenderTargetDescDX12::AllowUAV;
+		request.gpuFlags = RenderTargetDescDX12::AllowUAV | RenderTargetDescDX12::ClearAlphaZero;
 	return request;
 }
 } // namespace
@@ -215,7 +215,9 @@ bool AllocateTargetStorage( CTexture &texture, bool allocate )
 	int screenWidth, screenHeight;
 	MaterialSystem().GetBackBufferDimensions( screenWidth, screenHeight );
 	const bool separate = request.depth == MATERIAL_RT_DEPTH_SEPARATE ||
-	    ( request.depth == MATERIAL_RT_DEPTH_SHARED && ( g_pShaderAPI->DoRenderTargetsNeedSeparateDepthBuffer() || state.m_Actual.width > screenWidth || state.m_Actual.height > screenHeight ) );
+	    ( request.depth == MATERIAL_RT_DEPTH_SHARED &&
+			( ( !request.explicitRT && g_pShaderAPI->DoRenderTargetsNeedSeparateDepthBuffer() ) ||
+			state.m_Actual.width > screenWidth || state.m_Actual.height > screenHeight ) );
 	state.m_Flags = request.textureFlags | TEXTUREFLAGS_RENDERTARGET | TextureAlphaFlags( format );
 	if ( fullChain )
 		state.m_Flags &= ~TEXTUREFLAGS_NOMIP;
@@ -232,6 +234,16 @@ bool AllocateTargetStorage( CTexture &texture, bool allocate )
 	const auto size = state.m_Actual;
 	const char *name = state.m_Name.Get(), *group = state.m_Group.Get();
 	ShaderAPITextureHandle_t handle;
+	if ( request.gpuFlags & RenderTargetDescDX12::MatchSceneSamples )
+		flags |= shaderapidx12::kTextureCreateSceneSamples;
+	if ( request.gpuFlags & RenderTargetDescDX12::SRGBWrite )
+		flags |= shaderapidx12::kTextureCreateSRGBRenderTarget;
+	if ( request.gpuFlags & RenderTargetDescDX12::ClearAlphaZero )
+		flags |= shaderapidx12::kTextureCreateClearAlphaZero;
+	if ( request.gpuFlags & RenderTargetDescDX12::ClearDepthZero )
+		flags |= shaderapidx12::kTextureCreateClearDepthZero;
+	if ( request.targetFlags & kRenderTargetClearWhiteDX12 )
+		flags |= shaderapidx12::kTextureCreateClearWhite;
 	if ( state.m_DepthOnly || request.explicitRT || request.gpuFlags )
 		handle = TextureBackend().CreateMaterialRenderTarget( size.width, size.height, format, state.m_Mips, flags,
 		    ( request.gpuFlags & RenderTargetDescDX12::AllowUAV ) != 0, name, group );
@@ -375,8 +387,6 @@ void CMaterialSystem::EndRenderTargetAllocation()
 	MaterialTransaction transaction;
 	if ( g_pShaderAPI )
 		g_pShaderAPI->FlushBufferedPrimitives();
-	if ( s_Allocating )
-		InitBounceTargets();
 	s_Allocating = false;
 	if ( g_pShaderAPI )
 		CacheStandardRenderTargets();

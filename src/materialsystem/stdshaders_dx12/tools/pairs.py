@@ -95,6 +95,7 @@ WATER = [
     pair('water_refract', 'portal_refract_vs20', 'portal_refract_ps20b', ['portal_refract_helper.cpp']),
     pair('water_refract', 'refract_vs20', 'refract_ps20b', ['refract_dx9_helper.cpp']),
     pair('water_refract', 'shatteredglass_vs20', 'shatteredglass_ps20b', ['shatteredglass.cpp']),
+    pair('water_refract', 'l4d2_water_vs20', 'l4d2_water_ps20b', ['l4d2_water.cpp']),
     pair('water_refract', 'water_vs20', 'water_ps20b', ['water.cpp']),
     pair('water_refract', 'watercheap_vs20', 'watercheap_ps20b', ['water.cpp']),
 ]
@@ -118,12 +119,10 @@ LIGHTMAPPED = [
     pair('lightmapped', 'lightmappedreflective_vs20', 'lightmappedreflective_ps20b', ['lightmappedreflective.cpp'], shadowmaps=True),
     pair('lightmapped', LMG + '_vs20', 'worldtwotextureblend_ps20b', ['worldtwotextureblend.cpp'], shadowmaps=True),
 ]
-# The game shader DLL owns the ordinary passes and their legacy registers.
+# Pairs that generate only a high-resolution lightmap receiver; ordinary programs are authored separately.
 HIGHRES_ONLY = [
     pair('lightmapped', 'l4d2_lightmappedgeneric_vs20', 'l4d2_lightmappedgeneric_ps20b',
          ['l4d2_lightmappedgeneric_dx9_helper.cpp']),
-    pair('water_refract', 'l4d2_water_vs20', 'l4d2_water_ps20b',
-         ['l4d2_water.cpp']),
 ]
 MORPH = [
     pair('morph_debug', 'debugmorphaccumulator_vs30', 'debugmorphaccumulator_ps30', ['debugmorphaccumulator_dx9.cpp']),
@@ -137,6 +136,23 @@ EFFECTS = [
 ]
 
 NATIVE_ONLY = [
+    native_only('screenspace', 'debugluxel_vs51.fxc', 'vs', 'debugluxel_vs51'),
+    native_only('screenspace', 'debugluxel_ps51.fxc', 'ps', 'debugluxel_ps51'),
+    # The generic halo VMT and L4D2_HaloAdd use the same sampler, dim constant, and alpha curve.
+    native_only('screenspace', 'l4d2_glow_haloadd_ps51.fxc', 'ps', 'haloadd_ps51'),
+    native_only('upscale', 'upscale_smaa_edges_cs51.fxc', 'cs', 'upscale_smaa_edges_cs51'),
+    native_only('upscale', 'upscale_smaa_weights_cs51.fxc', 'cs', 'upscale_smaa_weights_cs51'),
+    native_only('upscale', 'upscale_smaa_neighborhood_cs51.fxc', 'cs', 'upscale_smaa_neighborhood_cs51'),
+    native_only('upscale', 'upscale_smaa_temporal_cs51.fxc', 'cs', 'upscale_smaa_temporal_cs51'),
+    native_only('upscale', 'upscale_taau_cs51.fxc', 'cs', 'upscale_taau_cs51'),
+    native_only('upscale', 'upscale_depth_cs51.fxc', 'cs', 'upscale_depth_cs51'),
+    native_only('upscale', 'upscale_motion_cs51.fxc', 'cs', 'upscale_motion_cs51'),
+    native_only('upscale', 'upscale_nr_encode_cs51.fxc', 'cs', 'upscale_nr_encode_cs51'),
+    native_only('upscale', 'upscale_nr_compose_cs51.fxc', 'cs', 'upscale_nr_compose_cs51'),
+    native_only('upscale', 'masked_clear_vs51.fxc', 'vs', 'masked_clear_vs51'),
+    native_only('upscale', 'masked_clear_ps51.fxc', 'ps', 'masked_clear_ps51'),
+    native_only('upscale', 'texture_blit_vs51.fxc', 'vs', 'texture_blit_vs51'),
+    native_only('upscale', 'texture_blit_ps51.fxc', 'ps', 'texture_blit_ps51'),
     native_only('postfx', 'l4d2_glow_composite_ps51.fxc', 'ps', 'l4d2_glow_composite_ps51'),
     native_only('postfx', 'motion_blur_mv_ps51.fxc', 'ps', 'motion_blur_mv_ps51'),
     native_only('postfx', 'motion_blur_tile_cs51.fxc', 'cs', 'motion_blur_tile_cs51'),
@@ -163,6 +179,7 @@ NATIVE_ONLY = [
     native_only('postfx', 'ssr_rr_expand_cs51.fxc', 'cs', 'ssr_rr_expand_cs51'),
     native_only('postfx', 'ssr_resolve_cs51.fxc', 'cs', 'ssr_resolve_cs51'),
     native_only('postfx', 'ssr_composite_cs51.fxc', 'cs', 'ssr_composite_cs51'),
+    native_only('postfx', 'ssr_apply_ps51.fxc', 'ps', 'ssr_apply_ps51'),
     native_only('postfx', 'rr_guides_cs51.fxc', 'cs', 'rr_guides_cs51'),
     native_only('postfx', 'flashlight_bounce_cs51.fxc', 'cs', 'flashlight_bounce_cs51'),
     native_only('postfx', 'flashlight_bounce_vs51.fxc', 'vs', 'flashlight_bounce_vs51'),
@@ -196,6 +213,42 @@ NATIVE_ONLY = [
     native_only('pbr', 'pbr_gbuffer_debug_cs51.fxc', 'cs', 'pbr_gbuffer_debug_cs51'),
     native_only('sprites_particles', 'l4d2_spritecard_vs51.fxc', 'vs', 'l4d2_spritecard_vs51'),
     native_only('sprites_particles', 'l4d2_spritecard_ps51.fxc', 'ps', 'l4d2_spritecard_ps51'),
+]
+NATIVE_ONLY += [
+    native_only('l4d2_game', name + '.fxc', name[-4:-2], name, legacy)
+    for name, legacy in (
+        ('blurgaussian_3x3_ps51', None),
+        ('fade_blur_ps51', None),
+        ('infected_ps51', None),
+        ('infected_vs51', None),
+        ('l4d2_black_ps51', None),
+        ('l4d2_black_vs51', None),
+        ('l4d2_glow_blurfilter_ps51', None),
+        ('l4d2_glow_blurfilter_vs51', None),
+        ('l4d2_glow_downsample_nohdr_ps51', None),
+        ('l4d2_glow_downsample_vs51', None),
+        ('l4d2_glow_haloadd_ps51', None),
+        ('l4d2_glow_haloadd_vs51', None),
+        ('l4d2_lightmappedgeneric_flashlight_ps51', None),
+        ('l4d2_lightmappedgeneric_flashlight_vs51', None),
+        ('l4d2_lightmappedgeneric_ps51', 'l4d2_lightmappedgeneric_ps20b.fxc'),
+        ('l4d2_lightmappedgeneric_vs51', 'l4d2_lightmappedgeneric_vs20.fxc'),
+        ('l4d2_phong_ps51', None),
+        ('l4d2_phong_vs51', None),
+        ('l4d2_splinerope_ps51', None),
+        ('l4d2_splinerope_vs51', None),
+        ('l4d2_unlittwotexture_ps51', None),
+        ('l4d2_vertexlit_and_unlit_generic_bump_ps51', 'l4d2_vertexlit_and_unlit_generic_bump_ps2x.fxc'),
+        ('l4d2_vertexlit_and_unlit_generic_bump_vs51', None),
+        ('l4d2_vertexlit_and_unlit_generic_ps51', 'l4d2_vertexlit_and_unlit_generic_ps2x.fxc'),
+        ('l4d2_vertexlit_and_unlit_generic_vs51', None),
+        ('terror_depth_of_field_ps51', None),
+        ('terror_dof_clearalpha_ps51', None),
+        ('terror_engine_post_ps51', None),
+        ('terror_post_prepare_ps51', None),
+        ('terror_spritecard_ps51', None),
+        ('terror_spritecard_vs51', None),
+    )
 ]
 ALL = SCREENSPACE + POSTFX + VERTEXLIT + WORLD_MISC + SPRITES + WATER + EYES + LIGHTMAPPED + MORPH + EFFECTS
 

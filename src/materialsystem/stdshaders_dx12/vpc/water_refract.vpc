@@ -10,7 +10,7 @@ $Project "stdshader_dx12"
         $File "cpp\refract.cpp"
         $File "cpp\refract_dx9_helper.cpp"
         $File "cpp\shatteredglass.cpp"
-        $File "cpp\water.cpp"
+        $File "cpp\l4d2_water_dx12.cpp"
     }
     $Folder "Header Files"
     {

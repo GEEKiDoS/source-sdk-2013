@@ -82,8 +82,9 @@
 #include "bonetoworldarray.h"
 #include "cmodel.h"
 #include "shadowmaps_dx12.h"
-#include "screenspace_dx12.h"
-#include "../../materialsystem/mod_impl/scene_effects.h"
+#include "../../materialsystem/mod_impl/imatgpu_dx12.h"
+#include "../../materialsystem/mod_impl/imatsceneupload_dx12.h"
+#include "shaderapi/projected_light_scene_dx12.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #if defined( L4D2 )
@@ -798,7 +799,12 @@ public:
 	void ComputeShadowDepthTextures( const CViewSetup &view );
 
 	// Publishes the view's projected lights (flashlight, env_projectedtexture) to the DX12 PBR shaders
-	void PublishProjectedLights( const CViewSetup &view, bool depthRenderedThisView );
+	void PublishProjectedLights( const CViewSetup &view, bool depthRenderedThisView ) override;
+	int GetProjectedLights( const ProjectedLightDX12 *&lights ) const override
+	{
+		lights = m_PublishedLights;
+		return MAX( 0, m_nPublishedLightCount );
+	}
 
 	// Volumetric opt-in for a projected light (§8); takes effect only with shadows and a current depth texture
 	void SetVolumetric( ClientShadowHandle_t handle, bool enabled );
@@ -1028,7 +1034,10 @@ private:
 	CMaterialReference m_RenderShadow;
 	CMaterialReference m_RenderModelShadow;
 	IMaterialSystemDX12 *m_pProjectedLightsDX12 = nullptr;
+	IMatSceneUploadDX12 *m_pSceneUpload = nullptr;
+	IComputeBuffer *m_pProjectedBuffer = nullptr;
 	int m_nPublishedLightCount = -1;	// lights in the projected-light packet last published (-1: none yet)
+	ProjectedLightDX12 m_PublishedLights[DX12_PBR_MAX_PROJECTED_LIGHTS];
 	CTextureReference m_DummyColorTexture;
 	CUtlLinkedList< ClientShadow_t, ClientShadowHandle_t >	m_Shadows;
 	CTextureAllocator m_ShadowAllocator;
@@ -1422,6 +1431,12 @@ bool CClientShadowMgr::Init()
 #if defined( L4D2 )
 	m_pProjectedLightsDX12 = static_cast<IMaterialSystemDX12 *>(
 	    materials->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) );
+	m_pSceneUpload = static_cast<IMatSceneUploadDX12 *>(
+	    materials->QueryInterface( MATSCENEUPLOAD_DX12_INTERFACE_VERSION ) );
+	if ( m_pSceneUpload )
+		m_pProjectedBuffer = m_pSceneUpload->CreateUploadBuffer( DX12_PBR_MAX_PROJECTED_LIGHTS, sizeof( DX12ProjectedLightDesc ) );
+	if ( !m_pProjectedBuffer )
+		m_pProjectedLightsDX12 = nullptr;
 	if ( m_pProjectedLightsDX12 )
 		m_nMaxDepthTextureShadows = DX12_PBR_MAX_PROJECTED_LIGHTS;
 #endif
@@ -1454,6 +1469,8 @@ void CClientShadowMgr::Shutdown()
 {
 	m_SimpleShadow.Shutdown();
 	m_pProjectedLightsDX12 = nullptr;
+	m_pSceneUpload = nullptr;
+	SafeRelease( m_pProjectedBuffer );
 	m_Shadows.RemoveAll();
 	ShutdownRenderToTextureShadows();
 
@@ -4351,10 +4368,10 @@ void CClientShadowMgr::PublishProjectedLights( const CViewSetup &viewSetup, bool
 	const float flColorScale = ( g_pMaterialSystemHardwareConfig->GetHDREnabled() ? 0.25f : 2.0f ) * ( bSRGBBlend ? 2.5f : 1.0f );
 	const float flShadowAttenScale = bSRGBBlend ? 0.1f : 1.0f;
 	const int nModelFlag = r_flashlightmodels.GetBool() ? DX12_PBR_LIGHT_MODELS : 0;
-	// Volume opt-in travels in the reserved word only to the screen-space-capable backend; older backends receive zero.
-	const bool bVolumetricCapable = ScreenSpaceDX12_Available();
+	// Native volumetrics consumes this bit alongside the shadow-depth slot.
 
-	ProjectedLightDX12 inputs[DX12_PBR_MAX_PROJECTED_LIGHTS];
+	ProjectedLightDX12 *inputs = m_PublishedLights;
+	DX12ProjectedLightDesc records[DX12_PBR_MAX_PROJECTED_LIGHTS];
 	for ( int i = 0; i < nActiveCount; ++i )
 	{
 		const ClientShadow_t &shadow = m_Shadows[ pActiveFlashlights[i] ];
@@ -4381,14 +4398,35 @@ void CClientShadowMgr::PublishProjectedLights( const CViewSetup &viewSetup, bool
 		// Low two bits are receiver flags. Upper bits identify the effect across packet reordering.
 		if ( shadow.m_bFlashlightEffectOwned )
 			light.flags |= ( uint32( pActiveFlashlights[i] ) + 1u ) << 8;
-		light.reserved = ( shadow.m_bVolumetric && bVolumetricCapable ) ? DX12_VOLUMETRIC_LIGHT_ENABLED : 0;
+		light.reserved = shadow.m_bVolumetric ? DX12_VOLUMETRIC_LIGHT_ENABLED : 0;
 
 		input.cookie = state.m_pSpotlightTexture;
 		input.cookieFrame = state.m_nSpotlightTextureFrame;
 		input.depth = pDepth;
+		records[i] = light;
 	}
 
-	native->SetProjectedLights( inputs, static_cast<uint32>( nActiveCount ) );
+	const auto &names = ProjectedLightSceneNames();
+	for ( int i = 0; i < nActiveCount; ++i )
+	{
+		TextureViewDX12 cookieView;
+		cookieView.srgb = true;
+		cookieView.frame = inputs[i].cookieFrame;
+		native->SetSceneTextureView( names.cookies[i], inputs[i].cookie, cookieView );
+		native->SetSceneTexture( names.depths[i], inputs[i].depth );
+	}
+	for ( int i = nActiveCount; i < m_nPublishedLightCount; ++i )
+	{
+		native->SetSceneTexture( names.cookies[i], nullptr );
+		native->SetSceneTexture( names.depths[i], nullptr );
+	}
+	if ( nActiveCount )
+	{
+		m_pSceneUpload->UpdateUploadBuffer( m_pProjectedBuffer, records, static_cast<uint32>( nActiveCount ) );
+		native->SetSceneBuffer( names.table, { m_pProjectedBuffer, 0, static_cast<uint32>( nActiveCount ) } );
+	}
+	else
+		native->SetSceneBuffer( names.table, {} );
 	m_nPublishedLightCount = nActiveCount;
 }
 

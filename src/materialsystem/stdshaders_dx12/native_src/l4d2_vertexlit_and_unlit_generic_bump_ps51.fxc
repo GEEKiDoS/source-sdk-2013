@@ -1,0 +1,187 @@
+// Native SM5.1 rewrite of materialsystem/stdshaders/l4d2_vertexlit_and_unlit_generic_bump_ps2x.fxc for logical l4d2_vertexlit_and_unlit_generic_bump_ps20b (legacy profile ps20b);
+// ported to native input/output and constant buffers. Combo directives are the ps20b set.
+#define DX12_LEGACY_PS20B 1
+#define DX12_COMBO_FOLD 1
+#if !ALPHATEST
+#define DX12_EARLY_DEPTH 1
+#endif
+#include "dx12_preamble.h"
+//========= Copyright Valve Corporation, All rights reserved. ============//
+// STATIC: "CUBEMAP" "0..1"
+// STATIC: "DIFFUSELIGHTING" "0..1"
+// STATIC: "LIGHTWARPTEXTURE" "0..1"
+// STATIC: "SELFILLUM" "0..1"
+// STATIC: "SELFILLUMFRESNEL" "0..0"
+// STATIC: "NORMALMAPALPHAENVMAPMASK" "0..1"
+// STATIC: "HALFLAMBERT" "0..1"
+// STATIC: "FLASHLIGHT" "0..1"
+// STATIC: "DETAILTEXTURE" "0..1"
+// FOLD: "DETAIL_BLEND_MODE" "0..6" STATIC slot=0
+// STATIC: "FLASHLIGHTDEPTHFILTERMODE" "0..2"
+// STATIC: "ALPHATEST" "0..1"
+// FOLD: "BLENDTINTBYBASEALPHA" "0..1" STATIC slot=1
+// FOLD: "WRITEWATERFOGTODESTALPHA" "0..1" DYNAMIC slot=2
+// FOLD: "NUM_LIGHTS" "0..4" DYNAMIC slot=3
+// FOLD: "AMBIENT_LIGHT" "0..1" DYNAMIC slot=4
+// FOLD: "FLASHLIGHTSHADOWS" "0..1" DYNAMIC slot=5
+// SKIP: !$FLASHLIGHT && $FLASHLIGHTDEPTHFILTERMODE
+// SKIP: $FLASHLIGHT && ($LIGHTWARPTEXTURE || $CUBEMAP || $SELFILLUM)
+// SKIP: $LIGHTWARPTEXTURE && !$DIFFUSELIGHTING
+
+#define DETAIL_BLEND_MODE (cComboFold[0].x)
+#define BLENDTINTBYBASEALPHA (cComboFold[0].y)
+#define WRITEWATERFOGTODESTALPHA (cComboFold[0].z)
+#define NUM_LIGHTS (cComboFold[0].w)
+#define AMBIENT_LIGHT (cComboFold[1].x)
+#define FLASHLIGHTSHADOWS (cComboFold[1].y)
+
+#include "l4d2_model_flashlight.hlsli"
+
+#include "common_vertexlitgeneric_dx9.h"
+
+cbuffer l4d2_vertexlit_and_unlit_generic_bump_ps2x : register( b1, space1 )
+{
+	float4 g_EnvmapTint; // @legacy ps:c0
+	float4 g_DiffuseModulation; // @legacy ps:c1
+	float4 g_EnvmapContrast; // @legacy ps:c2
+	float3 g_EnvmapSaturation; // @legacy ps:c3
+	float4 g_SelfIllumTintAndDetail; // @legacy ps:c4
+	float2 g_FogDensityAndInverseDistance; // @legacy ps:c19
+	float4 g_EyePositionAndBaseTranslucency; // @legacy ps:c20
+	float4 g_FlashlightAttenuation; // @legacy ps:c22
+	float3 g_FlashlightPosition; // @legacy ps:c23
+	float4x4 g_FlashlightWorldToTexture; // @legacy ps:c24
+	float4 cFlashlightColor; // @legacy ps:c28
+	float4 cFlashlightScreenScale; // @legacy ps:c31
+};
+#define g_FogParams cPixelFogParams	// engine-owned (DX12PSEngine)
+
+
+Texture2D BaseTextureSampler_Texture : register( t0 );
+SamplerState BaseTextureSampler_Sampler : register( s0 );
+static DX12Sampler2D BaseTextureSampler = { BaseTextureSampler_Texture, BaseTextureSampler_Sampler };
+TextureCube EnvmapSampler_Texture : register( t1 );
+SamplerState EnvmapSampler_Sampler : register( s1 );
+static DX12SamplerCube EnvmapSampler = { EnvmapSampler_Texture, EnvmapSampler_Sampler };
+Texture2D DetailSampler_Texture : register( t2 );
+SamplerState DetailSampler_Sampler : register( s2 );
+static DX12Sampler2D DetailSampler = { DetailSampler_Texture, DetailSampler_Sampler };
+Texture2D BumpmapSampler_Texture : register( t3 );
+SamplerState BumpmapSampler_Sampler : register( s3 );
+static DX12Sampler2D BumpmapSampler = { BumpmapSampler_Texture, BumpmapSampler_Sampler };
+TextureCube NormalizeSampler_Texture : register( t5 );
+SamplerState NormalizeSampler_Sampler : register( s5 );
+static DX12SamplerCube NormalizeSampler = { NormalizeSampler_Texture, NormalizeSampler_Sampler };
+Texture2D RandomRotationSampler_Texture : register( t6 );
+SamplerState RandomRotationSampler_Sampler : register( s6 );
+static DX12Sampler2D RandomRotationSampler = { RandomRotationSampler_Texture, RandomRotationSampler_Sampler };
+Texture2D FlashlightSampler_Texture : register( t7 );
+SamplerState FlashlightSampler_Sampler : register( s7 );
+static DX12Sampler2D FlashlightSampler = { FlashlightSampler_Texture, FlashlightSampler_Sampler };
+Texture2D ShadowDepthSampler_Texture : register( t8 );
+SamplerComparisonState ShadowDepthSampler_Sampler : register( s8 );
+static DX12ShadowSampler ShadowDepthSampler = { ShadowDepthSampler_Texture, ShadowDepthSampler_Sampler };
+Texture2D DiffuseWarpSampler_Texture : register( t9 );
+SamplerState DiffuseWarpSampler_Sampler : register( s9 );
+static DX12Sampler1D DiffuseWarpSampler = { DiffuseWarpSampler_Texture, DiffuseWarpSampler_Sampler };
+struct PS_INPUT
+{
+	float4 baseTexcoord;
+	float3 attenuation;
+	float4 eyeVector;
+	float3 normal;
+	float4 tangent;
+	float4 projection;
+	float4 worldPosition;
+	float4 detailAndAttenuation;
+};
+// Exact mirror of the paired vertex output (same types, order and interpolation) so the signatures
+// link register-for-register.
+struct DX12_PS_INPUT
+{
+	float4 projPos : SV_Position;
+#if !defined( _X360 )
+	float fog : FOG;
+#endif
+	float4 baseTexCoord2_tangentSpaceVertToEyeVectorXY : TEXCOORD0;
+	float3 lightAtten : TEXCOORD1;
+	float4 worldVertToEyeVectorXYZ_tangentSpaceVertToEyeVectorZ : TEXCOORD2;
+	float3 vWorldNormal : TEXCOORD3;
+	float4 vWorldTangent : TEXCOORD4;
+	float4 vProjPos : TEXCOORD5;
+	float4 worldPos_projPosZ : TEXCOORD6;
+	float3 detailTexCoord_atten3 : TEXCOORD7;
+	float4 fogFactorW : COLOR1;
+#if defined( _X360 ) && FLASHLIGHT
+	float4 flashlightSpacePos : TEXCOORD8;
+#endif
+};
+PS_INPUT DX12ConvertInput( DX12_PS_INPUT dx12In )
+{
+	PS_INPUT l = (PS_INPUT)0;
+	l.baseTexcoord = dx12In.baseTexCoord2_tangentSpaceVertToEyeVectorXY;
+	l.attenuation = dx12In.lightAtten;
+	l.eyeVector = dx12In.worldVertToEyeVectorXYZ_tangentSpaceVertToEyeVectorZ;
+	l.normal = dx12In.vWorldNormal;
+	l.tangent = dx12In.vWorldTangent;
+	l.projection = dx12In.vProjPos;
+	l.worldPosition = dx12In.worldPos_projPosZ;
+	l.detailAndAttenuation.xyz = dx12In.detailTexCoord_atten3;
+	return l;
+}
+
+float4 main( DX12_PS_INPUT dx12In ) : SV_Target0
+{
+	PS_INPUT i = DX12ConvertInput( dx12In );
+	float4 base = BaseTextureSampler.tex.Sample( BaseTextureSampler.smp, i.baseTexcoord.xy );
+#if DETAILTEXTURE
+	float4 detail = DetailSampler.tex.Sample( DetailSampler.smp, i.detailAndAttenuation.xy );
+	base = TextureCombine( base, detail, DETAIL_BLEND_MODE, g_SelfIllumTintAndDetail.w );
+#endif
+	float4 normalSample = BumpmapSampler.tex.Sample( BumpmapSampler.smp, i.baseTexcoord.xy );
+	float3 tangentNormal = 2 * normalSample.xyz - 1;
+	float3 binormal = cross( i.normal, i.tangent.xyz ) * i.tangent.w;
+	float3 unnormalizedNormal = tangentNormal.x * i.tangent.xyz + tangentNormal.y * binormal + tangentNormal.z * i.normal;
+	float3 normal = normalize( unnormalizedNormal );
+	float4 attenuation = float4( i.attenuation, i.detailAndAttenuation.z );
+	float3 lighting = 1;
+#if DIFFUSELIGHTING
+	lighting = PixelShaderDoLightingLinear( i.worldPosition.xyz, normal, float3( 0, 0, 0 ), false,
+		AMBIENT_LIGHT != 0, attenuation, cAmbientCube, NormalizeSampler, NUM_LIGHTS, cLightInfo,
+		HALFLAMBERT != 0, false, 1, LIGHTWARPTEXTURE != 0, DiffuseWarpSampler );
+#endif
+#if FLASHLIGHT
+	float4 flashlightSpace = mul( float4( i.worldPosition.xyz, 1 ), g_FlashlightWorldToTexture );
+	lighting = DoFlashlight( g_FlashlightPosition, i.worldPosition.xyz, flashlightSpace, normal, g_FlashlightAttenuation.xyz, g_FlashlightAttenuation.w, FlashlightSampler, ShadowDepthSampler, RandomRotationSampler, FLASHLIGHTDEPTHFILTERMODE, FLASHLIGHTSHADOWS != 0, false, i.projection.xy / i.projection.w, false, cFlashlightColor, cFlashlightScreenScale, g_EnvmapContrast );
+#endif
+	float3 albedo = base.rgb * (BLENDTINTBYBASEALPHA ? lerp( 1, g_DiffuseModulation.rgb, base.a ) :
+		g_DiffuseModulation.rgb);
+	float3 diffuse = albedo * lighting;
+#if SELFILLUM
+	diffuse = lerp( diffuse, g_SelfIllumTintAndDetail.rgb * base.rgb, base.a );
+#endif
+	float3 environment = 0;
+#if CUBEMAP
+	float3 reflection = CalcReflectionVectorUnnormalized( unnormalizedNormal, i.eyeVector.xyz );
+	environment = EnvmapSampler.tex.Sample( EnvmapSampler.smp, reflection ).rgb * cLightScale.z;
+#if NORMALMAPALPHAENVMAPMASK
+	environment *= normalSample.a;
+#endif
+	environment *= g_EnvmapTint.rgb;
+	environment = lerp( environment, environment * environment, g_EnvmapContrast.rgb );
+	float grey = dot( environment, float3( .299, .587, .114 ) );
+	environment = lerp( grey.xxx, environment, g_EnvmapSaturation );
+#endif
+	float3 result = (diffuse + environment) * cLightScale.x;
+	float fog = min( saturate( length( g_EyePositionAndBaseTranslucency.xy - i.worldPosition.xy ) * g_FogParams.w - g_FogParams.x ),
+		g_FogParams.z * g_FogDensityAndInverseDistance.x );
+	result = lerp( result, g_LinearFogColor.rgb, fog * fog );
+	float alpha = g_DiffuseModulation.a;
+#if !SELFILLUM
+	if ( !BLENDTINTBYBASEALPHA )
+		alpha *= lerp( 1, base.a, g_EyePositionAndBaseTranslucency.w );
+#endif
+	if ( WRITEWATERFOGTODESTALPHA )
+		alpha = saturate( (g_FogParams.y - i.worldPosition.z - 2) * g_FogDensityAndInverseDistance.y );
+	return DX12FinishPixel( float4( result, alpha ), dx12In.fog );
+}

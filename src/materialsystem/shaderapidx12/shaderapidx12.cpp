@@ -10,8 +10,10 @@
 #include "shadershadow_dx12.h"
 #include "vballoctracker_dx12.h"
 #include "queue_geometry_dx12.h"
+#include "shaderapi/ipbrmaterialmode_dx12.h"
 #include "tier1/interface.h"
 #include <new>
+#include <atomic>
 
 namespace shaderapidx12
 {
@@ -23,6 +25,33 @@ static CShaderShadowDX12 s_ShaderShadow;
 static CVBAllocTrackerDX12 s_VBTracker;
 static CLightingDX12 &s_Lighting = s_Device.Lighting();
 static CHighresLightmapsDX12 &s_Highres = s_Device.Highres();
+
+class CPbrMaterialModeDX12 final : public IPbrMaterialModeDX12
+{
+public:
+	void Request( bool enabled ) override
+	{
+		m_Requested.store( enabled, std::memory_order_relaxed );
+		m_Refresh.store( true, std::memory_order_relaxed );
+	}
+	bool Pending() const override
+	{
+		return m_Refresh.load( std::memory_order_relaxed ) ||
+			m_Requested.load( std::memory_order_relaxed ) != Enabled();
+	}
+	bool Commit() override
+	{
+		const bool requested = m_Requested.load( std::memory_order_relaxed );
+		const bool refresh = m_Refresh.exchange( false, std::memory_order_relaxed );
+		return m_Committed.exchange( requested, std::memory_order_relaxed ) != requested || refresh;
+	}
+	bool Enabled() const override { return m_Committed.load( std::memory_order_relaxed ); }
+
+private:
+	std::atomic<bool> m_Requested{ true }, m_Committed{ true }, m_Refresh{ false };
+};
+
+static CPbrMaterialModeDX12 s_PbrMaterialMode;
 
 class CQueueGeometryDX12 final : public IMatSysQueueGeometryDX12
 {
@@ -73,6 +102,7 @@ EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CShaderDeviceMgrDX12, IShaderDeviceMgr, SHADE
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CShaderDeviceDX12, IShaderDevice, SHADER_DEVICE_INTERFACE_VERSION, s_Device );
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CShaderAPIDX12, IShaderAPI, SHADERAPI_INTERFACE_VERSION, s_ShaderAPI );
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CShaderAPIDX12, IShaderDynamicAPI, SHADERDYNAMIC_INTERFACE_VERSION, s_ShaderAPI );
+EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CShaderAPIDX12, IShaderDynamicDX12, SHADERDYNAMICDX12_INTERFACE_VERSION, s_ShaderAPI );
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CShaderShadowDX12, IShaderShadow, SHADERSHADOW_INTERFACE_VERSION, s_ShaderShadow );
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CShaderShadowDX12, IShaderShadowDX12, SHADERSHADOWDX12_INTERFACE_VERSION,
     s_ShaderShadow );
@@ -82,8 +112,10 @@ EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CShaderAPIDX12, IDebugTextureInfo, DEBUG_TEXT
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CShaderAPIDX12, IShaderAPIDX12, SHADERAPIDX12_INTERFACE_VERSION, s_ShaderAPI );
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CShaderAPIDX12, IMatSysBackendDX12, MATSYS_BACKEND_DX12_INTERFACE_VERSION, s_ShaderAPI );
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CQueueGeometryDX12, IMatSysQueueGeometryDX12, kQueueGeometryVersion, s_QueueGeometry );
-EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CShaderAPIDX12, IShaderAPIDX12ScreenSpace, SHADERAPIDX12_SCREENSPACE_INTERFACE_VERSION, s_ShaderAPI );
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CShaderAPIDX12, IStudioDrawDX12, STUDIO_DRAW_DX12_INTERFACE_VERSION, s_ShaderAPI );
+EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CShaderAPIDX12, IMatCasterDX12, MATCASTER_DX12_INTERFACE_VERSION, s_ShaderAPI );
+EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CShaderAPIDX12, IMatSceneUploadDX12, MATSCENEUPLOAD_DX12_INTERFACE_VERSION, s_ShaderAPI );
+EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CPbrMaterialModeDX12, IPbrMaterialModeDX12, PBR_MATERIAL_MODE_DX12_INTERFACE_VERSION, s_PbrMaterialMode );
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CLightingDX12, IShaderAPIDX12Lighting, SHADERAPIDX12_LIGHTING_INTERFACE_VERSION, s_Lighting );
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CHighresLightmapsDX12, IShaderAPIDX12HighresLightmaps, SHADERAPIDX12_HIGHRES_INTERFACE_VERSION, s_Highres );
 

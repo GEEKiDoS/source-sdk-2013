@@ -1,0 +1,60 @@
+// Motion replay uses the original draw's vertex streams and current engine skinning state.
+#define DX12_LEGACY_VS30 1
+#include "dx12_preamble.h"
+#include "common_vs_fxc.h"
+
+// DYNAMIC: "COMPRESSED_VERTS" "0..1"
+
+struct MotionVertex
+{
+	float4 position : POSITION;
+	float2 uv : TEXCOORD0;
+#if COMPRESSED_VERTS
+	int2 weights : BLENDWEIGHT;
+#else
+	float2 weights : BLENDWEIGHT;
+#endif
+	float4 indices : BLENDINDICES;
+	float3 flex : POSITION1;
+};
+
+struct MotionVaryings
+{
+	float4 position : SV_Position;
+	float2 uv : TEXCOORD0;
+	float4 current : TEXCOORD1;
+	float4 previous : TEXCOORD2;
+	DX12ClipDistances clip;
+};
+
+float3 MotionWorldPosition( float4 position, float3 weights, int3 bones, bool previous )
+{
+	if ( cMotionParams.x == 0 )
+		return previous ? mul( position, cPrevModel[0] ) : mul( position, cModel[0] );
+	const float4x3 transform = previous ?
+		cPrevModel[bones.x] * weights.x + cPrevModel[bones.y] * weights.y + cPrevModel[bones.z] * weights.z :
+		cModel[bones.x] * weights.x + cModel[bones.y] * weights.y + cModel[bones.z] * weights.z;
+	return mul( position, transform );
+}
+
+MotionVaryings main( MotionVertex input )
+{
+	MotionVaryings output;
+	const float4 position = float4( input.position.xyz + input.flex * cFlexScale.x, 1 );
+	float3 weights;
+#if COMPRESSED_VERTS
+	weights.xy = ( float2( input.weights ) + 1 ) / 32768;
+#else
+	weights.xy = input.weights;
+#endif
+	weights.z = 1 - weights.x - weights.y;
+	const int3 bones = D3DCOLORtoUBYTE4( input.indices ).xyz;
+	output.current = mul( float4( MotionWorldPosition( position, weights, bones, false ), 1 ), cViewProj );
+	output.previous = mul( float4( MotionWorldPosition( position, weights, bones, true ), 1 ), cPrevViewProj );
+	const float4 uv = float4( input.uv, 0, 1 );
+	output.uv = cMotionParams.y != 0 ?
+		float2( dot( uv, cBaseTexTransform[0] ), dot( uv, cBaseTexTransform[1] ) ) : input.uv;
+	output.clip = DX12UserClipDistances( output.current );
+	output.position = DX12Position( output.current );
+	return output;
+}

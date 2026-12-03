@@ -17,7 +17,7 @@
 #include "pbr_oct.hlsli"
 #include "viewmodel_depth.hlsli"
 
-// Byte-identical to DX12SSRConstants (screenspace_ssr_dx12.cpp), 368 bytes.
+// Byte-identical to ssrdx12::Constants in ssr_material_dx12.h (368 bytes).
 cbuffer DX12SSR : register( b0, space1 )
 {
 	row_major float4x4 gSSRWorldToClip;     // clip = mul( gSSRWorldToClip, float4( P, 1 ) ), native raster epilogue (half pixel + jitter) applied
@@ -282,7 +282,8 @@ SSRReceiver SSR_LoadReceiver( int2 localPixel )
 		float4 environment = gSSREnvironment.Load( scenePixel );
 		r.E = environment.rgb;
 #if defined( SSR_DISTANCE_REGISTER )
-		r.D = gSSRDistance.Load( scenePixel ).a;
+		float4 distance = gSSRDistance.Load( scenePixel );
+		r.D = gSSRMip.x != 0 ? distance.r : distance.a;
 #endif
 		r.S = gSSRSpecular.Load( scenePixel ).rgb;
 #endif

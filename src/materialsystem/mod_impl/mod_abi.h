@@ -8,7 +8,7 @@
 #include "materialsystem/ishaderapi.h"
 #include "materialsystem/itexture.h"
 #include "shaderapi/ishaderutil.h"
-#include "imatgpu_dx12.h"
+#include "imatgeometryreplay_dx12.h"
 
 namespace materialsystem_mod
 {
@@ -20,9 +20,7 @@ public:
 
 	IMatRenderContextDX12 *QueryRenderContext( IMatRenderContext *context, const char *version ) override;
 	ITexture *CreateRenderTarget( const RenderTargetDescDX12 &desc ) override;
-	IComputeShader *LoadComputeShader( const char *name, int staticIndex, int dynamicIndex ) override;
-	IComputeBuffer *CreateComputeBuffer( uint64 byteSize, uint32 stride, bool allowUAV,
-		const void *initialBytes ) override;
+	uint64 GetMaterialVarGeneration() const override;
 
 	bool Connect( CreateInterfaceFn factory ) override;
 	void Disconnect() override;
@@ -182,34 +180,32 @@ public:
 	void ResumeTextureStreaming() override;
 };
 
-class CMatRenderContext : public IMatRenderContext, public IMatRenderContextDX12
+class CMatRenderContext : public IMatRenderContext, public IMatRenderContextDX12GeometryReplay
 {
 public:
 	explicit CMatRenderContext( MaterialContextType_t type );
 	~CMatRenderContext();
 	MaterialContextType_t GetContextType() const;
 
-	void Dispatch( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants,
-		GroupCount groups ) override;
 	const SceneTargets &GetSceneTargets() const override;
+	void SetGeometryReplay( const GeometryReplayDX12 &replay ) override;
+	void SetGeometryReplayObject( uint32 object ) override;
+	void PublishFrameMotion( const FrameMotionDX12 &motion ) override;
 	void BeginSceneView() override;
 	void EndSceneView() override;
-	void SetForwardInputs( const ForwardInputsDX12 &inputs ) override;
-	void SetPostSceneOutput( ITexture *texture ) override;
-	void DispatchSceneSSR() override;
-	void BeginSceneVolumetrics( const DX12VolumetricSettings &settings ) override;
-	void DrawSceneVolumetrics() override;
-	void BeginSceneWaterSSR( ITexture *opaqueColor ) override;
-	void EndSceneWaterSSR() override;
-	void SetProjectedLights( const ProjectedLightDX12 *lights, uint32 count ) override;
-	void BeginSceneContacts( bool viewModel, bool reuseDepth ) override;
-	void EndSceneContacts() override;
-	void EndSceneViewModelContacts() override;
-	void DrawSceneBounce( bool viewModel ) override;
-
-	// Ordered scene executors publish a mask/history only when its dispatch was recorded.
-	bool DispatchSceneCompute( IComputeShader *shader, const ComputeBindings &bindings, ConstantBytes constants,
-	    GroupCount groups );
+	void Dispatch( IMaterial *material, uint32 x, uint32 y, uint32 z ) override;
+	void SetPassState( const RenderPassStateDX12 &state ) override;
+	RenderPassStateDX12 GetPassState() const override;
+	void OverrideDepthFunc( bool enable, ShaderDepthFunc_t func ) override;
+	void SetDepthAttachment( ITexture *page, DepthAccessDX12 access ) override;
+	void ClearDepthRect( const Rect_t &rect, float depth ) override;
+	void SetSceneTexture( CUtlStringToken name, ITexture *texture ) override;
+	void SetSceneBuffer( CUtlStringToken name, const ComputeBufferView &view ) override;
+	void ExternalCommand( ExternalCommandFnDX12 callback, const ExternalTextureDX12 *textures,
+		uint32 count, const void *payload, uint32 size ) override;
+	void SetSceneTextureView( CUtlStringToken name, ITexture *texture, const TextureViewDX12 &view ) override;
+	void SetSceneConstants( CUtlStringToken name, const void *data, uint32 size ) override;
+	void OverrideStencil( const StencilStateDX12 *state ) override;
 
 	int AddRef() override;
 	int Release() override;

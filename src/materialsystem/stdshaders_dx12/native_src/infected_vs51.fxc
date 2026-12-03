@@ -1,0 +1,216 @@
+// Native SM5.1 rewrite of materialsystem/stdshaders/infected_vs20.fxc for logical infected_vs20 (legacy profile vs20);
+// ported to native input/output and constant buffers. Combo directives are the vs20 set.
+#define DX12_LEGACY_VS20 1
+#include "dx12_preamble.h"
+//========= Copyright Valve Corporation, All rights reserved. ============//
+// Recovered from the pinned infected_vs20/vs30 VCS programs. The wound
+// constants are already in model space; their CPU producer owns bone transforms.
+
+// STATIC: "WOUNDED"                    "0..1"
+// STATIC: "DEPTHONLY"                  "0..1"
+// STATIC: "HALFLAMBERT"                "0..1"
+// STATIC: "USE_STATIC_CONTROL_FLOW"    "0..1"
+// STATIC: "BUMP"                       "0..1"
+
+// DYNAMIC: "SKINNING"                  "0..1"
+// DYNAMIC: "COMPRESSED_VERTS"          "0..1"
+// DYNAMIC: "STATICLIGHT"               "0..1"
+// DYNAMIC: "NUM_LIGHTS"                "0..4"
+// DYNAMIC: "SCENEFOG"                  "0..1"
+
+// SKIP: $USE_STATIC_CONTROL_FLOW && ( $NUM_LIGHTS > 0 )
+// SKIP: $DEPTHONLY && ( $BUMP || $HALFLAMBERT || $STATICLIGHT )
+
+#include "common_vs_fxc.h"
+
+
+cbuffer infected_vs20 : register( b2, space1 )
+{
+	float4 g_vEyeVector; // @legacy vs:c12
+	float3 g_vEllipsoidUp2; // @legacy vs:c14
+	float4 g_vEllipsoidSide2; // @legacy vs:c15
+	float4 g_vWoundUvScales; // @legacy vs:c48
+	float4 g_vWoundUvBiases; // @legacy vs:c49
+	float4 cDetailTexCoordTransform[2]; // @legacy vs:c50
+	float4 g_vEllipsoidCenter; // @legacy vs:c52
+	float4 g_vEllipsoidLookAt; // @legacy vs:c53
+	float3 g_vEllipsoidUp; // @legacy vs:c54
+	float3 g_vEllipsoidSide; // @legacy vs:c55
+	float3 g_vEllipsoidCenter2; // @legacy vs:c56
+	float3 g_vEllipsoidLookAt2; // @legacy vs:c57
+};
+
+
+struct VS_INPUT
+{
+	float4 vPos;
+	float4 vBoneWeights;
+	float4 vBoneIndices;
+	float4 vNormal;
+	float4 vTexCoord;
+	float3 vStaticLight;
+	float4 vTangent;
+};
+// Entry input as the DX12 input layout delivers it (vertex_layout_dx12.cpp): integer compressed
+// streams and D3DCOLOR byte order are converted exactly like the D3D9 declaration types.
+struct DX12_VS_INPUT
+{
+	float4 vPos : POSITION;
+#if COMPRESSED_VERTS
+	int2 vBoneWeights : BLENDWEIGHT;
+#else
+	float4 vBoneWeights : BLENDWEIGHT;
+#endif
+	float4 vBoneIndices : BLENDINDICES;
+#if COMPRESSED_VERTS
+	uint4 vNormal : NORMAL;
+#else
+	float4 vNormal : NORMAL;
+#endif
+	float4 vTexCoord : TEXCOORD0;
+	float4 vStaticLight : COLOR1;
+#if COMPRESSED_VERTS
+	uint4 vTangent : TANGENT;
+#else
+	float4 vTangent : TANGENT;
+#endif
+};
+VS_INPUT DX12ConvertInput( DX12_VS_INPUT i )
+{
+	VS_INPUT l = (VS_INPUT)0;
+	l.vPos = i.vPos;
+#if COMPRESSED_VERTS
+	l.vBoneWeights = float4( (float2)i.vBoneWeights, 0, 1 );
+#else
+	l.vBoneWeights = i.vBoneWeights;
+#endif
+	l.vBoneIndices = i.vBoneIndices;
+#if COMPRESSED_VERTS
+	l.vNormal = (float4)i.vNormal;
+#else
+	l.vNormal = i.vNormal;
+#endif
+	l.vTexCoord = i.vTexCoord;
+	l.vStaticLight = ( i.vStaticLight ).xyz;
+#if COMPRESSED_VERTS
+	l.vTangent = (float4)i.vTangent;
+#else
+	l.vTangent = i.vTangent;
+#endif
+	return l;
+}
+
+
+struct VS_OUTPUT
+{
+	float4 projPos : SV_Position;
+	float4 baseDetailTexCoord : TEXCOORD0;
+	float4 lightAtten : TEXCOORD1;
+	float4 woundTexCoord : TEXCOORD2;
+	float4 worldNormal_viewDepth : TEXCOORD3;
+	float4 fog : TEXCOORD4;
+	float3 lightingOrTangent : TEXCOORD5;
+	float3 worldPos : TEXCOORD6;
+	float4 projPos_woundCull : TEXCOORD7;
+	DX12ClipDistances dx12Clip;	// SV_ClipDistance0/1 (trailing; pixel inputs omit it)
+};
+VS_OUTPUT DX12FinishVertex( VS_OUTPUT o )
+{
+	o.dx12Clip = DX12UserClipDistances( o.projPos );
+	o.projPos = DX12Position( o.projPos );
+	return o;
+}
+
+
+VS_OUTPUT main( const DX12_VS_INPUT dx12In )
+{
+	const VS_INPUT v = DX12ConvertInput( dx12In );
+	VS_OUTPUT o = ( VS_OUTPUT )0;
+	float3 worldPos;
+
+#if DEPTHONLY
+	SkinPosition( SKINNING != 0, v.vPos, v.vBoneWeights, v.vBoneIndices, worldPos );
+#else
+	float3 modelNormal, worldNormal;
+#if BUMP
+	float4 modelTangent;
+	float3 worldTangent, worldBinormal;
+	DecompressVertex_NormalTangent( v.vNormal, v.vTangent, modelNormal, modelTangent );
+	SkinPositionNormalAndTangentSpace( SKINNING != 0, v.vPos, modelNormal,
+		modelTangent, v.vBoneWeights, v.vBoneIndices, worldPos,
+		worldNormal, worldTangent, worldBinormal );
+	o.lightingOrTangent = normalize( worldTangent );
+#else
+	DecompressVertex_Normal( v.vNormal, modelNormal );
+	SkinPositionAndNormal( SKINNING != 0, v.vPos, modelNormal,
+		v.vBoneWeights, v.vBoneIndices, worldPos, worldNormal );
+#endif
+	worldNormal = normalize( worldNormal );
+	o.worldNormal_viewDepth.xyz = worldNormal;
+	o.worldNormal_viewDepth.w = dot( g_vEyeVector.xyz, worldPos - cEyePos );
+	o.worldPos = worldPos;
+
+	// The target's c16 is visibility for enabled vertex fog, not the
+	// original amount. Unlike its pixel-fog constants, c16 is NOT rigged
+	// to no-fog when the scene disables fog (shaderapidx9 RVA 0x16A80).
+	// Keep the original XY distance and squared pixel interpolation.
+#if SCENEFOG
+	float flVisibility = max( cFogParams.z,
+		-length( worldPos.xy - cEyePos.xy ) * cFogParams.w + cFogParams.x );
+	o.fog.w = max( saturate( 1.0f - flVisibility ), 0.0001f );
+#else
+	o.fog.w = 0.0001f;
+#endif
+	o.baseDetailTexCoord.xy = v.vTexCoord.xy;
+	o.baseDetailTexCoord.z = dot( v.vTexCoord.xy, cDetailTexCoordTransform[0].xy );
+	o.baseDetailTexCoord.w = dot( v.vTexCoord.xy, cDetailTexCoordTransform[1].xy );
+
+#if USE_STATIC_CONTROL_FLOW
+	o.lightAtten.x = GetVertexAttenForLight( worldPos, 0, true );
+	o.lightAtten.y = GetVertexAttenForLight( worldPos, 1, true );
+	o.lightAtten.z = GetVertexAttenForLight( worldPos, 2, true );
+	o.lightAtten.w = GetVertexAttenForLight( worldPos, 3, true );
+#if !BUMP
+	o.lightingOrTangent = DoLighting( worldPos, worldNormal, v.vStaticLight,
+		STATICLIGHT != 0, true, HALFLAMBERT != 0 );
+#endif
+#else
+#if NUM_LIGHTS > 0
+	o.lightAtten.x = GetVertexAttenForLight( worldPos, 0, false );
+#endif
+#if NUM_LIGHTS > 1
+	o.lightAtten.y = GetVertexAttenForLight( worldPos, 1, false );
+#endif
+#if NUM_LIGHTS > 2
+	o.lightAtten.z = GetVertexAttenForLight( worldPos, 2, false );
+#endif
+#if NUM_LIGHTS > 3
+	o.lightAtten.w = GetVertexAttenForLight( worldPos, 3, false );
+#endif
+#if !BUMP
+	o.lightingOrTangent = DoLightingUnrolled( worldPos, worldNormal, v.vStaticLight,
+		STATICLIGHT != 0, true, HALFLAMBERT != 0, NUM_LIGHTS );
+#endif
+#endif
+#endif
+
+	o.projPos = mul( float4( worldPos, 1.0f ), cViewProj );
+	o.projPos_woundCull.xyz = o.projPos.xyz;
+
+#if WOUNDED
+	float3 delta1 = v.vPos.xyz - g_vEllipsoidCenter.xyz;
+	float3 delta2 = v.vPos.xyz - g_vEllipsoidCenter2;
+	float3 wound1 = float3( dot( g_vEllipsoidSide, delta1 ),
+		-dot( g_vEllipsoidUp, delta1 ), dot( g_vEllipsoidLookAt.xyz, delta1 ) );
+	float3 wound2 = float3( dot( g_vEllipsoidSide2.xyz, delta2 ),
+		-dot( g_vEllipsoidUp2, delta2 ), dot( g_vEllipsoidLookAt2, delta2 ) );
+	float3 mappedWound2 = lerp( wound1, wound2, g_vEllipsoidSide2.w );
+	float2 projectionScale = rsqrt( saturate( 1.0f - float2( wound1.z, mappedWound2.z ) *
+		float2( wound1.z, mappedWound2.z ) ) ) / g_vEllipsoidLookAt.w;
+	o.woundTexCoord = float4( wound1.xy * projectionScale.x, mappedWound2.xy * projectionScale.y ) *
+		g_vWoundUvScales + g_vWoundUvBiases;
+	o.projPos_woundCull.w = length( wound2 ) + g_vEllipsoidSide2.w;
+#endif
+
+	return DX12FinishVertex( o );
+}

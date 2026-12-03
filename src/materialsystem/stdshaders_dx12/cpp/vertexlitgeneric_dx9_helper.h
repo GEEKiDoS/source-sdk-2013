@@ -158,6 +158,14 @@ struct VertexLitGeneric_DX9_Vars_t
 	int m_nTreeSwaySpeedLerpStart;
 	int m_nTreeSwaySpeedLerpEnd;
 	int m_nTreeSwayStatic;
+
+	int m_nAllowFenceRenderStateHack;
+	int m_nAmbientOcclusion;
+	int m_nEnvmapFresnelMinMaxExp;
+	int m_nBaseAlphaEnvmapMaskMinMaxExp;
+	int m_nMaxFogDensityScalar;
+	int m_nVertexFog;
+	int m_nShaderSRGBRead360;
 };
 
 void InitParamsVertexLitGeneric_DX9( CBaseVSShaderDX12 *pShader, IMaterialVar** params, const char *pMaterialName, bool bVertexLitGeneric, VertexLitGeneric_DX9_Vars_t &info );

@@ -1,0 +1,69 @@
+// Native SM5.1 rewrite of materialsystem/stdshaders/l4d2_splinerope_ps2x.fxc for logical l4d2_splinerope_ps20b (legacy profile ps20b);
+// ported to native input/output and constant buffers. Combo directives are the ps20b set.
+#define DX12_LEGACY_PS20B 1
+#define DX12_EARLY_DEPTH 1
+#include "dx12_preamble.h"
+//========= Copyright Valve Corporation, All rights reserved. ============//
+// Retail static 0 = lit; static 1 = shadow depth. Both have one dynamic combo.
+// SHADERSRGBREAD360 is a registered material parameter but is always zero on PC.
+// Compiled into game-owned l4d2_splinerope_ps20/ps20b programs.
+// STATIC: "SHADOWDEPTH" "0..1"
+#include "common_ps_fxc.h"
+
+cbuffer l4d2_splinerope_ps2x : register( b1, space1 )
+{
+	float3 g_EyePos; // @legacy ps:c1
+};
+#define g_FogParams cPixelFogParams	// engine-owned (DX12PSEngine)
+
+
+Texture2D BaseTextureSampler_Texture : register( t0 );
+SamplerState BaseTextureSampler_Sampler : register( s0 );
+static DX12Sampler2D BaseTextureSampler = { BaseTextureSampler_Texture, BaseTextureSampler_Sampler };
+Texture2D NormalSampler_Texture : register( t1 );
+SamplerState NormalSampler_Sampler : register( s1 );
+static DX12Sampler2D NormalSampler = { NormalSampler_Texture, NormalSampler_Sampler };
+
+struct PS_INPUT
+{
+	float2 uv;
+	float4 worldPositionAndProjectedZ;
+	float4 color;
+};
+// Exact mirror of the paired vertex output (same types, order and interpolation) so the signatures
+// link register-for-register.
+struct DX12_PS_INPUT
+{
+	float4 position : SV_Position;
+	float fog : FOG;
+	float2 uv : TEXCOORD0;
+	float4 worldPositionAndProjectedZ : TEXCOORD1;
+	float4 color : COLOR0;
+};
+PS_INPUT DX12ConvertInput( DX12_PS_INPUT dx12In )
+{
+	PS_INPUT l = (PS_INPUT)0;
+	l.uv = dx12In.uv;
+	l.worldPositionAndProjectedZ = dx12In.worldPositionAndProjectedZ;
+	l.color = dx12In.color;
+	return l;
+}
+
+float4 main( DX12_PS_INPUT dx12In ) : SV_Target0
+{
+	PS_INPUT i = DX12ConvertInput( dx12In );
+#if SHADOWDEPTH
+	return DX12FinishPixel( float4( 0, 0, 0, 1 ), dx12In.fog );
+#else
+	float4 base = BaseTextureSampler.tex.Sample( BaseTextureSampler.smp, i.uv );
+	float normalZ = NormalSampler.tex.Sample( NormalSampler.smp, i.uv ).z;
+	float3 lit = base.rgb * i.color.rgb * (normalZ * normalZ) * cLightScale.x;
+#if defined( DX12_LEGACY_PS20B )
+	// Retail fog measures world XY distance, not full XYZ distance or depth.
+	float distanceXY = length( g_EyePos.xy - i.worldPositionAndProjectedZ.xy );
+	float fog = min( saturate( distanceXY * g_FogParams.w + g_FogParams.x ), g_FogParams.z );
+	lit = lerp( lit, g_LinearFogColor.rgb, fog * fog );
+#endif
+	return DX12FinishPixel( float4( lit, base.a * i.color.a ), dx12In.fog );
+#endif
+}

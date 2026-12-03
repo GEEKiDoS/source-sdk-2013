@@ -1,5 +1,4 @@
-// Native SM5.1 raymarched volumetric lighting. The low-quality 8-step profile runs on a quarter-resolution footprint;
-// balanced/high profiles retain the half-resolution footprint. One pass over completed main-scene depth marches
+// Native SM5.1 raymarched volumetric lighting. One pass over completed main-scene depth marches
 // in-scattering from opted-in local/projected lights and the sun into an RGBA16F scatter + R32F representative-depth MRT.
 // A provider-independent temporal pass integrates the rotating per-step dither
 // before the depth-aware upsample composites scattering onto the scene.
@@ -13,8 +12,7 @@
 // without one is marched unshadowed (visibility 1). Projected lights without a depth slot are unshadowed too. With
 // valid cascades the sun march ends at the farthest cascade's distance; a sample outside every cascade core falls back
 // to the static chart, and a view without cascades marches the static chart alone.
-// Static index = MSAA (0 single-sample, 1 multisampled): the only static combo.
-// STATIC: "MSAA" "0..1"
+// DYNAMIC: "MSAA" "0..1"
 // DYNAMIC: "QUARTER" "0..1"
 #define DX12_SHADOWMAPS 1
 #define DX12_NATIVE_PS 1
@@ -25,6 +23,7 @@
 #define HDRTYPE HDR_TYPE_NONE
 #include "common_ps_fxc.h"
 #include "projected_lighting.hlsli"
+#include "volumetric_view.h"
 
 struct PS_INPUT
 {
@@ -210,7 +209,7 @@ PS_OUTPUT main( PS_INPUT i )
 	int2 texel = int2( floor( i.svPos.xy ) );
 	int2 origin = int2( cScreenViewport.xy );
 	int2 size = int2( cScreenViewport.zw );
-	const int footprint = QUARTER ? 4 : 2;
+	const int footprint = QUARTER ? 4 : 2; // Unroll the footprint selected by the client.
 	int2 base = origin + texel * footprint;
 	float2 center = min( float2( base ) + 0.5 * float( footprint ), cScreenViewport.xy + cScreenViewport.zw - 0.5 );
 
@@ -225,7 +224,7 @@ PS_OUTPUT main( PS_INPUT i )
 			if ( any( pixel >= origin + size ) )
 				continue;
 #if MSAA
-			[loop] for ( uint s = 0; s < cScreenControl.y; ++s )
+			[loop] for ( uint s = 0; s < uint( cScreenForwardThickness.w ); ++s )
 				Volume_GatherDepth( float2( pixel ) + 0.5 + g_ScreenSceneDepthMS.GetSamplePosition( int( s ) ), g_ScreenSceneDepthMS.Load( pixel, int( s ) ), zMin, zMax, covered );
 #else
 			Volume_GatherDepth( float2( pixel ) + 0.5, g_ScreenSceneDepth.Load( int3( pixel, 0 ) ), zMin, zMax, covered );

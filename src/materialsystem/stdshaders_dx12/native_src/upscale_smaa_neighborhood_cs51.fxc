@@ -1,0 +1,17 @@
+// Filter linear scene color with the morphological blend weights.
+#include "upscale_temporal.hlsli"
+#include "upscale_smaa_reference.hlsli"
+
+Texture2D<float4> Input0 : register(t0);
+Texture2D<float4> Input1 : register(t1);
+RWTexture2D<float4> Output : register(u0);
+
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= uint2(gMetrics.zw))) return;
+    float2 uv = (id.xy + 0.5) * gMetrics.xy;
+    float4 offset;
+    SMAANeighborhoodBlendingVS(uv, offset);
+    Output[id.xy] = SMAANeighborhoodBlendingPS(uv, offset, Input0, Input1);
+}

@@ -41,15 +41,11 @@ enum class PacketTag : uint16
 	DisableLocalLights, NonInteractiveMode, RefreshNonInteractive, SyncToken,
 	ClearSelectionNames, LoadSelectionName, PushSelectionName, PopSelectionName,
 	FlexWeights, PushDeformation, PopDeformation, MeshMarkDrawn, Print,
-	DispatchCompute, BeginSceneView, EndSceneView, ForwardInputs, PostSceneOutput,
+	BeginSceneView, EndSceneView,
 	PollQuery,
-	ProjectedLights,
-	BeginSceneContacts,
-	EndSceneContacts,
-	EndSceneViewModelContacts,
-	DrawSceneBounce,
-	SceneSSR, BeginSceneVolumetrics, DrawSceneVolumetrics,
-	BeginSceneWaterSSR, EndSceneWaterSSR,
+	DispatchMaterial, PassState, DepthFuncOverride, DepthAttachment, ClearDepthRect, SceneTexture, SceneBuffer,
+	ExternalCommand, SceneConstants, NativeStencilOverride,
+	GeometryReplay, GeometryReplayObject, FrameMotion,
 };
 
 struct alignas( kPacketAlignment ) PacketHeader
@@ -75,10 +71,6 @@ struct IndexedMatrix { int index; Matrix matrix; };
 struct Range { float min, max;
 };
 
-struct SceneContacts
-{
-	bool viewModel, reuseDepth;
-};
 struct Override { bool enabled, value; };
 struct Query { OcclusionQueryObjectHandle_t handle; };
 // SDK enqueues an already-owned reference. Invoke and Release exactly once at its ordered position;
@@ -145,14 +137,20 @@ struct BatchBind { MeshRef mesh; IMaterial *material; };
 struct LookupWeight { ColorCorrectionHandle_t handle; float weight; };
 struct LookupResettable { ColorCorrectionHandle_t handle; bool resettable; };
 struct LookupUpload { ColorCorrectionHandle_t handle; FrameSpan colors; };
-struct DispatchCompute
+struct DispatchMaterial { IMaterial *material; GroupCount groups; };
+struct DepthFuncOverride { bool enable; ShaderDepthFunc_t func; };
+struct DepthAttachment { ITexture *texture; DepthAccessDX12 access; };
+struct ClearDepthRect { Rect_t rect; float depth; };
+struct SceneTexture { CUtlStringToken name; ITexture *texture; TextureViewDX12 view; };
+struct SceneBuffer { CUtlStringToken name; ComputeBufferView view; };
+struct SceneConstants { CUtlStringToken name; uint32 size; }; // Followed by size bytes.
+struct NativeStencilOverride { bool enabled; StencilStateDX12 state; };
+struct ExternalCommand
 {
-	IComputeShader *shader;
-	GroupCount groups;
-	uint32 srvCount, uavCount, constantBytes;
-	// ComputeView[srvCount], ComputeView[uavCount], then constantBytes bytes.
+	ExternalCommandFnDX12 callback;
+	uint32 count, size;
+	// ExternalTextureDX12[count], then size payload bytes.
 };
-static_assert( sizeof( DispatchCompute ) % alignof( ComputeView ) == 0 );
 } // namespace packet
 
 // Producer owns the logical context mirror, append cursor and retained references. The consumer owns

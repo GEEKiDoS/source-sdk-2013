@@ -13,10 +13,12 @@
 #include "materialsystem/shaderapidx12/native_engine_cbuffers_dx12.h"
 #include "materialsystem/shaderapidx12/parallel_recording_dx12.h"
 #include "shaderapi/ishaderapi.h"
+#include "shaderapi/ishaderdynamicdx12.h"
 #include "shaderapi/ishaderapidx12.h"
 #include "shaderapi/ishaderapidx12lighting.h"
-#include "shaderapi/ishaderapidx12screenspace.h"
 #include "materialsystem/shaderapidx12/matsys_backend_dx12.h"
+#include "materialsystem/mod_impl/imatcaster_dx12.h"
+#include "materialsystem/mod_impl/imatsceneupload_dx12.h"
 #include "materialsystem/idebugtextureinfo.h"
 #include "shaderapi/ishadershadow.h"
 #include "mathlib/lightdesc.h"
@@ -26,7 +28,8 @@
 #include "materialsystem/shaderapidx12/textures_dx12.h"
 #include "materialsystem/shaderapidx12/shader_vcs_dx12.h"
 #include "materialsystem/shaderapidx12/fixed_function_dx12.h"
-#include "materialsystem/shaderapidx12/motion_vectors_dx12.h"
+#include "materialsystem/shaderapidx12/native_engine_cbuffers_dx12.h"
+#include "materialsystem/mod_impl/imatgeometryreplay_dx12.h"
 #include "materialsystem/shaderapidx12/upscaler_dx12.h"
 #include "materialsystem/shaderapidx12/mesh_dx12.h"
 #include "materialsystem/shaderapidx12/pipeline_dx12.h"
@@ -147,7 +150,9 @@ protected:
 //-----------------------------------------------------------------------------
 // Purpose: The DX12 shader API: IShaderAPI, IDebugTextureInfo and IShaderAPIDX12 on top of the native device
 //-----------------------------------------------------------------------------
-class CShaderAPIDX12 final : public CShaderDynamicDX12, public IShaderAPI, public IDebugTextureInfo, public IShaderAPIDX12, public IShaderAPIDX12ScreenSpace, public IStudioDrawDX12, public IMatSysBackendDX12
+class CShaderAPIDX12 final : public CShaderDynamicDX12, public IShaderAPI, public IDebugTextureInfo,
+	public IShaderAPIDX12, public IStudioDrawDX12, public IMatSysBackendDX12,
+	public IShaderDynamicDX12, public IMatCasterDX12, public IMatSceneUploadDX12
 {
 public:
 	CShaderAPIDX12();
@@ -157,6 +162,18 @@ public:
 	    CStudioPropDrawCounts &counts ) override;
 	void FlushCasterBatch() override;
 	void ClearStudioCasters() override;
+	void BeginCasterDepth( ITexture *clipMap, int chartX, int chartY, float bias ) override;
+	void EndCasterDepth() override;
+	IComputeBuffer *CreateUploadBuffer( uint32 capacity, uint32 stride ) override;
+	void UpdateUploadBuffer( IComputeBuffer *buffer, const void *data, uint32 count ) override;
+	void BeginCasterBatch() override;
+	void EndCasterBatch() override;
+	void SetCasterClipExempt( bool exempt ) override;
+	void BeginCasterCapture( uint64 key, int frame ) override;
+	void EndCasterCapture() override;
+	void ReplayCaster( uint64 key ) override;
+	int CasterReplayState( uint64 key, int frame ) override;
+	void ResetCasterReplay() override;
 	void ProcessPendingTextureDeletes();
 	// Internal studio packet API. Fill the returned slot on the ordered owner, then publish it before any later
 	// ordered draw or Submit. A null slot means that the original range must stay on the ordered recorder.
@@ -165,41 +182,33 @@ public:
 	void FinishPreparedModelRange();
 	ShaderAPITextureHandle_t CreateMaterialRenderTarget( int width, int height, ImageFormat format, int mipLevels,
 		int flags, bool allowUAV, const char *name, const char *group ) override;
-	IComputeShader *LoadComputeShader( const char *name, int staticIndex, int dynamicIndex ) override;
-	IComputeBuffer *CreateComputeBuffer( uint64 byteSize, uint32 stride, bool allowUAV, const void *initialBytes ) override;
-	bool ResolveComputeTexture( ShaderAPITextureHandle_t handle, uint32 firstMip, uint32 mipCount, bool srgb,
-		bool writable, ResolvedComputeViewDX12 &out ) override;
 	SceneComputeViewsDX12 ResolveSceneComputeViews() override;
-	bool ResolveComputeBuffer( const ComputeBufferView &view, bool writable, ResolvedComputeViewDX12 &out ) override;
-	void PrepareComputeRecorder( uint32 dispatchCount, uint32 barrierUpperBound ) override;
-	bool ExecuteDispatch( IComputeShader *shader, const ResolvedComputeBindingsDX12 &bindings,
-		ConstantBytes constants, GroupCount groups ) override;
 	void GetSceneSampling( uint32 &samples, uint32 &quality ) const override;
 	bool ReserveMaterialComputeDispatch( uint32 uploadBytes ) override;
-	void SetPostSceneOutput( ShaderAPITextureHandle_t output ) override { m_hPostSceneOutput = output; }
-	bool SnapshotSSR( SSRSceneViewDX12 &view ) override;
-	bool CaptureSSRColor( ShaderAPITextureHandle_t scene, const Rect_t &rect ) override;
-	bool CompositeSSRColor( ShaderAPITextureHandle_t delta, const Rect_t &rect, bool debug ) override;
-	void PublishSSR( ShaderAPITextureHandle_t scene, int mips, ShaderAPITextureHandle_t depth,
-		ShaderAPITextureHandle_t rawDelta, uint32 refinements ) override;
-	void BeginVolumeScope( const DX12VolumetricSettings &settings, const DX12ScreenSpaceViewConstants *historyCamera,
-		uint64 historyFrame ) override;
-	bool SnapshotVolume( VolumetricSceneViewDX12 &view ) const override;
-	bool RecordVolume( const VolumetricTargetsDX12 &targets, const DX12ScreenSpaceViewConstants &historyCamera,
-		bool historyValid ) override;
-	void EndVolumeScope() override;
-	void SetWaterSSR( bool drawing, ShaderAPITextureHandle_t color, ShaderAPITextureHandle_t depth,
-		uint32 refinements ) override;
+	bool IsComputeSnapshot( StateSnapshot_t snapshot ) const override;
+	void DispatchMaterialPass( GroupCount groups ) override;
+	bool ResolveTextureView( ShaderAPITextureHandle_t handle, const TextureViewDX12 &view, bool writable,
+		ResolvedComputeViewDX12 &out ) override;
+	void SetPassState( const RenderPassStateDX12 &state ) override;
+	RenderPassStateDX12 GetPassState() const override { return m_PassState; }
+	void OverrideDepthFunc( bool enable, ShaderDepthFunc_t func ) override;
+	void SetDepthAttachment( ShaderAPITextureHandle_t depth, DepthAccessDX12 access ) override;
+	void ClearDepthRect( const Rect_t &rect, float depth ) override;
+	void RecordExternalCommand( ExternalCommandFnDX12 callback, const ExternalTextureDX12 *textures,
+		uint32 count, const void *payload, uint32 size ) override;
+	void OverrideStencil( const StencilStateDX12 *state ) override;
+	void SceneInputsChanged() override { ++m_nSceneInputRevision; }
 
-	void SetSceneProjectedLights( const DX12ProjectedLightDesc *lights, const ShaderAPITextureHandle_t *cookies,
-	    const ShaderAPITextureHandle_t *depths, uint32 count ) override;
-	void PrepareSceneContactDepth() override;
-	void BeginSceneContacts( bool viewModel, bool reuseDepth ) override;
-	bool FinishSceneContactDepth( ContactViewDX12 &view ) override;
-	void PublishSceneContacts( const ContactMasksDX12 &masks ) override;
-	void EndSceneViewModelContacts() override;
-	bool BeginSceneBounce( BounceViewDX12 &view ) override;
-	void ApplySceneBounce( bool viewModel, const ShaderAPITextureHandle_t *histories, uint32 count ) override;
+	void SetComputeShaderIndex( int dynamicIndex ) override;
+	void BindComputeTexture( uint32 slot, bool uav, ITexture *texture, const TextureViewDX12 &view ) override;
+	void BindComputeBuffer( uint32 slot, bool uav, const ComputeBufferView &view ) override;
+	void BindComputeSceneTexture( uint32 slot, CUtlStringToken name, const TextureViewDX12 &view ) override;
+	void BindComputeSceneBuffer( uint32 slot, CUtlStringToken name ) override;
+	void SetComputeShaderConstants( const void *data, uint32 size ) override;
+	void BindPixelTexture( uint32 slot, uint32 space, ITexture *texture, const TextureViewDX12 &view ) override;
+	void BindPixelSceneTexture( uint32 slot, uint32 space, CUtlStringToken name, const TextureViewDX12 &view ) override;
+	void BindPixelSceneBuffer( uint32 slot, uint32 space, CUtlStringToken name ) override;
+	bool HasSceneTexture( CUtlStringToken name ) const override;
 
 	void SetViewports( int nCount, const ShaderViewport_t *pViewports ) override;
 	int GetViewports( ShaderViewport_t *pViewports, int nMax ) const override;
@@ -497,9 +506,10 @@ public:
 	void ResetNativeState();
 	ShaderVcsFile *OpenNamedShader( const char *pszName, bool bPixel );
 	ShaderRecordDX12 *ResolveNamedShader( const char *pszName, bool bPixel, int nStaticIndex, int nDynamicIndex );
+	ShaderRecordDX12 *ResolveRtvPixelVariant( ShaderRecordDX12 *base, unsigned mask );
 	D3D12_SHADER_BYTECODE ResolveComputeShader( const char *name, int staticIndex, int dynamicIndex );
 	bool PrepareSampledTexture( ShaderAPITextureHandle_t hTexture, bool bSRGB, ID3D12Resource **ppResource, D3D12_SHADER_RESOURCE_VIEW_DESC &srv, D3D12_SAMPLER_DESC &sampler, D3D12_CPU_DESCRIPTOR_HANDLE *pSource = nullptr, bool bComparison = false, int nFirstMip = -1, int nMipCount = 0 );
-	bool PrepareRenderTargets( RenderTargetBindingDX12 &binding, bool bEncodeSRGB = true );
+	bool PrepareRenderTargets( RenderTargetBindingDX12 &binding, bool bEncodeSRGB = true, bool depthCoverage = false );
 	void ReleaseTextureDeviceResources();
 	// Texture staging buffers and deleted textures stay pinned until the recording that retained them completes
 	// (textures_dx12.cpp). Texture downloads submit once a recording pins kPinnedTextureSubmitBytes.
@@ -559,7 +569,7 @@ public:
 #endif
 
 	friend bool PrepareSampledTextureDX12( CShaderAPIDX12 &, ShaderAPITextureHandle_t, bool, ID3D12Resource **, D3D12_SHADER_RESOURCE_VIEW_DESC &, D3D12_SAMPLER_DESC &, D3D12_CPU_DESCRIPTOR_HANDLE *, bool, int, int );
-	friend bool PrepareRenderTargetsDX12( CShaderAPIDX12 &, RenderTargetBindingDX12 &, bool );
+	friend bool PrepareRenderTargetsDX12( CShaderAPIDX12 &, RenderTargetBindingDX12 &, bool, bool );
 	friend class CLightingDX12;
 	friend class CHighresLightmapsDX12;
 
@@ -671,7 +681,7 @@ public:
 
 	struct RenderTargetCacheDX12
 	{
-		bool valid = false, srgb = false;
+		bool valid = false;
 		uint64_t identityEpoch = 0;
 		ShaderAPITextureHandle_t depthTarget = 0;
 		ShaderAPITextureHandle_t handles[RenderTargetBindingDX12::kMaxColorTargets]{};
@@ -680,7 +690,13 @@ public:
 		RenderTargetBindingDX12 binding{};
 		TextureRecord *records[RenderTargetBindingDX12::kMaxColorTargets]{};
 		TextureRecord *depth = nullptr;
-	} m_RenderTargetCache;
+	} m_RenderTargetCache[4]; // Linear/sRGB and explicit depth-only coverage layouts.
+
+	void InvalidateRenderTargetCache()
+	{
+		for ( auto &cache : m_RenderTargetCache )
+			cache.valid = false;
+	}
 
 	SamplerTablesDX12 m_PreparedSamplerTables{};
 	uint64_t m_nPreparedSamplerFence = 0;
@@ -722,7 +738,7 @@ public:
 		ShaderRasterState_t rasterState;
 		uint32_t rasterOverride, shadeMode, fogMode, pixelFog, cullMode;
 		uint32_t stencilEnabled, stencilCompare, stencilFail, stencilDepthFail, stencilPass, stencilReadMask, stencilWriteMask;
-		uint32_t gbufferPass, nonEnvmapSsrPayload, contactReplay, skyboxDraw;
+		uint32_t gbufferPass, nonEnvmapSsrPayload, skyboxDraw;
 		uint32_t alphaToCoverage, colorWriteOverride, colorWriteValue, alphaWriteOverride, alphaWriteValue, overrideDepthEnable, overrideDepthValue, forceDepthEquals, reverseDepth;
 		float shadowSlope, shadowDepth, slopeDecal, slopeNormal, depthDecal, depthNormal;
 	};
@@ -733,7 +749,8 @@ public:
 		ShaderRecordDX12 *vs = nullptr, *ps = nullptr;
 		int pipelineIndex = -1;
 		uint64_t vsVariant = 0, psVariant = 0, epoch = 0, psoEpoch = 0;
-		bool depthOnly = false, generatedVS = false, generatedPS = false, zeroInput = false, geometryStage = false;
+		uint32_t fixedHighresMask = 0;
+		bool depthOnly = false, fixedVS = false, fixedPS = false, zeroInput = false, geometryStage = false;
 	};
 
 	struct DrawStatsDX12
@@ -907,7 +924,24 @@ private:
 	void ClearCasterBatch();
 	void ClearTaggedCasters();
 	void FlushShadowCasterBatch( bool close ); // emits every group; close=false keeps the scope open (capacity overflow)
-	// Shadow caster reuse within a frame (IShaderAPIDX12Lighting::BeginShadowCasterCapture): the batched draws of the
+	enum class CasterControl : uint8 { BatchBegin, BatchEnd, CaptureBegin, CaptureEnd, Replay, ClipExempt, ClipEnabled };
+	void SubmitCasterControl( CasterControl op, uint64 key = 0, int frame = 0 );
+	void ExecuteCasterControl( CasterControl op, uint64 key, int frame );
+	bool m_CasterClipExempt = false;
+	bool ShadowCasterPassActive() const;
+	void ApplyCasterDepth( ITexture *clipMap, int x, int y, float bias );
+	void EndCasterDepthOnOwner();
+	bool PrepareCasterClipDraw( CPipelineCacheDX12::BindingInputDX12 &input );
+	struct CasterClipDX12
+	{
+		ITexture *texture = nullptr;
+		ShaderRecordDX12 *pixel = nullptr;
+		DX12ShadowSkyClipConstants data{};
+		DescriptorRangeDX12 table{};
+		D3D12_GPU_VIRTUAL_ADDRESS constants[2]{};
+		uint64 fence = 0;
+	} m_CasterClip;
+	// Shadow caster reuse within a frame (IMatCasterDX12::BeginCasterCapture): the batched draws of the
 	// caster between Begin and End are recorded under its key; Replay adds them to the open batch of another chart.
 	// Keys of an earlier frame are dropped when the first capture of a new frame begins.
 	static constexpr int kTaggedCasters = 4096;
@@ -927,20 +961,18 @@ private:
 		CUtlVector<TaggedCasterDrawDX12> draws;
 		CUtlVector<float> rows;
 	} m_TaggedCasters;
+	// Exact key/frame completion results readable by the producer without draining the recording owner.
+	CThreadFastMutex m_CasterReplayMutex;
+	CUtlHashtable<uint64, uint8> m_CasterReplayStates{ kTaggedCasters };
+	int m_CasterReplayFrame = INT_MIN;
 	void BeginTaggedCaster( uint64 key, int frame );
 	bool EndTaggedCaster();                   // true when every shadow draw of the caster went into the batch
 	void ReplayTaggedCaster( uint64 key );
-	void SetMotionPass( int nMode );
-	bool EnsureMotionShaders();
-	bool EnsureMotionResources( int nMode );
-	bool PrepareMotionBinding( RenderTargetBindingDX12 &binding );
-	void DrawMotionReprojection();
-	void ResolveMotionTarget();
-	ShaderRecordDX12 *MotionVertexShader( VertexFormat_t vertexFormat );
-	// Fills m_MotionBlock (previous transform rows from the history) and records this draw's rows; true when the
-	// previous rows equal the current ones, i.e. the draw would only rewrite the camera reprojection.
-	bool FillMotionBlock( const VertexBindingDX12 &vertexBinding, CIndexBufferDX12 *pIndexBuffer, size_t nIndexOffset, int nFirstIndex, int nIndexCount );
-	void MarkMotionTargetStale();
+	void SetGeometryReplay( const GeometryReplayDX12 &replay, StateSnapshot_t snapshot ) override;
+	void SetGeometryReplayObject( uint32 object ) override { m_nGeometryReplayObject = object; }
+	void PublishFrameMotion( ShaderAPITextureHandle_t vectors, const FrameMotionDX12 &motion ) override;
+	bool FillMotionBlock( const VertexBindingDX12 &vertexBinding, CIndexBufferDX12 *indexBuffer, size_t indexOffset,
+		int firstIndex, int indexCount );
 
 	// An additive EQUAL-depth relight pass (pbr_helper.cpp's two-pass PBR lighting, Source's flashlight pass) adds light
 	// to a surface an earlier pass of the same material already drew, writing no depth.
@@ -949,22 +981,12 @@ private:
 		return m_ActiveSnapshot.translucent && !m_ActiveSnapshot.depthWrite && m_ActiveSnapshot.depthFunction == SHADER_DEPTHFUNC_EQUAL &&
 			m_ActiveSnapshot.blendSource == SHADER_BLEND_ONE && m_ActiveSnapshot.blendDestination == SHADER_BLEND_ONE;
 	}
-	bool MotionPassActive() const { return m_MotionPassState == MotionPassStateDX12::Active; }
-	// The frame's resolved motion target is a stationary candidate (INT_RENDERPARM_DX12_MOTION_BLUR_STATIC). Only the
-	// recording owner with a closed pass may read it: a queued client frame would otherwise certify the previous frame.
-	bool MotionQuiet() const
+	bool MotionPassActive() const { return m_PassState.pass == RenderPassDX12::Motion && m_GeometryReplay.transform; }
+	bool SkyStencilActive() const
 	{
-		return m_bMotionQuietCandidate && m_MotionPassState == MotionPassStateDX12::None && m_pDevice && m_pDevice->IsRecordingOwner() &&
-		    m_hMotionResolvedHandle && m_nMotionResolvedFrame == m_nFrameCounter;
+		return m_bNativeStencilOverride && m_NativeStencilOverride.enable &&
+			m_NativeStencilOverride.testMask == kSkyboxStencilBit && !m_NativeStencilOverride.writeMask;
 	}
-
-	void ReleaseMotionResources();
-	void TransitionMotionTarget( D3D12_RESOURCE_STATES desiredState );
-	// PBR G-buffer targets (gbuffer_dx12.cpp).
-	void SetGBufferPass( int nMode );
-	bool EnsureGBufferResources();
-	void TransitionGBuffer( D3D12_RESOURCE_STATES desiredState );
-	void ReleaseGBufferResources();
 	// Temporal AA / render-resolution upscaler (upscaler_dx12.cpp); contract U1-U4 of the upscaler plan.
 	void ProbeUpscalerCapabilities();
 	void ProbeUpscalerNrCapability();
@@ -973,18 +995,12 @@ private:
 	void DispatchUpscaler( int nFlags );
 	// Scaled frame rejected at record time: stretches scene colour (0, 0, render) over the scene.
 	void StretchUpscalerInput( UINT nRenderWidth, UINT nRenderHeight, UINT nWidth, UINT nHeight );
-	void ConsumeUpscalerReplays( bool bWait );
+	void ConsumeUpscalerReplays();
 	bool EnsureUpscalerOutput( UINT nWidth, UINT nHeight );
 	void ReleaseUpscalerFeature();
 	bool PrepareRayReconstructionView();
-	bool PackRayReconstructionGuides( RayReconstructionInputsDX12 &inputs );
-	bool DispatchRayReconstructionGuides( const ShaderAPITextureHandle_t ( &targets )[4], bool hasTrace,
-		ConstantBytes constants, GroupCount groups );
-	void ReleaseRayReconstructionGuides();
 	bool RayReconstructionView() const { return m_bUpscalerViewEligible && m_UpscalerKind == UpscalerKindDX12::RayReconstruction; }
-	// DLSS-NR chain after the temporal AA, configured by INT_RENDERPARM_DX12_NR_CONFIG and the NR float parameters.
-	// Returns the layer count this dispatch runs (0 when off, unavailable or failed; status says which).
-	uint32_t PrepareUpscalerNr( DlssNrComposeDX12 &compose );
+	void PrepareUpscalerNr( uint32 width, uint32 height );
 	void ReleaseUpscalerNr();
 	void ReleaseIdleUpscaler();
 	bool WaitUpscalerGpuIdle();
@@ -1017,160 +1033,18 @@ private:
 	int AdapterPerformanceTier() override;
 	bool GetVideoMemory( uint64 &nUsage, uint64 &nBudget, uint64 &nDedicated ) override;
 	void WarmPipelineBatch( unsigned budget, unsigned &done, unsigned &total ) override { m_Pipeline.WarmRecipes( budget, done, total ); }
-	void SetAmbientOcclusionTerm( ShaderAPITextureHandle_t hTerm, int nWidth, int nHeight, bool bPacked, bool bViewModel ) override;
-	void SampleUpscalerJitter();
 
-	// IShaderAPIDX12ScreenSpace (screenspace_dx12.cpp): ordered markers; each queues an immutable pooled packet that
-	// replays the matching Replay* method below on the recording owner.
-	void BeginView( const DX12ScreenSpaceViewDesc &view ) override;
-	void EndView() override;
-	void BeginDepthPrepass() override;
-	void EndDepthPrepass() override;
-	void BeginSkybox() override;
-	void EndSkybox() override;
-
-	// ---- Screen-space view + contact depth (screenspace_dx12.cpp), recording owner ----
-	void ReplayScreenSpaceBeginView( const DX12ScreenSpaceViewDesc &view );
-	void BeginContactDepth( bool hasViewModelDepth );
-	void BeginViewModelContactDepth( bool reuseMainDepth );
-	void ReplayScreenSpaceEndView();
-	void ReleaseScreenSpaceResources();
-	void ReplayDepthPrepass( bool bBegin );
-	bool m_bDepthPrepass = false; // ordered normal-geometry replay into scene depth; independent of SSR/contact enable
-	// From the end of that prepass to the main view's screen-space EndView: alpha-tested opaque scene draws test depth read-only.
+	// Selective equality is valid only after a normal-geometry replay of the same scene depth.
 	bool m_bDepthPrepassResolved = false;
-	void ReplaySkybox( bool bBegin );
 	static constexpr uint8_t kSkyboxStencilBit = 0x40;
-	bool m_bSkyboxPass = false; // ordered ordinary-sky draws through main-view far-depth pixels
-	// Current opaque bracket, owned by screenspace_dx12.cpp; read by DrawBuffers, SSR and the volume capture.
-	struct ScreenSpaceViewStateDX12
-	{
-		DX12ScreenSpaceViewConstants constants{}; // backend-completed (matrices, sample count, clear depth)
-		DX12SSRSettings ssr{};
-		bool active = false;          // between a valid BeginView replay and its EndView
-		bool contactReplay = false;   // between BeginContactDepth / EndContactDepth: draws write private depth only (or are dropped)
-		bool contactsEnabled = false; // the current receiver scope has a completed contact mask (sun and/or local lights)
-		uint32 contactLocalMax = 0;   // DX12ScreenSpaceViewDesc::contactLocalLights of the bracket
-		bool ssrCapture = false;      // control.w: fresh PBR writers attach G-buffer targets 3/4/5 in this bracket
-		bool waterDraw = false;       // water-only scope after G-buffer END; depth writers invalidate stale receivers
-		uint64_t viewFrame = ~0ull, contactFrame = ~0ull;
-		bool contactHasViewModelDepth = false;
-		bool viewModelContacts = false;
-		float viewModelContactDepth[4]{};
-		// Forward screen-space inputs (native_src/pbr_forward_screenspace.hlsli) of the draws that follow the bracket's SSR
-		// and GTAO: translucents and the first-person viewmodels. forwardSSRFrame is the frame whose bracket SSR
-		// succeeded; until the next BeginView of that frame such draws bind the SSR scene copy (t5, from mip 1: mip 0 holds
-		// the delta) and view depth (t6) with forwardConstants: the bracket camera, control.z the trace
-		// (0x10000 | refinements << 8 | steps; contacts and capture off), eyeLength.w the max distance and
-		// forwardThickness.w the thickness. Viewmodel draws (viewport depth range ending at DX12_VIEWMODEL_DEPTH_MAX) also
-		// bind this frame's GTAO term (t7) when GTAO saw viewmodel depth (m_SSR.aoViewModel), flagged in control.z with
-		// its working size in control.y. The table and both constant blocks ([0] translucent, [1] viewmodel) are built
-		// once per recording fence.
-		bool forwardSSR = false;
-		uint64_t forwardSSRFrame = ~0ull;
-		DX12ScreenSpaceViewConstants forwardConstants{};
-		DescriptorRangeDX12 forwardTable{};
-		uint64_t forwardTableFence = 0, forwardConstantsFence[2] = {};
-		D3D12_GPU_VIRTUAL_ADDRESS forwardConstantsAddress[2] = {};
-		bool forwardTableSSR = false, forwardTableAO = false;
-		bool forwardTableContacts = false;
-	} m_ScreenSpace;
-	// Binds them for one translucent (viewModel false) or viewmodel draw; on any failure the draw keeps the neutral
-	// bindings (its cubemap reflection, no AO) and the frame's forward inputs are dropped.
-	void PrepareForwardScreenSpaceBinding( CPipelineCacheDX12::BindingInputDX12 &input, bool viewModel );
-	// Ordered-marker packets (screenspace_dx12.cpp): pooled, refcounted, immutable once queued.
-	struct ScreenSpacePacketDX12;
-	struct ScreenSpacePacketPoolDX12
-	{
-		CThreadFastMutex mutex;
-		CUtlVector<ScreenSpacePacketDX12 *> free;
-	} m_ScreenSpacePackets;
-	ScreenSpacePacketDX12 *ScreenSpacePacket( int nOperation );
-	void RecycleScreenSpacePacket( ScreenSpacePacketDX12 *pPacket );
-	void EnqueueScreenSpacePacket( ScreenSpacePacketDX12 *pPacket );
-	void ExecuteScreenSpacePacket( ScreenSpacePacketDX12 *pPacket );
-	void PurgeScreenSpacePackets();
 	struct PropRangeDrawDX12;
 	PropRangeDrawDX12 *m_pPropRangeDraw = nullptr; // borrowed for one immediate material execution
 	bool RenderPropPass( CMeshDX12 &mesh );
-	// Private contact depth (section 3): typeless R24G8 copy of the scene depth at the bracket's scene shape.
-	struct ContactDepthDX12
-	{
-		Microsoft::WRL::ComPtr<ID3D12Resource> resource;
-		Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> dsvHeap;
-		D3D12_CPU_DESCRIPTOR_HANDLE dsv{};
-		D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_DEPTH_WRITE;
-		UINT width = 0, height = 0, samples = 0, quality = 0;
-		bool replayDraws = false; // replay draws target the private depth; false drops them until EndContactDepth
-		bool prepared = false; // even a copy-only pass needs its EndContactDepth to publish the depth
-		bool warned = false;
-		bool eventOpen = false;   // "Contact depth" GPU event spans BeginContactDepth..EndContactDepth of an active bracket
-		// Forward-draw bindings of the current bracket: the sun mask table and view block are built once per
-		// recording fence (or heap generation / bracket version) and reused by every draw.
-		DescriptorRangeDX12 table{};
-		uint64_t tableFence = 0;
-		D3D12_GPU_VIRTUAL_ADDRESS constants = 0;
-		uint64_t constantsFence = 0, constantsVersion = 0, uploadedVersion = 0;
-	} m_ContactDepth;
-
-	// Non-owning bindings for the material context's contact masks.
-	ShaderAPITextureHandle_t m_ContactSun = 0;
-	ShaderAPITextureHandle_t m_ContactLocal[DX12_SCREENSPACE_LOCAL_CONTACTS]{};
-	uint32 m_ContactLightIds[DX12_SCREENSPACE_LOCAL_CONTACTS]{};
-	void PublishContactMasks( DX12ScreenSpaceViewConstants &constants ) const;
-	bool PrepareContactMaskSrv( UINT slot, ID3D12Resource *&pResource, D3D12_SHADER_RESOURCE_VIEW_DESC &srv );
-	bool EnsureContactDepthResources();
-	void TransitionContactDepth( D3D12_RESOURCE_STATES desiredState );
-	bool PrepareScreenSpaceBinding( CPipelineCacheDX12::BindingInputDX12 &input );
-
-	// ---- SSR (screenspace_ssr_dx12.cpp), recording owner ----
-	void ReleaseIdleSSRResources();
-	uint64_t m_nBounceFrame = ~0ull;
-	float m_flBounceScale = 0;
-	bool m_bBounceDebug = false;
-
-	struct SSRForwardInputsDX12
-	{
-		uint64_t rawTraceFrame = ~0ull;
-		ShaderAPITextureHandle_t rawDelta = 0; // render-size correction + hit distance; dense trace or expanded scene mip 0
-		// Borrowed targets published by the last successful opaque bracket.
-		ShaderAPITextureHandle_t forwardScene = 0, forwardDepth = 0;
-		int forwardMipLevels = 0;
-		// This frame's AO term for the viewmodel receiver.
-		ShaderAPITextureHandle_t aoTerm = 0;
-		int aoWidth = 0, aoHeight = 0;
-		bool aoPacked = false, aoViewModel = false;
-		uint64_t aoFrame = ~0ull;
-		bool msaaWarned = false;
-	} m_SSR;
-	bool GetSSRRect( Rect_t &rect );
-	bool SSRUsesRawTrace( const Rect_t &rect ) const;
-
-	// ---- Volumetric lighting (screenspace_volumetric_dx12.cpp), recording owner ----
-	// Called by ReplayScreenSpaceBeginView / ReplayScreenSpaceEndView of every bracket; no-ops outside a volume scope.
-	// Begin discards the previous candidate; End captures pCamera (nullptr: this bracket was ineligible/rejected).
-	void VolumetricBracketBegin();
-	void VolumetricBracketEnd( const DX12ScreenSpaceViewConstants *pCamera );
-	void ReleaseVolumetricResources();
-
-	// Current volume scope; material-owned march and history targets are supplied to RecordVolume.
-	struct VolumetricStateDX12
-	{
-		DX12VolumetricSettings settings{};
-		DX12ScreenSpaceViewConstants camera{}; // control x/z zeroed: no contact reads / SSR capture; y keeps the scene sample count
-		DX12ScreenSpaceViewConstants historyCamera{};
-		bool scope = false;
-		bool cameraValid = false;              // the latest main bracket ended with an eligible camera
-		bool historyValid = false;             // a resolved quarter/half-resolution volume is available for reprojection
-	} m_Volumetric;
-
-	bool DrawVolumetricPass( const VolumetricTargetsDX12 &targets, const DX12ScreenSpaceViewConstants &historyCamera,
-	    bool historyValid, bool &historyResolved );
 
 	// Jitter goes only into eligible perspective scene draws (or the motion pass) before this frame's dispatch.
 	bool UpscalerJitterActive( bool bMotionActive ) const
 	{
-		return m_pDevice && !m_pDevice->Lighting().ShadowPassActive() && m_bUpscalerViewEligible && m_nUpscalerFrameToken == m_nFrameCounter && m_nUpscalerQueuedFrame != m_nFrameCounter &&
+		return m_pDevice && !ShadowCasterPassActive() && m_bUpscalerViewEligible && m_nUpscalerFrameToken == m_nFrameCounter && m_nUpscalerQueuedFrame != m_nFrameCounter &&
 		    ( m_UpscalerJitter[0] != 0.f || m_UpscalerJitter[1] != 0.f ) && ( bMotionActive || m_RenderTargets[0] == SHADER_RENDERTARGET_BACKBUFFER ) &&
 		    m_Matrices[MATERIAL_PROJECTION][3][3] == 0.f && m_Matrices[MATERIAL_PROJECTION][3][2] != 0.f && m_pDevice && m_pDevice->SceneSampleCount() == 1;
 	}
@@ -1286,6 +1160,9 @@ private:
 		VertexFormat_t format = 0, usage = 0;
 		InternedNameDX12 vertexShaderName, pixelShaderName;
 		int staticVertexIndex = 0, staticPixelIndex = 0;
+		InternedNameDX12 computeShaderName;
+		int staticComputeIndex = 0;
+		bool secondSourceColor = false;
 		const ExtraShaderDX12 *geometryShader = nullptr, *hullShader = nullptr, *domainShader = nullptr;
 		bool extraStagesValid = true;
 		MorphFormat_t morph = 0;
@@ -1302,12 +1179,10 @@ private:
 
 	CThreadFastMutex m_StateMutex;
 	CPipelineCacheDX12 m_Pipeline;
-	D3D12_VIEWPORT m_PrivateShadowViewport{};
-	D3D12_RECT m_PrivateShadowScissor{};
 
 	struct ClearPassDX12
 	{
-		DXGI_FORMAT color = DXGI_FORMAT_UNKNOWN, depth = DXGI_FORMAT_UNKNOWN;
+		DXGI_FORMAT depth = DXGI_FORMAT_UNKNOWN;
 		DXGI_FORMAT colors[RenderTargetBindingDX12::kMaxColorTargets]{};
 		int colorCount = 0;
 		UINT samples = 1;
@@ -1318,16 +1193,17 @@ private:
 		UINT8 stencilWriteMask = 0;
 		D3D12_STENCIL_OP stencilPass = D3D12_STENCIL_OP_KEEP, stencilFail = D3D12_STENCIL_OP_KEEP;
 		bool stencilOnly = false;
+		bool stencil = false;
 		bool depthWrite = false;
-		bool farDepthTest = false;
 		Microsoft::WRL::ComPtr<ID3D12PipelineState> pipeline;
 	};
 
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> m_pClearRoot;
-	Microsoft::WRL::ComPtr<ID3DBlob> m_pClearVS, m_ClearPS[RenderTargetBindingDX12::kMaxColorTargets + 1];
 	bool EnsureClearPrograms( int colorCount );
 	CUtlVector<ClearPassDX12> m_ClearPasses;
-	void DrawMaskedClear( bool bRGB, bool bAlpha, bool bDepth, const D3D12_RECT *pRect = nullptr, bool bStencilOnly = false, bool farDepthTest = false );
+	void DrawMaskedClear( bool color, bool alpha, bool depth, bool stencilOnly = false );
+	void DrawMaskedClear( const RenderTargetBindingDX12 &target, const D3D12_RECT &rect, UINT8 colorMask,
+		bool depth, bool stencilOnly, int colorSlot = -1 );
 
 	struct BlitPassDX12
 	{
@@ -1350,7 +1226,6 @@ private:
 	ResolveTextureRecord *AcquireResolveTexture( const D3D12_RESOURCE_DESC &desc, HRESULT &hrCreation );
 	CUtlVector<ResolveTextureRecord *> m_ResolveTextures;
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> m_pBlitRoot;
-	Microsoft::WRL::ComPtr<ID3DBlob> m_pBlitVS, m_BlitPS[static_cast<unsigned>( BlitEncodeDX12::HDRCubemap ) + 1];
 	bool EnsureBlitPrograms( BlitEncodeDX12 encode );
 	CUtlVector<BlitPassDX12> m_BlitPasses;
 	// bAdditive adds the (unencoded) source RGB onto a render-target destination instead of replacing it: no copy fast
@@ -1453,39 +1328,22 @@ private:
 	CUtlHashtable<NamedShaderKey, NamedShaderComboDX12 *, NamedShaderHash, NamedShaderEqual, NamedShaderKeyView> m_NamedShaderCombos;
 	CUtlHashtable<NamedShaderKey, NamedShaderRecordDX12 *, NamedShaderHash, NamedShaderEqual, NamedShaderKeyView> m_NamedShaderRecords;
 	NamedShaderComboDX12 *m_BoundNamedCombos[2]{};
+	struct RtvPixelVariantDX12
+	{
+		uint64_t identity, epoch, referenceEpoch;
+		unsigned mask;
+		ShaderRecordDX12 *record;
+	};
+	RtvPixelVariantDX12 m_RtvPixelVariants[512]{};
 	bool m_bHighresNamedRoute = false;
 	bool m_bEarlyDepthNamedRoute = false;
 	uint64_t m_nComboFoldVersion = 0;
 
-	struct FixedShaderKey
-	{
-		StateSnapshot_t snapshot;
-		VertexFormat_t format;
-		bool pixel;
-		uint32_t textureTypes;
-		uint32_t highresSamplerMask;
-		uint64_t linkage;
-		bool earlyDepth;
-
-		bool operator<( const FixedShaderKey &other ) const
-		{
-			if ( snapshot != other.snapshot )
-				return snapshot < other.snapshot;
-			if ( format != other.format )
-				return format < other.format;
-			if ( pixel != other.pixel )
-				return pixel < other.pixel;
-			if ( textureTypes != other.textureTypes )
-				return textureTypes < other.textureTypes;
-			if ( highresSamplerMask != other.highresSamplerMask )
-				return highresSamplerMask < other.highresSamplerMask;
-			if ( earlyDepth != other.earlyDepth )
-				return earlyDepth < other.earlyDepth;
-			return linkage < other.linkage;
-		}
-	};
-
-	CUtlMap<FixedShaderKey, ShaderRecordDX12 *, uint32_t> m_FixedShaders{ DefLessFunc( FixedShaderKey ) };
+	StateSnapshot_t m_hFixedVertexSnapshot = -2, m_hFixedPixelSnapshot = -2;
+	VertexFormat_t m_FixedVertexFormat = 0;
+	uint32_t m_nFixedPixelTextureTypes = 0, m_nFixedHighresMask = 0;
+	FixedFunctionVertexUniformsDX12 m_FixedVertexUniforms{};
+	FixedFunctionPixelUniformsDX12 m_FixedPixelUniforms{};
 	bool m_TextureTransformEnabled[8]{};
 	int m_TextureTransformDimension[8]{};
 	bool m_TextureTransformProjected[8]{};
@@ -1560,70 +1418,20 @@ private:
 	// Stream-2 flex deltas (studiorender writes position, wrinkle and normal deltas); never handed out as a dynamic mesh.
 	CMeshDX12 *m_pFlexMesh = nullptr;
 	uint64_t m_nFrameCounter = 0;
-	// Motion-vector pass (motion_vectors_dx12.cpp); contracts C2/C4/C7.
-	MotionPassStateDX12 m_MotionPassState = MotionPassStateDX12::None;
-	int m_nMotionPassSlot = 0;
-	bool m_bMotionUnavailable = false;
-	uint64_t m_nMotionMainFrame = ~0ull;
-	uint8_t m_nMotionWarned = 0;
-	ShaderAPITextureHandle_t m_hMotionResolveTarget = 0;
-	Microsoft::WRL::ComPtr<ID3D12Resource> m_pMotionTarget;
-	ShaderAPITextureHandle_t m_hMotionSharedTarget = 0;
-	D3D12_RESOURCE_STATES m_MotionTargetState = D3D12_RESOURCE_STATE_RENDER_TARGET;
-	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_pMotionRtvHeap;
-	D3D12_CPU_DESCRIPTOR_HANDLE m_MotionRtv{};
-	UINT m_nMotionTargetWidth = 0, m_nMotionTargetHeight = 0, m_nMotionTargetSamples = 0, m_nMotionTargetQuality = 0;
-	ShaderRecordDX12 *m_MotionVS[2]{};
-	ShaderRecordDX12 *m_pMotionPS = nullptr;
-	Microsoft::WRL::ComPtr<ID3D12RootSignature> m_pMotionReprojectRoot;
-	Microsoft::WRL::ComPtr<ID3D12PipelineState> m_pMotionReprojectPso;
-	UINT m_nMotionReprojectSamples = 0;
-	float m_MotionCurViewProj[2][16]{}, m_MotionPrevViewProj[2][16]{};
-	// Main-pass view/projection (VMatrix layout) captured at DX12_MOTION_PASS_BEGIN_MAIN for the frame generator's camera.
-	float m_MotionMainView[16]{}, m_MotionMainProj[16]{};
-	bool m_MotionCurViewProjValid[2]{}, m_MotionPrevViewProjValid[2]{};
+	// Borrowed replay descriptor and material variants for the client-scoped geometry replay.
+	GeometryReplayDX12 m_GeometryReplay{};
+	ShaderRecordDX12 *m_ReplayVS[2]{};
+	ShaderRecordDX12 *m_pReplayPS = nullptr;
+	uint32 m_nGeometryReplayObject = 0;
 	dx12native::DX12MotionVS m_MotionBlock{};
 	uint64_t m_nMotionBlockVersion = 0;
-	int m_nMotionObjectKey = 0, m_nMotionLastObjectKey = INT_MIN;
-	uint32_t m_nMotionObjectOrdinal = 0;
-	MotionHistoryTableDX12 m_MotionHistory[2];
-	int m_nMotionHistoryCurrent = 0;
-	uint32_t m_nMotionPassDraws = 0, m_nMotionPassObjects = 0, m_nMotionSuppressedPasses = 0;
-	uint64_t m_nMotionLogFrame = 0;
-	// PBR G-buffer targets (target layout: gbuffer_dx12.cpp). DrawBuffers appends them to PBR draws while m_bGBufferPass is set;
-	// validity is stencil bit kGBufferStencilBit. Compute reads the targets in kGBufferReadState. Targets 0/1 (normal,
-	// F0 + roughness) always exist with the pass; 2/3/4 (environment contribution E + specular light distance D, SSR
-	// response K, direct specular S) are created lazily for SSR brackets and attached only while m_ScreenSpace.ssrCapture is set.
+	// Stencil bits reserved for client-owned rendering passes.
 	static constexpr uint8_t kGBufferStencilBit = 0x80;
 	// Bits the renderer owns (G-buffer validity, skybox hidden-pixel mask). Engine/material stencil masks never see them, so
 	// game stencil tests (e.g. L4D2's glow composite, EQUAL 0 under mask 0xFA) and clears behave as on DX9.
 	static constexpr uint8_t kGameStencilMask = uint8_t( ~( kGBufferStencilBit | kSkyboxStencilBit ) );
-	// Targets 0/1 base (normal, F0 + roughness); 2-4 the SSR payload (E, K, S); 5 the payload's light distance D, which
-	// exists only at r_color_precision 1, where 2-4 are R11G11B10_FLOAT and E has no alpha to carry it.
-	static constexpr UINT kGBufferBaseTargets = 2, kGBufferSsrTargets = 5, kGBufferDistanceTarget = 5, kGBufferAlbedoTarget = 6, kGBufferTargets = 7;
-	static constexpr D3D12_RESOURCE_STATES kGBufferReadState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-	Microsoft::WRL::ComPtr<ID3D12Resource> m_pGBufferNormal, m_pGBufferSpec, m_pGBufferEnvironment, m_pGBufferResponse, m_pGBufferSpecular, m_pGBufferDistance;
-	Microsoft::WRL::ComPtr<ID3D12Resource> m_pGBufferAlbedo;
-	D3D12_CPU_DESCRIPTOR_HANDLE m_GBufferNullRtv{};
-	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_pGBufferRtvHeap;
-	D3D12_CPU_DESCRIPTOR_HANDLE m_GBufferRtv[kGBufferTargets]{};
-	D3D12_RESOURCE_STATES m_GBufferState[kGBufferTargets] = { D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET };
-	UINT m_nGBufferWidth = 0, m_nGBufferHeight = 0, m_nGBufferSamples = 0, m_nGBufferQuality = 0;
-	bool m_bGBufferPass = false, m_bGBufferWarned = false, m_bGBufferSsrWarned = false;
-	// The SSR payload was created reduced (R11G11B10 E/K/S + R16F D).
-	bool m_bGBufferReducedPayload = false;
-	// The last frame a pass captured the SSR payload.
-	uint64_t m_nGBufferSsrFrame = 0;
-	void SetGBufferAlbedoEnabled( bool enabled );
-	bool EnsureGBufferSsrResources();
-	ID3D12Resource *GBufferTarget( UINT nTarget ) const;
-	DXGI_FORMAT GBufferFormat( UINT nTarget ) const;
-	ResolvedComputeViewDX12 ResolveGBufferComputeView( UINT target, bool distance );
-	void TransitionGBufferTargets( uint32 mask, D3D12_RESOURCE_STATES desired );
-	// Targets a capturing pass binds: the base two, E/K/S, and D when reduced.
-	UINT GBufferPayloadTargets() const { return m_bGBufferReducedPayload ? kGBufferDistanceTarget + 1 : kGBufferSsrTargets; }
-	// Native-AA upscaler. Every field is owned by the recording thread; replay results arrive through m_UpscalerReplay.
-	static constexpr uint64_t kUpscalerReplaySlots = 4;
+	// SDK handles are owned by the recording thread and drained before feature changes.
+	friend class CUpscalerDX12;
 	CUpscalerDX12 m_Upscaler;
 	bool m_bUpscalerInitialized = false;
 	CInterlockedInt m_UpscalerProbeRequested{ 0 };
@@ -1631,45 +1439,97 @@ private:
 	int m_nUpscalerMode = 0, m_nUpscalerSelectedMode = 0;
 	uint64_t m_nUpscalerEnabledFrame = ~0ull;
 	UpscalerKindDX12 m_UpscalerKind = UpscalerKindDX12::None;
-	bool m_bUpscalerViewEligible = false, m_bUpscalerHistoryGap = true;
+	bool m_bUpscalerViewEligible = false;
 	bool m_bRrFailed = false;
-	ShaderAPITextureHandle_t m_RrDiffuse = 0, m_RrSpecular = 0, m_RrNormalRoughness = 0, m_RrHitDistance = 0;
-	IComputeShader *m_pRrGuideCompute = nullptr;
-	RayReconstructionInputsDX12 m_RrInputs[kUpscalerReplaySlots];
 	uint64_t m_nUpscalerFrameToken = ~0ull;
-	uint64_t m_nUpscalerQueuedFrame = ~0ull, m_nUpscalerLastDispatchFrame = ~0ull, m_nUpscalerLastSuccessFrame = ~0ull;
-	uint64_t m_nUpscalerPendingSerial = 0, m_nUpscalerConsumedSerial = 0, m_nUpscalerJitterIndex = 0;
+	uint64_t m_nUpscalerQueuedFrame = ~0ull;
+	uint32 m_nUpscalerReplayError = 0, m_nUpscalerNrReplayError = 0;
 	float m_UpscalerJitter[2]{};
 	float m_flUpscalerLodBias = 0.f;
 	uint64_t m_nUpscalerLodBiasEpoch = 1;
 	bool m_bUpscalerLodBiasMaterialEligible = false, m_bUpscalerLodBiasDrawEligible = false;
-	double m_flUpscalerLastDispatchTime = 0.0;
-	UpscalerReplayResultDX12 m_UpscalerReplay[kUpscalerReplaySlots]{};
 	Microsoft::WRL::ComPtr<ID3D12Resource> m_pUpscalerOutput;
-	ShaderAPITextureHandle_t m_hPostSceneOutput = 0;
 	D3D12_RESOURCE_STATES m_UpscalerOutputState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> m_pComputeRoot;
-	struct NativeComputeShaderDX12 final : IComputeShader
+	struct NativeComputeShaderDX12
 	{
-		int AddRef() override { return ++refs; }
-		int Release() override
-		{
-			const int count = --refs;
-			if ( !count )
-				delete this;
-			return count;
-		}
-		CInterlockedInt refs{ 1 };
-		CUtlString name;
+		InternedNameDX12 name;
 		int staticIndex = 0, dynamicIndex = 0;
-		int effectIndex = -1;
 		uint32 constantBytes = 0;
-		D3D12_SHADER_INPUT_BIND_DESC srv[ComputeBindings::kMaxSRVs]{}, uav[ComputeBindings::kMaxUAVs]{};
+		D3D12_SHADER_INPUT_BIND_DESC srv[ResolvedComputeBindingsDX12::kMaxSRVs]{},
+			uav[ResolvedComputeBindingsDX12::kMaxUAVs]{};
 		Microsoft::WRL::ComPtr<ID3D12RootSignature> root;
 		Microsoft::WRL::ComPtr<ID3D12PipelineState> pso;
 		Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> nullViews;
 	};
 	CUtlVector<NativeComputeShaderDX12 *> m_NativeComputeShaders; // recording owner / device initialization
+	NativeComputeShaderDX12 *FindOrCreateComputePipeline( InternedNameDX12 name, int staticIndex, int dynamicIndex );
+	void PrepareComputeRecorder( uint32 barrierUpperBound );
+	bool ExecuteDispatch( const NativeComputeShaderDX12 *combo, const ResolvedComputeBindingsDX12 &bindings,
+		ConstantBytes constants, GroupCount groups );
+	bool ResolveComputeBuffer( const ComputeBufferView &view, bool writable, ResolvedComputeViewDX12 &out );
+	struct MaterialComputeStateDX12
+	{
+		ResolvedComputeViewDX12 srvs[ResolvedComputeBindingsDX12::kMaxSRVs], uavs[ResolvedComputeBindingsDX12::kMaxUAVs];
+		unsigned char constants[ConstantBytes::kMaxBytes];
+		uint32 srvCount = 0, uavCount = 0, constantBytes = 0;
+		int dynamicIndex = 0;
+		bool valid = true;
+
+		ResolvedComputeViewDX12 &Bind( uint32 slot, bool uav );
+	} m_MaterialCompute;
+	RenderPassStateDX12 m_PassState;
+	ShaderAPITextureHandle_t m_hDepthAttachment = INVALID_SHADERAPI_TEXTURE_HANDLE;
+	DepthAccessDX12 m_DepthAccess = DepthAccessDX12::ReadWrite;
+	bool m_bOverrideDepthFunc = false;
+	ShaderDepthFunc_t m_OverrideDepthFunc = SHADER_DEPTHFUNC_EQUAL;
+	StencilStateDX12 m_NativeStencilOverride;
+	bool m_bNativeStencilOverride = false;
+	struct MaterialSceneSrvDX12
+	{
+		ID3D12Resource *resource;
+		D3D12_SHADER_RESOURCE_VIEW_DESC view;
+		D3D12_CPU_DESCRIPTOR_HANDLE source;
+	};
+	struct MaterialSceneTableDX12
+	{
+		D3D12_GPU_DESCRIPTOR_HANDLE gpu{};
+		MaterialSceneSrvDX12 slots[DX12_PBR_TABLE_COUNT];
+	};
+	struct PixelBindingDX12
+	{
+		ITexture *texture = nullptr;
+		TextureViewDX12 view;
+		ComputeBufferView buffer{};
+	};
+	struct PixelTableCacheDX12
+	{
+		uint64 shaderIdentity = 0;
+		uint64 revision = 0, textureEpoch = 0, drawEpoch = 0, fence = 0, base = 0;
+		uint64 masks = 0;
+		SIZE_T dsv = 0;
+		DescriptorRangeDX12 table{};
+	};
+	struct SceneConstantCacheDX12
+	{
+		CUtlStringToken name;
+		uint64 revision = 0, fence = 0;
+		D3D12_GPU_VIRTUAL_ADDRESS address = 0;
+	};
+	MaterialSceneTableDX12 m_MaterialSceneBase[8]{};
+	uint32 m_nMaterialSceneBase = 0;
+	PixelBindingDX12 m_PixelBindings[3][DX12_PBR_TABLE_COUNT];
+	uint32 m_PixelBindingMasks[3]{};
+	PixelTableCacheDX12 m_PixelTableCache[2][64]{};
+	SceneConstantCacheDX12 m_SceneConstantCache[4];
+	uint64 m_nSceneInputRevision = 0, m_nPixelBindingRevision = 0;
+	void SetPixelBinding( uint32 slot, uint32 space, const PixelBindingDX12 &binding );
+	void RememberSceneSrv( DescriptorRangeDX12 table, UINT slot, ID3D12Resource *resource,
+		const D3D12_SHADER_RESOURCE_VIEW_DESC &view, D3D12_CPU_DESCRIPTOR_HANDLE source = {} );
+	bool PrepareMaterialSceneBindings( const ShaderRecordDX12 *shader, const RenderTargetBindingDX12 &targets,
+		CPipelineCacheDX12::BindingInputDX12 &input );
+	bool ResolvePixelBinding( const PixelBindingDX12 &input, const RenderTargetBindingDX12 &targets,
+		ResolvedComputeViewDX12 &out );
 	struct ComputeRecordingDX12
 	{
 		uint64 fence = 0;
@@ -1682,23 +1542,15 @@ private:
 		int retainIndex = 0;
 	} m_ComputeRecording; // recording owner
 	uint64 m_nNativeComputeDispatches = 0, m_nNativeComputeGrowth = 0;
-	uint64 m_NativeEffectDispatches[5]{};
 	void ReleaseNativeCompute();
 	// DLSS-NR: the failed key suppresses per-frame re-creation until the tuning, layer count or output changes.
-	bool m_bUpscalerNrHistoryGap = true, m_bUpscalerNrFailed = false, m_bUpscalerNrUnavailableLogged = false;
+	bool m_bUpscalerNrFailed = false, m_bUpscalerNrUnavailableLogged = false;
 	DlssNrTuningDX12 m_UpscalerNrFailedTuning{};
-	uint32_t m_nUpscalerNrFailedLayers = 0, m_nUpscalerNrLastReversible = 0;
-	ID3D12Resource *m_pUpscalerNrFailedSource = nullptr;
-	// Set only by a successful ResolveMotionTarget, never by stale marking.
+	uint32_t m_nUpscalerNrFailedLayers = 0, m_nUpscalerNrFailedWidth = 0, m_nUpscalerNrFailedHeight = 0;
+	// Ordered provider inputs, supplied after the client resolves its velocity target.
 	ShaderAPITextureHandle_t m_hMotionResolvedHandle = 0;
 	uint64_t m_nMotionResolvedFrame = ~0ull;
-	// Stationary candidate for the frame's motion target (motion_vectors_dx12.cpp): armed by the camera reprojection when its
-	// effective previous and current view-projection are bit-identical, cleared by any motion draw whose previous transforms
-	// differ from its current ones. Only meaningful together with a current m_nMotionResolvedFrame; the bound is the
-	// velocity-length upper bound in motion-target UV units (INT/FLOAT_RENDERPARM_DX12_MOTION_BLUR_STATIC/_STATIC_BOUND).
-	bool m_bMotionQuietCandidate = false;
-	float m_flMotionQuietBound = 0.f;
-	static constexpr int kMotionDepthBias = 0;
+	FrameMotionDX12 m_FrameMotion{};
 	// Frame generation. Every field is owned by the recording thread; replay results arrive through m_FrameGenReplay.
 	static constexpr uint64_t kFrameGenReplaySlots = 4;
 	int m_nFrameGenRequest = 0; // last (mode | multiplier << 8 | hudless) request

@@ -4,9 +4,7 @@
 #include "viewmodel_depth.hlsli"
 cbuffer RRGuides : register( b0, space1 )
 {
-	uint2 gSize;
-	uint gHasTrace;
-	float gDepthClear;
+	float4 gDimensions; // width, height, current raw trace available, hardware depth clear
 	float4 gRayX, gRayY, gRayCenter; // world direction toward the eye: center + pixel.x * X + pixel.y * Y
 };
 Texture2D<float4> gAlbedo : register( t0 ); // sRGB SRV decodes RGB to linear; alpha encodes the diffuse workflow split
@@ -23,14 +21,14 @@ RWTexture2D<float> gHitDistanceOut : register( u3 );
 [numthreads( 8, 8, 1 )]
 void main( uint3 id : SV_DispatchThreadID )
 {
-	if ( any( id.xy >= gSize ) ) return;
+	if ( any( id.xy >= uint2( gDimensions.xy ) ) ) return;
 	int3 p = int3( id.xy, 0 );
 	float depth = gDepth.Load( p );
 	float3 diffuse = 0.5, specular = 0.0;
 	float4 normalRoughness = 0.0;
 	float hitDistance = 65504.0; // sky, cubemap misses and surfaces without a reflected ray
 	float4 base = gAlbedo.Load( p );
-	if ( depth != gDepthClear && ( gStencil.Load( p ).y & 0x80u ) && base.a > 0.0 )
+	if ( depth != gDimensions.w && ( gStencil.Load( p ).y & 0x80u ) && base.a > 0.0 )
 	{
 		float4 spec = gSpec.Load( p );
 		float3 N = PBR_UnpackNormal( gNormal.Load( p ) );
@@ -38,7 +36,8 @@ void main( uint3 id : SV_DispatchThreadID )
 		diffuse = base.rgb * ( ( base.a * 255.0 - 1.0 ) / 254.0 ) * ( 1.0 - max( max( spec.r, spec.g ), spec.b ) );
 		specular = saturate( PBR_EnvBRDF( spec.rgb, spec.a, saturate( dot( N, V ) ) ) );
 		normalRoughness = float4( N, spec.a );
-		if ( gHasTrace && depth >= DX12_VIEWMODEL_DEPTH_MAX ) hitDistance = gRawTrace.Load( p ).a;
+		if ( gDimensions.z && depth >= DX12_VIEWMODEL_DEPTH_MAX )
+			hitDistance = gRawTrace.Load( p ).a;
 	}
 	gDiffuseOut[id.xy] = float4( diffuse, 1.0 );
 	gSpecularOut[id.xy] = float4( specular, 1.0 );

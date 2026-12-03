@@ -21,45 +21,65 @@ void ReplayPacket( const PacketHeader &header, void *immediate )
 	case Tag::BeginRender: context.BeginRender(); break;
 	case Tag::EndRender: context.EndRender(); break;
 	case Tag::Flush: context.Flush( Read<bool>( header ) ); break;
+	case Tag::GeometryReplay: context.SetGeometryReplay( Read<GeometryReplayDX12>( header ) ); break;
+	case Tag::GeometryReplayObject: context.SetGeometryReplayObject( Read<uint32>( header ) ); break;
+	case Tag::FrameMotion: context.PublishFrameMotion( Read<FrameMotionDX12>( header ) ); break;
 	case Tag::BeginSceneView: context.BeginSceneView(); break;
 	case Tag::EndSceneView: context.EndSceneView(); break;
-	case Tag::ForwardInputs: context.SetForwardInputs( Read<ForwardInputsDX12>( header ) ); break;
-	case Tag::PostSceneOutput: context.SetPostSceneOutput( Read<ITexture *>( header ) ); break;
-	case Tag::ProjectedLights:
+	case Tag::DispatchMaterial:
 	{
-		const auto &packet = Read<ProjectedLightsHeader>( header );
-		context.SetProjectedLights( reinterpret_cast<const ProjectedLightDX12 *>( &packet + 1 ), packet.count );
+		const auto &p = Read<packet::DispatchMaterial>( header );
+		ContextAccess::DispatchResolved( p.material, p.groups );
 		break;
 	}
-	case Tag::BeginSceneContacts:
+	case Tag::PassState: context.SetPassState( Read<RenderPassStateDX12>( header ) ); break;
+	case Tag::DepthFuncOverride:
 	{
-		const auto &contacts = Read<packet::SceneContacts>( header );
-		context.BeginSceneContacts( contacts.viewModel, contacts.reuseDepth );
+		const auto &p = Read<packet::DepthFuncOverride>( header );
+		context.OverrideDepthFunc( p.enable, p.func );
 		break;
 	}
-	case Tag::EndSceneContacts:
-		context.EndSceneContacts();
-		break;
-	case Tag::EndSceneViewModelContacts:
-		context.EndSceneViewModelContacts();
-		break;
-	case Tag::DrawSceneBounce:
-		context.DrawSceneBounce( Read<bool>( header ) );
-		break;
-	case Tag::SceneSSR: context.DispatchSceneSSR(); break;
-	case Tag::BeginSceneWaterSSR: context.BeginSceneWaterSSR( Read<ITexture *>( header ) ); break;
-	case Tag::EndSceneWaterSSR: context.EndSceneWaterSSR(); break;
-	case Tag::BeginSceneVolumetrics:
-		context.BeginSceneVolumetrics( Read<DX12VolumetricSettings>( header ) );
-		break;
-	case Tag::DrawSceneVolumetrics: context.DrawSceneVolumetrics(); break;
-	case Tag::DispatchCompute:
+	case Tag::DepthAttachment:
 	{
-		const auto &packet = Read<packet::DispatchCompute>( header );
-		const auto *srvs = reinterpret_cast<const ComputeView *>( &packet + 1 );
-		const auto *uavs = srvs + packet.srvCount;
-		context.Dispatch( packet.shader, { srvs, uavs, packet.srvCount, packet.uavCount },
-			{ uavs + packet.uavCount, packet.constantBytes }, packet.groups );
+		const auto &p = Read<packet::DepthAttachment>( header );
+		context.SetDepthAttachment( p.texture, p.access );
+		break;
+	}
+	case Tag::ClearDepthRect:
+	{
+		const auto &p = Read<packet::ClearDepthRect>( header );
+		context.ClearDepthRect( p.rect, p.depth );
+		break;
+	}
+	case Tag::SceneTexture:
+	{
+		const auto &p = Read<packet::SceneTexture>( header );
+		context.SetSceneTextureView( p.name, p.texture, p.view );
+		break;
+	}
+	case Tag::SceneBuffer:
+	{
+		const auto &p = Read<packet::SceneBuffer>( header );
+		context.SetSceneBuffer( p.name, p.view );
+		break;
+	}
+	case Tag::SceneConstants:
+	{
+		const auto &p = Read<packet::SceneConstants>( header );
+		context.SetSceneConstants( p.name, &p + 1, p.size );
+		break;
+	}
+	case Tag::NativeStencilOverride:
+	{
+		const auto &p = Read<packet::NativeStencilOverride>( header );
+		context.OverrideStencil( p.enabled ? &p.state : nullptr );
+		break;
+	}
+	case Tag::ExternalCommand:
+	{
+		const auto &p = Read<packet::ExternalCommand>( header );
+		const auto *textures = reinterpret_cast<const ExternalTextureDX12 *>( &p + 1 );
+		context.ExternalCommand( p.callback, textures, p.count, textures + p.count, p.size );
 		break;
 	}
 	case Tag::PollQuery:

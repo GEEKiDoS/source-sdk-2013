@@ -39,16 +39,15 @@
 #include "common_vs_fxc.h"
 
 
-cbuffer DX12GameRegistersVS : register( b4, space1 )
+cbuffer l4d2_lightmappedgeneric_vs20 : register( b2, space1 )
 {
-	float4 gameRegisters[64]; // @legacy none
+	float4 cPreviewDirection; // @legacy vs:c12
+	float4 cSecondaryTransform[2]; // @legacy vs:c14
+	float4 cModulationColor; // @legacy vs:c47
+	float4 cBaseTransform[2]; // @legacy vs:c48
+	float4 cDetailOrBumpTransform[2]; // @legacy vs:c50
+	float4 cMaskTransform[2]; // @legacy vs:c52
 };
-#define cPreviewDirection gameRegisters[12]
-static const float4 cSecondaryTransform[2] = { gameRegisters[14], gameRegisters[15] };
-#define cModulationColor gameRegisters[47]
-static const float4 cBaseTransform[2] = { gameRegisters[48], gameRegisters[49] };
-static const float4 cDetailOrBumpTransform[2] = { gameRegisters[50], gameRegisters[51] };
-static const float4 cMaskTransform[2] = { gameRegisters[52], gameRegisters[53] };
 
 
 struct VS_INPUT

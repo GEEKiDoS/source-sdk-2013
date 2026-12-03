@@ -97,24 +97,6 @@ struct ByteSpanDX12
 	bool empty() const { return count == 0; }
 };
 
-class CShaderBufferDX12 final : public IShaderBuffer
-{
-public:
-	CShaderBufferDX12( const void *pData, size_t nSize );
-
-	size_t GetSize() const override { return m_nByteSize; }
-
-	const void *GetBits() const override { return m_nByteSize ? m_Bytes.Base() : nullptr; }
-
-	void Release() override { delete this; }
-
-	ByteSpanDX12<const unsigned char> Bytes() const { return { m_Bytes.Base(), m_nByteSize }; }
-
-private:
-	CUtlMemoryConservative<unsigned char> m_Bytes;
-	size_t m_nByteSize = 0;
-};
-
 class CVertexBufferDX12 : public IVertexBuffer
 {
 public:

@@ -50,6 +50,9 @@ public:
 	void SetGeometryShader( const char *pName, int nStaticIndex ) override;
 	void SetHullShader( const char *pName, int nStaticIndex ) override;
 	void SetDomainShader( const char *pName, int nStaticIndex ) override;
+	void SetComputeShader( const char *pName, int nStaticIndex ) override;
+	void SetStencilState( const StencilStateDX12 &state ) override;
+	void BlendSecondSourceColor( ShaderBlendFactor_t source ) override;
 	void EnableLighting( bool bEnable ) override;
 	void EnableSpecular( bool bEnable ) override;
 	void EnableSRGBWrite( bool bEnable ) override;
@@ -91,6 +94,9 @@ public:
 	const ShadowShaderDX12 &HullShader() const { return m_HullShader; }
 
 	const ShadowShaderDX12 &DomainShader() const { return m_DomainShader; }
+	const ShadowShaderDX12 &ComputeShader() const { return m_ComputeShader; }
+	bool UsesNativeStencil() const { return m_bNativeStencil; }
+	bool UsesSecondSourceColor() const { return m_bSecondSourceColor; }
 
 	unsigned int VertexFlags() const { return m_nVertexFlags; }
 
@@ -247,7 +253,9 @@ private:
 	bool m_bDepthWrites = true, m_bDepthTest = true, m_bStencil = false, m_bColorWrites = true, m_bAlphaWrites = true, m_bBlending = false, m_bAlphaTest = false, m_bCulling = true, m_bConstantColor = false, m_bLighting = false, m_bSpecular = false, m_bSrgbWrite = false, m_bVertexBlend = false, m_bCustomPipe = false, m_bAlphaPipe = false, m_bConstantAlpha = false, m_bVertexAlpha = false, m_bSeparateAlpha = false, m_bFogGammaDisabled = false, m_bAlphaToCoverage = false;
 	CUtlString m_VertexShader;
 	CUtlString m_PixelShader;
-	ShadowShaderDX12 m_GeometryShader, m_HullShader, m_DomainShader;
+	ShadowShaderDX12 m_GeometryShader, m_HullShader, m_DomainShader, m_ComputeShader;
+	bool m_bNativeStencil = false;
+	bool m_bSecondSourceColor = false;
 };
 
 extern CShaderShadowDX12 *g_pShaderShadowDX12;

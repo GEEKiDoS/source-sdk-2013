@@ -8,6 +8,7 @@
 #include "shader_reflect_dx12.h"
 #include "shaderapi/ishadershadow.h"
 #include "shaderapi/ishaderapidx12lighting.h"
+#include "shaderapi/scene_constants_dx12.h"
 #include "tier0/dbg.h"
 #include "tier0/icommandline.h"
 #include "tier1/convar.h"
@@ -119,10 +120,15 @@ bool CPipelineCacheDX12::Initialize( ID3D12Device *pDevice, bool lowTier, IFileS
 	}
 	// Ranges: SRV t0-15, sampler s0-15, native CBV b0-b7 in register space 1; [4] lighting visibility, [5] highres, [6] PBR
 	// projected lights, [7] ambient probes t0-t9, [8] screen-space depth t0-t3.
-	D3D12_DESCRIPTOR_RANGE ranges[9]{};
+	D3D12_DESCRIPTOR_RANGE ranges[10]{};
 	ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 	ranges[0].NumDescriptors = 16;
 	ranges[0].BaseShaderRegister = 0;
+	// Fixed-function sampling can use one 2D, cube or volume view at each
+	// stage. Alias the PS table so each HLSL resource type can address it.
+	D3D12_DESCRIPTOR_RANGE pixelSrvRanges[] = { ranges[0], ranges[0], ranges[0] };
+	pixelSrvRanges[1].BaseShaderRegister = 16;
+	pixelSrvRanges[2].BaseShaderRegister = 32;
 	ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER;
 	ranges[1].NumDescriptors = 16;
 	ranges[1].BaseShaderRegister = 0;
@@ -139,6 +145,7 @@ bool CPipelineCacheDX12::Initialize( ID3D12Device *pDevice, bool lowTier, IFileS
 		params[i].DescriptorTable.pDescriptorRanges = &ranges[i & 1];
 		params[i].ShaderVisibility = i < 2 ? D3D12_SHADER_VISIBILITY_PIXEL : D3D12_SHADER_VISIBILITY_VERTEX;
 	}
+	params[0].DescriptorTable = { ARRAYSIZE( pixelSrvRanges ), pixelSrvRanges };
 	for ( UINT i = kRootVertexConstants; i < kRootNativeVertex; ++i )
 	{
 		params[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
@@ -186,9 +193,12 @@ bool CPipelineCacheDX12::Initialize( ID3D12Device *pDevice, bool lowTier, IFileS
 	params[kRootVolumetricConstants].Descriptor.ShaderRegister = DX12_SCREENSPACE_B_VOLUMETRIC;
 	params[kRootVolumetricConstants].Descriptor.RegisterSpace = DX12_SCREENSPACE_REGISTER_SPACE;
 	params[kRootVolumetricConstants].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-	params[kRootShadowSkyClipConstants].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-	params[kRootShadowSkyClipConstants].Descriptor.ShaderRegister = DX12_SCREENSPACE_B_SHADOW_SKY_CLIP;
-	params[kRootShadowSkyClipConstants].Descriptor.RegisterSpace = DX12_SCREENSPACE_REGISTER_SPACE;
+	ranges[9].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
+	ranges[9].NumDescriptors = 2;
+	ranges[9].BaseShaderRegister = DX12_SCREENSPACE_B_SHADOW_SKY_CLIP;
+	ranges[9].RegisterSpace = DX12_SCREENSPACE_REGISTER_SPACE;
+	params[kRootShadowSkyClipConstants].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+	params[kRootShadowSkyClipConstants].DescriptorTable = { 1, &ranges[9] };
 	params[kRootShadowSkyClipConstants].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 	params[kRootInstanceTransforms].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 	params[kRootInstanceTransforms].Descriptor.ShaderRegister = DX12_INSTANCE_T_MODEL_ROWS;
@@ -385,7 +395,6 @@ static unsigned PipelineKeyHashDX12( const PipelineKeyDX12 &key )
 	    key.gsVariant ^ ( key.hs * 31 ) ^ ( key.ds * 131 ) ^ key.input ^ ( uint64_t( key.color ) << 8 ) ^
 	    ( uint64_t( key.depth ) << 16 ) ^ key.samples ^ key.raster ^
 	    ( key.lightingAbi ? 0x9E3779B97F4A7C15ull : 0ull ) ^ ( key.gbufferPass ? 0xBF58476D1CE4E5B9ull : 0ull ) ^
-	    ( key.contactReplay ? 0x94D049BB133111EBull : 0ull ) ^
 	    ( key.nonEnvmapSsrPayload ? 0xD6E8FEB86659FD93ull : 0ull ) ^
 	    ( key.relightPayload ? 0xA0761D6478BD642Full : 0ull );
 	return Mix32HashFunctor()( uint32_t( identity ) ^ uint32_t( identity >> 32 ) );
@@ -467,6 +476,8 @@ void CPipelineCacheDX12::Shutdown()
 	m_pBoundRoot = nullptr;
 	m_ScreenSpaceNullTable = {};
 	m_nScreenSpaceNullTableFence = 0;
+	for ( auto &table : m_SceneCBVTables )
+		table = {};
 	m_pDevice = nullptr;
 	m_NullSrv = {};
 	m_LinearClampSampler = {};
@@ -939,12 +950,36 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 	// allocation must not roll the heap after either stage has captured its native CBV table.
 	const bool neutralTable = input.screenSpaceTable.count == 0;
 	const bool neutralTableStale = neutralTable && ( m_nScreenSpaceNullTableFence != input.retireFence || m_ScreenSpaceNullTable.generation != ResourceHeapGeneration() );
-	const uint32_t descriptorCount = 32u + ( input.nativeStage[0] ? 8u : 0u ) + ( input.nativeStage[1] ? 8u : 0u ) + ( neutralTableStale ? DX12_SCREENSPACE_TABLE_COUNT : 0u );
+	const uint32_t descriptorCount = 34u + ( input.nativeStage[0] ? 8u : 0u ) + ( input.nativeStage[1] ? 8u : 0u ) +
+		( neutralTableStale ? DX12_SCREENSPACE_TABLE_COUNT : 0u );
 	if ( !ReserveResourceDescriptors( descriptorCount, input.retireFence ) )
 		return false;
 	if ( neutralTable ? !PrepareScreenSpaceNullTable( input.retireFence ) :
 	     ( input.screenSpaceTable.count != DX12_SCREENSPACE_TABLE_COUNT || !input.screenSpaceTable.gpu.ptr || input.screenSpaceTable.generation != ResourceHeapGeneration() ) )
 		return false;
+	const auto sceneGeneration = ResourceHeapGeneration();
+	const SceneCBVTableDX12 *sceneCBVs = nullptr;
+	for ( const auto &cached : m_SceneCBVTables )
+		if ( cached.fence == input.retireFence && cached.table.generation == sceneGeneration &&
+			cached.sky == input.shadowSkyClipConstants && cached.scene == input.sceneConstants && cached.table.count )
+		{
+			sceneCBVs = &cached;
+			break;
+		}
+	if ( !sceneCBVs )
+	{
+		const auto table = AllocateTransientResources( 2, input.retireFence );
+		if ( table.count != 2 )
+			return false;
+		D3D12_CONSTANT_BUFFER_VIEW_DESC desc{ input.shadowSkyClipConstants ? input.shadowSkyClipConstants :
+			m_nZeroConstantAddress, kSceneConstantDescriptorBytesDX12 };
+		m_pDevice->CreateConstantBufferView( &desc, table.cpu );
+		desc.BufferLocation = input.sceneConstants ? input.sceneConstants : m_nZeroConstantAddress;
+		m_pDevice->CreateConstantBufferView( &desc, { table.cpu.ptr + m_nResourceStride } );
+		auto &cached = m_SceneCBVTables[m_nSceneCBVTable++ % ARRAYSIZE( m_SceneCBVTables )];
+		cached = { table, input.shadowSkyClipConstants, input.sceneConstants, input.retireFence };
+		sceneCBVs = &cached;
+	}
 	if ( input.lightingAbi && ( !m_pLightingRoot || input.lightingViewTable.count != DX12_LIGHTING_RESOURCE_TABLE_COUNT ||
 	     !input.lightingViewTable.gpu.ptr || !input.lightingViewConstants || !input.propDrawConstants || !input.propTriangles ||
 	     input.lightingViewTable.generation != ResourceHeapGeneration() ||
@@ -1124,7 +1159,8 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 		packet.heaps[1] = m_Bindings.SamplerHeap().Heap();
 		constexpr auto bit = []( UINT i ) { return uint64_t( 1 ) << i; };
 		packet.tables = 15 | bit( kRootNativeVertex ) | bit( kRootNativePixel ) | bit( kRootPbrSpots ) | bit( kRootScreenSpaceTable ) |
-			bit( kRootLightingView ) | bit( kRootLightingVisibility ) | bit( kRootProbeTable ) | bit( kRootHighresTable );
+			bit( kRootShadowSkyClipConstants ) | bit( kRootLightingView ) | bit( kRootLightingVisibility ) |
+			bit( kRootProbeTable ) | bit( kRootHighresTable );
 		packet.srvs = bit( kRootInstanceTransforms ) | bit( kRootPropTriangles );
 		packet.uavs = bit( kRootHighresFailure );
 		packet.Set( 0, publish ? m_LastSrvTable.gpu.ptr : 0 );
@@ -1157,7 +1193,7 @@ bool CPipelineCacheDX12::PrepareBindings( CCommandRecorderDX12 *pList, const Bin
 		packet.Set( kRootScreenSpaceTable, input.screenSpaceTable.count ? input.screenSpaceTable.gpu.ptr : m_ScreenSpaceNullTable.gpu.ptr );
 		packet.Set( kRootScreenSpaceView, input.screenSpaceView ? input.screenSpaceView : m_nZeroConstantAddress );
 		packet.Set( kRootVolumetricConstants, input.volumetricConstants ? input.volumetricConstants : m_nZeroConstantAddress );
-		packet.Set( kRootShadowSkyClipConstants, input.shadowSkyClipConstants ? input.shadowSkyClipConstants : m_nZeroConstantAddress );
+		packet.Set( kRootShadowSkyClipConstants, sceneCBVs->table.gpu.ptr );
 		if ( input.instanceTransforms ) packet.Set( kRootInstanceTransforms, input.instanceTransforms );
 		if ( input.lightingAbi )
 		{
@@ -1364,6 +1400,8 @@ static D3D12_BLEND AlphaBlendFactorDX12( uint32_t nFactor )
 		return D3D12_BLEND_INV_DEST_ALPHA;
 	case SHADER_BLEND_SRC_COLOR:
 		return D3D12_BLEND_SRC_ALPHA;
+	case kBlendSecondSourceColor:
+		return D3D12_BLEND_SRC1_ALPHA;
 	case SHADER_BLEND_ONE_MINUS_SRC_COLOR:
 		return D3D12_BLEND_INV_SRC_ALPHA;
 	case SHADER_BLEND_SRC_ALPHA_SATURATE:
@@ -1487,6 +1525,10 @@ ID3D12PipelineState *CPipelineCacheDX12::PipelineRequest::ResolveForDraw()
 	static const ConVarRef buildingCubemaps( "building_cubemaps", true );
 	if ( owner->m_bSyncPipelines || ( buildingCubemaps.IsValid() && buildingCubemaps.GetBool() ) )
 		return Resolve();
+	// The flat-color fallback requires RTV0. Use the real pipeline for depth-only draws so
+	// they still populate the prepass or shadow depth, including any pixel-shader coverage.
+	if ( !key.colorCount || key.colorFormats[0] == DXGI_FORMAT_UNKNOWN )
+		return Resolve();
 	if ( !queued.load( std::memory_order_relaxed ) )
 	{
 		// Already created in an earlier run or warmed for this level: take it now, no fallback frame.
@@ -1593,10 +1635,9 @@ void CPipelineCacheDX12::StopAsync()
 	m_bAsyncStop = false;
 }
 
-// Only opaque geometry: depth-tested, depth-writing draws into a depth buffer (world, models, viewmodels, shadow
-// casters). A flat surface in a blended or alpha-to-coverage pass (particles, glass, foliage cards) or a full-screen
-// pass (post effects, screen overlays: they covered the whole view) is worse than the draw arriving late. Writes only
-// render target 0; the G-buffer targets keep what they had, rather than being undefined.
+// Only opaque geometry with RTV0 and a writable depth buffer. A flat surface in a blended or alpha-to-coverage
+// pass (particles, glass, foliage cards) or a full-screen pass (post effects, screen overlays) is worse than the
+// draw arriving late. Writes only render target 0; the G-buffer targets keep what they had.
 ID3D12PipelineState *CPipelineCacheDX12::FallbackPipeline( const PipelineKeyDX12 &key, const D3D12_SHADER_BYTECODE &vs,
 	const D3D12_SHADER_BYTECODE &gs, const D3D12_INPUT_LAYOUT_DESC &layout )
 {
@@ -1669,9 +1710,10 @@ void CPipelineCacheDX12::DescribePipeline( const PipelineKeyDX12 &key, const Gra
 		// RTV3/5/6.
 		if ( nonEnvmapSsrPayload && ( i == 3 || i == 5 || i == 6 ) )
 			target.RenderTargetWriteMask = 0;
-		if ( key.gbuffer && i >= 3 && i <= 6 && key.colorFormats[i] == DXGI_FORMAT_R8G8B8A8_UNORM )
+		const bool nullRtv = key.colorFormats[i] == DXGI_FORMAT_UNKNOWN;
+		if ( nullRtv )
 			target.RenderTargetWriteMask = 0;
-		target.BlendEnable = key.blend != 0 && !gbufferTarget;
+		target.BlendEnable = key.blend != 0 && !gbufferTarget && !nullRtv;
 		target.SrcBlend = BlendFactorDX12( key.blendSource );
 		target.DestBlend = BlendFactorDX12( key.blendDestination );
 		target.BlendOp = key.blendOperation < 5 ? blendOps[key.blendOperation] : D3D12_BLEND_OP_ADD;

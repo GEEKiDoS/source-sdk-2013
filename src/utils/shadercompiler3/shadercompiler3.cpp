@@ -17,6 +17,7 @@
 #include <wrl/client.h>
 #include "LzmaLib.h"
 #include "shader_vcs_dx12.h"
+#include "pbr_rtv_layouts_dx12.h"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -774,6 +775,7 @@ struct ManifestItem
 {
 	std::string source, stage, logical, profile, legacy;	// legacy: DX9 source (empty for native-only)
 	std::string compiledBase;
+	int rtvMask = -1;
 };
 
 std::string CompiledBase( const std::string &source, const std::string &stage )
@@ -808,7 +810,7 @@ std::string LegacyBase( const std::string &legacy, const std::string &stage, con
 	return stem + "_" + stage + token;
 }
 
-std::vector<ManifestItem> ReadManifests( const fs::path &root )
+std::vector<ManifestItem> ReadManifests( const fs::path &root, const SourceTree &tree )
 {
 	std::vector<fs::path> files;
 	for ( const auto &entry : fs::directory_iterator( root / "manifests" ) )
@@ -834,7 +836,20 @@ std::vector<ManifestItem> ReadManifests( const fs::path &root )
 			if ( item.profile == "native" ) item.legacy.clear();
 			else if ( item.legacy.empty() || item.legacy == "-" ) item.legacy = item.logical + ".fxc";
 			item.compiledBase = CompiledBase( item.source, item.stage );
-			items.push_back( std::move( item ) );
+			const auto *source = item.stage == "ps" ? tree.Find( item.source ) : nullptr;
+			shaderapidx12::VisitPbrRtvLayouts( source ? std::string_view( source->second ) : std::string_view{},
+				[&]( int mask, const char *suffix )
+				{
+					ManifestItem variant = item;
+					variant.rtvMask = mask;
+					variant.logical += suffix;
+					if ( *suffix )
+					{
+						variant.profile = "native";
+						variant.legacy.clear();
+					}
+					items.push_back( std::move( variant ) );
+				} );
 		}
 	}
 	return items;
@@ -928,6 +943,8 @@ private:
 		const std::string profile = shader.item->stage + "_6_0";
 		std::vector<std::wstring> defines;
 		for ( const auto &[name, value] : combo.values ) defines.push_back( Widen( name + "=" + std::to_string( value ) ) );
+		if ( shader.item->rtvMask >= 0 )
+			defines.push_back( Widen( "PBR_RTV_MASK=" + std::to_string( shader.item->rtvMask ) ) );
 		// 1. Preprocess: the cache key is the expanded text, so an edit only rebuilds the combos it actually reaches.
 		std::vector<LPCWSTR> args;
 		const std::wstring sourceName = shader.sourcePath.wstring();
@@ -1099,18 +1116,19 @@ Options ParseOptions( int argc, char **argv )
 void Run( const Options &options )
 {
 	const auto start = std::chrono::steady_clock::now();
-	// Native tree: hlsl\ and native_src\ flattened by file name, plus the shared projected-light limits header.
+	// Native sources are flattened by filename, including explicitly shared renderer and third-party headers.
 	SourceTree tree;
 	for ( const char *dir : { "hlsl", "native_src" } )
 		if ( fs::exists( options.root / dir ) )
 			for ( const auto &entry : fs::recursive_directory_iterator( options.root / dir ) )
 				if ( entry.is_regular_file() ) tree.Add( entry.path() );
 	tree.Add( options.root.parent_path().parent_path() / "public" / "shaderapi" / "projected_light_limits.h" );
+	tree.Add( options.root.parent_path().parent_path() / "thirdparty" / "smaa" / "SMAA_reference.hlsli" );
 	SourceTree legacyTree;
 	for ( const auto &entry : fs::directory_iterator( options.legacyRoot ) )
 		if ( entry.is_regular_file() && ( entry.path().extension() == ".fxc" || entry.path().extension() == ".h" ) ) legacyTree.Add( entry.path() );
 
-	const std::vector<ManifestItem> items = ReadManifests( options.root );
+	const std::vector<ManifestItem> items = ReadManifests( options.root, tree );
 	std::set<std::string> logicals;
 	for ( const auto &item : items ) logicals.insert( item.logical );
 	for ( const auto &name : options.only )

@@ -61,9 +61,47 @@ DX12 always loads `materialsystem_mod.dll`; `-stockmaterialsystem` no longer sel
 Use `-stockstudiorender` to compare the SDK studio renderer in isolation, or `-dx9` to use the
 complete legacy renderer. Dedicated servers continue to use the SDK server stack.
 
+## Use a single DX12 shader library
+
+DX12 loads only `stdshader_dx12.dll`. It owns the L4D2 material shader names and their
+native programs; neither the L4D2 game shader DLL nor add-on shader DLLs can override them.
+`-dx9` still uses the SDK material system and the unchanged `game_shader_generic_l4d2.dll`.
+
 ## Stage 7 view recording: parked
 
 The final warmed four-light replay on the i5-9400F / GTX 1050 measured 17.71 vs 18.29 ms/Present
 for mode 0 vs 1, with recording-owner CPU at 13.46 vs 14.70 ms/Present. Mode 1 moved about
 36.5% of draws to workers, versus about 33% in mode 0; about 63% still ran in order on the
 owner. Keep Stage 6 recording. The unmerged experiment is on `perf/S7Owner` (`63ee073f15`).
+
+## Compare Stage 8 with motion blur off in both arms
+
+Keep velocity motion blur enabled by default. In `457d6458`, the moving replay selected
+the copy-only shader variant with a zero blur multiplier even when the quality setting
+requested a gather. Stage 8 runs the gather. Do not restore the broken behavior or
+lower the default quality to recover the old frame time.
+
+For the Stage 8 throughput gate, set `mat_motion_blur_enabled 0` in both builds and
+compare adjacent warmed A/B/B/A recordings at 4 lights, 16 lights, and shadows off.
+Record the default-settings result separately. With the shipped defaults at `3b7b9d41`,
+frame time changed by +3.44%, +4.15%, and −1.61% at those caps, respectively. A
+four-light GPU scope trace measured about 1.75 ms per full-screen gather versus
+0.17 ms for the old copy-only draw. Those default-setting results include the cost of
+working motion blur; gather optimization belongs to the paused GPU rewrite.
+
+## Judge the roof TAAU integer-row case against the exact model
+
+Keep the mathematically correct source row in Stage 8. At 1920 × 1080 output and
+1280 × 720 render size, Halton phase 2 places the three roof proof sites on
+integer source rows 182, 156 and 158. In `457d6458`, floating-point reassociation
+puts the coordinate one ULP below that integer. The variance clamp then uses
+the previous row even though the bilinear colour is continuous across the
+boundary. The resulting colour error remains in history at Halton phase 11.
+
+The paired native capture matches the correct-floor model within `6.104e-5`
+HDR at all three sites. The old renderer matches only the below-floor model
+with its own inputs; the correct-floor model misses its output by up to
+`0.2880` HDR. See `S8Upscale/raw_pair_patch/matched_roof_integer_tie.json` in
+the Stage 8 gate artifacts. Do not reproduce the reference bug. Keep the
+strict image bounds unchanged and apply them where neither current sampling
+nor retained history depends on this row tie.

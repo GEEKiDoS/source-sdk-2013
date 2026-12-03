@@ -17,7 +17,7 @@ void CEpisodicRenderTargets::InitClientRenderTargets( IMaterialSystem *pMaterial
 {
 	BaseClass::InitClientRenderTargets( pMaterialSystem, pHardwareConfig );
 	MotionVectorsDX12_CreateRenderTarget( pMaterialSystem, pHardwareConfig );
-	UpscalerDX12_Init( pHardwareConfig );
+	UpscalerDX12_Init( pMaterialSystem, pHardwareConfig );
 	FrameGenDX12_Init( pHardwareConfig );
 	GTAODX12_Init( pHardwareConfig );
 	GTAODX12_CreateRenderTargets( pMaterialSystem, pHardwareConfig );

@@ -12,7 +12,7 @@ struct Vertex
 	nointerpolation float3 hitCenter : TEXCOORD2;
 };
 
-Vertex main( uint id : SV_VertexID )
+Vertex main( float3 position : POSITION )
 {
 	Vertex v;
 	BounceLight bounce = ReduceBounce( measurement );
@@ -39,7 +39,7 @@ Vertex main( uint id : SV_VertexID )
 #endif
 	if ( !v.light.w )
 		rect = 0;
-	v.position = float4( lerp( rect.xy, rect.zw, float2( id & 1, id >> 1 ) ), 0.1, 1 );
+	v.position = float4( lerp( rect.xy, rect.zw, step( 0, position.xy ) ), 0.1, 1 );
 	v.light.w = VIEWMODEL;
 	return v;
 }

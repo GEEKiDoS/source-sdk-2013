@@ -1,0 +1,53 @@
+// Reproject the previous SMAA phase and average it with the current phase.
+#define UPSCALE_TEMPORAL_CONSTANTS 1
+#include "upscale_temporal.hlsli"
+
+Texture2D<float4> Input0 : register(t0);
+Texture2D<float4> Input1 : register(t1);
+Texture2D<float4> Input2 : register(t2);
+RWTexture2D<float4> Output : register(u0);
+RWTexture2D<float4> HistoryOutput : register(u1);
+
+groupshared float4 SpatialTile[100];
+// Filmic T2x resolve: the output is the equal average of this frame's SMAA 1x result and the previous phase
+// reprojected onto it, i.e. two jittered subsamples per pixel. The current phase is used as rendered (its +-0.25 px
+// jitter IS the second subsample; resampling it away blurred every frame). History is fetched Catmull-Rom and clipped
+// to the current 3x3 neighborhood, which removes ghosting/disocclusion without switching temporal AA off under motion.
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID,
+                uint3 local : SV_GroupThreadID, uint lane : SV_GroupIndex)
+{
+    for (uint tile = lane; tile < 100; tile += 64)
+    {
+        int2 tilePixel = int2(group.xy * 8) + int2(tile % 10, tile / 10) - 1;
+        SpatialTile[tile] = Input0.Load(int3(ClampedPixel(tilePixel), 0));
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (any(id.xy >= uint2(gMetrics.zw))) return;
+    uint p = (local.y + 1) * 10 + local.x + 1;
+    float2 uv = (id.xy + 0.5) * gMetrics.xy;
+    float4 current = SpatialTile[p];
+    float4 motion = Input2.Load(int3(id.xy, 0));
+    float velocityPixels = length(motion.xy * gMetrics.zw);
+    float2 previousUV = uv - motion.xy; // unjittered current-minus-previous UV
+    float3 result = current.rgb;
+    if (!gReset && all(previousUV >= 0.5 * gMetrics.xy) && all(previousUV <= 1.0 - 0.5 * gMetrics.xy))
+    {
+        // Static pixels read the previous phase exactly.
+        float3 previous = velocityPixels < 1e-3 ? Input1.Load(int3(id.xy, 0)).rgb : max(SampleHistoryCatmullRom(Input1, previousUV).rgb, 0);
+        float3 low = current.rgb, high = current.rgb;
+        [unroll] for (int y = -1; y <= 1; ++y)
+        {
+            [unroll] for (int x = -1; x <= 1; ++x)
+            {
+                float3 neighbor = SpatialTile[p + y * 10 + x].rgb;
+                low = min(low, neighbor);
+                high = max(high, neighbor);
+            }
+        }
+        result = 0.5 * (current.rgb + clamp(previous, low, high));
+    }
+    // T2x history is the raw previous phase, never a recursive moving average.
+    HistoryOutput[id.xy] = current;
+    Output[id.xy] = float4(max(result, 0), 1);
+}

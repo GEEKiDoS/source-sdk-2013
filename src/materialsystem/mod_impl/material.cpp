@@ -30,6 +30,8 @@ constexpr int kMaxFallbacks = 32;
 constexpr int kDefaultMappingSize = 64;
 
 // Registration, invalidation and loading run on the main thread with replay drained.
+uint64 s_MaterialVarGeneration;
+
 class CMaterialEdit
 {
 public:
@@ -127,7 +129,7 @@ struct CMaterial::State
 	VmtFiles files;
 	CMaterialProxies proxies;
 	CUtlVector<IMaterialVar *> producer, replay;
-	int studioDepthSlots[StudioDepthVarCount];
+	int studioMaterialSlots[StudioMaterialVarCount];
 
 	// Passes belong to the render owner. Producer queries only read the metadata published under a drain.
 	struct SnapshotInfo
@@ -203,6 +205,8 @@ struct CMaterial::State
 		representative = nullptr;
 		ReleaseMaterial( page );
 		page = nullptr;
+		if ( references > 0 && !producer.IsEmpty() )
+			++s_MaterialVarGeneration;
 		ClearVars( producer );
 		ClearVars( replay );
 		passes.shader = nullptr;
@@ -493,7 +497,7 @@ bool LoadSubrect( IMaterial &material, KeyValues &keys, const VmtCaps &caps )
 	return true;
 }
 
-bool LoadShaderVars( IMaterial &material, KeyValues *keys, const VmtCaps &caps )
+const char *LoadShaderVars( IMaterial &material, KeyValues *keys, const VmtCaps &caps )
 {
 	auto &state = CMaterialRegistry::Get( material );
 	CUtlVectorFixedGrowable<IShader *, 8> visitedShaders;
@@ -511,7 +515,7 @@ bool LoadShaderVars( IMaterial &material, KeyValues *keys, const VmtCaps &caps )
 		{
 			const bool ok = LoadSubrect( material, *keys, caps );
 			keys->deleteThis();
-			return ok;
+			return ok ? nullptr : "could not resolve subrect";
 		}
 		IShader *shader = FindShader( shaderName );
 		if ( !overrides && !selectedBuiltin )
@@ -532,7 +536,7 @@ bool LoadShaderVars( IMaterial &material, KeyValues *keys, const VmtCaps &caps )
 					proxies = FindVmtBlock( *keys, "Proxies" );
 				state.proxyKeys = proxies ? proxies->MakeCopy() : nullptr;
 				keys->deleteThis();
-				return true;
+				return nullptr;
 			}
 			shaderName = fallback;
 			model = state.Flags( state.flags ) & MATERIAL_VAR_MODEL;
@@ -565,7 +569,7 @@ bool LoadShaderVars( IMaterial &material, KeyValues *keys, const VmtCaps &caps )
 	}
 
 	DeleteKeys( keys );
-	return false;
+	return "could not resolve shader fallback";
 }
 
 ITexture *RepresentativeTexture( CMaterialRegistry::Entry &state )
@@ -643,10 +647,11 @@ bool CMaterialRegistry::EnsureVars( IMaterial &material )
 	KeyValues *keys = LoadVmt( *g_pFullFileSystem, state.name, state.files, state.definition );
 	if ( !keys )
 		state.loadFailure = "could not resolve VMT or include";
-	else if ( !LoadShaderVars( material, keys, CurrentVmtCaps() ) )
+	else
 	{
-		state.loadFailure = "could not resolve subrect or shader fallback";
-		ClearVars( state.producer );
+		state.loadFailure = LoadShaderVars( material, keys, CurrentVmtCaps() );
+		if ( state.loadFailure )
+			ClearVars( state.producer );
 	}
 	state.failed = state.loadFailure != nullptr;
 
@@ -657,8 +662,8 @@ bool CMaterialRegistry::EnsureVars( IMaterial &material )
 		state.PairVars( material );
 		// Both banks keep the parsed slot order; a material transaction rebuilds it on reparse.
 		if ( !state.page )
-			for ( int slot = 0; slot < StudioDepthVarCount; ++slot )
-				state.studioDepthSlots[slot] = ParamIndex( state.producer, StudioDepthVarName( slot ) );
+			for ( int slot = 0; slot < StudioMaterialVarCount; ++slot )
+				state.studioMaterialSlots[slot] = ParamIndex( state.producer, StudioMaterialVarName( slot ) );
 		state.proxies.Load( material, state.proxyKeys );
 	}
 	return !state.failed;
@@ -826,24 +831,23 @@ IMaterial &ErrorMaterial()
 
 namespace
 {
-class CStudioDepthMaterialVars final : public IStudioDepthMaterialVarsDX12
+class CStudioMaterialVars final : public IStudioMaterialVarsDX12
 {
 public:
-	CStudioDepthVarViewDX12 Get( IMaterial &material ) const override
+	CStudioMaterialVarViewDX12 Get( IMaterial &material ) const override
 	{
-		if ( !CMaterialRegistry::EnsureVars( material ) )
-			return {};
 		const auto &state = CMaterialRegistry::Get( material );
-		return state.page ? CStudioDepthVarViewDX12{} :
-		                    CStudioDepthVarViewDX12{ state.Selected().Base(), state.studioDepthSlots };
+		if ( ( !state.varsReady && !CMaterialRegistry::EnsureVars( material ) ) || state.failed || state.page )
+			return {};
+		return { state.Selected().Base(), state.studioMaterialSlots };
 	}
 };
-CStudioDepthMaterialVars s_StudioDepthMaterialVars;
+CStudioMaterialVars s_StudioMaterialVars;
 } // namespace
 
-IStudioDepthMaterialVarsDX12 &StudioDepthMaterialVars()
+IStudioMaterialVarsDX12 &StudioMaterialVars()
 {
-	return s_StudioDepthMaterialVars;
+	return s_StudioMaterialVars;
 }
 
 IMaterial *BackingMaterial( IMaterial *material )
@@ -915,14 +919,16 @@ IMaterialVar **ReplayLocalMaterialParams( IMaterial &material )
 	return CMaterialRegistry::Get( material ).replay.Base();
 }
 
-IMaterialVar **ReplayMaterialParams( IMaterial &material )
-{
-	return ReplayLocalMaterialParams( ReplayBackingMaterial( material ) );
-}
-
 MaterialPasses &ReplayMaterialPasses( IMaterial &material )
 {
 	return CMaterialRegistry::Get( ReplayBackingMaterial( material ) ).passes;
+}
+
+MaterialPasses &ReplayMaterialPasses( IMaterial &material, IMaterialVar **&params )
+{
+	auto &state = CMaterialRegistry::Get( ReplayBackingMaterial( material ) );
+	params = state.replay.Base();
+	return state.passes;
 }
 
 void AssignMaterialEnumerationIDs()
@@ -1583,6 +1589,11 @@ void CMaterialSystem::ReloadMaterials( const char *filter )
 				WarnMaterialOnce( state.name, "vertex format changed after reload; rebuild map geometry" );
 		}
 	}
+}
+
+uint64 CMaterialSystem::GetMaterialVarGeneration() const
+{
+	return s_MaterialVarGeneration;
 }
 
 IMaterial *CMaterialSystem::CreateMaterial( const char *name, KeyValues *keys )

@@ -1,0 +1,49 @@
+// Native SM5.1 rewrite of materialsystem/stdshaders/blurgaussian_3x3_ps2x.fxc for logical blurgaussian_3x3_ps20b (legacy profile ps20b);
+// ported to native input/output and constant buffers. Combo directives are the ps20b set.
+#define DX12_LEGACY_PS20B 1
+#include "dx12_preamble.h"
+// Game-owned reconstruction of native blurgaussian_3x3_ps20/ps20b.
+// Native VCS6 has one static/dynamic combination; no CLEAR_ALPHA variant.
+// Original ordered four-tap equations, CRC BB8C9E10, are analysis evidence only.
+Texture2D BaseSampler_Texture : register( t0 );
+SamplerState BaseSampler_Sampler : register( s0 );
+static DX12Sampler2D BaseSampler = { BaseSampler_Texture, BaseSampler_Sampler };
+
+cbuffer blurgaussian_3x3_ps2x : register( b1, space1 )
+{
+	float2 Tap0; // @legacy ps:c0
+	float2 Tap1; // @legacy ps:c1
+};
+
+
+struct DX12_LEGACY_PS_INPUT
+{
+	float2 uv;
+};
+// Exact mirror of the paired vertex output (same types, order and interpolation) so the signatures
+// link register-for-register.
+struct DX12_PS_INPUT
+{
+	float4 projPos : SV_Position;
+	float2 baseTexCoord : TEXCOORD0;
+	float2 ZeroTexCoord : TEXCOORD1;
+	float2 bloomTexCoord : TEXCOORD2;
+	float4 vColor : TEXCOORD3;
+};
+DX12_LEGACY_PS_INPUT DX12ConvertInput( DX12_PS_INPUT dx12In )
+{
+	DX12_LEGACY_PS_INPUT l = (DX12_LEGACY_PS_INPUT)0;
+	l.uv = dx12In.baseTexCoord;
+	return l;
+}
+
+
+float4 main( DX12_PS_INPUT dx12In ) : SV_Target0
+{
+	DX12_LEGACY_PS_INPUT dx12Legacy = DX12ConvertInput( dx12In );
+	float2 uv = dx12Legacy.uv;
+	float4 result = BaseSampler.tex.Sample( BaseSampler.smp, uv - Tap0 ) * 0.25f;
+	result = BaseSampler.tex.Sample( BaseSampler.smp, uv + Tap0 ) * 0.25f + result;
+	result = BaseSampler.tex.Sample( BaseSampler.smp, uv + Tap1 ) * 0.25f + result;
+	return DX12FinishPixel( BaseSampler.tex.Sample( BaseSampler.smp, uv - Tap1 ) * 0.25f + result, 0.0f );
+}

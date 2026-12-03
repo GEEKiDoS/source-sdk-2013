@@ -101,11 +101,11 @@ Partial `genmat.py <slice>...` runs retain the first pair-table slice as the uni
   matching early-test and read-only-depth PSOs. It also replays each pass with mesh declarations seen for
   its exact VS bytecode, so a stream change need not have a separately recorded full descriptor.
 - For seed capture use the release shader pack, play representative campaign sections at the supported quality/MSAA
-  settings, and quit normally. The global `%LOCALAPPDATA%/SourceDX12/graphics-v1-<pack>.recipes` accumulates the
-  union across sessions using that pack. Install the capture as a **loose** `shaders/pso/graphics-v1.recipes` in
-  the mod. Do not distribute `pipeline-v1-*.bin`: it is an adapter/driver-specific acceleration library.
-  Regenerate the seed with shader/root changes. Unseen states still take the normal draw-time path. This does not
-  precache independent compute pipelines or feature-specific pipelines outside the material graphics cache.
+  settings, and quit normally. The global `%LOCALAPPDATA%/SourceDX12/graphics-v4-<pack>.recipes` accumulates the
+  union across sessions using that pack. Install the capture as a **loose** `shaders/pso/graphics-v4.recipes` in
+  the mod. Do not distribute `pipeline-*.bin`: these are adapter/driver-specific acceleration libraries.
+  Regenerate the seed after shader, root signature or render-target layout changes. Unseen states still take the normal draw-time
+  path. This does not precache independent compute pipelines or feature-specific pipelines outside the material graphics cache.
 - For an A/B, `-dx12noprecache` disables both recipe collection and replay without disabling the existing driver
   library. `-dx12psotrace` logs draw-path PSO creates, named shader misses and native cbuffer reflection
   (absolute QPC milliseconds) for correlation with PresentMon. An overlapping call need not be on the critical path.
@@ -975,8 +975,8 @@ The packer publishes `<logical>.hlight` beside each participating VCS: four litt
 `{0x544c484e, 1, lightmapSamplerMask, highresAbi}`. Ordinary/old variants carry original sampler roles;
 highres vertex variants carry mask zero and ABI one. Roles include reflective/water sampler 3 and decal
 samplers 1/2/3. The backend selects matching highres variants from this metadata, not material names.
-The packer also emits `generated/inc/highres_lightmaps_hlsl.inc` and `shadowmap_lighting_hlsl.inc` for
-backend-owned fixed-function compilation without an include handler.
+Fixed-function draws use native shader combos from the same pack. Their highres sampler roles
+come from the active snapshot rather than a named material's sampler metadata.
 Lighting interface `_005` copies explicit native generation/route and all 64 view-consistent lightstyles;
 the separate highres draw cbuffer is 320 bytes (`route`, three model rows, sixteen packed style rows).
 After generator changes run `gencommon.py`, `genmat.py`, rebuild/publish with the updated native packer,
@@ -1096,9 +1096,8 @@ Highres receiver PS variants additionally have `*_highres_earlydepth_ps51` twins
 combo directives/fold slots, material blocks, lightmap sampler roles and color/alpha calculations.
 Every conditional `main` is annotated `[earlydepthstencil]`; `DX12_EARLY_DEPTH` preprocesses the
 shared `DX12AlphaTest` kill away. Select these twins only with runtime alpha test disabled and
-effective alpha-to-coverage disabled. Fixed-function highres PS compilation must use the same
-compile-time specialization and include it in the shader cache key; a runtime alpha-test branch
-or a PSO-only change is not sufficient.
+effective alpha-to-coverage disabled. The fixed-function highres program uses an offline
+coverage combo for the same reason: a runtime alpha-test branch does not preserve early depth.
 
 The generated families are `lightmappedgeneric`, `lightmappedgeneric_decal`, `lightmappedreflective`,
 `worldtwotextureblend`, `water` and `shatteredglass`. The hand-authored
@@ -1140,8 +1139,8 @@ so every warp holding one surviving leaf pixel ran the full lighting. At the c1m
 pixel-shader invocations fell from 3.02 M to 0.82 M and Opaque renderables from 26.7 to 12.4 ms. `-dx12stats` reports
 the matched draws as `prepassReadOnlyDraws`.
 
-Ordered `IShaderAPIDX12ScreenSpace` markers enable a backend-only draw mode, independent of SSR
-and contact-shadow enable. It admits only opaque depth-tested depth writers, drops decals/overlays
+The client records the opaque depth prepass through the typed pass state, independent of SSR and
+contact-shadow enable. The backend admits only opaque depth-tested depth writers, drops decals/overlays
 and non-depth-writing ancillary effects, masks color/G-buffer/stencil writes, and removes the PS
 only for fixed-coverage draws whose native shader declares forced early depth. Opaque shaders with
 unaudited discard/texkill or depth/coverage output retain their original PS. Alpha testing, A2C
@@ -1805,22 +1804,19 @@ Translucents are outside the G-buffer pass, and the first-person viewmodels are 
 neither effect above reaches them (c1m2's sedan glass, `4carz1024_glass` and `cara_95sedan_glass_alarm`, is `$translucent`
 VertexLitGeneric and had cubemap reflections only; the police cars' `police_cab_city_glass` is opaque in the shipped
 material and is an ordinary G-buffer receiver).
-Their PBR shaders apply both themselves (`native_src/pbr_forward_screenspace.hlsli`), from space-6 inputs the backend
-binds to scene draws after the bracket that are translucent or viewmodel (viewport depth range ending at
-`DX12_VIEWMODEL_DEPTH_MAX`) (`PrepareForwardScreenSpaceBinding`, screenspace_dx12.cpp):
+Their PBR shaders apply both themselves (`native_src/pbr_forward_screenspace.hlsli`), using scene
+inputs that the client publishes around translucent and first-person viewmodel draws:
 
 | Slot | Content | When |
 |---|---|---|
 | t0 | viewport-local Bend sun visibility | after successful contact dispatch for the current receiver layer |
 | t5 | SSR scene colour mips 1 and coarser (mip 0 holds the composite's delta by then): opaque colour before SSR, GTAO and translucents | the frame's bracket SSR succeeded |
 | t6 | its positive view depth (sky, viewmodel and clear pixels far) | same |
-| t7 | the frame's GTAO term (`SetAmbientOcclusionTerm`), working size in `cScreenControl.y` | viewmodel draws, when GTAO ran on viewmodel depth |
+| t7 | the frame's GTAO term | viewmodel draws, when GTAO ran on viewmodel depth |
 
-The view block keeps the bracket's camera, `cScreenControl.z` carries `DX12_SCREENSPACE_FORWARD_SSR / _AO / _AO_PACKED`
-with the march steps (`r_ssr_forward_steps`, archived, default 16, at most 32; 0 turns the forward reflections off) and
-the refinements (the profile's plus three), `cScreenEyeLength.w` / `cScreenForwardThickness.w` `r_ssr_max_distance` /
-`r_ssr_thickness`; payload capture stays off. Translucent draws reuse the SSR camera but not the opaque
-contact masks. Only a viewmodel draw with its own masks bound enables contacts after the opaque pass.
+The client publishes the camera and march settings with these textures. Translucent draws reuse the
+SSR camera but not the opaque contact masks. After the opaque pass, only viewmodel draws with
+their own masks bound receive contacts.
 
 **Contact shadows** (`r_contactshadows 1`, off by default) supplement a valid sun shadow chart and the charts of up to
 `r_contactshadows_local` (default 4, max 4) realtime-shadowed local lights, picked per receiver scope nearest relative

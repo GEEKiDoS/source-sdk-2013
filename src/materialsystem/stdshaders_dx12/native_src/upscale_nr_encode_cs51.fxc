@@ -1,0 +1,14 @@
+// Supply a display-referred proxy of the HDR image to Neural Rendering.
+#define NR_ENCODE_ONLY
+#include "upscale_nr_proxy.hlsli"
+
+Texture2D<float4> gScene : register(t0);
+RWTexture2D<float4> gProxy : register(u0);
+
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= uint2(gImage.xy))) return;
+    float4 scene = gScene.Load(int3(id.xy, 0));
+    gProxy[id.xy] = float4(EncodeProxy(scene.rgb), scene.a);
+}

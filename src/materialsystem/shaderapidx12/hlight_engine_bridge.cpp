@@ -1152,13 +1152,5 @@ void EndClientResourceReadmission()
 {
     EndTransaction();
 }
-bool BeginMaterialTransaction()
-{
-    return g.host && BeginTransaction();
-}
-void EndMaterialTransaction()
-{
-    EndTransaction();
-}
 }
 }

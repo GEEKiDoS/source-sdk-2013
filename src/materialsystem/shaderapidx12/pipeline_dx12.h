@@ -29,23 +29,12 @@ class IFileSystem;
 
 namespace shaderapidx12
 {
-// Register space 6: backend-owned screen-space inputs (ishaderapidx12screenspace.h, native_src/screenspace_view.hlsli).
-// t0 Texture2D<float> sun contact visibility, t1 reserved, t2 / t3 final scene depth; b0 DX12ScreenSpaceView (272 B),
-// b1 DX12Volumetric (80 B). The sun shadow-chart sky clip (ishaderapidx12lighting.h, native_src/shadow_sky_clip.hlsli)
-// adds t4 Texture2D<float> sky entry depth and b2 DX12ShadowSkyClip (16 B). Forward screen-space effects of the draws
-// after the opaque bracket (screenspace_dx12.cpp, native_src/pbr_forward_screenspace.hlsli) add t5 Texture2D<float4>
-// SSR scene colour (from mip 1, or the full-resolution pre-water FB copy), t6 view depth and t7 GTAO term, with the
-// DX12_SCREENSPACE_FORWARD_* flags in the view block's control.z. No sampler.
+// Pixel register space 6: client-published contact shadow and SSR/AO inputs, plus the caster's sky clip.
+// t0 and t8..t11 are contact masks; t4 is sky entry depth; t5..t7 are forward scene color, depth and AO.
 constexpr UINT DX12_SCREENSPACE_REGISTER_SPACE = 6;
 constexpr UINT DX12_SCREENSPACE_TABLE_COUNT = 12;
 constexpr UINT DX12_SCREENSPACE_T_SHADOW_SKY_CLIP = 4;
 constexpr UINT DX12_SCREENSPACE_T_SSR_SCENE = 5;
-constexpr UINT DX12_SCREENSPACE_T_SSR_DEPTH = 6;
-constexpr UINT DX12_SCREENSPACE_T_AO = 7;
-// t8..t11 Texture2D<float>: Bend contact masks of up to four local lights (screenspace_contact.hlsli).
-constexpr UINT DX12_SCREENSPACE_T_LOCAL_CONTACT = 8;
-constexpr UINT DX12_SCREENSPACE_LOCAL_CONTACTS = 4;
-constexpr uint32_t DX12_SCREENSPACE_FORWARD_SSR = 0x10000u, DX12_SCREENSPACE_FORWARD_AO = 0x20000u, DX12_SCREENSPACE_FORWARD_AO_PACKED = 0x40000u;
 constexpr UINT DX12_SCREENSPACE_B_VIEW = 0;
 constexpr UINT DX12_SCREENSPACE_B_VOLUMETRIC = 1;
 constexpr UINT DX12_SCREENSPACE_B_SHADOW_SKY_CLIP = 2;
@@ -84,8 +73,6 @@ struct PipelineKeyDX12
 	bool relightPayload = false;
 	// Depth-writing draw inside the G-buffer pass: forced stencil, a second PSO from the material's usual one.
 	bool gbufferPass = false;
-	// Contact-depth replay (section 3): private DSV, RTV0 kept with zero write masks; an ordinary cached PSO must not match.
-	bool contactReplay = false;
 
 	bool operator==( const PipelineKeyDX12 &o ) const
 	{
@@ -106,7 +93,7 @@ struct PipelineKeyDX12
 		    scissor == o.scissor && depthBias == o.depthBias && depthBiasValue == o.depthBiasValue &&
 		    slopeScaledDepthBias == o.slopeScaledDepthBias && lightingAbi == o.lightingAbi && highresAbi == o.highresAbi &&
 		    gbuffer == o.gbuffer && nonEnvmapSsrPayload == o.nonEnvmapSsrPayload && relightPayload == o.relightPayload &&
-		    gbufferPass == o.gbufferPass && contactReplay == o.contactReplay;
+		    gbufferPass == o.gbufferPass;
 	}
 };
 
@@ -259,6 +246,7 @@ public:
 		D3D12_GPU_VIRTUAL_ADDRESS screenSpaceView = 0;     // b0 space6, DX12ScreenSpaceViewConstants
 		D3D12_GPU_VIRTUAL_ADDRESS volumetricConstants = 0; // b1 space6, DX12VolumetricConstants
 		D3D12_GPU_VIRTUAL_ADDRESS shadowSkyClipConstants = 0; // b2 space6, DX12ShadowSkyClipConstants
+		D3D12_GPU_VIRTUAL_ADDRESS sceneConstants = 0;          // b3 space6, reflected scene constants.
 		// VS space-7 root SRV of batched shadow-caster instance rows; 0 = draw is not instanced (parameter left stale,
 		// the shader never declares it).
 		D3D12_GPU_VIRTUAL_ADDRESS instanceTransforms = 0;
@@ -465,9 +453,8 @@ public:
 	}
 
 private:
-	// Resolve() creates the pipeline, blocking. ResolveForDraw() never blocks on a creation: a pipeline already in the
-	// resident recipes or the disk library is taken at once; otherwise a worker creates it while the draw replays with
-	// the fallback pipeline (the draw's own vertex stage, pso_fallback_ps51) or is dropped (dxvk-gplasync style).
+	// Color draws take resident pipelines at once; otherwise a worker creates one and the draw replays with
+	// its vertex stage and pso_fallback_ps51 or is dropped. Without RTV0, wait for the real pipeline.
 	struct PipelineRequest final : RecordedPipelineDX12, std::enable_shared_from_this<PipelineRequest>
 	{
 		CPipelineCacheDX12 *owner;
@@ -583,6 +570,13 @@ private:
 	static constexpr UINT kHighresRootParameterCount = 38;
 	// Typed-null space-6 table for draws without screen-space inputs; rebuilt per recording fence / heap generation.
 	bool PrepareScreenSpaceNullTable( uint64_t nRetireFence );
+	struct SceneCBVTableDX12
+	{
+		DescriptorRangeDX12 table{};
+		D3D12_GPU_VIRTUAL_ADDRESS sky = 0, scene = 0;
+		uint64 fence = 0;
+	} m_SceneCBVTables[4]{};
+	uint32 m_nSceneCBVTable = 0;
 	bool AllocateUploadLocked( const void *pData, size_t nBytes, size_t nAllocationBytes, size_t nAlignment, uint64_t nRetireFence, D3D12_GPU_VIRTUAL_ADDRESS &nGpuAddress, ID3D12Resource **ppSource, size_t *pSourceOffset, const uint32_t *pSwapOffsets, size_t nSwapCount, size_t nVertexStride, unsigned char **ppMapped = nullptr );
 	bool CaptureConstant( CCommandRecorderDX12 *list, UINT slot, const void *source,
 		size_t bytes, size_t copyBytes, uint64_t fence );

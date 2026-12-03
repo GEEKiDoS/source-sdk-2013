@@ -1,0 +1,33 @@
+// Native SM5.1 rewrite of materialsystem/stdshaders/terror_dof_clearalpha_ps2x.fxc for logical terror_dof_clearalpha_ps20b (legacy profile ps20b);
+// ported to native input/output and constant buffers. Combo directives are the ps20b set.
+#define DX12_LEGACY_PS20B 1
+#include "dx12_preamble.h"
+// Game-owned implementation of native dev/clearalpha's constant RGBA output.
+// The TerrorDOFClearAlpha class disables RGB writes and enables alpha writes.
+// This replaces CLEAR_ALPHA=1; Gaussian now uses its canonical source program.
+struct DX12_LEGACY_PS_INPUT
+{
+};
+// Exact mirror of the paired vertex output (same types, order and interpolation) so the signatures
+// link register-for-register.
+struct DX12_PS_INPUT
+{
+	float4 projPos : SV_Position;
+	float2 baseTexCoord : TEXCOORD0;
+	float2 ZeroTexCoord : TEXCOORD1;
+	float2 bloomTexCoord : TEXCOORD2;
+	float4 vColor : TEXCOORD3;
+};
+DX12_LEGACY_PS_INPUT DX12ConvertInput( DX12_PS_INPUT dx12In )
+{
+	DX12_LEGACY_PS_INPUT l = (DX12_LEGACY_PS_INPUT)0;
+
+	return l;
+}
+
+
+float4 main( DX12_PS_INPUT dx12In ) : SV_Target0
+{
+	DX12_LEGACY_PS_INPUT dx12Legacy = DX12ConvertInput( dx12In );
+	return DX12FinishPixel( float4( 0, 0, 0, 1 ), 0.0f );
+}
