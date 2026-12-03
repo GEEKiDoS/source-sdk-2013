@@ -8,6 +8,8 @@
 
 // The response attachment is only bound during the opaque SSR capture.
 #define PBR_WRITES_SSR_PAYLOAD ( PBR_RTV_MASK & 0x10 )
+// Response-only opaque writers have no environment or direct-specular output.
+#define PBR_RESPONSE_ONLY ( PBR_WRITES_SSR_PAYLOAD && !( PBR_RTV_MASK & 0x08 ) )
 
 // Depth-only draws return void rather than using this colour signature.
 struct PBR_PSOut

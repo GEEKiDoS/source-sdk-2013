@@ -1891,6 +1891,8 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	const bool pbrPixel = psRecord && psRecord->gbuffer;
 	const bool gbufferTargets = guideScope && pbrPixel && ( !m_ActiveSnapshot.translucent || relight );
 	const bool ssrPayloadTargets = gbufferTargets && hasSsrPayload;
+	// PBR c4.x (g_Flags1.x) is nonzero for both cubemap and SSR-only receivers.
+	const bool nonEnvmapSsrPayload = ssrPayloadTargets && m_PsFloat[4][0] == 0.0f;
 	if ( pbrPixel )
 	{
 		unsigned mask = colorTargetZero ? 1u : 0u;
@@ -1900,6 +1902,10 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 			for ( int i = 1; i < count; ++i )
 				if ( m_RenderTargets[i] != SHADER_RENDERTARGET_NONE )
 					mask |= 1u << i;
+			// A non-reflector still clears response so an occluded reflector cannot leak through.
+			// Its PSO masks environment, direct specular, and distance; do not calculate or export them.
+			if ( nonEnvmapSsrPayload )
+				mask &= ~0x68u;
 		}
 		if ( mask != 0xff && !( psRecord = ResolveRtvPixelVariant( psRecord, mask ) ) )
 			return;
@@ -2374,8 +2380,6 @@ void CShaderAPIDX12::DrawBuffers( const VertexBindingDX12 ( &bindings )[16], CIn
 	for ( unsigned i = 0; i < 16; ++i )
 		textureTypesPacked |= static_cast<uint32_t>( raster.textureTypes[i] ) << ( 2 * i );
 	}
-	// PBR c4.x (g_Flags1.x) is nonzero for both cubemap and SSR-only receivers.
-	const bool nonEnvmapSsrPayload = ssrPayloadTargets && m_PsFloat[4][0] == 0.0f;
 	const bool gbufferColorWrite = m_bColorWriteOverride ? m_bColorWriteOverrideValue : m_ActiveSnapshot.colorWrites;
 	const bool gbufferAlphaWrite = m_bAlphaWriteOverride ? m_bAlphaWriteOverrideValue : m_ActiveSnapshot.alphaWrites;
 	const bool gbufferDepthOnly = !motionActive && target.depth && ( shadowPass || prepassNullPS || ( !gbufferColorWrite && !gbufferAlphaWrite ) ) && !m_ActiveSnapshot.alphaTest;

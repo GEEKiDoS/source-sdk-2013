@@ -432,7 +432,7 @@ PBR_PSOut main( DX12_PS_INPUT i )
 	// SSR payload: the environment term as it reaches the scene (E) and the response a sampled scene radiance must be
 	// multiplied by to replace it (K), both through this pixel's fog transmission, plus the direct GGX specular (S) in
 	// the same units and its luminance-weighted light distance (D). An SSR-only brush writes E = 0.
-	const bool hasEnvmap = g_Flags1.x == 1.0;
+	const bool hasEnvmap = !PBR_RESPONSE_ONLY && g_Flags1.x == 1.0;
 	float3 environment = 0.0, environmentResponse = 0.0;
 #if !PBR_WRITES_SSR_PAYLOAD
 	float forwardConfidence = 0.0;
@@ -474,7 +474,7 @@ PBR_PSOut main( DX12_PS_INPUT i )
 #endif
 	float reflectionValid = 0.0, specularDistance = 0.0;
 	float3 environmentScene = 0.0, reflectionResponse = 0.0, directSpecular = 0.0;
-#if PBR_WRITES_SSR_PAYLOAD
+#if PBR_WRITES_SSR_PAYLOAD && !PBR_RESPONSE_ONLY
 	const bool ssrOnly = g_Flags1.x == 2.0;
 	[branch] if ( hasEnvmap || ssrOnly )
 	{
