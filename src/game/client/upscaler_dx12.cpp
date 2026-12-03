@@ -771,6 +771,11 @@ int UpscalerDX12_Status()
 	return s_pShaderAPI ? s_pShaderAPI->GetIntRenderingParameter( INT_RENDERPARM_DX12_UPSCALE_STATUS ) : 0;
 }
 
+int UpscalerDX12_NrStatus()
+{
+	return s_pShaderAPI ? s_pShaderAPI->GetIntRenderingParameter( INT_RENDERPARM_DX12_NR_STATUS ) : 0;
+}
+
 static void UpscalerDX12_PrintStatus( const CCommand & )
 {
 	const int status = UpscalerDX12_Status();

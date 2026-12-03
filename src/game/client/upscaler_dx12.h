@@ -37,6 +37,8 @@ bool UpscalerDX12_Dispatch( IMatRenderContext *pRenderContext, const CViewSetup 
 float UpscalerDX12_RenderScale();
 // Backend status (INT_RENDERPARM_DX12_UPSCALE_STATUS); 0 when not on DX12.
 int UpscalerDX12_Status();
+// Backend DLSS-NR status (INT_RENDERPARM_DX12_NR_STATUS): >0 = active layers, 0 = off, <0 = error/unavailable.
+int UpscalerDX12_NrStatus();
 // Read-only snapshot from the renderer's own probes (DX12_UPSCALE_CAP_*).
 int UpscalerDX12_Capabilities();
 void UpscalerDX12_RequestCapabilityProbe();

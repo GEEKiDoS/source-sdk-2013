@@ -23,7 +23,8 @@
 // _004: frame generation, reflex, HDR output, adapter performance tier and runtime GPU timing.
 // _005: GetVideoMemory.
 // _006: loading-owner graphics pipeline precompile.
-#define SHADERAPIDX12_INTERFACE_VERSION "ShaderAPIDX12_006"
+// _007: per-frame GPU timestamp query.
+#define SHADERAPIDX12_INTERFACE_VERSION "ShaderAPIDX12_007"
 
 static constexpr int SHADERAPIDX12_GPU_TIMING_MAX_EVENTS = 16;
 static constexpr int SHADERAPIDX12_GPU_TIMING_NAME_LENGTH = 64;
@@ -156,6 +157,9 @@ public:
 	virtual bool GetVideoMemory( uint64 &nUsage, uint64 &nBudget, uint64 &nDedicated ) = 0;
 	// Caller holds the material lock; workers join before returning. Zero budget queries progress.
 	virtual void WarmPipelineBatch( unsigned budget, unsigned &done, unsigned &total ) = 0;
+	// Latest completed frame's GPU time in ms (from DX12 timestamps) and its monotonic sequence number.
+	// False while GPU timing is off or no frame has completed yet. Callable from any thread.
+	virtual bool GetLastGpuFrameMs( float &flGpuMs, unsigned int &nFrameSeq ) = 0;
 
 };
 #endif // ISHADERAPIDX12_H
