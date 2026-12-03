@@ -1224,9 +1224,9 @@ void C_BaseAnimating::LockStudioHdr()
 	}
 #if defined( L4D2 ) && defined( _WIN64 )
 	const ICommandLine &args = *CommandLine();
-	const bool stockStudio = args.FindParm( "-stockstudiorender" ) || args.FindParm( "-dx9" ) ||
-		args.FindParm( "-gl" ) || args.FindParm( "-vulkan" ) || args.FindParm( "-noshaderapi" );
-	const int nBoneLimit = stockStudio ? 128 : MAXSTUDIOBONES;
+	const bool legacyRenderer = args.FindParm( "-dx9" ) || args.FindParm( "-gl" ) ||
+		args.FindParm( "-vulkan" ) || args.FindParm( "-noshaderapi" );
+	const int nBoneLimit = legacyRenderer ? 128 : MAXSTUDIOBONES;
 #else
 	const int nBoneLimit = 128; // Unpatched studiorender.
 #endif

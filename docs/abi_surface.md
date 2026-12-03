@@ -34,10 +34,8 @@ The SDK material factory registers `VMaterialSystem082` and `080` (same object),
 and `replace_proxy_IMaterialProxy003`. The studio factory registers `VStudioRender025`.
 Factory rows count requests through the shim, not stock-local factory calls. Both DLLs forward `cvar` data.
 
-- The Stage 0 stock material comparisons below are historical. DX12 now requires the owned material system.
-  `-stockstudiorender` remains available for an isolated studio comparison.
-
-- `-stockstudiorender` alone: passed module, exit-dump and clean-exit checks.
+- The Stage 0 stock comparisons are historical. DX12 now requires the owned material system
+  and studio renderer.
 
 - `-dx9`: passed module, exit-dump and clean-exit checks.
 

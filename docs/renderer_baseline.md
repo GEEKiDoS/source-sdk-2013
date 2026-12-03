@@ -45,10 +45,10 @@ py -3.12 -B "$runner" --quiet-cpu --deploy "$deploy" -- bash -c '
 '
 ```
 
-Use a new label for each capture. Both capture commands accept launcher arguments after `--`, for example
-`capture poses_stockstudio -- -stockstudiorender` or `demo_stockstudio_4 4 -- -stockstudiorender`.
-DX12 always uses the owned material system on current builds. Reproduce historical stock material
-results only with the recorded reference revision, and compare with the same commands and content.
+Use a new label for each capture. Both capture commands accept launcher arguments after `--`.
+On current builds DX12 uses the owned material system and studio renderer; `-dx9` uses the
+complete legacy renderer. Reproduce historical stock DX12 results with the recorded reference
+revision and the same commands and content.
 
 ## Image poses
 
