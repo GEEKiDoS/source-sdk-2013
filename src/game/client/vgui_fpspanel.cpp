@@ -6,6 +6,10 @@
 
 #include "cbase.h"
 #include "ifpspanel.h"
+#ifdef _WIN32
+#include "winlite.h"
+#endif
+#include <math.h>
 #include <vgui_controls/Panel.h>
 #include "view.h"
 #include <vgui/IVGui.h>
@@ -21,24 +25,21 @@
 #include "tier0/cpumonitoring.h"
 #include "util_shared.h"
 #include "framegen_dx12.h"
+#include "upscaler_dx12.h"
+#include "shadowmaps_dx12.h"
 #include "shaderapi/ishaderapidx12.h"
 
-// memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
-static ConVar cl_showfps( "cl_showfps", "0", 
+static ConVar cl_showfps( "cl_showfps", "0",
 #if defined( L4D2 )
 	0x00080008
 #else
 	FCVAR_ARCHIVE | FCVAR_ALLOWED_IN_COMPETITIVE
 #endif
-, 
-#if defined( L4D2 )
-	"Draw fps meter at top of screen (1 = fps, 2 = smooth fps, 3 = server MS, 4 = Show FPS and Log to file )"
-#else
-	"Draw fps meter at top of screen (1 = fps, 2 = smooth fps, 3 = fps plus GPU pass timings)"
-#endif
- );
+,
+	"Draw fps meter at top-right of screen (1 = map & fps, 2 = frame/CPU/GPU stats & graphs, 3 = level 2 + GPU pass breakdown)"
+);
 static ConVar cl_showpos( "cl_showpos", "0", 
 #if defined( L4D2 )
 	0x00080008
@@ -50,18 +51,131 @@ static ConVar cl_showbattery( "cl_showbattery", "0", 0, "Draw current battery le
 
 extern bool g_bDisplayParticlePerformance;
 int GetParticlePerformance();
+// Main-thread client CPU frame timing (FRAME_START / FRAME_RENDER_START through FRAME_RENDER_END,
+// excluding Present/GPU fence waits and fps_max sleep).
+static bool s_bCpuFrameOpen = false;
+static double s_flCpuFrameStart = 0.0;
+static float s_flLastCpuFrameMs = 0.0f;
+static bool s_bHaveCpuFrameMs = false;
+
+void FPSPanel_OnFrameStage( int nStage )
+{
+	if ( nStage == FRAME_START || nStage == FRAME_RENDER_START )
+	{
+		if ( !s_bCpuFrameOpen )
+		{
+			s_flCpuFrameStart = Plat_FloatTime();
+			s_bCpuFrameOpen = true;
+		}
+	}
+	else if ( nStage == FRAME_RENDER_END )
+	{
+		if ( s_bCpuFrameOpen )
+		{
+			const double flElapsedMs = ( Plat_FloatTime() - s_flCpuFrameStart ) * 1000.0;
+			if ( flElapsedMs >= 0.0 && flElapsedMs < 1000.0 )
+			{
+				s_flLastCpuFrameMs = static_cast<float>( flElapsedMs );
+				s_bHaveCpuFrameMs = true;
+			}
+			s_bCpuFrameOpen = false;
+		}
+	}
+}
+
 static IShaderAPIDX12 *GetShaderAPIDX12ForFPS()
 {
+	static bool s_bResolved = false;
 	static IShaderAPIDX12 *s_pShaderAPIDX12 = nullptr;
-	if ( !s_pShaderAPIDX12 )
+	if ( !s_bResolved )
 	{
+		s_bResolved = true;
 		CreateInterfaceFn factory = Sys_GetFactory( "shaderapidx12" );
 		s_pShaderAPIDX12 = factory ? static_cast<IShaderAPIDX12 *>( factory( SHADERAPIDX12_INTERFACE_VERSION, nullptr ) ) : nullptr;
 	}
 	return s_pShaderAPIDX12;
 }
 
+static Color FpsMsColor( float flMs )
+{
+	if ( flMs < 15.0f )
+		return Color( 48, 225, 96, 255 );
+	if ( flMs < 22.0f )
+		return Color( 255, 224, 48, 255 );
+	return Color( 245, 58, 52, 255 );
+}
 
+static Color FpsPctColor( float flPct )
+{
+	if ( flPct < 70.0f )
+		return Color( 48, 225, 96, 255 );
+	if ( flPct < 90.0f )
+		return Color( 255, 224, 48, 255 );
+	return Color( 245, 58, 52, 255 );
+}
+
+static const char *FpsUpscalerName( int nStatus )
+{
+	if ( nStatus <= 0 )
+		return "native";
+	switch ( ( nStatus >> 8 ) & 0xff )
+	{
+	case 1:
+	case 6:
+		return "DLSS";
+	case 2:
+		return "FSR";
+	case 3:
+		return "XeSS";
+	case 4: // SMAA T2x maps to native
+		return "native";
+	case 5:
+		return "TAAU";
+	default:
+		return "native";
+	}
+}
+
+static void FormatScalePercent( float flScale, char *pszOut, int nOutSize )
+{
+	const float flPct = clamp( flScale * 100.0f, 1.0f, 100.0f );
+	const float flRounded = floorf( flPct + 0.5f );
+	if ( flPct >= 99.95f )
+	{
+		V_strncpy( pszOut, "100%", nOutSize );
+	}
+	else if ( fabsf( flPct - flRounded ) < 0.05f )
+	{
+		V_snprintf( pszOut, nOutSize, "%d%%", static_cast<int>( flRounded ) );
+	}
+	else
+	{
+		V_snprintf( pszOut, nOutSize, "%.1f%%", flPct );
+	}
+}
+
+static void DrawRightAlignedText( vgui::HFont hFont, int nRight, int nY, const Color &clr, const char *pszText, int nShadowOffset )
+{
+	wchar_t wszBuf[256];
+	int nLen = 0;
+	for ( ; pszText[nLen] && nLen < ARRAYSIZE( wszBuf ) - 1; ++nLen )
+		wszBuf[nLen] = static_cast<unsigned char>( pszText[nLen] );
+	wszBuf[nLen] = 0;
+
+	int nWidth = 0, nTall = 0;
+	vgui::surface()->GetTextSize( hFont, wszBuf, nWidth, nTall );
+	const int nX = MAX( 2, nRight - nWidth );
+	vgui::surface()->DrawSetTextFont( hFont );
+	if ( nShadowOffset > 0 )
+	{
+		vgui::surface()->DrawSetTextColor( 0, 0, 0, 190 );
+		vgui::surface()->DrawSetTextPos( nX + nShadowOffset, nY + nShadowOffset );
+		vgui::surface()->DrawPrintText( wszBuf, nLen );
+	}
+	vgui::surface()->DrawSetTextColor( clr.r(), clr.g(), clr.b(), clr.a() );
+	vgui::surface()->DrawSetTextPos( nX, nY );
+	vgui::surface()->DrawPrintText( wszBuf, nLen );
+}
 
 //-----------------------------------------------------------------------------
 // Purpose: Framerate indicator panel
@@ -74,7 +188,7 @@ public:
 	CFPSPanel( vgui::VPANEL parent );
 	virtual			~CFPSPanel( void );
 
-	virtual void	ApplySchemeSettings(vgui::IScheme *pScheme);
+	virtual void	ApplySchemeSettings( vgui::IScheme *pScheme );
 	virtual void	Paint();
 	virtual void	OnTick( void );
 
@@ -84,70 +198,163 @@ protected:
 	MESSAGE_FUNC_INT_INT( OnScreenSizeChanged, "OnScreenSizeChanged", oldwide, oldtall );
 
 private:
+	static constexpr int kWindowCapacity = 512;
+	static constexpr int kGraphCapacity = 96;
+	static constexpr double kWindowSeconds = 1.0;
+	static constexpr double kGraphInterval = 0.05;
+	static constexpr double kCpuPollInterval = 0.1;
+
+	struct FrameSample_t
+	{
+		double time;
+		float frameMs;
+		float cpuMs;
+		float gpuMs;
+		bool hasGpu;
+	};
+
+	struct GraphSample_t
+	{
+		float fps;
+		float frameMs;
+		float cpuPct;
+		float gpuPct;
+		bool hasGpu;
+	};
+
+	struct MetricStats_t
+	{
+		float avg;
+		float minVal;
+		float maxVal;
+		float last;
+		bool valid;
+	};
+
 	void ComputeSize( void );
 	void UpdateGpuTimingState();
-	void InitAverages()
-	{
-		m_AverageFPS = -1;
-		m_AverageFrameMS = -1;
-		m_lastRealTime = -1;
-		m_high = -1;
-		m_low = -1;
-	}
+	void InitAverages();
+	int ScalePx( int nVal );
+	float SampleSystemCpuPercent( double flNow );
+	void RecordFrameSample( double flNow, float flFrameMs, float flCpuMs, bool bHasGpu, float flGpuMs );
+	void ComputeWindowStats( double flNow, MetricStats_t &frmStats, MetricStats_t &cpuStats, MetricStats_t &gpuStats ) const;
+	void DrawHistoryGraph( int nLabelRight, int nGraphLeft, int nGraphRight, int nY, int nGraphH,
+		const char *pszLabel, int nMetricKind, float flMaxScale ) const;
 
 	vgui::HFont		m_hFont;
-	float			m_AverageFPS;
-	float			m_AverageFrameMS;	// wall-clock frame time (CPU work, GPU waits and fps_max sleep together)
-	float			m_lastRealTime;
-	int				m_high;
-	int				m_low;
+	vgui::HFont		m_hFpsFont;
+	vgui::HFont		m_hFrameMsFont;
+	vgui::HFont		m_hHeaderFont;
+	vgui::HFont		m_hBodyFont;
+	vgui::HFont		m_hSmallFont;
+	bool			m_bFpsFontDropShadow;
+	bool			m_bFrameMsFontDropShadow;
+	bool			m_bBodyFontDropShadow;
+	bool			m_bHeaderFontDropShadow;
+	bool			m_bSmallFontDropShadow;
+
+	double			m_flLastPaintTime;
+	double			m_flLastGraphSampleTime;
+	double			m_flLastCpuPollTime;
+	uint64			m_nPrevCpuIdle;
+	uint64			m_nPrevCpuKernel;
+	uint64			m_nPrevCpuUser;
+	bool			m_bHaveCpuPoll;
+	float			m_flLastCpuPct;
+
+	FrameSample_t	m_Window[kWindowCapacity];
+	int				m_nWindowHead;
+	int				m_nWindowCount;
+
+	GraphSample_t	m_Graph[kGraphCapacity];
+	int				m_nGraphHead;
+	int				m_nGraphCount;
+
+	unsigned int	m_nLastGpuSeq;
+	float			m_flLastGpuMs;
+	bool			m_bHaveGpuTiming;
+
 	bool			m_bLastDraw;
-	// Lines drawn by the last Paint; mode 3's GPU pass list plus cl_showpos outgrow the fixed height.
-	int				m_nPaintedLines;
 	bool			m_bGpuTimingRequested;
 	int				m_BatteryPercent;
 	float			m_lastBatteryPercent;
 };
 
-#define FPS_PANEL_WIDTH 300
-// cl_showfps 3 right-aligns the fps line and the GPU / CPU names, whose brand strings can be wider than the panel.
-#define FPS_PANEL_WIDTH_MODE3 640
-
 //-----------------------------------------------------------------------------
-// Purpose: 
-// Input  : *parent - 
+// Purpose:
 //-----------------------------------------------------------------------------
 CFPSPanel::CFPSPanel( vgui::VPANEL parent ) : BaseClass( NULL, "CFPSPanel" )
 {
 	SetParent( parent );
 	SetVisible( false );
 	SetCursor( null );
+	SetMouseInputEnabled( false );
+	SetKeyBoardInputEnabled( false );
 
-	SetFgColor( Color( 0, 0, 0, 255 ) );
+	SetFgColor( Color( 255, 255, 255, 255 ) );
 	SetPaintBackgroundEnabled( false );
+	SetPaintBorderEnabled( false );
 
 	m_hFont = 0;
-	m_nPaintedLines = 0;
+	m_hFpsFont = 0;
+	m_hFrameMsFont = 0;
+	m_hHeaderFont = 0;
+	m_hBodyFont = 0;
+	m_hSmallFont = 0;
+	m_bFpsFontDropShadow = false;
+	m_bFrameMsFontDropShadow = false;
+	m_bBodyFontDropShadow = false;
+	m_bHeaderFontDropShadow = false;
+	m_bSmallFontDropShadow = false;
+
 	m_BatteryPercent = -1;
 	m_lastBatteryPercent = -1.0f;
 	m_bGpuTimingRequested = false;
+	m_bLastDraw = false;
 	InitAverages();
 
 	ComputeSize();
 
 	vgui::ivgui()->AddTickSignal( GetVPanel(), 250 );
-	m_bLastDraw = false;
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: 
+// Purpose:
 //-----------------------------------------------------------------------------
 CFPSPanel::~CFPSPanel( void )
 {
 }
+
+void CFPSPanel::InitAverages()
+{
+	m_flLastPaintTime = -1.0;
+	m_flLastGraphSampleTime = -1.0;
+	m_flLastCpuPollTime = -1.0;
+	m_nPrevCpuIdle = 0;
+	m_nPrevCpuKernel = 0;
+	m_nPrevCpuUser = 0;
+	m_bHaveCpuPoll = false;
+	m_flLastCpuPct = 0.0f;
+	m_nWindowHead = 0;
+	m_nWindowCount = 0;
+	m_nGraphHead = 0;
+	m_nGraphCount = 0;
+	m_nLastGpuSeq = 0;
+	m_flLastGpuMs = 0.0f;
+	m_bHaveGpuTiming = false;
+}
+
+int CFPSPanel::ScalePx( int nVal )
+{
+	int wide = 0, tall = 0;
+	vgui::ipanel()->GetSize( GetVParent(), wide, tall );
+	const float flScale = tall > 0 ? ( static_cast<float>( tall ) / 480.0f ) : 1.0f;
+	return MAX( 1, static_cast<int>( nVal * flScale + 0.5f ) );
+}
+
 void CFPSPanel::UpdateGpuTimingState()
 {
-	const bool bEnable = cl_showfps.GetInt() == 3;
+	const bool bEnable = cl_showfps.GetInt() >= 2;
 	if ( bEnable == m_bGpuTimingRequested )
 		return;
 	if ( IShaderAPIDX12 *pShaderAPIDX12 = GetShaderAPIDX12ForFPS() )
@@ -161,13 +368,12 @@ void CFPSPanel::UpdateGpuTimingState()
 	}
 }
 
-
 //-----------------------------------------------------------------------------
 // Purpose: Updates panel to handle the new screen size
 //-----------------------------------------------------------------------------
-void CFPSPanel::OnScreenSizeChanged(int iOldWide, int iOldTall)
+void CFPSPanel::OnScreenSizeChanged( int iOldWide, int iOldTall )
 {
-	BaseClass::OnScreenSizeChanged(iOldWide, iOldTall);
+	BaseClass::OnScreenSizeChanged( iOldWide, iOldTall );
 	ComputeSize();
 }
 
@@ -176,36 +382,93 @@ void CFPSPanel::OnScreenSizeChanged(int iOldWide, int iOldTall)
 //-----------------------------------------------------------------------------
 void CFPSPanel::ComputeSize( void )
 {
-	int wide, tall;
-	vgui::ipanel()->GetSize(GetVParent(), wide, tall );
+	int wide = 0, tall = 0;
+	vgui::ipanel()->GetSize( GetVParent(), wide, tall );
 
-	const int panelWide = cl_showfps.GetInt() == 3 ? FPS_PANEL_WIDTH_MODE3 : FPS_PANEL_WIDTH;
+	const int panelWide = MIN( wide, ScalePx( 380 ) );
 	int x = wide - panelWide;
 	int y = 0;
 	if ( IsX360() )
 	{
-		x -= XBOX_MINBORDERSAFE * wide;
-		y += XBOX_MINBORDERSAFE * tall;
+		x -= static_cast<int>( XBOX_MINBORDERSAFE * wide );
+		y += static_cast<int>( XBOX_MINBORDERSAFE * tall );
 	}
 	SetPos( x, y );
-	const int fontTall = vgui::surface()->GetFontTall( m_hFont );
-	const int fixedTall = ( cl_showfps.GetInt() == 3 ? 24 : 5 ) * fontTall + 8;
-	SetSize( panelWide, MAX( fixedTall, 2 + m_nPaintedLines * ( fontTall + 2 ) + 4 ) );
+	SetSize( panelWide, MAX( 64, tall - y ) );
 }
 
-void CFPSPanel::ApplySchemeSettings(vgui::IScheme *pScheme)
+static vgui::HFont FindSchemeFont( vgui::IScheme *pPrimary, vgui::IScheme *pSecondary, vgui::IScheme *pFallback,
+	const char *pszPrimaryName, const char *pszSecondaryName, const char *pszFallbackName, bool bProportional )
 {
-	BaseClass::ApplySchemeSettings(pScheme);
+	if ( pPrimary && pszPrimaryName )
+	{
+		vgui::HFont h = pPrimary->GetFont( pszPrimaryName, bProportional );
+		if ( h != vgui::INVALID_FONT )
+			return h;
+	}
+	if ( pSecondary && pszSecondaryName )
+	{
+		vgui::HFont h = pSecondary->GetFont( pszSecondaryName, bProportional );
+		if ( h != vgui::INVALID_FONT )
+			return h;
+	}
+	if ( pFallback && pszFallbackName )
+	{
+		vgui::HFont h = pFallback->GetFont( pszFallbackName, bProportional );
+		if ( h != vgui::INVALID_FONT )
+			return h;
+	}
+	return vgui::INVALID_FONT;
+}
+
+void CFPSPanel::ApplySchemeSettings( vgui::IScheme *pScheme )
+{
+	BaseClass::ApplySchemeSettings( pScheme );
 
 	m_hFont = pScheme->GetFont( "DefaultFixedOutline" );
 	Assert( m_hFont );
 
+	vgui::HScheme hClientScheme = vgui::scheme()->GetScheme( "ClientScheme" );
+	if ( !hClientScheme )
+	{
+		hClientScheme = vgui::scheme()->LoadSchemeFromFile( "Resource/ClientScheme.res", "ClientScheme" );
+	}
+	vgui::IScheme *pClientScheme = hClientScheme ? vgui::scheme()->GetIScheme( hClientScheme ) : nullptr;
+
+	vgui::HScheme hUiScheme = vgui::scheme()->GetScheme( "L4D360UIScheme" );
+	vgui::IScheme *pUiScheme = hUiScheme ? vgui::scheme()->GetIScheme( hUiScheme ) : nullptr;
+
+	// L4D2 bold condensed fonts (Stubble bold / Trade Gothic Bold) with SourceScheme fallbacks.
+	m_hFpsFont = FindSchemeFont( pUiScheme, pClientScheme, pScheme, "ScreenTitle", "TransitionTitle", "HUDNumber", true );
+	if ( m_hFpsFont == vgui::INVALID_FONT )
+		m_hFpsFont = m_hFont;
+	m_bFpsFontDropShadow = false;
+
+	m_hFrameMsFont = FindSchemeFont( pClientScheme, pUiScheme, pScheme, "DefaultLargeDropShadowBold", "MainBold", "MenuLarge", true );
+	m_bFrameMsFontDropShadow = ( pClientScheme != nullptr && m_hFrameMsFont == pClientScheme->GetFont( "DefaultLargeDropShadowBold", true ) );
+	if ( m_hFrameMsFont == vgui::INVALID_FONT )
+		m_hFrameMsFont = m_hFont;
+
+	m_hHeaderFont = FindSchemeFont( pClientScheme, pUiScheme, pScheme, "BodyText_medium", "DefaultMedium", "DefaultLarge", true );
+	if ( m_hHeaderFont == vgui::INVALID_FONT )
+		m_hHeaderFont = m_hFont;
+	m_bHeaderFontDropShadow = false;
+
+	m_hBodyFont = FindSchemeFont( pClientScheme, pUiScheme, pScheme, "DefaultDropShadowBold", "Default", "DefaultBold", true );
+	m_bBodyFontDropShadow = ( pClientScheme != nullptr && m_hBodyFont == pClientScheme->GetFont( "DefaultDropShadowBold", true ) );
+	if ( m_hBodyFont == vgui::INVALID_FONT )
+		m_hBodyFont = m_hFont;
+
+	m_hSmallFont = FindSchemeFont( pClientScheme, pUiScheme, pScheme, "BodyText_small", "DefaultVerySmall", "DefaultSmall", true );
+	if ( m_hSmallFont == vgui::INVALID_FONT )
+		m_hSmallFont = m_hBodyFont;
+	m_bSmallFontDropShadow = false;
+
 	ComputeSize();
 }
 
-
 //-----------------------------------------------------------------------------
-// Purpose: 
+// Purpose:
 //-----------------------------------------------------------------------------
 void CFPSPanel::OnTick( void )
 {
@@ -219,7 +482,7 @@ void CFPSPanel::OnTick( void )
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: 
+// Purpose:
 // Output : Returns true on success, false on failure.
 //-----------------------------------------------------------------------------
 bool CFPSPanel::ShouldDraw( void )
@@ -228,7 +491,7 @@ bool CFPSPanel::ShouldDraw( void )
 	if ( g_bDisplayParticlePerformance )
 		return true;
 	if ( ( !cl_showfps.GetInt() || ( gpGlobals->absoluteframetime <= 0 ) ) &&
-		 ( !cl_showpos.GetInt() ) )
+		( !cl_showpos.GetInt() ) )
 	{
 		m_bLastDraw = false;
 		return false;
@@ -242,214 +505,453 @@ bool CFPSPanel::ShouldDraw( void )
 	return true;
 }
 
-//-----------------------------------------------------------------------------
-// Purpose: 
-//-----------------------------------------------------------------------------
-void GetFPSColor( int nFps, unsigned char ucColor[3] )
+float CFPSPanel::SampleSystemCpuPercent( double flNow )
 {
-	ucColor[0] = 255; ucColor[1] = 0; ucColor[2] = 0;
+#ifdef _WIN32
+	if ( m_bHaveCpuPoll && ( flNow - m_flLastCpuPollTime ) < kCpuPollInterval )
+		return m_flLastCpuPct;
 
-	int nFPSThreshold1 = 20;
-	int nFPSThreshold2 = 15;
-	
-	if ( IsPC() && g_pMaterialSystemHardwareConfig->GetDXSupportLevel() >= 95 )
+	FILETIME ftIdle, ftKernel, ftUser;
+	if ( GetSystemTimes( &ftIdle, &ftKernel, &ftUser ) )
 	{
-		nFPSThreshold1 = 60;
-		nFPSThreshold2 = 50;
+		const uint64 nIdle = ( static_cast<uint64>( ftIdle.dwHighDateTime ) << 32 ) | ftIdle.dwLowDateTime;
+		const uint64 nKernel = ( static_cast<uint64>( ftKernel.dwHighDateTime ) << 32 ) | ftKernel.dwLowDateTime;
+		const uint64 nUser = ( static_cast<uint64>( ftUser.dwHighDateTime ) << 32 ) | ftUser.dwLowDateTime;
+		if ( m_bHaveCpuPoll )
+		{
+			const uint64 nDeltaIdle = nIdle - m_nPrevCpuIdle;
+			const uint64 nDeltaTotal = ( nKernel - m_nPrevCpuKernel ) + ( nUser - m_nPrevCpuUser );
+			if ( nDeltaTotal > 0 )
+			{
+				const uint64 nBusy = nDeltaTotal > nDeltaIdle ? ( nDeltaTotal - nDeltaIdle ) : 0;
+				m_flLastCpuPct = clamp( static_cast<float>( ( static_cast<double>( nBusy ) * 100.0 ) / static_cast<double>( nDeltaTotal ) ), 0.0f, 100.0f );
+			}
+		}
+		m_nPrevCpuIdle = nIdle;
+		m_nPrevCpuKernel = nKernel;
+		m_nPrevCpuUser = nUser;
+		m_bHaveCpuPoll = true;
+		m_flLastCpuPollTime = flNow;
 	}
-	else if ( IsX360() || g_pMaterialSystemHardwareConfig->GetDXSupportLevel() >= 90 )
+#endif
+	return m_flLastCpuPct;
+}
+
+void CFPSPanel::RecordFrameSample( double flNow, float flFrameMs, float flCpuMs, bool bHasGpu, float flGpuMs )
+{
+	FrameSample_t &slot = m_Window[m_nWindowHead];
+	slot.time = flNow;
+	slot.frameMs = flFrameMs;
+	slot.cpuMs = flCpuMs;
+	slot.gpuMs = flGpuMs;
+	slot.hasGpu = bHasGpu;
+	m_nWindowHead = ( m_nWindowHead + 1 ) % kWindowCapacity;
+	if ( m_nWindowCount < kWindowCapacity )
+		++m_nWindowCount;
+
+	const float flCpuPct = SampleSystemCpuPercent( flNow );
+	if ( m_nGraphCount == 0 || ( flNow - m_flLastGraphSampleTime ) >= kGraphInterval )
 	{
-		nFPSThreshold1 = 30;
-		nFPSThreshold2 = 25;
+		GraphSample_t &g = m_Graph[m_nGraphHead];
+		g.frameMs = flFrameMs;
+		g.fps = flFrameMs > 0.01f ? ( 1000.0f / flFrameMs ) : 0.0f;
+		g.cpuPct = flCpuPct;
+		g.hasGpu = bHasGpu;
+		g.gpuPct = ( bHasGpu && flFrameMs > 0.01f ) ? clamp( ( flGpuMs / flFrameMs ) * 100.0f, 0.0f, 100.0f ) : 0.0f;
+		m_nGraphHead = ( m_nGraphHead + 1 ) % kGraphCapacity;
+		if ( m_nGraphCount < kGraphCapacity )
+			++m_nGraphCount;
+		m_flLastGraphSampleTime = flNow;
+	}
+}
+
+void CFPSPanel::ComputeWindowStats( double flNow, MetricStats_t &frmStats, MetricStats_t &cpuStats, MetricStats_t &gpuStats ) const
+{
+	frmStats = { 0.0f, 0.0f, 0.0f, 0.0f, false };
+	cpuStats = { 0.0f, 0.0f, 0.0f, 0.0f, false };
+	gpuStats = { 0.0f, 0.0f, 0.0f, 0.0f, false };
+
+	double flFrmSum = 0.0;
+	double flCpuSum = 0.0;
+	double flGpuSum = 0.0;
+	int nFrmCount = 0;
+	int nGpuCount = 0;
+
+	for ( int n = 0; n < m_nWindowCount; ++n )
+	{
+		const int nIdx = ( m_nWindowHead - 1 - n + kWindowCapacity ) % kWindowCapacity;
+		const FrameSample_t &s = m_Window[nIdx];
+		if ( n > 0 && ( flNow - s.time ) > kWindowSeconds )
+			break;
+
+		if ( nFrmCount == 0 )
+		{
+			frmStats.minVal = frmStats.maxVal = frmStats.last = s.frameMs;
+			cpuStats.minVal = cpuStats.maxVal = cpuStats.last = s.cpuMs;
+			frmStats.valid = true;
+			cpuStats.valid = true;
+		}
+		else
+		{
+			if ( s.frameMs < frmStats.minVal ) frmStats.minVal = s.frameMs;
+			if ( s.frameMs > frmStats.maxVal ) frmStats.maxVal = s.frameMs;
+			if ( s.cpuMs < cpuStats.minVal ) cpuStats.minVal = s.cpuMs;
+			if ( s.cpuMs > cpuStats.maxVal ) cpuStats.maxVal = s.cpuMs;
+		}
+		flFrmSum += s.frameMs;
+		flCpuSum += s.cpuMs;
+		++nFrmCount;
+
+		if ( s.hasGpu )
+		{
+			if ( nGpuCount == 0 )
+			{
+				gpuStats.minVal = gpuStats.maxVal = gpuStats.last = s.gpuMs;
+				gpuStats.valid = true;
+			}
+			else
+			{
+				if ( s.gpuMs < gpuStats.minVal ) gpuStats.minVal = s.gpuMs;
+				if ( s.gpuMs > gpuStats.maxVal ) gpuStats.maxVal = s.gpuMs;
+			}
+			flGpuSum += s.gpuMs;
+			++nGpuCount;
+		}
 	}
 
-	if ( nFps >= nFPSThreshold1 )
+	if ( nFrmCount > 0 )
 	{
-		ucColor[0] = 0; 
-		ucColor[1] = 255;
+		frmStats.avg = static_cast<float>( flFrmSum / nFrmCount );
+		cpuStats.avg = static_cast<float>( flCpuSum / nFrmCount );
 	}
-	else if ( nFps >= nFPSThreshold2 )
+	if ( nGpuCount > 0 )
 	{
-		ucColor[1] = 255;
+		gpuStats.avg = static_cast<float>( flGpuSum / nGpuCount );
+	}
+}
+
+void CFPSPanel::DrawHistoryGraph( int nLabelRight, int nGraphLeft, int nGraphRight, int nY, int nGraphH,
+	const char *pszLabel, int nMetricKind, float flMaxScale ) const
+{
+	const int nLabelTall = vgui::surface()->GetFontTall( m_hBodyFont );
+	const int nLabelY = nY + ( nGraphH - nLabelTall ) / 2;
+	DrawRightAlignedText( m_hBodyFont, nLabelRight, nLabelY, Color( 255, 255, 255, 255 ), pszLabel, m_bBodyFontDropShadow ? 0 : 1 );
+
+	const int nBottom = nY + nGraphH;
+	// Crisp 1px white L-axis with subtle 1px shadow, no background panel.
+	vgui::surface()->DrawSetColor( Color( 0, 0, 0, 170 ) );
+	vgui::surface()->DrawFilledRect( nGraphLeft + 1, nY + 1, nGraphLeft + 2, nBottom + 2 );
+	vgui::surface()->DrawFilledRect( nGraphLeft + 1, nBottom + 1, nGraphRight + 2, nBottom + 2 );
+	vgui::surface()->DrawSetColor( Color( 255, 255, 255, 230 ) );
+	vgui::surface()->DrawFilledRect( nGraphLeft, nY, nGraphLeft + 1, nBottom + 1 );
+	vgui::surface()->DrawFilledRect( nGraphLeft, nBottom, nGraphRight + 1, nBottom + 1 );
+	if ( m_nGraphCount <= 0 || flMaxScale <= 0.0f )
+		return;
+
+	const int nPlotLeft = nGraphLeft + 2;
+	const int nPlotW = MAX( 1, nGraphRight - nPlotLeft );
+	const int nPlotTop = nY + 1;
+	const int nPlotH = MAX( 1, nGraphH - 2 );
+	const int nStart = ( m_nGraphHead - m_nGraphCount + kGraphCapacity ) % kGraphCapacity;
+
+	int nPrevX = 0;
+	int nPrevY = 0;
+	bool bHavePrev = false;
+
+	for ( int i = 0; i < m_nGraphCount; ++i )
+	{
+		const GraphSample_t &s = m_Graph[( nStart + i ) % kGraphCapacity];
+		if ( nMetricKind == 2 && !s.hasGpu )
+		{
+			bHavePrev = false;
+			continue;
+		}
+
+		float flVal = 0.0f;
+		Color clr( 255, 255, 255, 255 );
+		if ( nMetricKind == 0 )
+		{
+			flVal = s.fps;
+			clr = FpsMsColor( s.frameMs );
+		}
+		else if ( nMetricKind == 1 )
+		{
+			flVal = s.cpuPct;
+			clr = FpsPctColor( s.cpuPct );
+		}
+		else
+		{
+			flVal = s.gpuPct;
+			clr = FpsPctColor( s.gpuPct );
+		}
+
+		const float flFrac = clamp( flVal / flMaxScale, 0.0f, 1.0f );
+		// Right-align samples so the newest point sits at the right edge while the buffer fills.
+		const int nSlotFromRight = ( m_nGraphCount - 1 ) - i;
+		const int nX = nGraphRight - ( nSlotFromRight * nPlotW ) / MAX( 1, kGraphCapacity - 1 );
+		const int nPY = nPlotTop + nPlotH - static_cast<int>( flFrac * nPlotH + 0.5f );
+
+		vgui::surface()->DrawSetColor( clr );
+		if ( bHavePrev )
+		{
+			const int nSegL = MIN( nPrevX, nX );
+			const int nSegR = MAX( nPrevX, nX ) + 1;
+			const int nSegT = MIN( nPrevY, nPY );
+			const int nSegB = MIN( nBottom, MAX( nPrevY, nPY ) + 2 );
+			vgui::surface()->DrawFilledRect( nSegL, nSegT, nSegR, nSegB );
+		}
+		else
+		{
+			vgui::surface()->DrawFilledRect( nX - 1, nPY, nX + 1, MIN( nBottom, nPY + 2 ) );
+		}
+		nPrevX = nX;
+		nPrevY = nPY;
+		bHavePrev = true;
 	}
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: Set the color appropriately based on the CPU's frequency percentage
+// Purpose:
 //-----------------------------------------------------------------------------
-void GetCPUColor( float cpuPercentage, unsigned char ucColor[3] )
-{
-	// These colors are for poor CPU performance
-	ucColor[0] = 255; ucColor[1] = 0; ucColor[2] = 0;
-
-	if ( cpuPercentage >= kCPUMonitoringWarning1 )
-	{
-		// Excellent CPU performance
-		ucColor[0] = 10; 
-		ucColor[1] = 200;
-	}
-	else if ( cpuPercentage >= kCPUMonitoringWarning2 )
-	{
-		// Medium CPU performance
-		ucColor[0] = 220;
-		ucColor[1] = 220;
-	}
-}
-
-//-----------------------------------------------------------------------------
-// Purpose: 
-// Input  : 
-//-----------------------------------------------------------------------------
-void CFPSPanel::Paint() 
+void CFPSPanel::Paint()
 {
 	UpdateGpuTimingState();
-	int i = 0;
-	// Left-aligned lines keep their place at the right of the screen when mode 3 widens the panel.
-	int x = 2 + MAX( 0, GetWide() - FPS_PANEL_WIDTH );
+
+	const int nShowFpsMode = cl_showfps.GetInt();
+	const int nRight = GetWide() - ScalePx( 10 );
+	int nY = ScalePx( 8 );
+	char szLine[256];
+
+	const double flNow = Plat_FloatTime();
+	IShaderAPIDX12 *pShaderAPIDX12 = GetShaderAPIDX12ForFPS();
+	const bool bIsDX12 = ( pShaderAPIDX12 != nullptr );
+
+	if ( nShowFpsMode > 0 )
+	{
+		if ( m_flLastPaintTime > 0.0 )
+		{
+			const double flDeltaMs = ( flNow - m_flLastPaintTime ) * 1000.0;
+			if ( flDeltaMs > 0.05 && flDeltaMs < 1000.0 )
+			{
+				const float flFrameMs = static_cast<float>( flDeltaMs );
+				const float flCpuMs = s_bHaveCpuFrameMs ? s_flLastCpuFrameMs : flFrameMs;
+
+				if ( bIsDX12 && nShowFpsMode >= 2 )
+				{
+					float flGpuMs = 0.0f;
+					unsigned int nGpuSeq = 0;
+					if ( pShaderAPIDX12->GetLastGpuFrameMs( flGpuMs, nGpuSeq ) && flGpuMs > 0.0f )
+					{
+						m_flLastGpuMs = flGpuMs;
+						m_nLastGpuSeq = nGpuSeq;
+						m_bHaveGpuTiming = true;
+					}
+				}
+
+				RecordFrameSample( flNow, flFrameMs, flCpuMs, bIsDX12 && m_bHaveGpuTiming, m_flLastGpuMs );
+			}
+		}
+		m_flLastPaintTime = flNow;
+
+		MetricStats_t frmStats, cpuStats, gpuStats;
+		ComputeWindowStats( flNow, frmStats, cpuStats, gpuStats );
+
+		const float flDisplayFrameMs = frmStats.valid ? frmStats.avg : ( gpGlobals->absoluteframetime * 1000.0f );
+		const int nDisplayFps = flDisplayFrameMs > 0.01f ? static_cast<int>( 1000.0f / flDisplayFrameMs + 0.5f ) : 0;
+
+		const Color clrWhite( 255, 255, 255, 255 );
+		const int nBodyTall = vgui::surface()->GetFontTall( m_hBodyFont );
+		const int nBodyShadow = m_bBodyFontDropShadow ? 0 : 1;
+
+		// Level 1: <mapname> (Enhanced Lighting: on|off)
+		char szMapName[128];
+		const char *pszLevel = engine->GetLevelName();
+		if ( pszLevel && pszLevel[0] )
+			V_FileBase( pszLevel, szMapName, sizeof( szMapName ) );
+		else
+			V_strncpy( szMapName, "menu", sizeof( szMapName ) );
+
+		const bool bEnhancedLighting = ShadowMapsDX12_MapState().runtimeActive;
+		V_snprintf( szLine, sizeof( szLine ), "%s (Enhanced Lighting: %s)", szMapName, bEnhancedLighting ? "on" : "off" );
+		DrawRightAlignedText( m_hBodyFont, nRight, nY, clrWhite, szLine, nBodyShadow );
+		nY += nBodyTall + ScalePx( 1 );
+
+		// Level 1: Very large FPS readout
+		V_snprintf( szLine, sizeof( szLine ), "%d FPS", nDisplayFps );
+		DrawRightAlignedText( m_hFpsFont, nRight, nY, clrWhite, szLine, m_bFpsFontDropShadow ? 0 : 2 );
+		nY += vgui::surface()->GetFontTall( m_hFpsFont ) + ScalePx( 1 );
+
+		if ( nShowFpsMode >= 2 )
+		{
+			// Level 2: Large frame time readout
+			V_snprintf( szLine, sizeof( szLine ), "%.2fms", flDisplayFrameMs );
+			DrawRightAlignedText( m_hFrameMsFont, nRight, nY, clrWhite, szLine, m_bFrameMsFontDropShadow ? 0 : 1 );
+			nY += vgui::surface()->GetFontTall( m_hFrameMsFont ) + ScalePx( 3 );
+
+			// Level 2: avg / min / max / last table
+			const int nColW = g_pMatSystemSurface->DrawTextLen( m_hBodyFont, "000.00" ) + ScalePx( 5 );
+			const int nColLast = nRight;
+			const int nColMax = nColLast - nColW;
+			const int nColMin = nColMax - nColW;
+			const int nColAvg = nColMin - nColW;
+			const int nColLabel = nColAvg - nColW - ScalePx( 2 );
+			const int nRowStep = nBodyTall + ScalePx( 1 );
+
+			DrawRightAlignedText( m_hBodyFont, nColAvg, nY, clrWhite, "avg", nBodyShadow );
+			DrawRightAlignedText( m_hBodyFont, nColMin, nY, clrWhite, "min", nBodyShadow );
+			DrawRightAlignedText( m_hBodyFont, nColMax, nY, clrWhite, "max", nBodyShadow );
+			DrawRightAlignedText( m_hBodyFont, nColLast, nY, clrWhite, "last", nBodyShadow );
+			nY += nRowStep;
+
+			auto DrawMetricRow = [&]( const char *pszName, const MetricStats_t &st )
+			{
+				DrawRightAlignedText( m_hBodyFont, nColLabel, nY, clrWhite, pszName, nBodyShadow );
+				V_snprintf( szLine, sizeof( szLine ), "%.2f", st.avg );
+				DrawRightAlignedText( m_hBodyFont, nColAvg, nY, FpsMsColor( st.avg ), szLine, nBodyShadow );
+				V_snprintf( szLine, sizeof( szLine ), "%.2f", st.minVal );
+				DrawRightAlignedText( m_hBodyFont, nColMin, nY, FpsMsColor( st.minVal ), szLine, nBodyShadow );
+				V_snprintf( szLine, sizeof( szLine ), "%.2f", st.maxVal );
+				DrawRightAlignedText( m_hBodyFont, nColMax, nY, FpsMsColor( st.maxVal ), szLine, nBodyShadow );
+				V_snprintf( szLine, sizeof( szLine ), "%.2f", st.last );
+				DrawRightAlignedText( m_hBodyFont, nColLast, nY, FpsMsColor( st.last ), szLine, nBodyShadow );
+				nY += nRowStep;
+			};
+
+			if ( frmStats.valid )
+				DrawMetricRow( "FRM", frmStats );
+			if ( cpuStats.valid )
+				DrawMetricRow( "CPU", cpuStats );
+			if ( bIsDX12 && gpuStats.valid )
+				DrawMetricRow( "GPU", gpuStats );
+
+			// Level 2: Small rolling history graphs (FPS, CPU %, GPU %)
+			nY += ScalePx( 4 );
+			const int nGraphW = MAX( ScalePx( 115 ), nColW * 4 - ScalePx( 10 ) );
+			const int nGraphH = ScalePx( 15 );
+			const int nGraphGap = ScalePx( 4 );
+			const int nGraphLeft = nRight - nGraphW;
+			const int nGraphLabelRight = nGraphLeft - ScalePx( 5 );
+
+			float flMaxFps = 120.0f;
+			for ( int i = 0; i < m_nGraphCount; ++i )
+			{
+				const int nIdx = ( m_nGraphHead - 1 - i + kGraphCapacity ) % kGraphCapacity;
+				if ( m_Graph[nIdx].fps > flMaxFps )
+					flMaxFps = m_Graph[nIdx].fps;
+			}
+			flMaxFps = ceilf( flMaxFps / 60.0f ) * 60.0f;
+
+			DrawHistoryGraph( nGraphLabelRight, nGraphLeft, nRight, nY, nGraphH, "FPS", 0, flMaxFps );
+			nY += nGraphH + nGraphGap;
+
+			DrawHistoryGraph( nGraphLabelRight, nGraphLeft, nRight, nY, nGraphH, "CPU", 1, 100.0f );
+			nY += nGraphH + nGraphGap;
+
+			if ( bIsDX12 && gpuStats.valid )
+			{
+				DrawHistoryGraph( nGraphLabelRight, nGraphLeft, nRight, nY, nGraphH, "GPU", 2, 100.0f );
+				nY += nGraphH + nGraphGap;
+			}
+
+			// Level 2: Resolution + upscaler (hidden on -dx9), FG (only when active), DLSS NR (only when active)
+			nY += ScalePx( 2 );
+			if ( bIsDX12 )
+			{
+				int nOutW = 0, nOutH = 0;
+				vgui::surface()->GetScreenSize( nOutW, nOutH );
+				char szPct[16];
+				FormatScalePercent( UpscalerDX12_RenderScale(), szPct, sizeof( szPct ) );
+				const char *pszUpscaler = FpsUpscalerName( UpscalerDX12_Status() );
+				V_snprintf( szLine, sizeof( szLine ), "%dx%d (%s %s)", nOutW, nOutH, szPct, pszUpscaler );
+				DrawRightAlignedText( m_hBodyFont, nRight, nY, clrWhite, szLine, nBodyShadow );
+				nY += nRowStep;
+			}
+
+			const int nFgStatus = FrameGenDX12_Status();
+			if ( nFgStatus > 0 )
+			{
+				if ( const char *pszFgName = FrameGenDX12_ActiveName() )
+				{
+					const int nMult = 1 + SHADERAPIDX12_FRAMEGEN_STATUS_GENERATED( nFgStatus );
+					V_snprintf( szLine, sizeof( szLine ), "FG: %s %dx", pszFgName, nMult );
+					DrawRightAlignedText( m_hBodyFont, nRight, nY, clrWhite, szLine, nBodyShadow );
+					nY += nRowStep;
+				}
+			}
+
+			const int nNrLayers = UpscalerDX12_NrStatus();
+			if ( nNrLayers > 0 )
+			{
+				V_snprintf( szLine, sizeof( szLine ), "DLSS NR: %dx", nNrLayers );
+				DrawRightAlignedText( m_hBodyFont, nRight, nY, clrWhite, szLine, nBodyShadow );
+				nY += nRowStep;
+			}
+		}
+
+		// Level 3: Frame Time Breakdown (hidden on -dx9 / when GPU timing unavailable)
+		if ( nShowFpsMode >= 3 && bIsDX12 )
+		{
+			ShaderAPIDX12GpuTiming_t timing{};
+			if ( pShaderAPIDX12->GetGpuTiming( timing ) && timing.available && timing.count > 0 )
+			{
+				nY += ScalePx( 5 );
+				const int nHeaderTall = vgui::surface()->GetFontTall( m_hHeaderFont );
+				DrawRightAlignedText( m_hHeaderFont, nRight, nY, clrWhite, "Frame Time Breakdown", m_bHeaderFontDropShadow ? 0 : 1 );
+				nY += nHeaderTall + ScalePx( 2 );
+
+				const int nSmallTall = vgui::surface()->GetFontTall( m_hSmallFont );
+				const int nSmallStep = nSmallTall + ScalePx( 1 );
+				const int nSmallShadow = m_bSmallFontDropShadow ? 0 : 1;
+				const int nMsColW = g_pMatSystemSurface->DrawTextLen( m_hSmallFont, "00.00ms" );
+				const int nBarGap = ScalePx( 5 );
+				const int nBarW = ScalePx( 56 );
+				const int nBarH = MAX( 3, ScalePx( 3 ) );
+				const int nBarRight = nRight - nMsColW - nBarGap;
+				const int nBarLeft = nBarRight - nBarW;
+				const int nNameRight = nBarLeft - nBarGap;
+
+				float flBarRefMs = MAX( timing.gpuFrameMs, 0.5f );
+				for ( unsigned int event = 0; event < timing.count; ++event )
+				{
+					if ( timing.events[event].ms > flBarRefMs )
+						flBarRefMs = timing.events[event].ms;
+				}
+
+				for ( unsigned int event = 0; event < timing.count; ++event )
+				{
+					const ShaderAPIDX12GpuTimingEvent_t &ev = timing.events[event];
+					const Color clrName = ev.depth > 0 ? Color( 215, 215, 215, 255 ) : clrWhite;
+					DrawRightAlignedText( m_hSmallFont, nNameRight, nY, clrName, ev.name, nSmallShadow );
+
+					const int nBarY = nY + ( nSmallTall - nBarH ) / 2;
+					vgui::surface()->DrawSetColor( Color( 0, 0, 0, 140 ) );
+					vgui::surface()->DrawFilledRect( nBarLeft + 1, nBarY + 1, nBarRight + 1, nBarY + nBarH + 1 );
+					vgui::surface()->DrawSetColor( Color( 255, 255, 255, 45 ) );
+					vgui::surface()->DrawFilledRect( nBarLeft, nBarY, nBarRight, nBarY + nBarH );
+
+					const int nFillW = clamp( static_cast<int>( ( ev.ms / flBarRefMs ) * nBarW + 0.5f ), 1, nBarW );
+					vgui::surface()->DrawSetColor( Color( 245, 245, 245, 240 ) );
+					vgui::surface()->DrawFilledRect( nBarLeft, nBarY, nBarLeft + nFillW, nBarY + nBarH );
+
+					V_snprintf( szLine, sizeof( szLine ), "%.2fms", ev.ms );
+					DrawRightAlignedText( m_hSmallFont, nRight, nY, clrWhite, szLine, nSmallShadow );
+					nY += nSmallStep;
+				}
+			}
+		}
+	}
+
+	const int nLegacyStep = vgui::surface()->GetFontTall( m_hFont ) + 2;
 	if ( g_bDisplayParticlePerformance )
 	{
 		int nPerf = GetParticlePerformance();
 		if ( nPerf )
 		{
-			unsigned char ucColor[3]={ 0,255,0 };
-			g_pMatSystemSurface->DrawColoredText(
-				m_hFont, x, 42,
-				ucColor[0], ucColor[1], ucColor[2],
-				255, "Particle Performance Metric : %d", (nPerf+50)/100 );
+			V_snprintf( szLine, sizeof( szLine ), "Particle Performance Metric : %d", ( nPerf + 50 ) / 100 );
+			DrawRightAlignedText( m_hFont, nRight, nY, Color( 0, 255, 0, 255 ), szLine, 0 );
+			nY += nLegacyStep;
 		}
 	}
-	float realFrameTime = gpGlobals->realtime - m_lastRealTime;
-	const int nShowFpsMode = cl_showfps.GetInt();
-	// Mode 3: the header lines end at the panel's right edge.
-	const auto headerX = [&]( const char *pszText )
-	{
-		return nShowFpsMode == 3 ? MAX( 2, GetWide() - 2 - g_pMatSystemSurface->DrawTextLen( m_hFont, "%s", pszText ) ) : x;
-	};
-	char szLine[256];
-
-	if ( nShowFpsMode && realFrameTime > 0.0 )
-	{
-		if ( m_lastRealTime != -1.0f )
-		{
-			const char *pszMapName = V_GetFileName( engine->GetLevelName() );
-
-			i++;
-
-			int nFps = -1;
-			unsigned char ucColor[3];
-			if ( nShowFpsMode == 2 )
-			{
-				const float NewWeight  = 0.1f;
-				float NewFrame = 1.0f / realFrameTime;
-
-				if ( m_AverageFPS < 0.0f )
-				{
-					m_AverageFPS = NewFrame;
-					m_high = (int)m_AverageFPS;
-					m_low = (int)m_AverageFPS;
-				} 
-				else
-				{				
-					m_AverageFPS *= ( 1.0f - NewWeight ) ;
-					m_AverageFPS += ( ( NewFrame ) * NewWeight );
-				}
-			
-				int NewFrameInt = (int)NewFrame;
-				if( NewFrameInt < m_low ) m_low = NewFrameInt;
-				if( NewFrameInt > m_high ) m_high = NewFrameInt;	
-
-				nFps = static_cast<int>( m_AverageFPS );
-				float frameMS = realFrameTime * 1000.0f;
-				GetFPSColor( nFps, ucColor );
-				V_snprintf( szLine, sizeof( szLine ), "%3i fps (%3i, %3i) %.1f ms on %s", nFps, m_low, m_high, frameMS, pszMapName );
-				g_pMatSystemSurface->DrawColoredText( m_hFont, headerX( szLine ), 2, ucColor[0], ucColor[1], ucColor[2], 255, "%s", szLine );
-			} 
-			else
-			{
-				m_AverageFPS = -1;
-				nFps = static_cast<int>( 1.0f / realFrameTime );
-				GetFPSColor( nFps, ucColor );
-				V_snprintf( szLine, sizeof( szLine ), "%3i fps on %s", nFps, pszMapName );
-				g_pMatSystemSurface->DrawColoredText( m_hFont, headerX( szLine ), 2, ucColor[0], ucColor[1], ucColor[2], 255, "%s", szLine );
-			}
-
-			// Frame generation: the host rate above is what the game renders; this line is what the display receives.
-			if ( const char *pszFrameGen = FrameGenDX12_ActiveName() )
-			{
-				const float flShown = FrameGenDX12_ShownPerFrame();
-				V_snprintf( szLine, sizeof( szLine ), "%3i fps shown (%s x%.1f)", static_cast<int>( nFps * flShown ), pszFrameGen, flShown );
-				g_pMatSystemSurface->DrawColoredText( m_hFont, headerX( szLine ), 2 + i * ( vgui::surface()->GetFontTall( m_hFont ) + 2 ), ucColor[0], ucColor[1], ucColor[2], 255, "%s", szLine );
-				i++;
-			}
-			if ( nShowFpsMode == 3 )
-			{
-				const int lineHeight = vgui::surface()->GetFontTall( m_hFont ) + 2;
-				const float frameMs = realFrameTime * 1000.0f;
-				if ( m_AverageFrameMS < 0.0f )
-					m_AverageFrameMS = frameMs;
-				else
-					m_AverageFrameMS = m_AverageFrameMS * 0.9f + frameMs * 0.1f;
-
-				// Adapter description and CPU brand string, as reported (fixed for the session).
-				static char s_szGpuName[128], s_szCpuName[128];
-				if ( !s_szGpuName[0] )
-				{
-					MaterialAdapterInfo_t adapter;
-					materials->GetDisplayAdapterInfo( materials->GetCurrentAdapter(), adapter );
-					V_strncpy( s_szGpuName, adapter.m_pDriverName, sizeof( s_szGpuName ) );
-					const CPUInformation *pCpu = GetCPUInformation();
-					V_strncpy( s_szCpuName, pCpu && pCpu->m_szProcessorBrand ? pCpu->m_szProcessorBrand : "", sizeof( s_szCpuName ) );
-				}
-				g_pMatSystemSurface->DrawColoredText( m_hFont, headerX( s_szGpuName ), 2 + i * lineHeight, 0, 255, 255, 255, "%s", s_szGpuName );
-				++i;
-				g_pMatSystemSurface->DrawColoredText( m_hFont, headerX( s_szCpuName ), 2 + i * lineHeight, 0, 255, 255, 255, "%s", s_szCpuName );
-				++i;
-				ShaderAPIDX12GpuTiming_t timing{};
-				IShaderAPIDX12 *pShaderAPIDX12 = GetShaderAPIDX12ForFPS();
-				const bool bTiming = pShaderAPIDX12 && pShaderAPIDX12->GetGpuTiming( timing ) && timing.available;
-				if ( bTiming )
-				{
-					// GPU total is the GPU's begin-to-end span of a frame; a frame much longer than it is not GPU-bound.
-					V_snprintf( szLine, sizeof( szLine ), "GPU total %.2f ms | frame %.2f ms", timing.gpuFrameMs, m_AverageFrameMS );
-					g_pMatSystemSurface->DrawColoredText( m_hFont, headerX( szLine ), 2 + i * lineHeight, 255, 255, 255, 255, "%s", szLine );
-					++i;
-					V_strncpy( szLine, "GPU passes (inclusive; ~0.5s):", sizeof( szLine ) );
-					g_pMatSystemSurface->DrawColoredText( m_hFont, headerX( szLine ), 2 + i * lineHeight, 255, 255, 255, 255, "%s", szLine );
-					++i;
-					for ( unsigned int event = 0; event < timing.count; ++event )
-					{
-						// Right-aligned: a nested pass ends two characters short of its parent.
-						const int indent = MIN( static_cast<int>( timing.events[event].depth ), 8 ) * 2;
-						V_snprintf( szLine, sizeof( szLine ), "%s %.2f ms%*s", timing.events[event].name, timing.events[event].ms, indent, "" );
-						g_pMatSystemSurface->DrawColoredText( m_hFont, headerX( szLine ), 2 + i * lineHeight, 255, 255, 255, 255, "%s", szLine );
-						++i;
-					}
-				}
-				else
-				{
-					V_strncpy( szLine, "GPU passes (inclusive; ~0.5s): waiting for samples", sizeof( szLine ) );
-					g_pMatSystemSurface->DrawColoredText( m_hFont, headerX( szLine ), 2 + i * lineHeight, 255, 255, 255, 255, "%s", szLine );
-					++i;
-				}
-			}
-
-			const CPUFrequencyResults frequency = GetCPUFrequencyResults();
-			double currentTime = Plat_FloatTime();
-			const double displayTime = 5.0f; // Display frequency results for this long.
-			if ( frequency.m_GHz > 0 && frequency.m_timeStamp + displayTime > currentTime )
-			{
-				const int fontTall = vgui::surface()->GetFontTall( m_hFont );
-				const int frequencyY = nShowFpsMode == 3 ? 2 + i * ( fontTall + 2 ) : fontTall + 2;
-				// Optionally print out the CPU frequency monitoring data.
-				GetCPUColor( frequency.m_percentage, ucColor );
-				V_snprintf( szLine, sizeof( szLine ), "CPU frequency percent: %3.1f%%   Min percent: %3.1f%%", frequency.m_percentage, frequency.m_lowestPercentage );
-				g_pMatSystemSurface->DrawColoredText( m_hFont, headerX( szLine ), frequencyY, ucColor[0], ucColor[1], ucColor[2], 255, "%s", szLine );
-				if ( nShowFpsMode == 3 )
-					++i;
-			}
-		}
-	}
-	m_lastRealTime = gpGlobals->realtime;
 
 	int nShowPosMode = cl_showpos.GetInt();
 	if ( nShowPosMode > 0 )
@@ -466,17 +968,13 @@ void CFPSPanel::Paint()
 			}
 		}
 
-		g_pMatSystemSurface->DrawColoredText( m_hFont, x, 2+ i * ( vgui::surface()->GetFontTall( m_hFont ) + 2 ), 
-											  255, 255, 255, 255, 
-											  "pos:  %.02f %.02f %.02f", 
-											  vecOrigin.x, vecOrigin.y, vecOrigin.z );
-		i++;
+		V_snprintf( szLine, sizeof( szLine ), "pos:  %.02f %.02f %.02f", vecOrigin.x, vecOrigin.y, vecOrigin.z );
+		DrawRightAlignedText( m_hFont, nRight, nY, Color( 255, 255, 255, 255 ), szLine, 0 );
+		nY += nLegacyStep;
 
-		g_pMatSystemSurface->DrawColoredText( m_hFont, x, 2 + i * ( vgui::surface()->GetFontTall( m_hFont ) + 2 ), 
-											  255, 255, 255, 255, 
-											  "ang:  %.02f %.02f %.02f", 
-											  angles.x, angles.y, angles.z );
-		i++;
+		V_snprintf( szLine, sizeof( szLine ), "ang:  %.02f %.02f %.02f", angles.x, angles.y, angles.z );
+		DrawRightAlignedText( m_hFont, nRight, nY, Color( 255, 255, 255, 255 ), szLine, 0 );
+		nY += nLegacyStep;
 
 		Vector vel( 0, 0, 0 );
 		C_BasePlayer *player = C_BasePlayer::GetLocalPlayer();
@@ -485,38 +983,29 @@ void CFPSPanel::Paint()
 			vel = player->GetLocalVelocity();
 		}
 
-		g_pMatSystemSurface->DrawColoredText( m_hFont, x, 2 + i * ( vgui::surface()->GetFontTall( m_hFont ) + 2 ), 
-											  255, 255, 255, 255, 
-											  "vel:  %.2f", 
-											  vel.Length() );
-		i++;
+		V_snprintf( szLine, sizeof( szLine ), "vel:  %.2f", vel.Length() );
+		DrawRightAlignedText( m_hFont, nRight, nY, Color( 255, 255, 255, 255 ), szLine, 0 );
+		nY += nLegacyStep;
 	}
-	
+
 	if ( cl_showbattery.GetInt() > 0 )
 	{
-		if ( steamapicontext && steamapicontext->SteamUtils() && 
-			( m_lastBatteryPercent == -1.0f || (gpGlobals->realtime - m_lastBatteryPercent) > 10.0f ) )
+		if ( steamapicontext && steamapicontext->SteamUtils() &&
+			( m_lastBatteryPercent == -1.0f || ( gpGlobals->realtime - m_lastBatteryPercent ) > 10.0f ) )
 		{
 			m_BatteryPercent = steamapicontext->SteamUtils()->GetCurrentBatteryPower();
 			m_lastBatteryPercent = gpGlobals->realtime;
 		}
-		
+
 		if ( m_BatteryPercent > 0 )
 		{
 			if ( m_BatteryPercent == 255 )
-			{
-				g_pMatSystemSurface->DrawColoredText( m_hFont, x, 2+ i * ( vgui::surface()->GetFontTall( m_hFont ) + 2 ), 
-													 255, 255, 255, 255,  "battery: On AC" );	
-			}
+				V_strncpy( szLine, "battery: On AC", sizeof( szLine ) );
 			else
-			{
-				g_pMatSystemSurface->DrawColoredText( m_hFont, x, 2+ i * ( vgui::surface()->GetFontTall( m_hFont ) + 2 ), 
-											 255, 255, 255, 255,  "battery:  %d%%",m_BatteryPercent );	
-			}
-			i++;
+				V_snprintf( szLine, sizeof( szLine ), "battery:  %d%%", m_BatteryPercent );
+			DrawRightAlignedText( m_hFont, nRight, nY, Color( 255, 255, 255, 255 ), szLine, 0 );
 		}
 	}
-	m_nPaintedLines = i;
 }
 
 class CFPS : public IFPSPanel

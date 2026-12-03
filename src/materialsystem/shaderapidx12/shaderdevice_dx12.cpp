@@ -2614,11 +2614,14 @@ void CShaderDeviceDX12::ShutdownDevice()
 	m_bShadowTimingEnabled = m_bStageQueriesAvailable = m_bStageTimestampBegun = false;
 	m_nTimestampFrequency = 0;
 	m_nTimestampSlot = m_nStageTimestampSlot = 0;
+	m_nTimestampReadSlot = 0;
+	m_bNextSubmitEndsFrame = false;
 	m_GpuStage = GpuOther;
 	m_nGpuStageDepth = m_nGpuStageOverflowDepth = 0;
 	m_GpuReceiverKey = {};
 	m_nGpuReceiverViewOrdinal = m_nGpuReceiverDepth = m_nGpuReceiverOverflowDepth = m_nGpuReceiverSpanDraws = 0;
 	memset( m_TimestampFences, 0, sizeof( m_TimestampFences ) );
+	memset( m_TimestampEndOfFrame, 0, sizeof( m_TimestampEndOfFrame ) );
 	memset( m_StageTimestampFences, 0, sizeof( m_StageTimestampFences ) );
 	memset( m_flGpuStageSumMs, 0, sizeof( m_flGpuStageSumMs ) );
 	memset( m_nGpuStagePSInvocations, 0, sizeof( m_nGpuStagePSInvocations ) );
@@ -2630,6 +2633,9 @@ void CShaderDeviceDX12::ShutdownDevice()
 	m_flGpuOverlayWindowStart = 0.0;
 	m_nGpuTimePresented = 0;
 	m_nGpuOverlayTimePresented = 0;
+	m_flGpuFrameAccumMs = 0.0;
+	m_flLastGpuFrameMs = 0.0f;
+	m_nLastGpuFrameSeq = 0;
 	m_Recorder.Flush();
 	if ( unsigned char *pChunk = m_Recorder.TakeEmptyChunk() )
 	{
@@ -2869,19 +2875,37 @@ void CShaderDeviceDX12::CollectGpuTiming()
 		return;
 	const uint64_t completed = CompletedFenceValue();
 	const double tickMs = 1000.0 / static_cast<double>( m_nTimestampFrequency );
-	for ( uint32_t slot = 0; slot < kTimestampSlots; ++slot )
-		if ( m_TimestampFences[slot] && m_TimestampFences[slot] <= completed )
+	for ( uint32_t n = 0; n < kTimestampSlots; ++n )
+	{
+		const uint32_t slot = ( m_nTimestampReadSlot + n ) % kTimestampSlots;
+		if ( !m_TimestampFences[slot] )
+			continue;
+		if ( m_TimestampFences[slot] > completed )
+			break;
+		const uint64_t begin = m_pTimestampData[slot * 2], end = m_pTimestampData[slot * 2 + 1];
+		if ( end > begin )
 		{
-			const uint64_t begin = m_pTimestampData[slot * 2], end = m_pTimestampData[slot * 2 + 1];
-			if ( end > begin )
+			const double ms = static_cast<double>( end - begin ) * tickMs;
+			m_flGpuTimeSumMs += ms;
+			if ( m_bGpuEventTimingRuntime )
 			{
-				const double ms = static_cast<double>( end - begin ) * tickMs;
-				m_flGpuTimeSumMs += ms;
-				if ( m_bGpuEventTimingRuntime )
-					m_flGpuOverlayTimeSumMs += ms;
+				m_flGpuOverlayTimeSumMs += ms;
+				m_flGpuFrameAccumMs += ms;
 			}
-			m_TimestampFences[slot] = 0;
 		}
+		if ( m_TimestampEndOfFrame[slot] )
+		{
+			if ( m_bGpuEventTimingRuntime && m_flGpuFrameAccumMs > 0.0 )
+			{
+				m_flLastGpuFrameMs = static_cast<float>( m_flGpuFrameAccumMs );
+				++m_nLastGpuFrameSeq;
+			}
+			m_flGpuFrameAccumMs = 0.0;
+			m_TimestampEndOfFrame[slot] = false;
+		}
+		m_TimestampFences[slot] = 0;
+		m_nTimestampReadSlot = ( slot + 1 ) % kTimestampSlots;
+	}
 	if ( !m_bStageQueriesAvailable )
 		return;
 	for ( uint32_t slot = 0; slot < kStageTimestampSlots; ++slot )
@@ -2950,13 +2974,20 @@ bool CShaderDeviceDX12::GpuTimingBeforeSubmit()
 	CollectGpuTiming();
 	EndGpuStageSpan();
 	ResolveGpuEventQueriesForSubmit();
+	if ( m_bTimestampBegun )
 	{
 		const uint32_t slot = m_nTimestampSlot;
 		m_Recorder.EndQuery( m_pTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot * 2 + 1 );
 		m_Recorder.ResolveQueryData( m_pTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot * 2, 2, m_pTimestampReadback.Get(), slot * 2 * sizeof( uint64_t ) );
 		m_TimestampFences[slot] = NextFenceValue();
+		m_TimestampEndOfFrame[slot] = m_bNextSubmitEndsFrame;
+		m_bNextSubmitEndsFrame = false;
 		m_nTimestampSlot = ( slot + 1 ) % kTimestampSlots;
 		m_bTimestampBegun = false;
+	}
+	else
+	{
+		m_bNextSubmitEndsFrame = false;
 	}
 	return m_TimestampFences[m_nTimestampSlot] == 0;
 }
@@ -3432,6 +3463,9 @@ void CShaderDeviceDX12::ResetGpuTimingOverlay()
 	m_flGpuOverlayTimeSumMs = 0.0;
 	m_flGpuOverlayWindowStart = Plat_FloatTime();
 	m_nGpuOverlayTimePresented = 0;
+	m_flGpuFrameAccumMs = 0.0;
+	m_flLastGpuFrameMs = 0.0f;
+	m_nLastGpuFrameSeq = 0;
 	for ( uint32_t i = 0; i < m_nGpuEventNames; ++i )
 	{
 		m_GpuEventNames[i].overlaySumMs = 0.0;
@@ -3514,6 +3548,15 @@ void CShaderDeviceDX12::SetGpuTimingEnabled( bool bEnabled )
 	if ( bTiming != m_bGpuEventTiming )
 		m_bGpuEventTiming = bTiming;
 	ResetGpuTimingOverlay();
+}
+
+bool CShaderDeviceDX12::LastGpuFrameMs( float &flMs, uint32_t &nSeq ) const
+{
+	if ( !m_nLastGpuFrameSeq )
+		return false;
+	flMs = m_flLastGpuFrameMs;
+	nSeq = m_nLastGpuFrameSeq;
+	return true;
 }
 
 bool CShaderDeviceDX12::ConsumeGpuTimingOverlay( ShaderAPIDX12GpuTiming_t &stats )
@@ -3776,7 +3819,10 @@ void CShaderDeviceDX12::Present()
 	V_swap( barrier.Transition.StateBefore, barrier.Transition.StateAfter );
 	m_Recorder.ResourceBarrier( 1, &barrier );
 	TransitionSceneColor( D3D12_RESOURCE_STATE_RENDER_TARGET );
-	if ( !Submit( false ) )
+	m_bNextSubmitEndsFrame = true;
+	const bool bSubmitted = Submit( false ) != 0;
+	m_bNextSubmitEndsFrame = false;
+	if ( !bSubmitted )
 		return;
 	++m_nGpuTimePresented;
 	if ( m_bGpuEventTimingRuntime )

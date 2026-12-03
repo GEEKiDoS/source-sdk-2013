@@ -7,6 +7,7 @@
 #include "cbase.h"
 #include <crtmemdebug.h>
 #include "vgui_int.h"
+#include "ifpspanel.h"
 #include "clientmode.h"
 #include "iinput.h"
 #include "iviewrender.h"
@@ -2633,6 +2634,7 @@ void CHLClient::FrameStageNotify( ClientFrameStage_t curStage )
 	g_CurFrameStage = curStage;
 	// Reflex/XeLL latency markers for DX12 frame generation (time-critical, straight to the shader API).
 	FrameGenDX12_FrameStage( curStage );
+	FPSPanel_OnFrameStage( static_cast<int>( curStage ) );
 
 	switch( curStage )
 	{

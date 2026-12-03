@@ -189,6 +189,8 @@ public:
 	void SetGpuTimingEnabled( bool bEnabled );
 	// Copies a completed approximately half-second overlay window without touching -dx12stats accumulators.
 	bool ConsumeGpuTimingOverlay( ShaderAPIDX12GpuTiming_t &stats );
+	// Latest completed frame's GPU timestamp duration in ms and monotonic sequence number; false until a frame completes.
+	bool LastGpuFrameMs( float &flMs, uint32_t &nSeq ) const;
 	// Prints immediately on the recording owner; other threads queue a coalesced request for Present.
 	// Includes the lifetime-tracked allocation snapshot and selected adapter's DXGI process usage/budget.
 	void PrintMemoryReport( bool detailed = true );
@@ -597,6 +599,12 @@ private:
 	const uint64_t *m_pTimestampData = nullptr;
 	uint64_t m_TimestampFences[kTimestampSlots] = {};
 	uint32_t m_nTimestampSlot = 0;
+	bool m_TimestampEndOfFrame[kTimestampSlots] = {};
+	uint32_t m_nTimestampReadSlot = 0;
+	bool m_bNextSubmitEndsFrame = false;
+	double m_flGpuFrameAccumMs = 0.0;
+	float m_flLastGpuFrameMs = 0.0f;
+	uint32_t m_nLastGpuFrameSeq = 0;
 	bool m_bTimestampBegun = false, m_bTimestampUnavailable = false, m_bGpuTimingStopping = false;
 	uint64_t m_nTimestampFrequency = 0;
 	double m_flGpuTimeSumMs = 0.0;

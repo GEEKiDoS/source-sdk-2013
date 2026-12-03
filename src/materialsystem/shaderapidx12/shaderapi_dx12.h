@@ -1102,6 +1102,7 @@ private:
 	bool GetVideoMemory( uint64 &nUsage, uint64 &nBudget, uint64 &nDedicated ) override;
 
 	void WarmPipelineBatch( unsigned budget, unsigned &done, unsigned &total ) override { m_Pipeline.WarmRecipes( budget, done, total ); }
+	bool GetLastGpuFrameMs( float &flGpuMs, unsigned int &nFrameSeq ) override;
 
 	// Selective equality is valid only after a normal-geometry replay of the same scene depth.
 	bool m_bDepthPrepassResolved = false;
@@ -1670,6 +1671,8 @@ private:
 	CInterlockedInt m_nGpuTimingEnabled;
 	CThreadFastMutex m_GpuTimingMutex;
 	ShaderAPIDX12GpuTiming_t m_GpuTimingSnapshot{};
+	float m_flLastGpuFrameMs = 0.0f;
+	uint32_t m_nLastGpuFrameSeq = 0;
 	float m_flFrameGenFpsLimit = 0.f;
 	CInterlockedInt m_nFrameGenStatus;
 	CInterlockedInt m_nFramesShown;

@@ -6699,10 +6699,20 @@ void CShaderAPIDX12::EndFrame()
 	if ( m_pDevice && m_nGpuTimingEnabled )
 	{
 		ShaderAPIDX12GpuTiming_t timing;
-		if ( m_pDevice->ConsumeGpuTimingOverlay( timing ) )
+		const bool bOverlay = m_pDevice->ConsumeGpuTimingOverlay( timing );
+		float flLastGpuMs = 0.0f;
+		uint32_t nLastGpuSeq = 0;
+		const bool bLast = m_pDevice->LastGpuFrameMs( flLastGpuMs, nLastGpuSeq );
+		if ( bOverlay || bLast )
 		{
 			AUTO_LOCK( m_GpuTimingMutex );
-			m_GpuTimingSnapshot = timing;
+			if ( bOverlay )
+				m_GpuTimingSnapshot = timing;
+			if ( bLast )
+			{
+				m_flLastGpuFrameMs = flLastGpuMs;
+				m_nLastGpuFrameSeq = nLastGpuSeq;
+			}
 		}
 	}
 	ProcessPendingTextureDeletes();
@@ -7716,6 +7726,8 @@ void CShaderAPIDX12::SetGpuTimingEnabled( bool bEnabled )
 	{
 		AUTO_LOCK( m_GpuTimingMutex );
 		m_GpuTimingSnapshot = {};
+		m_flLastGpuFrameMs = 0.0f;
+		m_nLastGpuFrameSeq = 0;
 	}
 }
 
@@ -7724,6 +7736,16 @@ bool CShaderAPIDX12::GetGpuTiming( ShaderAPIDX12GpuTiming_t &timing )
 	AUTO_LOCK( m_GpuTimingMutex );
 	timing = m_GpuTimingSnapshot;
 	return timing.available;
+}
+
+bool CShaderAPIDX12::GetLastGpuFrameMs( float &flGpuMs, unsigned int &nFrameSeq )
+{
+	AUTO_LOCK( m_GpuTimingMutex );
+	if ( !m_nLastGpuFrameSeq )
+		return false;
+	flGpuMs = m_flLastGpuFrameMs;
+	nFrameSeq = m_nLastGpuFrameSeq;
+	return true;
 }
 
 int CShaderAPIDX12::AdapterPerformanceTier()

@@ -41,4 +41,6 @@ public:
 extern IFPSPanel *fps;
 extern IShowBlockingPanel *iopanel;
 
+void FPSPanel_OnFrameStage( int nStage );
+
 #endif // IFPSPANEL_H
