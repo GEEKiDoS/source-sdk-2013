@@ -2,8 +2,7 @@
 //
 // Left 4 Dead 2's SpriteCard. The L4D2 client routes its SpriteCard materials here: the retail shader weights
 // $addself differently from the SDK's, and adds $mod2x, $cropfactor, $vertexfogamount and $orientationmatrix
-// (native_src/l4d2_spritecard_*.fxc; retail stdshader_dx9.dll 0x33F60). Its ADDSELF cards are also written for
-// the display tone curve instead of as scene light. Everything else is cpp/spritecard.cpp.
+// (native_src/l4d2_spritecard_*.fxc; retail stdshader_dx9.dll 0x33F60). Everything else is cpp/spritecard.cpp.
 //
 //===========================================================================//
 
@@ -19,12 +18,6 @@
 #include "tier0/memdbgon.h"
 
 int GetDefaultDepthFeatheringValue( void );	// spritecard.cpp
-
-// An ADDSELF card is written as the scene colour the tone curve maps back to its retail colour. A white card would
-// need the curve's white point, 16.29 times its peak, and everything above mat_postfx_bloom_threshold feeds the
-// bloom; the default stops at that threshold's default, which keeps fire as crisp as retail's.
-static ConVar mat_l4d2_spritecard_ceiling( "mat_l4d2_spritecard_ceiling", "1.25", FCVAR_ARCHIVE,
-	"Largest scene value an emissive (ADDSELF) L4D2 SpriteCard takes under the DX12 tone curve, as a multiple of its peak: 16.29 reaches display white, values above mat_postfx_bloom_threshold make fire glow", true, 1.0f, true, 16.29f );
 
 BEGIN_VS_SHADER_FLAGS( L4D2_SpriteCard, "Left 4 Dead 2 SpriteCard", SHADER_NOT_EDITABLE )
 
@@ -290,7 +283,7 @@ SHADER_DRAW
 
 		DX12SetVertexShaderConstant( VERTEX_SHADER_SHADER_SPECIFIC_CONST_8, VC0, ARRAYSIZE(VC0)/4 );
 
-		DX12SetDepthFeatheringPixelShaderConstant( 2, params[DEPTHBLENDSCALE]->GetFloatValue() );
+		DX12SetDepthFeatheringPixelShaderConstant( 1, params[DEPTHBLENDSCALE]->GetFloatValue() );
 
 		float C0[4]={ params[ADDBASETEXTURE2]->GetFloatValue(),
 			params[OVERBRIGHTFACTOR]->GetFloatValue(),
@@ -298,13 +291,6 @@ SHADER_DRAW
 			0.0f };
 
 		DX12SetPixelShaderConstant( 0, C0, ARRAYSIZE(C0)/4 );
-
-		// This frame's tone curve, the ceiling as the curve's input and as the scene value that becomes it.
-		const Vector vDisplay = pShaderAPI->GetVectorRenderingParameter( VECTOR_RENDERPARM_DX12_DISPLAY_TRANSFORM );
-		const float flCeiling = mat_l4d2_spritecard_ceiling.GetFloat() * vDisplay.x;
-		float vCurve[4] = { vDisplay.x, vDisplay.y, flCeiling, flCeiling * exp2f( -vDisplay.y ) };
-		DX12SetPixelShaderConstant( 1, vCurve, 1 );
-
 		if ( nSplineType )
 		{
 			DECLARE_DYNAMIC_VERTEX_SHADER( splinecard_vs51 );
