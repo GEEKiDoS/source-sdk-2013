@@ -155,6 +155,7 @@ public:
 	bool m_bAllowDiffuseModulation = true;
 	int m_nTreeSway = 0;
 	bool m_bMatteLeaf = false;
+	bool m_bFullyOpaque = false;
 	// PBR_Infected: static feature flags of g_PbrInfectedFeatures (yzw); x (burn strength) is per draw.
 	bool m_bInfected = false;
 	float m_InfectedFeatures[3] = {};
@@ -531,10 +532,11 @@ void StageMaterial( CPBRContext &ctx, CBaseVSShaderDX12 *pShader, IMaterialVar *
 		ps[1][1] = powf( 2.0f / ( exponent + 2.0f ), 0.25f );
 	}
 
-	// c2: F0 without $speculartexture (linear); w is unused (the alpha test is engine state)
+	// c2: F0 without $speculartexture (linear); w is set per draw (the L4D2 water depth range, 0 off)
 	LinearColor( params, v.specularColor, kDielectricF0, ps[2] );
 	if ( v.l4n && !s.hasSpecular )
 		ps[2][0] = ps[2][1] = ps[2][2] = GetFloatParam( v.f0, params, kDielectricF0 );
+	ps[2][3] = 0.0f;
 
 	ps[3][0] = s.hasMrao ? 1.0f : 0.0f;
 	ps[3][1] = s.ssBump ? 2.0f : ( s.hasBump ? 1.0f : 0.0f );
@@ -737,6 +739,7 @@ void StageMaterial( CPBRContext &ctx, CBaseVSShaderDX12 *pShader, IMaterialVar *
 	memcpy( ctx.m_TreeSwayParams, treeSway, sizeof( ctx.m_TreeSwayParams ) );
 
 	memcpy( ctx.m_StaticPixel, ps, sizeof( ctx.m_StaticPixel ) );
+	ctx.m_bFullyOpaque = s.fullyOpaque;
 	memcpy( ctx.m_Surface, extra, sizeof( extra ) );
 	memcpy( ctx.m_Surface[2], world, sizeof( world ) );
 	memcpy( ctx.m_Surface[5], l4d2, sizeof( l4d2 ) );
@@ -1363,6 +1366,15 @@ void DrawPBR( CBaseVSShaderDX12 *pShader, IMaterialVar **params, IShaderDynamicA
 		}
 		DX12ExecuteCommandBuffer( pShaderAPI, DynamicCmdsOut.Base() );
 
+		// The L4D2 water frame buffer: an opaque surface writes its vertical depth below the water to dest alpha, which the
+		// water reads from its refraction copy (l4d2_lightmappedgeneric WRITEWATERFOGTODESTALPHA). c2.w is 1 / fog range.
+		if ( pContextData->m_bFullyOpaque && !blended && pShaderAPI->GetIntRenderingParameter( INT_RENDERPARM_L4D2_WRITE_WATER_FOG_TO_DESTALPHA ) )
+		{
+			const Vector range = pShaderAPI->GetVectorRenderingParameter( VECTOR_RENDERPARM_L4D2_WATER_FOG_RANGE );
+			const float *staged = pContextData->m_StaticPixel[2];
+			const float specular[4] = { staged[0], staged[1], staged[2], 1.0f / ( range.y - range.x ) };
+			DX12SetPixelShaderConstant( 2, specular, 1 );
+		}
 		// c0 sits inside the semi-static c0..c14 block: stage it after the replay.
 		if ( pContextData->m_bInfected )
 		{

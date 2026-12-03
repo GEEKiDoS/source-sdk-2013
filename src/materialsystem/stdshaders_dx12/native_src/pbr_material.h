@@ -14,7 +14,8 @@ cbuffer PBRMaterialPS : register( b1, space1 )
 	float4 g_BaseTint; // @legacy ps:c0
 	// x metalness, y roughness, z ao (multipliers of MRAO.rgb when hasMrao), w workflow (0 metalness, 1 specular)
 	float4 g_Surface; // @legacy ps:c1
-	// rgb linear dielectric F0 (specular workflow, metalness workflow base F0, legacy Phong); w unused (alpha test is engine state)
+	// rgb linear dielectric F0 (specular workflow, metalness workflow base F0, legacy Phong); w per draw: 1 / water fog range
+	// while an opaque surface writes the L4D2 water depth to dest alpha, else 0
 	float4 g_SpecularColor; // @legacy ps:c2
 	// x hasMrao, y hasBump (0 none, 1 normal map, 2 ssbump), z hasSpecTex, w emissionMode (0 none, 1 base alpha * tint, 2 emission texture)
 	float4 g_Flags0; // @legacy ps:c3
