@@ -1,0 +1,26 @@
+// Reduce the scene to the fixed quarter-resolution clean-room NR input.
+cbuffer NRDownsample : register(b0, space1)
+{
+    float4 gSize; // downsample width/height, source width/height
+};
+Texture2D<float4> gScene : register(t0);
+RWTexture2D<float4> gDown : register(u0);
+
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= uint2(gSize.xy))) return;
+    float2 source = (id.xy + 0.5) * (gSize.zw / gSize.xy) - 0.5;
+    int2 base = int2(floor(source));
+    float2 f = frac(source);
+    int2 limit = int2(gSize.zw) - 1;
+    int2 p00 = clamp(base, 0, limit);
+    int2 p10 = clamp(base + int2(1, 0), 0, limit);
+    int2 p01 = clamp(base + int2(0, 1), 0, limit);
+    int2 p11 = clamp(base + 1, 0, limit);
+    float4 a = gScene.Load(int3(p00, 0));
+    float4 b = gScene.Load(int3(p10, 0));
+    float4 c = gScene.Load(int3(p01, 0));
+    float4 d = gScene.Load(int3(p11, 0));
+    gDown[id.xy] = lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}

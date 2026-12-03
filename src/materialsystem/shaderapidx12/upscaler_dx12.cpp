@@ -1652,7 +1652,8 @@ void CShaderAPIDX12::DispatchUpscaler( int nFlags )
 		if ( !m_Upscaler.PrepareFeature( desc, m_pDevice->Queue() ) )
 			return reject( -2 );
 	}
-	PrepareUpscalerNr( width, height );
+	PrepareUpscalerNr( Max<uint32>( 1, width / UpscalerProviderDX12::NrDownsample ),
+	    Max<uint32>( 1, height / UpscalerProviderDX12::NrDownsample ) );
 	m_nUpscalerQueuedFrame = m_nFrameCounter;
 	status = 1 | ( static_cast<int>( m_UpscalerKind ) << 8 );
 	if ( nFlags & DX12_UPSCALE_DISPATCH_POST_SCENE )
