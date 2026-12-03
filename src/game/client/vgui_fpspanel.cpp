@@ -193,6 +193,22 @@ static void DrawRightAlignedText( vgui::HFont hFont, int nRight, int nY, const C
 	DrawTextWithShadow( hFont, nX, nY, clr, pszText, nShadowOffset );
 }
 
+// Draws "(" + pszInner + ")" right-aligned without the left bearing of pszInner's first glyph, so tabular digits such
+// as Tahoma's '1' sit against the parenthesis.
+static void DrawRightAlignedParenthesized( vgui::HFont hFont, int nRight, int nY, const Color &clr, const char *pszPrefix, const char *pszInner, int nShadowOffset )
+{
+	char szTail[128];
+	V_snprintf( szTail, sizeof( szTail ), "%s)", pszInner );
+	char szHead[96];
+	V_snprintf( szHead, sizeof( szHead ), "%s(", pszPrefix );
+	int nBearing = 0, nGlyph = 0, nAfter = 0;
+	vgui::surface()->GetCharABCwide( hFont, static_cast<unsigned char>( szTail[0] ), nBearing, nGlyph, nAfter );
+	const int nTailX = nRight - MeasureTextWidth( hFont, szTail );
+	const int nHeadX = MAX( 2, nTailX + MAX( 0, nBearing ) - MeasureTextWidth( hFont, szHead ) );
+	DrawTextWithShadow( hFont, nHeadX, nY, clr, szHead, nShadowOffset );
+	DrawTextWithShadow( hFont, nTailX, nY, clr, szTail, nShadowOffset );
+}
+
 static const char *FormatBreakdownScopeName( const char *pszRaw )
 {
 	if ( !pszRaw )
@@ -277,7 +293,6 @@ private:
 	vgui::HFont		m_hMapFont;
 	vgui::HFont		m_hTableFont;
 	vgui::HFont		m_hInfoFont;
-	vgui::HFont		m_hHeaderFont;
 	vgui::HFont		m_hSmallFont;
 	int				m_nFontScreenTall;
 	double			m_flLastPaintTime;
@@ -328,7 +343,6 @@ CFPSPanel::CFPSPanel( vgui::VPANEL parent ) : BaseClass( NULL, "CFPSPanel" )
 	m_hMapFont = vgui::INVALID_FONT;
 	m_hTableFont = vgui::INVALID_FONT;
 	m_hInfoFont = vgui::INVALID_FONT;
-	m_hHeaderFont = vgui::INVALID_FONT;
 	m_hSmallFont = vgui::INVALID_FONT;
 	m_nFontScreenTall = 0;
 	m_BatteryPercent = -1;
@@ -372,7 +386,7 @@ int CFPSPanel::ScalePx( int nVal )
 {
 	int wide = 0, tall = 0;
 	vgui::ipanel()->GetSize( GetVParent(), wide, tall );
-	const float flScale = tall > 0 ? ( static_cast<float>( tall ) / 480.0f ) : 1.0f;
+	const float flScale = tall > 0 ? ( static_cast<float>( tall ) / 720.0f ) : 1.0f;
 	return MAX( 1, static_cast<int>( nVal * flScale + 0.5f ) );
 }
 
@@ -414,7 +428,7 @@ void CFPSPanel::ComputeSize( void )
 		UpdateFonts( tall );
 	}
 
-	const int panelWide = MIN( wide, ScalePx( 540 ) );
+	const int panelWide = MIN( wide, ScalePx( 380 ) );
 	int x = wide - panelWide;
 	int y = 0;
 	if ( IsX360() )
@@ -426,7 +440,7 @@ void CFPSPanel::ComputeSize( void )
 	SetSize( panelWide, MAX( 64, tall - y ) );
 }
 
-static void SetCleanCondensedFont( vgui::HFont &hFont, int nTall, int nWeight, vgui::HFont hFallback )
+static void SetCleanRegularFont( vgui::HFont &hFont, int nTall, vgui::HFont hFallback )
 {
 	if ( hFont == vgui::INVALID_FONT )
 	{
@@ -438,13 +452,13 @@ static void SetCleanCondensedFont( vgui::HFont &hFont, int nTall, int nWeight, v
 		return;
 	}
 	const int nFlags = vgui::ISurface::FONTFLAG_ANTIALIAS | vgui::ISurface::FONTFLAG_CUSTOM;
-	if ( vgui::surface()->SetFontGlyphSet( hFont, "Trade Gothic Bold", nTall, nWeight, 0, 0, nFlags ) )
+	if ( vgui::surface()->SetFontGlyphSet( hFont, "Tahoma", nTall, 400, 0, 0, nFlags ) )
 		return;
-	if ( vgui::surface()->SetFontGlyphSet( hFont, "Bahnschrift SemiBold Condensed", nTall, nWeight, 0, 0, nFlags ) )
+	if ( vgui::surface()->SetFontGlyphSet( hFont, "Segoe UI", nTall, 400, 0, 0, nFlags ) )
 		return;
-	if ( vgui::surface()->SetFontGlyphSet( hFont, "Arial Narrow", nTall, nWeight, 0, 0, nFlags ) )
+	if ( vgui::surface()->SetFontGlyphSet( hFont, "Verdana", nTall, 400, 0, 0, nFlags ) )
 		return;
-	if ( !vgui::surface()->SetFontGlyphSet( hFont, "Arial", nTall, nWeight, 0, 0, nFlags ) )
+	if ( !vgui::surface()->SetFontGlyphSet( hFont, "Arial", nTall, 400, 0, 0, nFlags ) )
 	{
 		hFont = hFallback;
 	}
@@ -456,20 +470,20 @@ void CFPSPanel::UpdateFonts( int nScreenTall )
 		return;
 	m_nFontScreenTall = nScreenTall;
 
-	const int nFpsTall = MAX( 28, static_cast<int>( nScreenTall * 0.078f + 0.5f ) );
-	const int nFrameMsTall = MAX( 16, static_cast<int>( nScreenTall * 0.039f + 0.5f ) );
-	const int nTableTall = MAX( 14, static_cast<int>( nScreenTall * 0.030f + 0.5f ) );
-	const int nMapTall = MAX( 13, static_cast<int>( nScreenTall * 0.026f + 0.5f ) );
-	const int nInfoTall = MAX( 12, static_cast<int>( nScreenTall * 0.024f + 0.5f ) );
-	const int nSmallTall = MAX( 12, static_cast<int>( nScreenTall * 0.022f + 0.5f ) );
+	const float flScale = static_cast<float>( nScreenTall ) / 720.0f;
+	const int nFpsTall = MAX( 18, static_cast<int>( 26.0f * flScale + 0.5f ) );
+	const int nFrameMsTall = MAX( 12, static_cast<int>( 16.0f * flScale + 0.5f ) );
+	const int nMapTall = MAX( 12, static_cast<int>( 12.0f * flScale + 0.5f ) );
+	const int nTableTall = MAX( 11, static_cast<int>( 11.0f * flScale + 0.5f ) );
+	const int nInfoTall = MAX( 11, static_cast<int>( 11.0f * flScale + 0.5f ) );
+	const int nSmallTall = MAX( 10, static_cast<int>( 10.0f * flScale + 0.5f ) );
 
-	SetCleanCondensedFont( m_hFpsFont, nFpsTall, 700, m_hFont );
-	SetCleanCondensedFont( m_hFrameMsFont, nFrameMsTall, 700, m_hFont );
-	SetCleanCondensedFont( m_hTableFont, nTableTall, 700, m_hFont );
-	SetCleanCondensedFont( m_hMapFont, nMapTall, 700, m_hFont );
-	SetCleanCondensedFont( m_hHeaderFont, nMapTall, 700, m_hFont );
-	SetCleanCondensedFont( m_hInfoFont, nInfoTall, 700, m_hFont );
-	SetCleanCondensedFont( m_hSmallFont, nSmallTall, 600, m_hFont );
+	SetCleanRegularFont( m_hFpsFont, nFpsTall, m_hFont );
+	SetCleanRegularFont( m_hFrameMsFont, nFrameMsTall, m_hFont );
+	SetCleanRegularFont( m_hMapFont, nMapTall, m_hFont );
+	SetCleanRegularFont( m_hTableFont, nTableTall, m_hFont );
+	SetCleanRegularFont( m_hInfoFont, nInfoTall, m_hFont );
+	SetCleanRegularFont( m_hSmallFont, nSmallTall, m_hFont );
 }
 
 void CFPSPanel::ApplySchemeSettings( vgui::IScheme *pScheme )
@@ -478,12 +492,6 @@ void CFPSPanel::ApplySchemeSettings( vgui::IScheme *pScheme )
 
 	m_hFont = pScheme->GetFont( "DefaultFixedOutline" );
 	Assert( m_hFont );
-
-	// Ensure ClientScheme is loaded so L4D2's bundled Trade Gothic Bold TTF is registered.
-	if ( !vgui::scheme()->GetScheme( "ClientScheme" ) )
-	{
-		vgui::scheme()->LoadSchemeFromFile( "Resource/ClientScheme.res", "ClientScheme" );
-	}
 
 	m_nFontScreenTall = 0;
 	ComputeSize();
@@ -713,18 +721,19 @@ void CFPSPanel::DrawHistoryGraph( int nLabelRight, int nGraphLeft, int nGraphRig
 		const int nX = nGraphRight - ( nSlotFromRight * nPlotW ) / MAX( 1, kGraphCapacity - 1 );
 		const int nPY = nPlotTop + nPlotH - static_cast<int>( flFrac * nPlotH + 0.5f );
 
+		const int nLineT = MAX( 1, nGraphH / 12 );
 		vgui::surface()->DrawSetColor( clr );
 		if ( bHavePrev )
 		{
 			const int nSegL = MIN( nPrevX, nX );
 			const int nSegR = MAX( nPrevX, nX ) + 1;
 			const int nSegT = MIN( nPrevY, nPY );
-			const int nSegB = MIN( nBottom, MAX( nPrevY, nPY ) + 2 );
+			const int nSegB = MIN( nBottom, MAX( nPrevY, nPY ) + nLineT );
 			vgui::surface()->DrawFilledRect( nSegL, nSegT, nSegR, nSegB );
 		}
 		else
 		{
-			vgui::surface()->DrawFilledRect( nX - 1, nPY, nX + 1, MIN( nBottom, nPY + 2 ) );
+			vgui::surface()->DrawFilledRect( nX, nPY, nX + 1, MIN( nBottom, nPY + nLineT ) );
 		}
 		nPrevX = nX;
 		nPrevY = nPY;
@@ -797,17 +806,17 @@ void CFPSPanel::Paint()
 		V_snprintf( szLine, sizeof( szLine ), "%s (Enhanced Lighting: %s)", szMapName, bEnhancedLighting ? "on" : "off" );
 		DrawRightAlignedText( m_hMapFont, nRight, nY, clrWhite, szLine, nBodyShadow );
 		nY += nMapTall;
-		// Level 1: Very large FPS readout (~7.8% of screen height)
+		// Level 1: Large FPS readout (26px at 720p)
 		V_snprintf( szLine, sizeof( szLine ), "%d FPS", nDisplayFps );
 		DrawRightAlignedText( m_hFpsFont, nRight, nY, clrWhite, szLine, 1 );
-		nY += vgui::surface()->GetFontTall( m_hFpsFont ) - ScalePx( 4 );
+		nY += vgui::surface()->GetFontTall( m_hFpsFont ) - ScalePx( 2 );
 
 		if ( nShowFpsMode >= 2 )
 		{
-			// Level 2: Large frame time readout (~3.9% of screen height)
+			// Level 2: Frame time readout (16px at 720p)
 			V_snprintf( szLine, sizeof( szLine ), "%.2fms", flDisplayFrameMs );
 			DrawRightAlignedText( m_hFrameMsFont, nRight, nY, clrWhite, szLine, 1 );
-			nY += vgui::surface()->GetFontTall( m_hFrameMsFont ) + ScalePx( 3 );
+			nY += vgui::surface()->GetFontTall( m_hFrameMsFont ) + ScalePx( 4 );
 
 			// Level 2: avg / min / max / last table
 			const int nTableTall = vgui::surface()->GetFontTall( m_hTableFont );
@@ -848,11 +857,11 @@ void CFPSPanel::Paint()
 
 			// Level 2: Small rolling history graphs (FPS, CPU %, GPU %)
 			nY += ScalePx( 4 );
-			const int nGraphW = MAX( ScalePx( 140 ), nColW * 4 - ScalePx( 10 ) );
-			const int nGraphH = MAX( ScalePx( 18 ), nTableTall );
-			const int nGraphGap = ScalePx( 4 );
+			const int nGraphW = MAX( ScalePx( 120 ), nColW * 4 - ScalePx( 6 ) );
+			const int nGraphH = MAX( ScalePx( 11 ), nTableTall );
+			const int nGraphGap = ScalePx( 3 );
 			const int nGraphLeft = nRight - nGraphW;
-			const int nGraphLabelRight = nGraphLeft - ScalePx( 6 );
+			const int nGraphLabelRight = nGraphLeft - ScalePx( 5 );
 			float flMaxFps = 120.0f;
 			for ( int i = 0; i < m_nGraphCount; ++i )
 			{
@@ -876,7 +885,7 @@ void CFPSPanel::Paint()
 
 			// Level 2: Resolution + upscaler (hidden on -dx9), FG (only when active), DLSS NR (only when active)
 			const int nInfoStep = vgui::surface()->GetFontTall( m_hInfoFont ) + ScalePx( 1 );
-			nY += ScalePx( 2 );
+			nY += ScalePx( 3 );
 			if ( bIsDX12 )
 			{
 				int nOutW = 0, nOutH = 0;
@@ -884,8 +893,10 @@ void CFPSPanel::Paint()
 				char szPct[16];
 				FormatScalePercent( UpscalerDX12_RenderScale(), szPct, sizeof( szPct ) );
 				const char *pszUpscaler = FpsUpscalerName( UpscalerDX12_Status() );
-				V_snprintf( szLine, sizeof( szLine ), "%dx%d (%s %s)", nOutW, nOutH, szPct, pszUpscaler );
-				DrawRightAlignedText( m_hInfoFont, nRight, nY, clrWhite, szLine, nBodyShadow );
+				char szPrefix[32], szInner[48];
+				V_snprintf( szPrefix, sizeof( szPrefix ), "%dx%d ", nOutW, nOutH );
+				V_snprintf( szInner, sizeof( szInner ), "%s %s", szPct, pszUpscaler );
+				DrawRightAlignedParenthesized( m_hInfoFont, nRight, nY, clrWhite, szPrefix, szInner, nBodyShadow );
 				nY += nInfoStep;
 			}
 
@@ -917,20 +928,16 @@ void CFPSPanel::Paint()
 			if ( pShaderAPIDX12->GetGpuTiming( timing ) && timing.available && timing.count > 0 )
 			{
 				nY += ScalePx( 5 );
-				const int nHeaderTall = vgui::surface()->GetFontTall( m_hHeaderFont );
-				DrawRightAlignedText( m_hHeaderFont, nRight, nY, clrWhite, "Frame Time Breakdown", 1 );
-				nY += nHeaderTall + ScalePx( 2 );
-
 				const int nSmallTall = vgui::surface()->GetFontTall( m_hSmallFont );
 				const int nSmallStep = nSmallTall + ScalePx( 1 );
 				const int nMsColW = MeasureTextWidth( m_hSmallFont, "00.00ms" );
-				const int nBarGap = ScalePx( 6 );
-				const int nBarW = ScalePx( 56 );
-				const int nBarH = MAX( 3, ScalePx( 3 ) );
+				const int nBarGap = ScalePx( 5 );
+				const int nBarW = ScalePx( 44 );
+				const int nBarH = MAX( 2, ScalePx( 2 ) );
 				const int nBarRight = nRight - nMsColW - nBarGap;
 				const int nBarLeft = nBarRight - nBarW;
 				const int nNameRight = nBarLeft - nBarGap;
-				const int nIndentStep = ScalePx( 10 );
+				const int nIndentStep = ScalePx( 8 );
 
 				float flBarRefMs = MAX( timing.gpuFrameMs, 0.5f );
 				int nMaxNameBlockW = 0;
