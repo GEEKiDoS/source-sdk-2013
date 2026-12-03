@@ -469,7 +469,7 @@ static void InstallLightmapHooks( HMODULE owner )
 // Release in dependency order, including the launcher.dll load-failure exit.
 struct PreloadedModules
 {
-	HMODULE filesystem = NULL, studio = NULL, server = NULL, renderer = NULL;
+	HMODULE filesystem = NULL, server = NULL, renderer = NULL;
 	static bool Retire( HMODULE owner, const char *entry )
 	{
 		if ( !owner ) return true;
@@ -481,9 +481,8 @@ struct PreloadedModules
 
 	~PreloadedModules()
 	{
-		const bool rendererDone = Retire( renderer, "HlightBridge_RetirePreload" );
+		Retire( renderer, "HlightBridge_RetirePreload" );
 		const bool serverDone = Retire( server, "L4D2_BSP21_RetirePreload" );
-		if ( rendererDone && studio ) FreeLibrary( studio );
 		if ( serverDone && filesystem ) FreeLibrary( filesystem );
 	}
 };
@@ -505,7 +504,6 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 	bool bLegacyRendererRequested = false;
 	bool bRubikonPhysicsRequested = false;
 #if defined( L4D2 )
-	bool bStockStudioRender = false;
 	std::wstring sMaterialSystem, sStudioRender;
 #endif
 	int nArgs = 0;
@@ -528,8 +526,6 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 #if defined( L4D2 )
 		else if ( wcscmp( pArg, L"-dedicated" ) == 0 )
 			bLegacyRendererRequested = true; // Dedicated never preloads the renderer or redirects either rendering DLL.
-		else if ( wcscmp( pArg, L"-stockstudiorender" ) == 0 )
-			bStockStudioRender = true;
 #endif
 	}
 	LocalFree( pArgs );
@@ -550,8 +546,7 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 		sRendererDll = sBin + L"shaderapidx12.dll";
 #if defined( L4D2 )
 		sMaterialSystem = sBin + L"materialsystem_mod.dll";
-		if ( !bStockStudioRender )
-			sStudioRender = sBin + L"studiorender_mod.dll";
+		sStudioRender = sBin + L"studiorender_mod.dll";
 #endif
 		if ( sRendererDll.size() >= MAX_PATH || !FileExists( sRendererDll.c_str() ) )
 		{
@@ -602,7 +597,7 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 #if defined( L4D2 )
 		if ( bRedirected && bDx12Requested )
 			bRedirected = AddModuleRedirect( L"materialsystem", sMaterialSystem.c_str(), error, _countof( error ) );
-		if ( bRedirected && !sStudioRender.empty() )
+		if ( bRedirected && bDx12Requested )
 			bRedirected = AddModuleRedirect( L"studiorender", sStudioRender.c_str(), error, _countof( error ) );
 
 		// gameui_mod implements the mod's menus and forwards SDK interfaces through LoadSDKGameUI.
@@ -656,8 +651,6 @@ int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdL
 	PreloadedModules preloads;
 	const std::string sdkBin = std::string( szGameInstallDir ) + "\\bin\\x64\\";
 	preloads.filesystem = Launcher_LoadModule( (sdkBin + "filesystem_stdio.dll").c_str() );
-	if ( bDx12Requested && sStudioRender.empty() )
-		preloads.studio = Launcher_LoadModule( (sdkBin + "studiorender.dll").c_str() );
 	const std::string serverPath = std::string( pRootDir ) + "\\mod_l4d2\\bin\\x64\\server.dll";
 	preloads.server = Launcher_LoadModule( serverPath.c_str() );
 	InstallOwnerHooks( preloads.server, "L4D2_BSP21_EarlyInstall", "BSP21_PRELOAD_ERROR",

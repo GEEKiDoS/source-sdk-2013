@@ -24,8 +24,6 @@ USER32.SetForegroundWindow.argtypes = [wintypes.HWND]
 USER32.SetForegroundWindow.restype = wintypes.BOOL
 USER32.keybd_event.argtypes = [ctypes.c_ubyte, ctypes.c_ubyte, wintypes.DWORD, ctypes.c_size_t]
 
-STACKS = ('owned', 'stockstudio')
-
 
 def key(vk, up=False):
 	USER32.keybd_event(vk, 0, 2 if up else 0, 0)
@@ -56,15 +54,13 @@ def activate_window(hwnd):
 		USER32.AttachThreadInput(caller, active, False)
 
 
-def verify(label, stack, mode):
+def verify(label, mode):
 	game = prepare(label)
 	present = game.out / 'present-qpc.bin'
 	os.environ['SOURCE_DX12_PRESENT_TRACE'] = str(present)
-	stock_studio = stack == 'stockstudio'
-	flags = ['-stockstudiorender'] if stock_studio else []
 	other = None
 	try:
-		launch(game, ['-dx12psotrace', '+mat_queue_mode', str(mode), *flags], fps=60)
+		launch(game, ['-dx12psotrace', '+mat_queue_mode', str(mode)], fps=60)
 		ask(game, 'sv_lan 1; map c1m1_hotel', r'SV_ActivateServer', 120)
 		game.wait_pattern(r'(?m)^\[INTROS\] Team is frozen', 60)
 		game.settle(28)
@@ -72,10 +68,8 @@ def verify(label, stack, mode):
 		ask(game, 'hideconsole; echo REWRITE_FOCUS_READY', r'(?m)^REWRITE_FOCUS_READY\s*$', 15)
 		binaries = identity(game)
 		names = {os.path.basename(binary['path']).lower() for binary in binaries}
-		studio = 'studiorender.dll' if stock_studio else 'studiorender_mod.dll'
-		other_studio = 'studiorender_mod.dll' if stock_studio else 'studiorender.dll'
-		selected = {'materialsystem_mod.dll', 'shaderapidx12.dll', studio}
-		unselected = {'materialsystem.dll', other_studio}
+		selected = {'materialsystem_mod.dll', 'shaderapidx12.dll', 'studiorender_mod.dll'}
+		unselected = {'materialsystem.dll', 'studiorender.dll'}
 		if not selected <= names or unselected & names:
 			raise RuntimeError(f'unexpected renderer modules: {sorted(names)}')
 
@@ -114,7 +108,7 @@ def verify(label, stack, mode):
 		if frames < 2:
 			raise RuntimeError(f'only {frames} DXGI Presents after regaining focus')
 		game.r.log(f'{frames} DXGI Presents after regaining focus')
-		save(game.out / 'focus.json', {'stack': stack, 'queue_mode': mode, 'game_hwnd': window,
+		save(game.out / 'focus.json', {'queue_mode': mode, 'game_hwnd': window,
 			'witness_hwnd': witness, 'returned_qpc_ms': returned, 'present_count_after_return': frames,
 			'exit_code': 0, 'binaries': binaries})
 	finally:
@@ -126,7 +120,6 @@ def verify(label, stack, mode):
 if __name__ == '__main__':
 	parser = argparse.ArgumentParser(description=__doc__)
 	parser.add_argument('label')
-	parser.add_argument('stack', choices=STACKS)
 	parser.add_argument('--queue-mode', type=int, choices=(-1, 0, 2), default=2)
 	args = parser.parse_args()
-	verify(args.label, args.stack, args.queue_mode)
+	verify(args.label, args.queue_mode)

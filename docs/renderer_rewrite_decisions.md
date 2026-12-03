@@ -55,10 +55,9 @@ uses at most one lane.
 On the six-core i5-9400F that gives a budget of two in queued mode and none in immediate mode.
 `dx12_worker_stats` reports the active lane limit and cumulative segment count.
 
-## Require the owned material system for DX12
+## Require the owned renderer stack for DX12
 
-DX12 always loads `materialsystem_mod.dll`; `-stockmaterialsystem` no longer selects another DLL.
-Use `-stockstudiorender` to compare the SDK studio renderer in isolation, or `-dx9` to use the
+DX12 always loads `materialsystem_mod.dll` and `studiorender_mod.dll`. Use `-dx9` for the
 complete legacy renderer. Dedicated servers continue to use the SDK server stack.
 
 ## Use a single DX12 shader library
