@@ -274,8 +274,10 @@ private:
 	vgui::HFont		m_hFont;
 	vgui::HFont		m_hFpsFont;
 	vgui::HFont		m_hFrameMsFont;
+	vgui::HFont		m_hMapFont;
+	vgui::HFont		m_hTableFont;
+	vgui::HFont		m_hInfoFont;
 	vgui::HFont		m_hHeaderFont;
-	vgui::HFont		m_hBodyFont;
 	vgui::HFont		m_hSmallFont;
 	int				m_nFontScreenTall;
 	double			m_flLastPaintTime;
@@ -323,11 +325,12 @@ CFPSPanel::CFPSPanel( vgui::VPANEL parent ) : BaseClass( NULL, "CFPSPanel" )
 	m_hFont = 0;
 	m_hFpsFont = vgui::INVALID_FONT;
 	m_hFrameMsFont = vgui::INVALID_FONT;
+	m_hMapFont = vgui::INVALID_FONT;
+	m_hTableFont = vgui::INVALID_FONT;
+	m_hInfoFont = vgui::INVALID_FONT;
 	m_hHeaderFont = vgui::INVALID_FONT;
-	m_hBodyFont = vgui::INVALID_FONT;
 	m_hSmallFont = vgui::INVALID_FONT;
 	m_nFontScreenTall = 0;
-
 	m_BatteryPercent = -1;
 	m_lastBatteryPercent = -1.0f;
 	m_bGpuTimingRequested = false;
@@ -411,7 +414,7 @@ void CFPSPanel::ComputeSize( void )
 		UpdateFonts( tall );
 	}
 
-	const int panelWide = MIN( wide, ScalePx( 480 ) );
+	const int panelWide = MIN( wide, ScalePx( 540 ) );
 	int x = wide - panelWide;
 	int y = 0;
 	if ( IsX360() )
@@ -455,14 +458,17 @@ void CFPSPanel::UpdateFonts( int nScreenTall )
 
 	const int nFpsTall = MAX( 28, static_cast<int>( nScreenTall * 0.078f + 0.5f ) );
 	const int nFrameMsTall = MAX( 16, static_cast<int>( nScreenTall * 0.039f + 0.5f ) );
-	const int nHeaderTall = MAX( 13, static_cast<int>( nScreenTall * 0.024f + 0.5f ) );
-	const int nBodyTall = MAX( 12, static_cast<int>( nScreenTall * 0.020f + 0.5f ) );
-	const int nSmallTall = MAX( 11, static_cast<int>( nScreenTall * 0.017f + 0.5f ) );
+	const int nTableTall = MAX( 14, static_cast<int>( nScreenTall * 0.030f + 0.5f ) );
+	const int nMapTall = MAX( 13, static_cast<int>( nScreenTall * 0.026f + 0.5f ) );
+	const int nInfoTall = MAX( 12, static_cast<int>( nScreenTall * 0.024f + 0.5f ) );
+	const int nSmallTall = MAX( 12, static_cast<int>( nScreenTall * 0.022f + 0.5f ) );
 
 	SetCleanCondensedFont( m_hFpsFont, nFpsTall, 700, m_hFont );
 	SetCleanCondensedFont( m_hFrameMsFont, nFrameMsTall, 700, m_hFont );
-	SetCleanCondensedFont( m_hHeaderFont, nHeaderTall, 700, m_hFont );
-	SetCleanCondensedFont( m_hBodyFont, nBodyTall, 700, m_hFont );
+	SetCleanCondensedFont( m_hTableFont, nTableTall, 700, m_hFont );
+	SetCleanCondensedFont( m_hMapFont, nMapTall, 700, m_hFont );
+	SetCleanCondensedFont( m_hHeaderFont, nMapTall, 700, m_hFont );
+	SetCleanCondensedFont( m_hInfoFont, nInfoTall, 700, m_hFont );
 	SetCleanCondensedFont( m_hSmallFont, nSmallTall, 600, m_hFont );
 }
 
@@ -649,9 +655,9 @@ void CFPSPanel::ComputeWindowStats( double flNow, MetricStats_t &frmStats, Metri
 void CFPSPanel::DrawHistoryGraph( int nLabelRight, int nGraphLeft, int nGraphRight, int nY, int nGraphH,
 	const char *pszLabel, int nMetricKind, float flMaxScale ) const
 {
-	const int nLabelTall = vgui::surface()->GetFontTall( m_hBodyFont );
+	const int nLabelTall = vgui::surface()->GetFontTall( m_hTableFont );
 	const int nLabelY = nY + ( nGraphH - nLabelTall ) / 2;
-	DrawRightAlignedText( m_hBodyFont, nLabelRight, nLabelY, Color( 255, 255, 255, 255 ), pszLabel, 1 );
+	DrawRightAlignedText( m_hTableFont, nLabelRight, nLabelY, Color( 255, 255, 255, 255 ), pszLabel, 1 );
 
 	const int nBottom = nY + nGraphH;
 	// Crisp 1px white L-axis with subtle 1px shadow, no background panel.
@@ -776,7 +782,7 @@ void CFPSPanel::Paint()
 		const int nDisplayFps = flDisplayFrameMs > 0.01f ? static_cast<int>( 1000.0f / flDisplayFrameMs + 0.5f ) : 0;
 
 		const Color clrWhite( 255, 255, 255, 255 );
-		const int nBodyTall = vgui::surface()->GetFontTall( m_hBodyFont );
+		const int nMapTall = vgui::surface()->GetFontTall( m_hMapFont );
 		const int nBodyShadow = 1;
 
 		// Level 1: <mapname> (Enhanced Lighting: on|off)
@@ -789,9 +795,8 @@ void CFPSPanel::Paint()
 
 		const bool bEnhancedLighting = ShadowMapsDX12_MapState().runtimeActive;
 		V_snprintf( szLine, sizeof( szLine ), "%s (Enhanced Lighting: %s)", szMapName, bEnhancedLighting ? "on" : "off" );
-		DrawRightAlignedText( m_hBodyFont, nRight, nY, clrWhite, szLine, nBodyShadow );
-		nY += nBodyTall;
-
+		DrawRightAlignedText( m_hMapFont, nRight, nY, clrWhite, szLine, nBodyShadow );
+		nY += nMapTall;
 		// Level 1: Very large FPS readout (~7.8% of screen height)
 		V_snprintf( szLine, sizeof( szLine ), "%d FPS", nDisplayFps );
 		DrawRightAlignedText( m_hFpsFont, nRight, nY, clrWhite, szLine, 1 );
@@ -805,32 +810,33 @@ void CFPSPanel::Paint()
 			nY += vgui::surface()->GetFontTall( m_hFrameMsFont ) + ScalePx( 3 );
 
 			// Level 2: avg / min / max / last table
-			const int nColW = g_pMatSystemSurface->DrawTextLen( m_hBodyFont, "000.00" ) + ScalePx( 5 );
+			const int nTableTall = vgui::surface()->GetFontTall( m_hTableFont );
+			const int nColW = MeasureTextWidth( m_hTableFont, "000.00" ) + ScalePx( 6 );
 			const int nColLast = nRight;
 			const int nColMax = nColLast - nColW;
 			const int nColMin = nColMax - nColW;
 			const int nColAvg = nColMin - nColW;
 			const int nColLabel = nColAvg - nColW - ScalePx( 2 );
-			const int nRowStep = nBodyTall + ScalePx( 1 );
+			const int nTableStep = nTableTall + ScalePx( 1 );
 
-			DrawRightAlignedText( m_hBodyFont, nColAvg, nY, clrWhite, "avg", nBodyShadow );
-			DrawRightAlignedText( m_hBodyFont, nColMin, nY, clrWhite, "min", nBodyShadow );
-			DrawRightAlignedText( m_hBodyFont, nColMax, nY, clrWhite, "max", nBodyShadow );
-			DrawRightAlignedText( m_hBodyFont, nColLast, nY, clrWhite, "last", nBodyShadow );
-			nY += nRowStep;
+			DrawRightAlignedText( m_hTableFont, nColAvg, nY, clrWhite, "avg", nBodyShadow );
+			DrawRightAlignedText( m_hTableFont, nColMin, nY, clrWhite, "min", nBodyShadow );
+			DrawRightAlignedText( m_hTableFont, nColMax, nY, clrWhite, "max", nBodyShadow );
+			DrawRightAlignedText( m_hTableFont, nColLast, nY, clrWhite, "last", nBodyShadow );
+			nY += nTableStep;
 
 			auto DrawMetricRow = [&]( const char *pszName, const MetricStats_t &st )
 			{
-				DrawRightAlignedText( m_hBodyFont, nColLabel, nY, clrWhite, pszName, nBodyShadow );
+				DrawRightAlignedText( m_hTableFont, nColLabel, nY, clrWhite, pszName, nBodyShadow );
 				V_snprintf( szLine, sizeof( szLine ), "%.2f", st.avg );
-				DrawRightAlignedText( m_hBodyFont, nColAvg, nY, FpsMsColor( st.avg ), szLine, nBodyShadow );
+				DrawRightAlignedText( m_hTableFont, nColAvg, nY, FpsMsColor( st.avg ), szLine, nBodyShadow );
 				V_snprintf( szLine, sizeof( szLine ), "%.2f", st.minVal );
-				DrawRightAlignedText( m_hBodyFont, nColMin, nY, FpsMsColor( st.minVal ), szLine, nBodyShadow );
+				DrawRightAlignedText( m_hTableFont, nColMin, nY, FpsMsColor( st.minVal ), szLine, nBodyShadow );
 				V_snprintf( szLine, sizeof( szLine ), "%.2f", st.maxVal );
-				DrawRightAlignedText( m_hBodyFont, nColMax, nY, FpsMsColor( st.maxVal ), szLine, nBodyShadow );
+				DrawRightAlignedText( m_hTableFont, nColMax, nY, FpsMsColor( st.maxVal ), szLine, nBodyShadow );
 				V_snprintf( szLine, sizeof( szLine ), "%.2f", st.last );
-				DrawRightAlignedText( m_hBodyFont, nColLast, nY, FpsMsColor( st.last ), szLine, nBodyShadow );
-				nY += nRowStep;
+				DrawRightAlignedText( m_hTableFont, nColLast, nY, FpsMsColor( st.last ), szLine, nBodyShadow );
+				nY += nTableStep;
 			};
 
 			if ( frmStats.valid )
@@ -842,12 +848,11 @@ void CFPSPanel::Paint()
 
 			// Level 2: Small rolling history graphs (FPS, CPU %, GPU %)
 			nY += ScalePx( 4 );
-			const int nGraphW = MAX( ScalePx( 115 ), nColW * 4 - ScalePx( 10 ) );
-			const int nGraphH = ScalePx( 15 );
+			const int nGraphW = MAX( ScalePx( 140 ), nColW * 4 - ScalePx( 10 ) );
+			const int nGraphH = MAX( ScalePx( 18 ), nTableTall );
 			const int nGraphGap = ScalePx( 4 );
 			const int nGraphLeft = nRight - nGraphW;
-			const int nGraphLabelRight = nGraphLeft - ScalePx( 5 );
-
+			const int nGraphLabelRight = nGraphLeft - ScalePx( 6 );
 			float flMaxFps = 120.0f;
 			for ( int i = 0; i < m_nGraphCount; ++i )
 			{
@@ -870,6 +875,7 @@ void CFPSPanel::Paint()
 			}
 
 			// Level 2: Resolution + upscaler (hidden on -dx9), FG (only when active), DLSS NR (only when active)
+			const int nInfoStep = vgui::surface()->GetFontTall( m_hInfoFont ) + ScalePx( 1 );
 			nY += ScalePx( 2 );
 			if ( bIsDX12 )
 			{
@@ -879,8 +885,8 @@ void CFPSPanel::Paint()
 				FormatScalePercent( UpscalerDX12_RenderScale(), szPct, sizeof( szPct ) );
 				const char *pszUpscaler = FpsUpscalerName( UpscalerDX12_Status() );
 				V_snprintf( szLine, sizeof( szLine ), "%dx%d (%s %s)", nOutW, nOutH, szPct, pszUpscaler );
-				DrawRightAlignedText( m_hBodyFont, nRight, nY, clrWhite, szLine, nBodyShadow );
-				nY += nRowStep;
+				DrawRightAlignedText( m_hInfoFont, nRight, nY, clrWhite, szLine, nBodyShadow );
+				nY += nInfoStep;
 			}
 
 			const int nFgStatus = FrameGenDX12_Status();
@@ -890,8 +896,8 @@ void CFPSPanel::Paint()
 				{
 					const int nMult = 1 + SHADERAPIDX12_FRAMEGEN_STATUS_GENERATED( nFgStatus );
 					V_snprintf( szLine, sizeof( szLine ), "FG: %s %dx", pszFgName, nMult );
-					DrawRightAlignedText( m_hBodyFont, nRight, nY, clrWhite, szLine, nBodyShadow );
-					nY += nRowStep;
+					DrawRightAlignedText( m_hInfoFont, nRight, nY, clrWhite, szLine, nBodyShadow );
+					nY += nInfoStep;
 				}
 			}
 
@@ -899,8 +905,8 @@ void CFPSPanel::Paint()
 			if ( nNrLayers > 0 )
 			{
 				V_snprintf( szLine, sizeof( szLine ), "DLSS NR: %dx", nNrLayers );
-				DrawRightAlignedText( m_hBodyFont, nRight, nY, clrWhite, szLine, nBodyShadow );
-				nY += nRowStep;
+				DrawRightAlignedText( m_hInfoFont, nRight, nY, clrWhite, szLine, nBodyShadow );
+				nY += nInfoStep;
 			}
 		}
 
