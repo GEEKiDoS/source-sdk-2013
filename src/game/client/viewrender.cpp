@@ -3045,9 +3045,9 @@ void CViewRender::RenderView( const CViewSetup &viewRender, int nClearFlags, int
 		pRenderContext.GetFrom( materials );
 		static auto *const nativeSystem = static_cast<IMaterialSystemDX12 *>(
 			materials->QueryInterface( MATERIALSYSTEM_DX12_INTERFACE_VERSION ) );
-		if ( nativeSystem )
+		auto *native = nativeSystem ? nativeSystem->QueryRenderContext( pRenderContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION ) : nullptr;
+		if ( native )
 		{
-			auto *native = nativeSystem->QueryRenderContext( pRenderContext, MATRENDERCONTEXT_DX12_INTERFACE_VERSION );
 			native->BeginSceneView();
 			SSRDX12_BeginFrame( *native );
 			ScreenSpaceDX12_BeginFrame();
@@ -3067,16 +3067,17 @@ void CViewRender::RenderView( const CViewSetup &viewRender, int nClearFlags, int
 		}
 		// Native-AA latch for this RenderView: the mode (or 0) is submitted before the skybox and every 3D draw, so
 		// monitor/intro/loading/stereo/render-target views never leave a provider armed for later draws.
-		const bool bMainTemporalViewEligible = UpscalerDX12_Enabled() && viewRender.m_eStereoEye == STEREO_EYE_MONO &&
+		const bool mainView = viewRender.m_eStereoEye == STEREO_EYE_MONO &&
 			!building_cubemaps.GetBool() && viewRender.m_bDoBloomAndToneMapping && saveRenderTarget == NULL &&
 			!g_pIntroData && !engine->IsDrawingLoadingImage();
+		const bool bMainTemporalViewEligible = mainView && UpscalerDX12_Enabled();
 		UpscalerDX12_BeginFrame( pRenderContext, bMainTemporalViewEligible, viewRender );
+		if ( mainView && native )
+			SSRDX12_PrepareTargets( *native, { viewRender.x, viewRender.y, viewRender.width, viewRender.height } );
 		// Frame generation: the same main-view gate, minus paused/menu/background-map frames, which keep the provider
 		// selected but present in pass-through (the interpolators must not see static or UI-only frames).
-		const bool bFrameGenEligible = FrameGenDX12_Enabled() && viewRender.m_eStereoEye == STEREO_EYE_MONO &&
-			!building_cubemaps.GetBool() && viewRender.m_bDoBloomAndToneMapping && saveRenderTarget == NULL &&
-			!g_pIntroData && !engine->IsDrawingLoadingImage() && !engine->IsPaused() && !engine->IsLevelMainMenuBackground() &&
-			!enginevgui->IsGameUIVisible();
+		const bool bFrameGenEligible = mainView && FrameGenDX12_Enabled() && !engine->IsPaused() &&
+			!engine->IsLevelMainMenuBackground() && !enginevgui->IsGameUIVisible();
 		FrameGenDX12_BeginFrame( pRenderContext, bFrameGenEligible );
 		const bool bDoMotionBlur = !building_cubemaps.GetBool() && viewRender.m_bDoBloomAndToneMapping && !PostProcessDX12_BodycamActive();
 		static ConVarRef mat_motion_blur_enabled( "mat_motion_blur_enabled" );

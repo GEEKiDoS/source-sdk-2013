@@ -88,3 +88,20 @@ frame time changed by +3.44%, +4.15%, and −1.61% at those caps, respectively. 
 four-light GPU scope trace measured about 1.75 ms per full-screen gather versus
 0.17 ms for the old copy-only draw. Those default-setting results include the cost of
 working motion blur; gather optimization belongs to the paused GPU rewrite.
+
+## Judge the roof TAAU integer-row case against the exact model
+
+Keep the mathematically correct source row in Stage 8. At 1920 × 1080 output and
+1280 × 720 render size, Halton phase 2 places the three roof proof sites on
+integer source rows 182, 156 and 158. In `457d6458`, floating-point reassociation
+puts the coordinate one ULP below that integer. The variance clamp then uses
+the previous row even though the bilinear colour is continuous across the
+boundary. The resulting colour error remains in history at Halton phase 11.
+
+The paired native capture matches the correct-floor model within `6.104e-5`
+HDR at all three sites. The old renderer matches only the below-floor model
+with its own inputs; the correct-floor model misses its output by up to
+`0.2880` HDR. See `S8Upscale/raw_pair_patch/matched_roof_integer_tie.json` in
+the Stage 8 gate artifacts. Do not reproduce the reference bug. Keep the
+strict image bounds unchanged and apply them where neither current sampling
+nor retained history depends on this row tie.
