@@ -857,10 +857,20 @@ static void InitDisplacement( int faceIndex, CCoreDispInfo &disp )
 	for ( int corner = 0; corner < 4; ++corner )
 		surface->SetPointNormal( corner, normal );
 	surface->SetPointStart( dispInfo.startPosition );
+	// engine/disp_mapload.cpp:155-160: the renderer's displacement tangent frames (GenerateDispSurfTangentSpaces, read by
+	// restir_baked_receivers.h for baked selected-local direct) come from the normalized texture axes. Unset axes left
+	// every frame zero, so all three bump planes got 0.577 * N.L while the runtime delta used real tangents and drove
+	// realtime-shadowed displacements negative (c3m1's floodlit gravel turned blue).
+	const texinfo_t &info = texinfo[face.texinfo];
+	Vector sAxis( info.textureVecsTexelsPerWorldUnits[0][0], info.textureVecsTexelsPerWorldUnits[0][1], info.textureVecsTexelsPerWorldUnits[0][2] );
+	Vector tAxis( info.textureVecsTexelsPerWorldUnits[1][0], info.textureVecsTexelsPerWorldUnits[1][1], info.textureVecsTexelsPerWorldUnits[1][2] );
+	VectorNormalize( sAxis );
+	VectorNormalize( tAxis );
+	surface->SetSAxis( sAxis );
+	surface->SetTAxis( tAxis );
 	surface->FindSurfPointStartIndex();
 	surface->AdjustSurfPointData();
 
-	const texinfo_t &info = texinfo[face.texinfo];
 	const Vector u( info.lightmapVecsLuxelsPerWorldUnits[0][0],
 		info.lightmapVecsLuxelsPerWorldUnits[0][1], info.lightmapVecsLuxelsPerWorldUnits[0][2] );
 	const Vector v( info.lightmapVecsLuxelsPerWorldUnits[1][0],
