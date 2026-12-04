@@ -15,6 +15,7 @@
 #include "l4d2/ui/terror_hud_resources.h"
 #include "l4d2/gamerules/terror_mode.h"
 #include "l4d2/clientmode_terror.h"
+#include "l4d2/player/c_terror_player_resource.h"
 #include "l4d2/ui/terror_client_panels.h"
 #include "cdll_client_int.h"
 #include "gpu_optimized_settings.h"
@@ -422,13 +423,21 @@ protected:
 	{
 		if ( m_bLoadingFinished && !engine->IsDrawingLoadingImage() )
 		{
-			m_bLoadingFinished = false;
-			m_bLevelLoading = false;
-			CloseLoadingScreens();
-			// Loading closed the old menu even when the chapter change leaves
-			// m_bInGame unchanged. The next activation must rebuild it.
-			m_bGameUIWasVisible = false;
-			SetVisible( false );
+			// Retail's plaque stays over a frozen team until AllPlayersConnectedGameStarting hides it, so the intro
+			// starts as it lifts. This engine ends its plaque at sign-on; the client screen covers the wait instead.
+			const C_TerrorPlayerResource *resource = dynamic_cast<C_TerrorPlayerResource *>( g_PR );
+			if ( resource && resource->IsTeamFrozen() && engine->IsInGame() )
+				HoldLoadingScreens();
+			else
+			{
+				m_bLoadingFinished = false;
+				m_bLevelLoading = false;
+				CloseLoadingScreens();
+				// Loading closed the old menu even when the chapter change leaves
+				// m_bInGame unchanged. The next activation must rebuild it.
+				m_bGameUIWasVisible = false;
+				SetVisible( false );
+			}
 		}
 		// G872F0/G86A10 pause on GameUI activation/hide, including the console.
 		// The SDK GameUI only does so for maxClients <= 1. Tick delivery keeps
@@ -506,6 +515,13 @@ private:
 			stats->EndLoading();
 		m_hLoadingStats = NULL;
 		::SetTerrorLoadingScreenVisible( false );
+	}
+	void HoldLoadingScreens()
+	{
+		if ( CTransitionStatsPanel *stats = m_hLoadingStats.Get() )
+			stats->MoveToFront();
+		else
+			::HoldTerrorLoadingScreen();
 	}
 
 	void UpdateStockBackdrop( bool hide )
