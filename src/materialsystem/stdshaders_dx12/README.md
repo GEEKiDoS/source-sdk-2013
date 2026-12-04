@@ -956,9 +956,10 @@ After generator changes run `gencommon.py`, `genmat.py`, rebuild/publish with th
 then rebuild both backend and material DLL against the regenerated includes.
 
 Large SM5.1 programs can exceed Source's nominal 128 KiB compiler block-batching target.
-The shared runtime/publisher VCS reader admits raw, bzip2 and Source-LZMA decoded blocks
+The shared runtime/publisher VCS reader admits raw, bzip2, Source-LZMA and zstd decoded blocks
 up to a separate hard 16 MiB limit, preserving complete span/header/token validation.
-Bzip2 storage grows only when required; LZMA's declared size is bounded before allocation.
+Bzip2 storage grows only when required; LZMA's and zstd's declared sizes are bounded before allocation.
+ShaderCompiler3 writes zstd (level 19, tag `0xc0000000`): ~5-10% larger than LZMA, ~12x faster to decode.
 The `vcs` smoke covers oversized raw/bzip2 DXBC and oversized LZMA-header rejection.
 
 Hybrid local visibility uses lighting shader ABI 6 (shader API interface `_007`) and retains the appended

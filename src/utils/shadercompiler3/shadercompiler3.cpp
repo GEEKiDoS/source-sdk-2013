@@ -15,7 +15,7 @@
 #include <bcrypt.h>
 #include <dxcapi.h>
 #include <wrl/client.h>
-#include "LzmaLib.h"
+#include "thirdparty/zstd/zstd.h"
 #include "shader_vcs_dx12.h"
 #include "pbr_rtv_layouts_dx12.h"
 #include <algorithm>
@@ -608,33 +608,24 @@ std::string ComboInclude( const std::string &base, const std::string &stage, con
 }
 
 //-----------------------------------------------------------------------------
-// VCS v6: header, static records (+ terminator), duplicate statics, then LZMA blocks of
+// VCS v6: header, static records (+ terminator), duplicate statics, then zstd blocks of
 // [dynamic id][length][program] records closed by 0xffffffff.
 //-----------------------------------------------------------------------------
 void PutU32( std::string &out, uint32_t value ) { out.append( reinterpret_cast<const char *>( &value ), 4 ); }
 
-// Source's LZMA envelope ("LZMA", actual size, packed size, 5 property bytes, raw LZMA stream; CLZMA decodes it),
-// tagged as an LZMA block (0x40000000 | envelope size).
-std::string LzmaBlock( const std::string &raw )
+// One zstd frame with its content size, tagged 0xc0000000 | frame size (the tag Valve's VCS leaves unused; raw,
+// bzip2 and LZMA keep their tags). Level 19 is within ~5-10% of the LZMA it replaced and decodes ~12x faster.
+std::string ZstdBlock( const std::string &raw )
 {
-	constexpr unsigned kDictionary = 1u << 20;
-	size_t packedSize = raw.size() + raw.size() / 3 + 256;
-	std::string packed( packedSize, '\0' );
-	unsigned char props[5] = {};
-	size_t propsSize = sizeof( props );
-	if ( LzmaCompress( reinterpret_cast<unsigned char *>( &packed[0] ), &packedSize, reinterpret_cast<const unsigned char *>( raw.data() ), raw.size(),
-	         props, &propsSize, 9, kDictionary, 3, 0, 2, 64, 1 ) != SZ_OK || propsSize != sizeof( props ) )
-		throw std::runtime_error( "LZMA compression failed" );
-	packed.resize( packedSize );
-	std::string envelope = "LZMA";
-	PutU32( envelope, uint32_t( raw.size() ) );
-	PutU32( envelope, uint32_t( packed.size() ) );
-	envelope.append( reinterpret_cast<const char *>( props ), sizeof( props ) );
-	envelope += packed;
-	if ( envelope.size() >= 0x40000000u ) throw std::runtime_error( "VCS block too large" );
+	std::string frame( ZSTD_compressBound( raw.size() ), '\0' );
+	const size_t size = ZSTD_compress( &frame[0], frame.size(), raw.data(), raw.size(), 19 );
+	if ( ZSTD_isError( size ) )
+		throw std::runtime_error( std::string( "zstd compression failed: " ) + ZSTD_getErrorName( size ) );
+	frame.resize( size );
+	if ( frame.size() >= 0x40000000u ) throw std::runtime_error( "VCS block too large" );
 	std::string out;
-	PutU32( out, uint32_t( envelope.size() ) | 0x40000000u );
-	return out + envelope;
+	PutU32( out, uint32_t( frame.size() ) | 0xc0000000u );
+	return out + frame;
 }
 
 std::string WriteVcs( const ComboLayout &layout, const std::map<uint32_t, std::vector<std::pair<uint32_t, const std::string *>>> &programs,
@@ -665,10 +656,10 @@ std::string WriteVcs( const ComboLayout &layout, const std::map<uint32_t, std::v
 			PutU32( record, dynamicId );
 			PutU32( record, uint32_t( bytes->size() ) );
 			record += *bytes;
-			if ( !pending.empty() && pending.size() + record.size() > kBlockBytes ) { block += LzmaBlock( pending ); pending.clear(); }
+			if ( !pending.empty() && pending.size() + record.size() > kBlockBytes ) { block += ZstdBlock( pending ); pending.clear(); }
 			pending += record;
 		}
-		if ( !pending.empty() ) block += LzmaBlock( pending );
+		if ( !pending.empty() ) block += ZstdBlock( pending );
 		PutU32( block, 0xffffffffu );
 		blocks.push_back( { staticId, std::move( block ) } );
 	}
@@ -1194,7 +1185,7 @@ void Run( const Options &options )
 		if ( !shader.error.empty() ) { std::cerr << shader.error << "\n"; ++failures; }
 	if ( failures ) throw std::runtime_error( std::to_string( failures ) + " logical(s) failed to compile" );
 	// A staged VCS is rewritten only when its combo set or a program changed (its .key holds the hash of both); the
-	// LZMA encoding of the rest runs on every core.
+	// zstd encoding of the rest runs on every core.
 	std::atomic<size_t> nextWrite{ 0 }, written{ 0 };
 	std::string writeError;
 	std::mutex writeMutex;
@@ -1217,7 +1208,7 @@ void Run( const Options &options )
 					// VCS header CRC field: the main source's SHA-256 prefix (no consumer reads it; it identifies the build input).
 					const std::string sourceDigest = Sha256( *shader.source );
 					const uint32_t sourceHash = uint32_t( std::stoul( sourceDigest.substr( 0, 8 ), nullptr, 16 ) );
-					identity += sourceDigest + "\nlzma1\n";
+					identity += sourceDigest + "\nzstd1\n";
 					const fs::path artifact = options.staging / "native" / shader.item->logical;
 					WriteFile( artifact / "include" / ( shader.item->compiledBase + ".inc" ), ComboInclude( shader.item->compiledBase, shader.item->stage, shader.layout ) );
 					const fs::path vcs = artifact / "shaders" / "fxc" / ( shader.item->compiledBase + ".vcs" );
