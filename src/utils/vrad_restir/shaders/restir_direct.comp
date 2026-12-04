@@ -61,6 +61,23 @@ float SurfacePriority( ReSTIRGpuLight light, vec3 origin, vec3 normal )
 	return clamp( light.intensity.w / ( distance * distance ), 0.0001, 255.0 );
 }
 
+// Fraction of a light_directional's cone that reaches the sky: 30 stratified cone rays when it has a spread
+// (VRAD's sun sample count, as restir_light_points.comp), else its central ray.
+float DirectionalVisibility( uint lightIndex, vec3 origin, vec3 normal, uint key )
+{
+	uint count = lights[lightIndex].sunSpreadAngle > 0.0 ? 30u : 1u;
+	uint visible = 0u;
+	for ( uint k = 0u; k < count; ++k )
+	{
+		vec3 u = vec3( ( float( k ) + 0.5 ) / float( count ), SobolPoint( k, uvec2( Hash( key ), Hash( key ^ 1u ) ) ) );
+		ReSTIRLightSample candidate;
+		if ( SampleLight( lightIndex, origin, normal, u, candidate ) &&
+			LightVisibility( lightIndex, origin, candidate.samplePos.xyz, RESTIR_NO_HIT, RESTIR_NO_HIT ) )
+			++visible;
+	}
+	return float( visible ) / float( count );
+}
+
 void main()
 {
 	uint index = pc.first + gl_GlobalInvocationID.x;
@@ -93,12 +110,22 @@ void main()
 	{
 		uint lightIndex = uint( styleLights[entry] );
 		ReSTIRGpuLight light = lights[lightIndex];
-		vec3 radiance = StandardLightRadiance( light, origin, light.origin.xyz );
-		vec3 direction = SafeNormal( light.origin.xyz - origin );
+		// A light_directional is an emit_skylight without ambient (VRAD ParseLightDirectional): its intensity is the
+		// irradiance at normal incidence along its central direction; the channel loop applies the cosine.
+		bool directional = light.type == EMIT_SKYLIGHT;
+		vec3 radiance = directional ? light.intensity.rgb : StandardLightRadiance( light, origin, light.origin.xyz );
+		vec3 direction = directional ? SafeNormal( -light.normal.xyz ) : SafeNormal( light.origin.xyz - origin );
 		// Same admission as a sampled light: the base normal must face it.
 		if ( Luminance( radiance ) * max( dot( sampleRecord.normal.xyz, direction ), 0.0 ) <= 0.0 )
 			continue;
-		if ( !LightVisibility( lightIndex, origin, light.origin.xyz, RESTIR_NO_HIT, RESTIR_NO_HIT ) )
+		if ( directional )
+		{
+			radiance *= DirectionalVisibility( lightIndex, origin, sampleRecord.normal.xyz,
+				SampleStream( faceIndex, sampleIndex - uint( face.firstSample ), slot, lightIndex ) );
+			if ( Luminance( radiance ) <= 0.0 )
+				continue;
+		}
+		else if ( !LightVisibility( lightIndex, origin, light.origin.xyz, RESTIR_NO_HIT, RESTIR_NO_HIT ) )
 			continue;
 		bool runtimeDirect = ( light.lightFlags & RESTIR_LIGHT_RUNTIME_DIRECT ) != 0;
 		for ( int channel = 0; channel < numChannels; ++channel )

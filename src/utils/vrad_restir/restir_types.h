@@ -351,8 +351,8 @@ struct ReSTIRScene
 	// Lights
 	CUtlVector<ReSTIRGpuLight>			lights;			// GPU evaluation set
 	CUtlVector<ReSTIRGpuEmitterTriangle> emitterTriangles; // emit_surface geometry, referenced by lights[].firstTri/numTris
-	CUtlVector<int>						styleLights;	// local (non-sky) lights per scene style slot s, in this same array:
-														// [styleLights[2s], styleLights[2s+1]) point/spot light indices,
+	CUtlVector<int>						styleLights;	// lights per scene style slot s other than the sun and sky ambient, in this same array:
+														// [styleLights[2s], styleLights[2s+1]) point/spot/light_directional light indices,
 														// [styleLights[2s+1], styleLights[2s+2]) emit_surface light indices;
 														// the first 2*sceneStyles.Count()+1 entries are those offsets
 	CUtlVector<dworldlight_t>			exportLights;	// LUMP_WORLDLIGHTS entries (I2/I3/I13), flags = 0; same order as `lights` for

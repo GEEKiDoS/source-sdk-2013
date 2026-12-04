@@ -1459,6 +1459,15 @@ static bool ParseLightEnvironment( entity_t *pEntity, int entityIndex, const ReS
 	return true;
 }
 
+// light_directional (L4D2 and later VRAD): a second emit_skylight with its own SunSpreadAngle and no sky ambient.
+// It is never the shadow-mapped sun: the engine keeps it in its worldlights and the bake carries its light.
+static void ParseLightDirectional( entity_t *pEntity, ReSTIRGpuLight &light )
+{
+	ParseLightGeneric( pEntity, light );
+	light.type = emit_skylight;
+	light.sunSpreadAngle = FloatForKey( pEntity, "SunSpreadAngle" );
+}
+
 // utils/vrad/lightmap.cpp:1587-1618 - class names are case sensitive.
 static bool BuildEntityLights( const ReSTIROptions &options, ReSTIRScene &scene )
 {
@@ -1500,12 +1509,18 @@ static bool BuildEntityLights( const ReSTIROptions &options, ReSTIRScene &scene 
 		{
 			ParseLightPoint( pEntity, light );
 		}
+		else if ( !strcmp( name, "light_directional" ) )
+		{
+			ParseLightDirectional( pEntity, light );
+		}
 		else
 		{
 			qprintf( "unsupported light entity: \"%s\"\n", name );
 			continue;
 		}
-		if ( !SelectShadowLight( pEntity, i, options.shadowMaps, light ) )
+		if ( light.type == emit_skylight )
+			light.sourceEntity = i;
+		else if ( !SelectShadowLight( pEntity, i, options.shadowMaps, light ) )
 			return false;
 		int index = scene.lights.AddToTail( light );
 		if ( !ExportLight( scene, light, index, ReSTIR_SceneClusterFromPoint( origin ) ) )
@@ -1643,8 +1658,8 @@ bool ReSTIR_SceneBuildLights( ReSTIRSceneBuildContext &context, ReSTIRScene &sce
 		scene.lights[i].styleSlot = scene.sceneStyles.Find( scene.lights[i].style );
 	}
 	// Header offsets and light indices share one buffer (restir_types.h styleLights contract).
-	// Within a style the point/spot lights come first, then the emit_surface lights, each in
-	// ascending order; sky has separate sampling paths.
+	// Within a style the exact lights (point, spot, light_directional) come first, then the emit_surface
+	// lights, each in ascending order; the sun and sky ambient have separate sampling paths.
 	scene.styleLights.RemoveAll();
 	const int numStyles = scene.sceneStyles.Count();
 	scene.styleLights.SetCount( 2 * numStyles + 1 );
@@ -1657,7 +1672,7 @@ bool ReSTIR_SceneBuildLights( ReSTIRSceneBuildContext &context, ReSTIRScene &sce
 			for ( int i = 0; i < scene.lights.Count(); ++i )
 			{
 				const ReSTIRGpuLight &light = scene.lights[i];
-				if ( light.styleSlot == slot && light.type != emit_skylight && light.type != emit_skyambient &&
+				if ( light.styleSlot == slot && i != scene.skyLight && light.type != emit_skyambient &&
 					( light.type == emit_surface ) == ( surface != 0 ) )
 				{
 					scene.styleLights.AddToTail( i );
