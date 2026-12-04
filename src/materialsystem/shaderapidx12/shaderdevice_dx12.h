@@ -559,8 +559,11 @@ private:
 		int width = 0, height = 0;
 		uint64_t lastFence = 0;
 		bool suspended = false, occluded = false;
-		// ReleaseResources left exclusive fullscreen on a kept chain; the next resize re-enters it before ResizeBuffers.
+		// Exclusive fullscreen is wanted but not held: ReleaseResources left it on a kept chain, or DXGI refused it while
+		// another window was in front. The next resize re-enters it before ResizeBuffers.
 		bool fullscreenReleased = false;
+		// Foreground state at the last refused attempt; Present retries only when the window comes to the front.
+		bool fullscreenWasForeground = false;
 
 		~View() { ReleaseBackBuffers(); }
 
@@ -780,6 +783,7 @@ private:
 	bool CreateView( View &view, HWND hWnd, int nWidth, int nHeight );
 	void QueryDisplayHdr( View &view );
 	bool ResizeView( View &view, int nWidth, int nHeight, bool bForceBuffers = false );
+	bool SetExclusiveFullscreen( View &view );
 	bool EnterFullscreen( View &view, int nWidth, int nHeight );
 	bool CreateViewTargets( View &view );
 	bool CreateFrameObjects();

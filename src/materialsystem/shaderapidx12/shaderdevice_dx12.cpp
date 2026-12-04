@@ -1225,14 +1225,35 @@ bool CShaderDeviceDX12::CreateView( View &view, HWND hWnd, int nWidth, int nHeig
 }
 
 //-----------------------------------------------------------------------------
+// Purpose: Takes exclusive fullscreen. DXGI refuses it while another window is in front (Explorer can keep the
+//          foreground after a launch): the view then stays a fullscreen-sized window, marked released, and Present
+//          retries when the window comes to the front. Returns false only when the device failed.
+//-----------------------------------------------------------------------------
+bool CShaderDeviceDX12::SetExclusiveFullscreen( View &view )
+{
+	const HRESULT hr = view.swap->SetFullscreenState( TRUE, nullptr );
+	if ( hr == DXGI_ERROR_NOT_CURRENTLY_AVAILABLE )
+	{
+		Warning( "ShaderAPIDX12: exclusive fullscreen refused while another window is in front; "
+				 "retrying when the game window comes to the front\n" );
+		view.fullscreenReleased = true;
+		view.fullscreenWasForeground = GetForegroundWindow() == view.hwnd;
+		return true;
+	}
+	return CheckDevice( "SetFullscreenState", hr );
+}
+
+//-----------------------------------------------------------------------------
 // Purpose: Takes exclusive fullscreen at the view's size. SetFullscreenState keeps the output's current mode and
 //          stretches the window over it; D3D9's Reset switched the display to the back-buffer size, so do that here.
 //          An output without that mode gets its closest one, and DXGI scales the buffers to it.
 //-----------------------------------------------------------------------------
 bool CShaderDeviceDX12::EnterFullscreen( View &view, int nWidth, int nHeight )
 {
-	if ( !CheckDevice( "SetFullscreenState", view.swap->SetFullscreenState( TRUE, nullptr ) ) )
+	if ( !SetExclusiveFullscreen( view ) )
 		return false;
+	if ( view.fullscreenReleased )
+		return true;
 	DXGI_MODE_DESC target{};
 	target.Width = nWidth;
 	target.Height = nHeight;
@@ -1331,11 +1352,16 @@ bool CShaderDeviceDX12::ChangeMode( const ShaderDeviceInfo_t &info )
 	const bool bFullscreen = !info.m_bWindowed;
 	const bool bFullscreenChanged = m_bWindowed != info.m_bWindowed;
 	for ( View *pView : m_Views )
-		if ( pView->swap && bFullscreenChanged && !CheckDevice( "SetFullscreenState", pView->swap->SetFullscreenState( bFullscreen, nullptr ) ) )
+	{
+		if ( !pView->swap || !bFullscreenChanged )
+			continue;
+		pView->fullscreenReleased = false;
+		if ( bFullscreen ? !SetExclusiveFullscreen( *pView ) : !CheckDevice( "SetFullscreenState", pView->swap->SetFullscreenState( FALSE, nullptr ) ) )
 			return false;
+	}
 	m_bWindowed = info.m_bWindowed;
 	// ResizeBuffers does not change the exclusive output mode: switch the output to the new size, as D3D9's Reset did.
-	if ( bFullscreen && ( bResize || bFullscreenChanged ) && m_pCurrentView->swap )
+	if ( bFullscreen && ( bResize || bFullscreenChanged ) && m_pCurrentView->swap && !m_pCurrentView->fullscreenReleased )
 	{
 		DXGI_MODE_DESC target{};
 		target.Width = nNewWidth;
@@ -3749,9 +3775,18 @@ void CShaderDeviceDX12::Present()
 		ApplyFrameGenSelect();
 		return;
 	}
+	// Exclusive fullscreen refused by DXGI (SetExclusiveFullscreen) is retried once each time the window comes to the
+	// front; the forced resize re-enters it.
+	bool bRetryFullscreen = false;
+	if ( !m_bWindowed && view.fullscreenReleased && !view.suspended )
+	{
+		const bool bForeground = GetForegroundWindow() == view.hwnd;
+		bRetryFullscreen = bForeground && !view.fullscreenWasForeground;
+		view.fullscreenWasForeground = bForeground;
+	}
 	// Windowed views follow their client rect. An exclusive fullscreen view keeps the engine's mode size: DXGI scales
 	// it when the output lacks that mode, and only the engine changes it (ChangeMode).
-	if ( !ResizeView( view, m_bWindowed ? nWidth : view.width, m_bWindowed ? nHeight : view.height ) )
+	if ( !ResizeView( view, m_bWindowed ? nWidth : view.width, m_bWindowed ? nHeight : view.height, bRetryFullscreen ) )
 		return;
 	m_nWidth = view.width;
 	m_nHeight = view.height;
