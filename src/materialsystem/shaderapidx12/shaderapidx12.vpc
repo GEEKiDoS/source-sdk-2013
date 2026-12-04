@@ -68,6 +68,18 @@ $Project "shaderapidx12"
         $File "fixed_function_dx12.cpp"
         $File "shader_state_dx12.cpp"
         $File "shader_vcs_dx12.cpp"
+        $File "$SRCDIR\thirdparty\zstd\zstddeclib.c"
+        {
+            $Configuration
+            {
+                $Compiler
+                {
+                    $CompileAs "Compile as C Code (/TC)"
+                    $Create/UsePrecompiledHeader "Not Using Precompiled Headers"
+                    $AdditionalOptions "/std:c11"
+                }
+            }
+        }
         $File "shader_reflect_dx12.cpp"
         $File "shader_precache_dx12.cpp"
         $File "prop_prepass_dx12.cpp"

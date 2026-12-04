@@ -343,7 +343,7 @@ bool CPipelineCacheDX12::Initialize( ID3D12Device *pDevice, bool lowTier, IFileS
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: Replay distinct descriptors on the drained loading owner and two workers.
+// Purpose: Replay distinct descriptors on the drained loading owner and up to five workers (one per spare core).
 //-----------------------------------------------------------------------------
 void CPipelineCacheDX12::WarmRecipes( unsigned budget, unsigned &done, unsigned &total )
 {
@@ -382,10 +382,11 @@ void CPipelineCacheDX12::WarmRecipes( unsigned budget, unsigned &done, unsigned 
 			for ( unsigned i = next++; i < count; i = next++ )
 				m_Recipes.Replay( jobs[i].key, m_pDevice, roots, m_Library, jobs[i].pso, jobs[i].created );
 		};
-		std::thread workers[2];
+		std::thread workers[5];
 		try
 		{
-			for ( unsigned i = 0; i < ARRAYSIZE( workers ) && i + 1 < count; ++i )
+			const unsigned cores = std::thread::hardware_concurrency();
+			for ( unsigned i = 0; i < ARRAYSIZE( workers ) && i + 1 < count && i + 1 < cores; ++i )
 				workers[i] = std::thread( work );
 		}
 		catch ( const std::system_error & )

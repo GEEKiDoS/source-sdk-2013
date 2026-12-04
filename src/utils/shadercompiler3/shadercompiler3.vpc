@@ -15,12 +15,12 @@ $Configuration
     }
     $Compiler
     {
-        $AdditionalIncludeDirectories "$BASE;$SRCDIR;$SRCDIR\materialsystem\shaderapidx12;$SRCDIR\thirdparty\bzip2;$SRCDIR\utils\lzma\C"
+        $AdditionalIncludeDirectories "$BASE;$SRCDIR;$SRCDIR\materialsystem\shaderapidx12;$SRCDIR\thirdparty\bzip2"
         $AdditionalOptions "$BASE /std:c++17"
         $EnableC++Exceptions "Yes (/EHsc)"
         $Create/UsePrecompiledHeader "Not Using Precompiled Headers"
         $ForceIncludes " "
-        $PreprocessorDefinitions "$BASE;NOMINMAX;_7ZIP_ST"
+        $PreprocessorDefinitions "$BASE;NOMINMAX"
     }
     $Linker
     {
@@ -48,14 +48,20 @@ $Project "shadercompiler3"
         $File "$SRCDIR\materialsystem\shaderapidx12\shader_vcs_dx12.cpp"
         $File "$SRCDIR\materialsystem\shaderapidx12\shader_reflect_dx12.cpp"
     }
-    // VCS blocks are LZMA-compressed (single-threaded encoder of the in-tree LZMA SDK).
-    $Folder "LZMA"
+    // VCS blocks are zstd frames: the full single-file zstd library (encoder + decoder for the shared VCS reader).
+    $Folder "zstd"
     {
-        $File "$SRCDIR\utils\lzma\C\LzmaLib.c"
-        $File "$SRCDIR\utils\lzma\C\LzmaEnc.c"
-        $File "$SRCDIR\utils\lzma\C\LzmaDec.c"
-        $File "$SRCDIR\utils\lzma\C\LzFind.c"
-        $File "$SRCDIR\utils\lzma\C\Alloc.c"
+        $File "$SRCDIR\thirdparty\zstd\zstd.c"
+        {
+            $Configuration
+            {
+                $Compiler
+                {
+                    $CompileAs "Compile as C Code (/TC)"
+                    $AdditionalOptions "/std:c11"
+                }
+            }
+        }
     }
     $Folder "Link Libraries"
     {

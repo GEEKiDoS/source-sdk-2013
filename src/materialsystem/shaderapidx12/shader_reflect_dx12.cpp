@@ -99,26 +99,54 @@ bool DxilReflectionAvailableDX12()
 	return Dxc().utils != nullptr;
 }
 
+// Record creation reflects the same bytecode several times in a row (lighting ABI check, early-depth probe, input
+// signature, native cbuffers), and a DXIL CreateReflection costs ~0.1 ms: ~1 s of a level's shader warm-up. Each
+// thread reuses its few most recent reflections, keyed by the container's content digest and size. Containers
+// without a digest are always reflected.
 HRESULT ReflectShaderDX12( const void *pBytes, size_t nBytes, ID3D12ShaderReflection **ppReflection )
 {
 	if ( !ppReflection )
 		return E_POINTER;
 	*ppReflection = nullptr;
-	switch ( ClassifyShaderBytecodeDX12( pBytes, nBytes ) )
+	const ShaderBytecodeKindDX12 kind = ClassifyShaderBytecodeDX12( pBytes, nBytes );
+	if ( kind == ShaderBytecodeKindDX12::Invalid )
+		return E_INVALIDARG;
+
+	struct Recent
 	{
-	case ShaderBytecodeKindDX12::Dxbc:
-		return D3DReflect( pBytes, nBytes, IID_PPV_ARGS( ppReflection ) );
-	case ShaderBytecodeKindDX12::Dxil:
+		uint8_t digest[16];
+		size_t bytes;
+		Microsoft::WRL::ComPtr<ID3D12ShaderReflection> reflection;
+	};
+
+	thread_local Recent t_Recent[4];
+	thread_local unsigned t_Next;
+	static const uint8_t kNoDigest[16] = {};
+	const uint8_t *digest = static_cast<const uint8_t *>( pBytes ) + 4;
+	const bool keyed = memcmp( digest, kNoDigest, sizeof( kNoDigest ) ) != 0;
+	if ( keyed )
+		for ( const Recent &recent : t_Recent )
+			if ( recent.reflection && recent.bytes == nBytes && !memcmp( recent.digest, digest, sizeof( recent.digest ) ) )
+				return recent.reflection.CopyTo( ppReflection );
+	HRESULT hr;
+	if ( kind == ShaderBytecodeKindDX12::Dxbc )
+		hr = D3DReflect( pBytes, nBytes, IID_PPV_ARGS( ppReflection ) );
+	else
 	{
 		IDxcUtils *utils = Dxc().utils.Get();
 		if ( !utils )
 			return HRESULT_FROM_WIN32( ERROR_MOD_NOT_FOUND );
 		const DxcBuffer buffer = { pBytes, nBytes, 0 };
-		return utils->CreateReflection( &buffer, IID_PPV_ARGS( ppReflection ) );
+		hr = utils->CreateReflection( &buffer, IID_PPV_ARGS( ppReflection ) );
 	}
-	default:
-		return E_INVALIDARG;
+	if ( SUCCEEDED( hr ) && keyed )
+	{
+		Recent &slot = t_Recent[t_Next++ % ARRAYSIZE( t_Recent )];
+		memcpy( slot.digest, digest, sizeof( slot.digest ) );
+		slot.bytes = nBytes;
+		slot.reflection = *ppReflection;
 	}
+	return hr;
 }
 
 bool ReflectExtraStageDX12( ID3D12ShaderReflection &reflection, const D3D12_SHADER_DESC &desc,

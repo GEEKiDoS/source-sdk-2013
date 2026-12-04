@@ -13,11 +13,13 @@
 #include "tier1/lzmaDecoder.h"
 #include "tier1/strtools.h"
 #include "thirdparty/bzip2/bzlib.h"
+#include "thirdparty/zstd/zstd.h"
 
 #include <cstdio>
 #include <cstring>
 #include <climits>
 #include <initializer_list>
+#include <memory>
 
 namespace shaderapidx12
 {
@@ -773,8 +775,9 @@ bool ShaderVcsFile::DecodeV4( uint32_t nStaticIndex, StaticCombos &combos, CUtlS
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: Decodes the raw/bzip2/LZMA blocks of one v5/v6 static record in
-//          [nStart, nEnd) into its dynamic combos.
+// Purpose: Decodes the raw/bzip2/LZMA/zstd blocks of one v5/v6 static record in
+//          [nStart, nEnd) into its dynamic combos. zstd (tag 0xc0000000) is
+//          ShaderCompiler3's native encoding; the others are Valve's.
 //-----------------------------------------------------------------------------
 bool ShaderVcsFile::DecodeBlocks( uint32_t nStaticIndex, uint32_t nRecordID, size_t nStart,
     size_t nEnd, StaticCombos &combos, CUtlString &error ) const
@@ -790,14 +793,27 @@ bool ShaderVcsFile::DecodeBlocks( uint32_t nStaticIndex, uint32_t nRecordID, siz
 			return nCursor == nEnd ? true : Fail( "bytes after static terminator", error );
 		const uint32_t nKind = nTag & 0xc0000000u;
 		const size_t nPackedSize = nTag & 0x3fffffffu;
-		if ( nKind == 0xc0000000u || !nPackedSize || !Span( nEnd, nCursor, nPackedSize ) )
-			return Fail( "invalid compression tag or packed span", error );
+		if ( !nPackedSize || !Span( nEnd, nCursor, nPackedSize ) )
+			return Fail( "invalid packed span", error );
 		CUtlVector<uint8> unpacked;
 		if ( nKind == 0x80000000u )
 		{
 			if ( nPackedSize > kMaxDecodedShaderBlockBytes )
 				return Fail( "raw block exceeds unpacked limit", error );
 			unpacked.CopyArray( m_File.Base() + nCursor, static_cast<int>( nPackedSize ) );
+		}
+		else if ( nKind == 0xc0000000u )
+		{
+			// One frame carrying its content size.
+			thread_local std::unique_ptr<ZSTD_DCtx, size_t ( * )( ZSTD_DCtx * )> t_Context( ZSTD_createDCtx(), ZSTD_freeDCtx );
+			const uint8_t *pFrame = m_File.Base() + nCursor;
+			const unsigned long long nActual = ZSTD_getFrameContentSize( pFrame, nPackedSize );
+			if ( !t_Context || nActual == ZSTD_CONTENTSIZE_UNKNOWN || nActual == ZSTD_CONTENTSIZE_ERROR || !nActual ||
+			    nActual > kMaxDecodedShaderBlockBytes )
+				return Fail( "invalid zstd frame header", error );
+			unpacked.SetCount( static_cast<int>( nActual ) );
+			if ( ZSTD_decompressDCtx( t_Context.get(), unpacked.Base(), size_t( nActual ), pFrame, nPackedSize ) != nActual )
+				return Fail( "zstd output length mismatch", error );
 		}
 		else if ( nKind == 0 )
 		{

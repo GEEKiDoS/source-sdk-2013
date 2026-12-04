@@ -1,6 +1,8 @@
 //========= Copyright Valve Corporation, All rights reserved. ============//
 #define WIN32_LEAN_AND_MEAN
 #include <atomic>
+#include <string>
+#include <unordered_map>
 #include <windows.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -577,6 +579,57 @@ private:
 typedef void *( *FopenFn )( void *, const char *, const char *, int, int64_t * );
 static FopenFn g_Fopen;
 static thread_local bool g_OpeningMountedBsp;
+
+// Loose-file reads try every search path before the VPKs, and most search roots (the retail install's left4dead2,
+// update and DLC folders) hold no loose materials/models/sound trees: a level load issued ~170k CreateFile calls,
+// 97% failing, ~3 s of the main thread. A read below a directory known missing fails here without a syscall. The
+// cache forgets everything on any non-read open (the game creates folders such as download/) and at each map open.
+static SRWLOCK g_DirectoryLock = SRWLOCK_INIT;
+static std::unordered_map<std::string, bool> g_DirectoryExists;
+static void ForgetDirectories()
+{
+	AcquireSRWLockExclusive( &g_DirectoryLock );
+	g_DirectoryExists.clear();
+	ReleaseSRWLockExclusive( &g_DirectoryLock );
+}
+// dir: lowercase, backslash-separated drive path ("c:\..."), no trailing separator except the drive root.
+static bool DirectoryExists( const std::string &dir )
+{
+	if ( dir.size() <= 3 )
+		return true; // the drive root
+	AcquireSRWLockShared( &g_DirectoryLock );
+	const auto found = g_DirectoryExists.find( dir );
+	const bool known = found != g_DirectoryExists.end(), exists = known && found->second;
+	ReleaseSRWLockShared( &g_DirectoryLock );
+	if ( known )
+		return exists;
+	const size_t split = dir.find_last_of( '\\' );
+	const DWORD attributes = DirectoryExists( dir.substr( 0, split == 2 ? 3 : split ) ) ? GetFileAttributesA( dir.c_str() ) : INVALID_FILE_ATTRIBUTES;
+	const bool result = attributes != INVALID_FILE_ATTRIBUTES && ( attributes & FILE_ATTRIBUTE_DIRECTORY );
+	AcquireSRWLockExclusive( &g_DirectoryLock );
+	g_DirectoryExists.emplace( dir, result );
+	ReleaseSRWLockExclusive( &g_DirectoryLock );
+	return result;
+}
+// Only plain ASCII absolute drive paths: relative, UNC and dot-segment names (which Win32 collapses lexically before
+// the existence of any parent matters) and names whose code page the native open decides keep the native open.
+static bool ParentDirectoryMissing( const char *name )
+{
+	if ( !isalpha( static_cast<unsigned char>( name[0] ) ) || name[1] != ':' || ( name[2] != '\\' && name[2] != '/' ) ||
+		strstr( name, "\\." ) || strstr( name, "/." ) )
+		return false;
+	std::string dir( name );
+	for ( char &c : dir )
+	{
+		if ( static_cast<unsigned char>( c ) >= 0x80 )
+			return false;
+		c = c == '/' ? '\\' : char( tolower( static_cast<unsigned char>( c ) ) );
+	}
+	const size_t split = dir.find_last_of( '\\' );
+	dir.resize( split == 2 ? 3 : split );
+	return !DirectoryExists( dir );
+}
+
 static void *MountedOpen( void *self, const char *name, const char *mode, int flags, int64_t *size )
 {
 	if ( !g_Active.load( std::memory_order_acquire ) ) return g_Fopen( self, name, mode, flags, size );
@@ -584,8 +637,9 @@ static void *MountedOpen( void *self, const char *name, const char *mode, int fl
 	// Limit the bridge to the verified embedded-pak consumer's BSP file kind.
 	// Public Open already resolves VPK members; this is only its raw-file seam.
 	size_t length = strlen( name );
-	if ( !g_OpeningMountedBsp && !strcmp( mode, "rb" ) && length > 4 && !_stricmp( name + length - 4, ".bsp" ) &&
-		( V_stristr( name, ".vpk\\" ) || V_stristr( name, ".vpk/" ) ) )
+	const bool bsp = length > 4 && !_stricmp( name + length - 4, ".bsp" );
+	const bool vpkMember = V_stristr( name, ".vpk\\" ) || V_stristr( name, ".vpk/" );
+	if ( !g_OpeningMountedBsp && !strcmp( mode, "rb" ) && bsp && vpkMember )
 	{
 		g_OpeningMountedBsp = true;
 		FileHandle_t file = FileSystem()->Open( name, mode, NULL );
@@ -594,6 +648,10 @@ static void *MountedOpen( void *self, const char *name, const char *mode, int fl
 		if ( size ) *size = FileSystem()->Size( file );
 		return new MountedBspFile( file );
 	}
+	if ( bsp || strpbrk( mode, "wa+" ) )
+		ForgetDirectories();
+	else if ( !vpkMember && ParentDirectoryMissing( name ) )
+		return NULL;
 	return g_Fopen( self, name, mode, flags, size );
 }
 
