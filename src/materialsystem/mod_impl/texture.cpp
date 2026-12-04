@@ -797,6 +797,16 @@ void ReleaseStandardTextures()
 			ReleaseTextureStorage( TextureAccess::Data( *texture ) );
 }
 
+// The shader API binds standard textures by the handle published here; every path that re-creates their storage
+// must publish again.
+static void PublishStandardTextureHandles()
+{
+	for ( int id = 0; id < TEXTURE_MAX_STD_TEXTURES; ++id )
+		if ( s_Standards[id] )
+			DynamicAPI().SetStandardTextureHandle( static_cast<StandardTextureId_t>( id ),
+			    TextureHandle( s_Standards[id] ) );
+}
+
 void RestoreStandardTextures()
 {
 	for ( auto *texture : s_Textures )
@@ -820,10 +830,7 @@ void RestoreStandardTextures()
 	for ( const auto &asset : kAssets )
 		if ( !s_Standards[asset.id] )
 			SetStandard( asset.id, MaterialSystem().FindTexture( asset.name, TEXTURE_GROUP_OTHER ) );
-	for ( int id = 0; id < TEXTURE_MAX_STD_TEXTURES; ++id )
-		if ( s_Standards[id] )
-			DynamicAPI().SetStandardTextureHandle( static_cast<StandardTextureId_t>( id ),
-			    TextureHandle( s_Standards[id] ) );
+	PublishStandardTextureHandles();
 }
 
 void RestoreNonRenderTargetTextures()
@@ -1066,6 +1073,7 @@ void CMaterialSystem::ReloadTextures()
 	for ( auto *texture : s_Textures )
 		if ( !texture->IsRenderTarget() )
 			texture->Download();
+	PublishStandardTextureHandles();
 }
 
 void CMaterialSystem::DebugPrintUsedTextures()

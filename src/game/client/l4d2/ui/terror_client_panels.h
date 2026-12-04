@@ -133,7 +133,7 @@ CTransitionStatsPanel *GetTransitionStatsPanel(); // 2EB040.
 void SetTerrorLoadingScreenParent( vgui::Panel *parent );
 void UpdateTerrorLoadingScreenProgress( float fraction, const char *statusText );
 void SetTerrorLoadingScreenVisible( bool state );
-void PrepareTerrorLoadingScreen();
+void HoldTerrorLoadingScreen();
 IViewPortPanel *CreateTerrorClientPanel( IViewPort *viewport, const char *name );
 bool IsZombieIntroPanelVisible(); // 2EF870, native process-global latch.
 bool IsTransitionStatsPostProcessingSuppressed(); // 1C4420 / 1C9310.

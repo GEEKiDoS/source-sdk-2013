@@ -388,8 +388,8 @@ static void ReceiveModeBlurFade( bf_read & )
 }
 static void ReceiveAllPlayersConnectedGameStarting( bf_read & )
 {
-	//26EE30: actual resource owns frozen-team state. Last HideLoadingPlaque
-	//engine+116 is omitted under the ledger's explicit capability decision.
+	//26EE30: actual resource owns frozen-team state. Its last call, HideLoadingPlaque (engine+116), is the
+	//base panel's: the client loading screen lifts once the team is no longer frozen.
 	if ( g_PR ) static_cast< C_TerrorPlayerResource * >( g_PR )->SetTeamsFrozen( false );
 }
 static void ReceiveDisconnectToLobby( bf_read & )

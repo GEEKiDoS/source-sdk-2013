@@ -171,11 +171,20 @@ public:
 		m_pMode = new vgui::Label( this, "GameModeLabel", "" );
 		m_pStarring = new vgui::Label( this, "StarringLabel", "#L4D360UI_Loading_Starring" );
 		m_pNames = new vgui::Label( this, "PlayerNames", "" );
+		m_pDefaultPoster = new KeyValues( "poster" );
+		if ( !m_pDefaultPoster->LoadFromFile( g_pFullFileSystem, "resource/ui/l4d360ui/loadingposterdefault.res", NULL ) )
+		{
+			m_pDefaultPoster->deleteThis();
+			m_pDefaultPoster = NULL;
+		}
 		SetVisible( false ); SetMouseInputEnabled( false ); SetKeyBoardInputEnabled( false );
 		vgui::ivgui()->AddTickSignal( GetVPanel(), 100 );
-		m_bHasPoster = false;
 	}
-	virtual ~CTerrorLoadingScreenPanel() { vgui::ivgui()->RemoveTickSignal( GetVPanel() ); }
+	virtual ~CTerrorLoadingScreenPanel()
+	{
+		vgui::ivgui()->RemoveTickSignal( GetVPanel() );
+		if ( m_pDefaultPoster ) m_pDefaultPoster->deleteThis();
+	}
 	virtual void OnTick() OVERRIDE
 	{
 		const float now = (float)Plat_FloatTime();
@@ -185,7 +194,7 @@ public:
 	}
 	void SetProgress( float fraction, const char *text )
 	{
-		if ( !m_bHasPoster ) PreparePoster();
+		ResolvePoster();
 		m_pProgress->SetProgress( fraction );
 		if ( text && *text )
 		{
@@ -198,25 +207,56 @@ public:
 	void Prepare()
 	{
 		LoadControlSettings( "resource/ui/l4d360ui/loadingprogress.res" );
-		PreparePoster();
+		// Retail's GameUI is handed the level name when loading starts; this engine starts loading while host_map and
+		// the client's level still name the map being left (both update during the load), so the poster waits for the
+		// first progress update and follows the level name from then on.
+		V_strncpy( m_szStartLevel, engine->GetLevelName(), sizeof( m_szStartLevel ) );
+		m_szPosterMap[0] = '\0';
+		m_bFullscreenPoster = false;
+		m_pPoster->SetImage( (vgui::IImage *)NULL );
+		m_pTitle->SetVisible( false ); m_pTagline->SetVisible( false );
+		m_pMode->SetVisible( false ); m_pStarring->SetVisible( false ); m_pNames->SetVisible( false );
+		m_pSpinner->SetVisible( true );
+		m_pProgress->SetProgress( 0.0f );
 		InvalidateLayout( true, true );
 	}
-	void PreparePoster()
+	// The client's level once it differs from the one being left (a remote server names it in its server info), else
+	// host_map, which the local server sets as it starts the new map.
+	void ResolvePoster()
+	{
+		static ConVarRef host_map( "host_map" );
+		const char *level = engine->GetLevelName();
+		char map[MAX_PATH];
+		V_FileBase( level[0] && V_stricmp( level, m_szStartLevel ) ? level : host_map.GetString(), map, sizeof( map ) );
+		if ( m_szPosterMap[0] && !V_stricmp( map, m_szPosterMap ) ) return;
+		V_strncpy( m_szPosterMap, map, sizeof( m_szPosterMap ) );
+		PreparePoster( map );
+	}
+	// LoadingProgress::SetupPoster: the mission's poster, else resource/ui/l4d360ui/loadingposterdefault.res. A
+	// "fullscreen" poster fills the screen (its widescreen image on 16:10 and wider), any other one keeps the res
+	// file's centred 480-unit column over black. PaintBackground draws it; the Poster panel only holds the image.
+	void PreparePoster( const char *map )
 	{
 		KeyValues *mission = NULL;
-		ConVarRef hostMap( "host_map" );
-		TerrorClient_GetTransitionChapterInfo( false, &mission, hostMap.IsValid() ? hostMap.GetString() : NULL );
+		TerrorClient_GetTransitionChapterInfo( false, &mission, map );
 		KeyValues *poster = mission ? mission->FindKey( "poster" ) : NULL;
-		m_bHasPoster = poster != NULL;
+		if ( !poster || !*poster->GetString( "posterImage" ) ) poster = m_pDefaultPoster;
 		int w, h; vgui::surface()->GetScreenSize( w, h );
-		const bool widescreen = (float)w / (float)h > 1.5f;
-		const char *image = poster ? poster->GetString( widescreen ? "posterImage_widescreen" : "posterImage", "LoadingScreen_Default" ) : "LoadingScreen_Default";
-		m_pPoster->SetImage( image );
-		m_pPoster->SetVisible( true );
-		m_pTitle->SetText( poster ? poster->GetString( "posterTitle", "" ) : "" );
-		m_pTagline->SetText( poster ? poster->GetString( "posterTagline", "" ) : "" );
+		m_bFullscreenPoster = poster && poster->GetBool( "fullscreen" );
+		const bool widescreen = (float)w / (float)h >= 1.5999f;
+		m_pPoster->SetImage( poster ? poster->GetString( m_bFullscreenPoster && widescreen ? "posterImage_widescreen" : "posterImage" ) : "" );
+		const bool named = m_pPoster->GetImage() != NULL;
+		m_pPoster->SetVisible( false );
+		// The poster art carries the English title; other UI languages print the localized one over it.
+		char language[64];
+		engine->GetUILanguage( language, sizeof( language ) );
+		const bool localized = poster && Q_stricmp( language, "english" );
+		const wchar_t *title = localized ? g_pVGuiLocalize->Find( poster->GetString( "posterTitle" ) ) : NULL;
+		const wchar_t *tagline = localized ? g_pVGuiLocalize->Find( poster->GetString( "posterTagline" ) ) : NULL;
+		m_pTitle->SetText( title ? title : L"" ); m_pTitle->SetVisible( title != NULL );
+		m_pTagline->SetText( tagline ? tagline : L"" ); m_pTagline->SetVisible( tagline != NULL );
 		m_pMode->SetText( CFmtStr( "#L4D360UI_Loading_GameMode_%s", g_TerrorModes.GetName() ) );
-		m_pMode->SetVisible( true ); m_pStarring->SetVisible( true ); m_pNames->SetVisible( true );
+		m_pMode->SetVisible( named ); m_pStarring->SetVisible( named ); m_pNames->SetVisible( named );
 		char order[256], names[256] = "";
 		Q_strncpy( order, poster ? poster->GetString( "character_order", "" ) : "", sizeof( order ) );
 		for ( char *key = order; key && *key; )
@@ -233,19 +273,31 @@ public:
 			key = next;
 		}
 		m_pNames->SetText( names );
-		m_pSpinner->SetVisible( true );
-		m_pProgress->SetProgress( 0.0f );
 		InvalidateLayout( true, true );
 	}
 	virtual void PerformLayout() OVERRIDE
 	{
 		BaseClass::PerformLayout();
 		int w, h; vgui::surface()->GetScreenSize( w, h ); SetBounds( 0, 0, w, h );
-		m_pPoster->SetBounds( 0, 0, w, h );
+		const int half = vgui::scheme()->GetProportionalScaledValueEx( GetScheme(), 240 );
+		if ( m_bFullscreenPoster ) m_pPoster->SetBounds( 0, 0, w, h );
+		else m_pPoster->SetBounds( w / 2 - half, 0, half * 2, h );
 		const int unit = vgui::scheme()->GetProportionalScaledValue( 20 );
 		m_pSpinner->SetBounds( w - unit * 3, unit * 2, unit * 2, unit * 2 );
 	}
-	virtual void PaintBackground() OVERRIDE { vgui::surface()->DrawSetColor( 0, 0, 0, 255 ); vgui::surface()->DrawFilledRect( 0, 0, GetWide(), GetTall() ); }
+	// LoadingProgress::PaintBackground: black, then the poster at the Poster panel's bounds.
+	virtual void PaintBackground() OVERRIDE
+	{
+		vgui::surface()->DrawSetColor( Color( 0, 0, 0, 255 ) );
+		vgui::surface()->DrawFilledRect( 0, 0, GetWide(), GetTall() );
+		vgui::IImage *image = m_pPoster->GetImage();
+		if ( !image ) return;
+		int x, y, wide, tall;
+		m_pPoster->GetBounds( x, y, wide, tall );
+		vgui::surface()->DrawSetColor( Color( 255, 255, 255, 255 ) );
+		vgui::surface()->DrawSetTexture( image->GetID() );
+		vgui::surface()->DrawTexturedRect( x, y, x + wide, y + tall );
+	}
 	vgui::ImagePanel *m_pPoster;
 	vgui::Label *m_pTitle;
 	vgui::Label *m_pTagline;
@@ -253,7 +305,10 @@ public:
 	vgui::Label *m_pMode, *m_pStarring, *m_pNames;
 	CTerrorLoadingImagePanel *m_pSpinner;
 	vgui::ContinuousProgressBar *m_pProgress;
-	bool m_bHasPoster;
+	KeyValues *m_pDefaultPoster;
+	char m_szStartLevel[MAX_PATH] = "";
+	char m_szPosterMap[MAX_PATH] = "";
+	bool m_bFullscreenPoster = false;
 	float m_flLastSpinner;
 };
 static CTerrorLoadingScreenPanel *s_pTerrorLoadingScreen;
@@ -265,10 +320,13 @@ void SetTerrorLoadingScreenParent( vgui::Panel *parent )
 		s_pTerrorLoadingScreen->SetParent( parent );
 	s_pTerrorLoadingScreen->SetScheme( parent->GetScheme() );
 }
-void PrepareTerrorLoadingScreen()
+void HoldTerrorLoadingScreen()
 {
-	if ( !s_pTerrorLoadingScreen ) s_pTerrorLoadingScreen = new CTerrorLoadingScreenPanel;
-	s_pTerrorLoadingScreen->Prepare();
+	if ( !s_pTerrorLoadingScreen ) return;
+	// The engine hides the GameUI root when its own loading ends; hold over the world from the engine root.
+	const vgui::VPANEL root = enginevgui->GetPanel( PANEL_ROOT );
+	if ( s_pTerrorLoadingScreen->GetVParent() != root ) s_pTerrorLoadingScreen->SetParent( root );
+	s_pTerrorLoadingScreen->MoveToFront();
 }
 void UpdateTerrorLoadingScreenProgress( float fraction, const char *statusText )
 {
@@ -288,7 +346,8 @@ void SetTerrorLoadingScreenVisible( bool state )
 {
 	if ( state )
 	{
-		PrepareTerrorLoadingScreen();
+		if ( !s_pTerrorLoadingScreen ) s_pTerrorLoadingScreen = new CTerrorLoadingScreenPanel;
+		s_pTerrorLoadingScreen->Prepare();
 		s_pTerrorLoadingScreen->SetVisible( true );
 		s_pTerrorLoadingScreen->MoveToFront();
 		return;
