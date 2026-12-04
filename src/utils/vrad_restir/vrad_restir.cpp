@@ -411,7 +411,7 @@ static bool ParseRestirOptions( int argc, char **argv, ReSTIROptions &options )
 			if ( IsOption( pArg, "-restir_iterations" ) ) { minValue = 1; maxValue = 65535; }
 			else if ( IsOption( pArg, "-restir_candidates" ) ) { minValue = 1; maxValue = 4096; }
 			else if ( IsOption( pArg, "-restir_spatial_radius" ) ) { minValue = 0; maxValue = 128; }
-			else if ( IsOption( pArg, "-restir_maxbounces" ) ) { minValue = 0; maxValue = 128; }
+			else if ( IsOption( pArg, "-restir_maxbounces" ) ) { minValue = -1; maxValue = 128; }
 			else if ( IsOption( pArg, "-restir_seed" ) ) { minValue = 0; maxValue = 0x7fffffff; }
 			else if ( IsOption( pArg, "-restir_vram_budget" ) ) { minValue = 256; maxValue = 262144; }
 			else if ( IsOption( pArg, "-restir_push_constant_limit" ) ) { minValue = 1; maxValue = INT_MAX; }
