@@ -55,7 +55,7 @@
 
 // Thread access rights for suspending/resuming threads.
 #define THREAD_ACCESS \
-    (THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION | THREAD_SET_CONTEXT)
+    (THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION | THREAD_SET_CONTEXT | SYNCHRONIZE)
 
 // Hook information.
 typedef struct _HOOK_ENTRY
@@ -74,12 +74,21 @@ typedef struct _HOOK_ENTRY
     UINT8  newIPs[8];           // Instruction boundaries of the trampoline function.
 } HOOK_ENTRY, *PHOOK_ENTRY;
 
-// Suspended threads for Freeze()/Unfreeze().
+// BSP21 local hardening: retain the exact opened thread handles and original
+// contexts until the transaction commits or rolls back.
+typedef struct _FROZEN_THREAD
+{
+    DWORD id;
+    HANDLE handle;
+    CONTEXT context;
+    BOOL suspended;
+    BOOL changed;
+} FROZEN_THREAD;
 typedef struct _FROZEN_THREADS
 {
-    LPDWORD pItems;         // Data heap
-    UINT    capacity;       // Size of allocated data heap, items
-    UINT    size;           // Actual number of data items
+    FROZEN_THREAD *pItems;
+    UINT capacity;
+    UINT size;
 } FROZEN_THREADS, *PFROZEN_THREADS;
 
 //-------------------------------------------------------------------------
@@ -99,6 +108,45 @@ struct
     UINT        capacity;   // Size of allocated data heap, items
     UINT        size;       // Actual number of data items
 } g_hooks;
+
+static ULONG_PTR g_bspOwner;
+static SIZE_T g_bspOwnerBytes;
+static volatile LONG *g_bspActive;
+static const char *g_bspFailure = "none";
+static DWORD g_bspFailureThread, g_bspFailureError;
+
+VOID WINAPI MH_BSP21SetOwner(LPVOID image, SIZE_T bytes, volatile LONG *active)
+{
+    g_bspOwner = (ULONG_PTR)image;
+    g_bspOwnerBytes = bytes;
+    g_bspActive = active;
+}
+
+const char *WINAPI MH_BSP21Failure(DWORD *threadId, DWORD *win32Error)
+{
+    *threadId = g_bspFailureThread;
+    *win32Error = g_bspFailureError;
+    return g_bspFailure;
+}
+
+static MH_STATUS ThreadFailure(MH_STATUS status, const char *operation, DWORD id, DWORD error)
+{
+    g_bspFailure = operation;
+    g_bspFailureThread = id;
+    g_bspFailureError = error;
+    return status;
+}
+
+static __declspec(noreturn) VOID ThreadRestoreFatal(const char *operation, DWORD id)
+{
+    ThreadFailure(MH_ERROR_THREAD_CONTEXT, operation, id, GetLastError());
+    // Continuing while a context or suspend count cannot be restored is not
+    // safe. Avoid allocator/logger/loader locks held by a suspended thread.
+    OutputDebugStringA(operation);
+    RaiseFailFastException(NULL, NULL, 0);
+    TerminateProcess(GetCurrentProcess(), ERROR_INVALID_STATE);
+    for (;;) Sleep(INFINITE);
+}
 
 //-------------------------------------------------------------------------
 // Returns INVALID_HOOK_POS if not found.
@@ -196,197 +244,272 @@ static DWORD_PTR FindNewIP(PHOOK_ENTRY pHook, DWORD_PTR ip)
 }
 
 //-------------------------------------------------------------------------
-static VOID ProcessThreadIPs(HANDLE hThread, UINT pos, UINT action)
+static MH_STATUS ProcessThreadIPs(FROZEN_THREAD *thread, UINT pos, UINT action)
 {
-    // If the thread suspended in the overwritten area,
-    // move IP to the proper address.
-
-    CONTEXT c;
+    CONTEXT c = thread->context;
 #if defined(_M_X64) || defined(__x86_64__)
     DWORD64 *pIP = &c.Rip;
 #else
-    DWORD   *pIP = &c.Eip;
+    DWORD *pIP = &c.Eip;
 #endif
     UINT count;
-
-    c.ContextFlags = CONTEXT_CONTROL;
-    if (!GetThreadContext(hThread, &c))
-        return;
-
-    if (pos == ALL_HOOKS_POS)
-    {
-        pos = 0;
-        count = g_hooks.size;
-    }
-    else
-    {
-        count = pos + 1;
-    }
-
+    BOOL changed = FALSE;
+    if (pos == ALL_HOOKS_POS) { pos = 0; count = g_hooks.size; }
+    else count = pos + 1;
     for (; pos < count; ++pos)
     {
-        PHOOK_ENTRY pHook = &g_hooks.pItems[pos];
-        BOOL        enable;
-        DWORD_PTR   ip;
-
-        switch (action)
-        {
-        case ACTION_DISABLE:
-            enable = FALSE;
-            break;
-
-        case ACTION_ENABLE:
-            enable = TRUE;
-            break;
-
-        default: // ACTION_APPLY_QUEUED
-            enable = pHook->queueEnable;
-            break;
-        }
-        if (pHook->isEnabled == enable)
-            continue;
-
+        PHOOK_ENTRY hook = &g_hooks.pItems[pos];
+        BOOL enable = action == ACTION_ENABLE ? TRUE :
+            action == ACTION_DISABLE ? FALSE : hook->queueEnable;
+        DWORD_PTR ip;
+        if (hook->isEnabled == enable) continue;
+        ip = enable ? FindNewIP(hook, *pIP) : FindOldIP(hook, *pIP);
+        if (!ip) continue;
+        // Never migrate an uncounted pre-install native invocation into a
+        // trampoline whose lifetime is subsequently protected by wrapper counts.
         if (enable)
-            ip = FindNewIP(pHook, *pIP);
-        else
-            ip = FindOldIP(pHook, *pIP);
-
-        if (ip != 0)
-        {
-            *pIP = ip;
-            SetThreadContext(hThread, &c);
-        }
+            return ThreadFailure(MH_ERROR_IN_FLIGHT, "native patch entry active", thread->id, 0);
+        *pIP = ip;
+        changed = TRUE;
     }
+    if (changed)
+    {
+        thread->changed = TRUE;
+        if (!SetThreadContext(thread->handle, &c))
+            return ThreadFailure(MH_ERROR_THREAD_CONTEXT, "SetThreadContext", thread->id, GetLastError());
+    }
+    return MH_OK;
 }
 
-//-------------------------------------------------------------------------
-static BOOL EnumerateThreads(PFROZEN_THREADS pThreads)
+static BOOL EnumerateThreads(PFROZEN_THREADS threads)
 {
     BOOL succeeded = FALSE;
-
-    HANDLE hSnapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-    if (hSnapshot != INVALID_HANDLE_VALUE)
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snapshot != INVALID_HANDLE_VALUE)
     {
         THREADENTRY32 te;
-        te.dwSize = sizeof(THREADENTRY32);
-        if (Thread32First(hSnapshot, &te))
+        te.dwSize = sizeof(te);
+        if (Thread32First(snapshot, &te))
         {
             succeeded = TRUE;
             do
             {
-                if (te.dwSize >= (FIELD_OFFSET(THREADENTRY32, th32OwnerProcessID) + sizeof(DWORD))
-                    && te.th32OwnerProcessID == GetCurrentProcessId()
-                    && te.th32ThreadID != GetCurrentThreadId())
+                if (te.dwSize >= FIELD_OFFSET(THREADENTRY32, th32OwnerProcessID) + sizeof(DWORD) &&
+                    te.th32OwnerProcessID == GetCurrentProcessId() && te.th32ThreadID != GetCurrentThreadId())
                 {
-                    if (pThreads->pItems == NULL)
+                    if (threads->size == threads->capacity)
                     {
-                        pThreads->capacity = INITIAL_THREAD_CAPACITY;
-                        pThreads->pItems
-                            = (LPDWORD)HeapAlloc(g_hHeap, 0, pThreads->capacity * sizeof(DWORD));
-                        if (pThreads->pItems == NULL)
-                        {
-                            succeeded = FALSE;
-                            break;
-                        }
+                        UINT capacity = threads->capacity ? threads->capacity * 2 : INITIAL_THREAD_CAPACITY;
+                        FROZEN_THREAD *items = threads->pItems ?
+                            (FROZEN_THREAD *)HeapReAlloc(g_hHeap, 0, threads->pItems, capacity * sizeof(*items)) :
+                            (FROZEN_THREAD *)HeapAlloc(g_hHeap, 0, capacity * sizeof(*items));
+                        if (!items) { succeeded = FALSE; break; }
+                        threads->pItems = items;
+                        threads->capacity = capacity;
                     }
-                    else if (pThreads->size >= pThreads->capacity)
-                    {
-                        LPDWORD p;
-                        pThreads->capacity *= 2;
-                        p = (LPDWORD)HeapReAlloc(
-                            g_hHeap, 0, pThreads->pItems, pThreads->capacity * sizeof(DWORD));
-                        if (p == NULL)
-                        {
-                            succeeded = FALSE;
-                            break;
-                        }
-
-                        pThreads->pItems = p;
-                    }
-                    pThreads->pItems[pThreads->size++] = te.th32ThreadID;
+                    ZeroMemory(&threads->pItems[threads->size], sizeof(FROZEN_THREAD));
+                    threads->pItems[threads->size++].id = te.th32ThreadID;
                 }
-
-                te.dwSize = sizeof(THREADENTRY32);
-            } while (Thread32Next(hSnapshot, &te));
-
-            if (succeeded && GetLastError() != ERROR_NO_MORE_FILES)
-                succeeded = FALSE;
-
-            if (!succeeded && pThreads->pItems != NULL)
-            {
-                HeapFree(g_hHeap, 0, pThreads->pItems);
-                pThreads->pItems = NULL;
-            }
+                te.dwSize = sizeof(te);
+            } while (Thread32Next(snapshot, &te));
+            if (succeeded && GetLastError() != ERROR_NO_MORE_FILES) succeeded = FALSE;
         }
-        CloseHandle(hSnapshot);
+        CloseHandle(snapshot);
     }
-
     return succeeded;
 }
 
-//-------------------------------------------------------------------------
-static MH_STATUS Freeze(PFROZEN_THREADS pThreads, UINT pos, UINT action)
+static VOID Unfreeze(PFROZEN_THREADS threads)
 {
-    MH_STATUS status = MH_OK;
-
-    pThreads->pItems   = NULL;
-    pThreads->capacity = 0;
-    pThreads->size     = 0;
-    if (!EnumerateThreads(pThreads))
+    UINT i;
+    for (i = threads->size; i > 0; --i)
     {
-        status = MH_ERROR_MEMORY_ALLOC;
+        FROZEN_THREAD *thread = &threads->pItems[i - 1];
+        if (thread->suspended && ResumeThread(thread->handle) == (DWORD)-1)
+            ThreadRestoreFatal("BSP21 ResumeThread failed; process cannot continue", thread->id);
+        if (thread->handle) CloseHandle(thread->handle);
     }
-    else if (pThreads->pItems != NULL)
-    {
-        UINT i;
-        for (i = 0; i < pThreads->size; ++i)
-        {
-            HANDLE hThread = OpenThread(THREAD_ACCESS, FALSE, pThreads->pItems[i]);
-            BOOL suspended = FALSE;
-            if (hThread != NULL)
-            {
-                DWORD result = SuspendThread(hThread);
-                if (result != 0xFFFFFFFF)
-                {
-                    suspended = TRUE;
-                    ProcessThreadIPs(hThread, pos, action);
-                }
-                CloseHandle(hThread);
-            }
+    if (threads->pItems) HeapFree(g_hHeap, 0, threads->pItems);
+    threads->pItems = NULL;
+    threads->size = threads->capacity = 0;
+}
 
-            if (!suspended)
-            {
-                // Mark thread as not suspended, so it's not resumed later on.
-                pThreads->pItems[i] = 0;
-            }
+// NtGetNextThread enumerates kernel thread objects without allocating a
+// Toolhelp snapshot while other threads may hold process-heap locks.
+typedef LONG (NTAPI *BSP_NT_GET_NEXT_THREAD)(HANDLE, HANDLE, ACCESS_MASK, ULONG, ULONG, PHANDLE);
+typedef BOOL (WINAPI *BSP_COMPARE_OBJECT_HANDLES)(HANDLE, HANDLE);
+static MH_STATUS CheckFrozenRoster(PFROZEN_THREADS threads, BSP_NT_GET_NEXT_THREAD nextThread,
+    BSP_COMPARE_OBJECT_HANDLES sameObject)
+{
+    HANDLE cursor = NULL, next = NULL;
+    MH_STATUS status = MH_OK;
+    LONG result;
+    for (;;)
+    {
+        DWORD id, wait;
+        UINT i;
+        result = nextThread(GetCurrentProcess(), cursor, THREAD_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, 0, &next);
+        if (cursor) CloseHandle(cursor);
+        cursor = NULL;
+        if (result == (LONG)0x8000001A) break; // STATUS_NO_MORE_ENTRIES
+        if (result < 0)
+        {
+            status = ThreadFailure(MH_ERROR_THREAD_FREEZE, "NtGetNextThread", 0, (DWORD)result);
+            break;
+        }
+        cursor = next;
+        id = GetThreadId(cursor);
+        if (!id)
+        {
+            status = ThreadFailure(MH_ERROR_THREAD_FREEZE, "GetThreadId", 0, GetLastError());
+            break;
+        }
+        if (id == GetCurrentThreadId()) continue;
+        // Kernel enumeration also exposes terminated objects retained by a
+        // handle, which Toolhelp omits. A signaled thread cannot execute code.
+        wait = WaitForSingleObject(cursor, 0);
+        if (wait == WAIT_OBJECT_0) continue;
+        if (wait != WAIT_TIMEOUT)
+        {
+            status = ThreadFailure(MH_ERROR_THREAD_FREEZE, "thread termination wait", id,
+                wait == WAIT_FAILED ? GetLastError() : wait);
+            break;
+        }
+        for (i = 0; i < threads->size; ++i)
+            if (threads->pItems[i].suspended && threads->pItems[i].id == id &&
+                sameObject(threads->pItems[i].handle, cursor)) break;
+        if (i == threads->size)
+        {
+            status = ThreadFailure(MH_ERROR_THREAD_CHANGED, "thread created during freeze", id, 0);
+            break;
         }
     }
-
+    if (cursor) CloseHandle(cursor);
     return status;
 }
 
-//-------------------------------------------------------------------------
-static VOID Unfreeze(PFROZEN_THREADS pThreads)
+static MH_STATUS FreezeAttempt(PFROZEN_THREADS threads, UINT pos, UINT action, BOOL *retry)
 {
-    if (pThreads->pItems != NULL)
+    MH_STATUS status = MH_OK;
+    UINT i;
+    BSP_NT_GET_NEXT_THREAD nextThread = (BSP_NT_GET_NEXT_THREAD)
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtGetNextThread");
+    BSP_COMPARE_OBJECT_HANDLES sameObject;
+    DWORD error = nextThread ? ERROR_SUCCESS : GetLastError();
+    ZeroMemory(threads, sizeof(*threads));
+    *retry = FALSE;
+    if (!nextThread)
+        return ThreadFailure(MH_ERROR_THREAD_FREEZE, "NtGetNextThread unavailable", 0, error);
+    // Resolve before suspending anyone; do not enter the loader while frozen.
+    sameObject = (BSP_COMPARE_OBJECT_HANDLES)GetProcAddress(
+        GetModuleHandleW(L"kernelbase.dll"), "CompareObjectHandles");
+    if (!sameObject)
+        return ThreadFailure(MH_ERROR_THREAD_FREEZE, "CompareObjectHandles unavailable", 0, GetLastError());
+    if (!EnumerateThreads(threads))
+        status = ThreadFailure(MH_ERROR_THREAD_FREEZE, "EnumerateThreads", 0, GetLastError());
+    for (i = 0; status == MH_OK && i < threads->size; ++i)
     {
-        UINT i;
-        for (i = 0; i < pThreads->size; ++i)
+        DWORD owner;
+        FROZEN_THREAD *thread = &threads->pItems[i];
+        thread->handle = OpenThread(THREAD_ACCESS, FALSE, thread->id);
+        if (!thread->handle)
         {
-            DWORD threadId = pThreads->pItems[i];
-            if (threadId != 0)
-            {
-                HANDLE hThread = OpenThread(THREAD_ACCESS, FALSE, threadId);
-                if (hThread != NULL)
-                {
-                    ResumeThread(hThread);
-                    CloseHandle(hThread);
-                }
-            }
+            error = GetLastError();
+            // A stale Toolhelp ID is not proof of death. Abandon this attempt.
+            *retry = error == ERROR_INVALID_PARAMETER;
+            status = ThreadFailure(MH_ERROR_THREAD_FREEZE, "OpenThread", thread->id, error);
         }
-
-        HeapFree(g_hHeap, 0, pThreads->pItems);
+        else if (!(owner = GetProcessIdOfThread(thread->handle)))
+            status = ThreadFailure(MH_ERROR_THREAD_FREEZE, "GetProcessIdOfThread", thread->id, GetLastError());
+        else if (owner != GetCurrentProcessId())
+        {
+            // Do not suspend an unrelated process after an ID-reuse race.
+            status = ThreadFailure(MH_ERROR_THREAD_CHANGED, "thread owner changed", thread->id, 0);
+            *retry = TRUE;
+        }
+        else if (SuspendThread(thread->handle) == (DWORD)-1)
+        {
+            DWORD wait;
+            error = GetLastError(); // preserve SuspendThread's error across the wait
+            wait = WaitForSingleObject(thread->handle, 0);
+            if (wait == WAIT_OBJECT_0)
+                continue; // this exact retained object has exited; never resume it
+            if (wait == WAIT_TIMEOUT)
+            {
+                // Still unsignaled: NEVER count it as frozen or omit it.
+                *retry = error == ERROR_ACCESS_DENIED;
+                status = ThreadFailure(MH_ERROR_THREAD_FREEZE, "SuspendThread; thread unsignaled", thread->id, error);
+            }
+            else
+                status = ThreadFailure(MH_ERROR_THREAD_FREEZE, "SuspendThread liveness wait", thread->id,
+                    wait == WAIT_FAILED ? GetLastError() : wait);
+        }
+        else thread->suspended = TRUE;
     }
+    if (status == MH_OK)
+    {
+        status = CheckFrozenRoster(threads, nextThread, sameObject);
+        *retry = status == MH_ERROR_THREAD_CHANGED;
+    }
+    // Capture every context before altering any one of them.
+    for (i = 0; status == MH_OK && i < threads->size; ++i)
+    {
+        FROZEN_THREAD *thread = &threads->pItems[i];
+        if (!thread->suspended) continue;
+        thread->context.ContextFlags = CONTEXT_CONTROL;
+        if (!GetThreadContext(thread->handle, &thread->context))
+            status = ThreadFailure(MH_ERROR_THREAD_CONTEXT, "GetThreadContext", thread->id, GetLastError());
+    }
+    for (i = 0; status == MH_OK && i < threads->size; ++i)
+        if (threads->pItems[i].suspended)
+            status = ProcessThreadIPs(&threads->pItems[i], pos, action);
+    if (status != MH_OK)
+    {
+        // No patch has been written. Restore every possibly altered context.
+        for (i = 0; i < threads->size; ++i)
+            if (threads->pItems[i].changed &&
+                !SetThreadContext(threads->pItems[i].handle, &threads->pItems[i].context))
+                ThreadRestoreFatal("BSP21 context rollback failed; process cannot continue", threads->pItems[i].id);
+        Unfreeze(threads);
+    }
+    return status;
+}
+
+// Retry only pre-patch roster acquisition. Every failed attempt has already
+// restored contexts, balanced our suspensions and closed its exact handles.
+// Identity, context, in-flight, patch and restoration failures are not retried.
+static MH_STATUS Freeze(PFROZEN_THREADS threads, UINT pos, UINT action)
+{
+    MH_STATUS status;
+    UINT attempt;
+    for (attempt = 0; attempt < 3; ++attempt)
+    {
+        BOOL retry;
+        status = FreezeAttempt(threads, pos, action, &retry);
+        if (status == MH_OK || !retry || attempt == 2)
+            return status;
+        Sleep(0); // no other thread remains suspended by this transaction
+    }
+    return status;
+}
+
+static MH_STATUS OwnerIdle(PFROZEN_THREADS threads)
+{
+    UINT i;
+    if (g_bspActive && InterlockedCompareExchange(g_bspActive, 0, 0))
+        return ThreadFailure(MH_ERROR_IN_FLIGHT, "active hook/native/trampoline calls", 0, 0);
+    for (i = 0; i < threads->size; ++i)
+    {
+#if defined(_M_X64) || defined(__x86_64__)
+        ULONG_PTR ip = (ULONG_PTR)threads->pItems[i].context.Rip;
+#else
+        ULONG_PTR ip = (ULONG_PTR)threads->pItems[i].context.Eip;
+#endif
+        if (threads->pItems[i].suspended &&
+            g_bspOwner && ip >= g_bspOwner && ip - g_bspOwner < g_bspOwnerBytes)
+            return ThreadFailure(MH_ERROR_IN_FLIGHT, "owner entry/exit instruction active", threads->pItems[i].id, 0);
+    }
+    return MH_OK;
 }
 
 //-------------------------------------------------------------------------
@@ -404,7 +527,7 @@ static MH_STATUS EnableHookLL(UINT pos, BOOL enable)
     }
 
     if (!VirtualProtect(pPatchTarget, patchSize, PAGE_EXECUTE_READWRITE, &oldProtect))
-        return MH_ERROR_MEMORY_PROTECT;
+        ThreadRestoreFatal("BSP21 frozen patch transaction failed; contexts/resources retained", GetCurrentThreadId());
 
     if (enable)
     {
@@ -427,10 +550,10 @@ static MH_STATUS EnableHookLL(UINT pos, BOOL enable)
             memcpy(pPatchTarget, pHook->backup, sizeof(JMP_REL));
     }
 
-    VirtualProtect(pPatchTarget, patchSize, oldProtect, &oldProtect);
-
-    // Just-in-case measure.
-    FlushInstructionCache(GetCurrentProcess(), pPatchTarget, patchSize);
+    if (!VirtualProtect(pPatchTarget, patchSize, oldProtect, &oldProtect))
+        ThreadRestoreFatal("BSP21 patched page protection restore failed", GetCurrentThreadId());
+    if (!FlushInstructionCache(GetCurrentProcess(), pPatchTarget, patchSize))
+        ThreadRestoreFatal("BSP21 patched instruction cache flush failed", GetCurrentThreadId());
 
     pHook->isEnabled   = enable;
     pHook->queueEnable = enable;
@@ -548,21 +671,27 @@ MH_STATUS WINAPI MH_Uninitialize(VOID)
         status = EnableAllHooksLL(FALSE);
         if (status == MH_OK)
         {
-            // Free the internal function buffer.
-
-            // HeapFree is actually not required, but some tools detect a false
-            // memory leak without HeapFree.
-
-            UninitializeBuffer();
-
-            HeapFree(g_hHeap, 0, g_hooks.pItems);
-            HeapDestroy(g_hHeap);
-
-            g_hHeap = NULL;
-
-            g_hooks.pItems   = NULL;
-            g_hooks.capacity = 0;
-            g_hooks.size     = 0;
+            FROZEN_THREADS threads;
+            status = Freeze(&threads, ALL_HOOKS_POS, ACTION_DISABLE);
+            if (status == MH_OK)
+            {
+                status = OwnerIdle(&threads);
+                if (status == MH_OK)
+                {
+                    UninitializeBuffer();
+                    HeapFree(g_hHeap, 0, g_hooks.pItems);
+                    g_hooks.pItems = NULL;
+                    g_hooks.capacity = g_hooks.size = 0;
+                }
+                Unfreeze(&threads);
+                if (status == MH_OK)
+                {
+                    HeapDestroy(g_hHeap);
+                    g_hHeap = NULL;
+                    g_bspOwner = g_bspOwnerBytes = 0;
+                    g_bspActive = NULL;
+                }
+            }
         }
     }
     else
@@ -739,7 +868,7 @@ static MH_STATUS EnableHook(LPVOID pTarget, BOOL enable)
                 if (g_hooks.pItems[pos].isEnabled != enable)
                 {
                     FROZEN_THREADS threads;
-                    status = Freeze(&threads, pos, ACTION_ENABLE);
+                    status = Freeze(&threads, pos, enable ? ACTION_ENABLE : ACTION_DISABLE);
                     if (status == MH_OK)
                     {
                         status = EnableHookLL(pos, enable);
@@ -931,6 +1060,10 @@ const char *WINAPI MH_StatusToString(MH_STATUS status)
         MH_ST2STR(MH_ERROR_MEMORY_PROTECT)
         MH_ST2STR(MH_ERROR_MODULE_NOT_FOUND)
         MH_ST2STR(MH_ERROR_FUNCTION_NOT_FOUND)
+        MH_ST2STR(MH_ERROR_THREAD_FREEZE)
+        MH_ST2STR(MH_ERROR_THREAD_CONTEXT)
+        MH_ST2STR(MH_ERROR_THREAD_CHANGED)
+        MH_ST2STR(MH_ERROR_IN_FLIGHT)
     }
 
 #undef MH_ST2STR

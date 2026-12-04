@@ -181,8 +181,9 @@ in-place roots or establish a fresh current build/test result.
 The upstream SDK input is the licensed Valve tree (comparison base
 `be57e3d01ac7d7aa6a2cacbfef187c0b46616db0`). Its supplied tools/libraries and
 non-L4D2 sample content are not retail L4D2 payload. The port's dependency-path
-delta introduces only `bsp21/third_party/minhook-1.3.4`: Tsuda's MinHook plus
-Patkov's bundled HDE64, with local thread/owner-lifetime hardening. Both full
+delta introduces only `src/thirdparty/minhook`: Tsuda's MinHook 1.3.4 plus
+Patkov's bundled HDE64, with local thread/owner-lifetime hardening, shared by
+the launcher, `shaderapidx12` and the server's BSP21 reader. Both full
 HDE notices remain in its bundled license and both notice aggregations.
 Existing Protocol Buffers, Snappy, LZMA, IJG JPEG, Info-ZIP and other SDK notices
 are retained; libspng, zlib, bundled Google Test/PngSuite source-test notices

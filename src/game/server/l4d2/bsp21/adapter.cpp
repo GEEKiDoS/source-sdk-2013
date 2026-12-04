@@ -9,7 +9,7 @@
 #include <string.h>
 #include <intrin.h>
 #include <stdarg.h>
-#include "third_party/minhook-1.3.4/include/MinHook.h"
+#include "../../../../thirdparty/minhook/include/MinHook.h"
 #include "bsp21_adapter.h"
 #include "bsp21_format.h"
 #include "gamebspfile.h"

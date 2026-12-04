@@ -79,7 +79,13 @@ typedef enum MH_STATUS
     MH_ERROR_MODULE_NOT_FOUND,
 
     // The specified function is not found.
-    MH_ERROR_FUNCTION_NOT_FOUND
+    MH_ERROR_FUNCTION_NOT_FOUND,
+
+    // BSP21 reviewed local hardening: no partial thread-freeze success.
+    MH_ERROR_THREAD_FREEZE,
+    MH_ERROR_THREAD_CONTEXT,
+    MH_ERROR_THREAD_CHANGED,
+    MH_ERROR_IN_FLIGHT
 }
 MH_STATUS;
 
@@ -98,6 +104,12 @@ extern "C" {
     // Uninitialize the MinHook library. You must call this function EXACTLY
     // ONCE at the end of your program.
     MH_STATUS WINAPI MH_Uninitialize(VOID);
+
+    // Private BSP21 lifetime contract. The owner keeps engine producers paused
+    // across disable, drain and Uninitialize. Uninitialize additionally freezes
+    // and checks both active wrappers and owner-image entry/exit IP windows.
+    VOID WINAPI MH_BSP21SetOwner(LPVOID image, SIZE_T bytes, volatile LONG *active);
+    const char *WINAPI MH_BSP21Failure(DWORD *threadId, DWORD *win32Error);
 
     // Creates a hook for the specified target function, in disabled state.
     // Parameters:
