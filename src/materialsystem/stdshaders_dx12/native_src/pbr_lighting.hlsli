@@ -286,7 +286,9 @@ uint PBR_ViewLightIndex( uint selectedLightIndex )
 // Copy of ShadowMap_GatherDirect (shadowmap_lighting.hlsli) with the Phong lobe replaced by the PBR lobes.
 // d.diffuse and d.specular are outgoing radiance (albedo included), not irradiance.
 //  - Terms that cancel baked data keep the stored basis (Lambert, squared half-Lambert or the bumped-lightmap
-//    planes): the signed (Vrt - Vbaked) * weight delta of baked-direct receivers (world highres faces, props).
+//    planes): the signed (Vrt - Vbaked) * weight delta of baked-direct receivers (world highres faces, props). The
+//    delta also takes every factor the shader applies to that stored carrier (PBR_BakedCarrierScale); without them it
+//    removed more than the carrier holds, and a warm light's realtime shadow went negative (blue) on c3m1's gravel.
 //  - Terms with no baked counterpart (the sun, non-baked receivers' tile CSR, style-overflow full terms)
 //    use the Burley lobe.
 //  - Specular has no baked counterpart for any light, so every light adds it with the visibility lerp( Vbaked, Vrt, weight ):
@@ -305,6 +307,16 @@ uint PBR_ViewLightIndex( uint selectedLightIndex )
 bool PBR_TileSpecularMember( uint4 list, uint cap, uint index )
 {
 	return cap == 0u || index == list.x || ( cap > 1u && index == list.y ) || ( cap > 2u && index == list.z ) || ( cap > 3u && index == list.w );
+}
+// Factors applied to the stored baked carriers at their compose sites: surface AO on every receiver (pbr_model_ps51
+// ambient, static light and prop baked direct below), plus the backlight tint on the world lightmap (pbr_world_ps51).
+float3 PBR_BakedCarrierScale( PBRSurface s )
+{
+#if defined( PBR_WORLD_HIGHRES ) && PBR_WORLD_HIGHRES
+	return s.ao * ( ( 1.0 - s.back ) + s.backlightTint * s.back );
+#else
+	return s.ao;
+#endif
 }
 ShadowMapDirect PBR_GatherDirect( ShadowMapReceiver r, PBRSurface s, inout PBRSpecularSum specularSum,
 	PBRNMSInput nmsInput, Texture2D bumpTexture, SamplerState bumpSampler )
@@ -523,6 +535,7 @@ ShadowMapDirect PBR_GatherDirect( ShadowMapReceiver r, PBRSurface s, inout PBRSp
 			basis = PBR_DiffuseBasis( s, L );
 			[branch] if ( s.sss != 0.0 || s.back != 0.0 )
 				extra = PBR_DiffuseLambert( s, L ) - basis; // what subsurface/backlight add beyond the stored basis
+			basis *= PBR_BakedCarrierScale( s );
 		}
 		else basis = PBR_DiffuseBurley( s, L );
 		float3 specular = PBR_Specular( s, L );
