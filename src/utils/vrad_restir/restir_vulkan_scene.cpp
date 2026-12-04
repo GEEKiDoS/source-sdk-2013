@@ -346,7 +346,12 @@ bool CReSTIRVulkanDevice::UploadScene( const ReSTIRScene &scene )
 	const bool selectedVisibility = gpu.options.shadowMaps && scene.shadowLights.Count() != 0;
 	if ( selectedVisibility && scene.sunVisibilityOrigins.Count() != scene.luxels.Count() )
 		gpu.Fail( "selected local/sun visibility origins must match the geometric luxel count" );
-	gpu.push.shadowSunAngularRadius = selectedSun ? DEG2RAD( scene.shadowSunAngularRadius ) : 0.0f;
+	// The baked sun visibility caps the runtime sun, whose PCSS cone is never smaller than
+	// r_shadowmap_sun_angle (default SHADOWMAP_DEFAULT_SUN_ANGULAR_RADIUS). An authored SunSpreadAngle 0 would trace a
+	// single ray per luxel, and through alpha-tested foliage that cap becomes per-luxel 0/1 noise under a soft runtime
+	// shadow. The manifest keeps the authored radius.
+	gpu.push.shadowSunAngularRadius =
+		selectedSun ? DEG2RAD( MAX( scene.shadowSunAngularRadius, SHADOWMAP_DEFAULT_SUN_ANGULAR_RADIUS ) ) : 0.0f;
 	for ( int axis = 0; axis < 3; ++axis )
 	{
 		gpu.push.worldMins[axis] = scene.worldMins[axis];

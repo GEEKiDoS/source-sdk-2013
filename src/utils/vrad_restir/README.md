@@ -221,6 +221,11 @@ in-face sample cell balance point (VRAD's radial rule for luxels outside the fac
 pushed one unit along the face normal; the grid of a thin VBSP split can lie entirely
 outside the face except for its middle column, and a point clamped onto a shared edge
 would sit on the neighbouring plane. No luxel is blocked for being outside its face.
+Baked sun visibility traces 32 rays over the sun cone: the authored `SunSpreadAngle`,
+but never less than the runtime's minimum PCSS radius (0.27 degrees, the
+`r_shadowmap_sun_angle` default), because the baked value caps that runtime sun. A
+single ray for `SunSpreadAngle 0` turned shadows through alpha-tested foliage into
+per-luxel 0/1 noise under the soft runtime shadow. The manifest keeps the authored radius.
 
 World visibility is gathered before transport pages are reused. Sun values are copied
 from each page into their scene-global luxel range. Local-light tracing additionally
